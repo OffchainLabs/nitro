@@ -35,7 +35,7 @@ use arb_test_utils::{
     ChainFixture,
     chain::{PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
 };
-use arb_wavmio::{PreimageType, WavmioOracle};
+use arb_wavmio::{PreimageType, QUERY_SIZE, WavmioOracle};
 use arbos_types::BATCH_POSTER_ADDRESS;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
@@ -68,6 +68,9 @@ struct RunnerEnv {
     calls: Vec<Call>,
     wavmio: WavmioState,
     oracle: Box<dyn WavmioOracle + Send>,
+    /// Served raw: [`WavmioOracle::mel_config_address`] has already narrowed
+    /// the word, so it cannot carry an unset or malformed one.
+    mel_config_word: B256,
 }
 
 impl Default for RunnerEnv {
@@ -91,6 +94,7 @@ impl Default for RunnerEnv {
             calls: vec![],
             wavmio: WavmioState::default(),
             oracle: Box::new(served_chain().oracle()),
+            mel_config_word: B256::ZERO,
         }
     }
 }
@@ -599,12 +603,19 @@ fn serve_preimage(
     write_chunk(&mut mem, &served, offset, out_ptr)
 }
 
-/// TEMPORARY (NIT-5968): only the MEL stand-in links this import.
+/// Only the MEL build links this import.
 fn serve_target_parent_chain_block_hash(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     data.wavmio.parent_chain_reads += 1;
     let hash = data.oracle.target_parent_chain_block_hash();
     WasmerMem::new(data.memory(), store).write_slice(out_ptr, hash.as_slice());
+}
+
+/// Only the MEL build links this import.
+fn serve_mel_config_address(mut ctx: FunctionEnvMut<RunnerEnv>, out_ptr: GuestPtr) {
+    let (data, store) = ctx.data_and_store_mut();
+    data.wavmio.parent_chain_reads += 1;
+    WasmerMem::new(data.memory(), store).write_slice(out_ptr, data.mel_config_word.as_slice());
 }
 
 fn record_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
@@ -622,7 +633,7 @@ fn record_before_first_io(mut ctx: FunctionEnvMut<RunnerEnv>) {
 fn write_chunk(mem: &mut WasmerMem, data: &[u8], offset: u32, out_ptr: GuestPtr) -> u32 {
     let offset = offset as usize;
     let chunk = data
-        .get(offset..data.len().min(offset + 32))
+        .get(offset..data.len().min(offset + QUERY_SIZE))
         .expect("guest read past served data");
     mem.write_slice(out_ptr, chunk);
     chunk.len() as u32
@@ -709,8 +720,8 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "readDelayedInboxMessage" => func!(serve_delayed_inbox_message),
             "setGlobalStateBytes32" => func!(record_bytes32_write),
             "setGlobalStateU64" => func!(record_u64_write),
-            // TEMPORARY (NIT-5968): goes with the MEL stand-in.
             "getTargetParentChainBlockHash" => func!(serve_target_parent_chain_block_hash),
+            "getMelConfigAddress" => func!(serve_mel_config_address),
             "resolveTypedPreimage" => func!(serve_preimage),
         },
     };
@@ -1075,4 +1086,15 @@ fn replay_wasm_surfaces_activation_errors() {
         func_env.as_ref(&store).activation.is_some(),
         "activation arguments were not recorded"
     );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_executes_the_block() {
+    with_classic_guest(|stdout, _env| {
+        assert!(
+            stdout.contains("arb-replay executed: ok (txs 2, receipts 2, gas used 22872,"),
+            "guest did not execute the block as expected: {stdout:?}"
+        );
+    });
 }

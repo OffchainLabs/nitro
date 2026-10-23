@@ -55,10 +55,10 @@ impl MessageBuilder for ContractTxBuilder {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::address;
-    use arbos::parse_l2::{ParsedTransaction, parse_l2_transactions};
+    use arbos::parse_l2::ParsedTransaction;
 
     use super::*;
-    use crate::messaging::test_support::{decode_body, round_trip};
+    use crate::messaging::test_support::{decode_body, parse_round_trip};
 
     fn sample(data: Bytes, to: Address) -> ContractTxBuilder {
         ContractTxBuilder {
@@ -89,16 +89,7 @@ mod tests {
         let to = address!("00000000000000000000000000000000000000bb");
         let s = sample(Bytes::from(vec![0x10, 0x20]), to);
         let msg = s.build().unwrap();
-        let parsed = round_trip(&msg);
-        let txs = parse_l2_transactions(
-            parsed.header.kind,
-            parsed.header.poster,
-            &parsed.l2_msg,
-            parsed.header.request_id,
-            parsed.header.l1_base_fee,
-            421_614,
-        )
-        .unwrap();
+        let txs = parse_round_trip(&msg);
         assert_eq!(txs.len(), 1);
         match &txs[0] {
             ParsedTransaction::ContractTx {

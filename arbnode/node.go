@@ -28,7 +28,7 @@ import (
 	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
 	"github.com/offchainlabs/nitro/arbnode/dataposter/storage"
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
-	"github.com/offchainlabs/nitro/arbnode/mel/rpc_runner/rpc_client"
+	"github.com/offchainlabs/nitro/arbnode/mel"
 	nitroversionalerter "github.com/offchainlabs/nitro/arbnode/nitro-version-alerter"
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbnode/resourcemanager"
@@ -338,7 +338,7 @@ type Node struct {
 	TxStreamer               *TransactionStreamer
 	DeployInfo               *chaininfo.RollupAddresses
 	BlobReader               containers.Option[daprovider.BlobReader]
-	MELRPCClient             *melrpcclient.Client
+	MELRPCClient             *mel.Client
 	InboxReader              *InboxReader
 	InboxTracker             *InboxTracker
 	DelayedSequencer         *DelayedSequencer
@@ -1247,11 +1247,11 @@ func createNodeImpl(
 		return nil, err
 	}
 
-	var melRpcClient *melrpcclient.Client
+	var melRpcClient *mel.Client
 	if config.MELRPCClient.URL != "" {
 		melCfgFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().MELRPCClient }
 		log.Info("MEL rpc client configured", "url", config.MELRPCClient.URL)
-		melRpcClient = melrpcclient.NewClient(melCfgFetcher, stack)
+		melRpcClient = mel.NewClient(melCfgFetcher, stack)
 	}
 
 	if err := txStreamer.SetBatchDataProvider(inboxReader.GetParentChainDataSource(), delayedBridge); err != nil {
@@ -1575,6 +1575,7 @@ func (n *Node) Start(ctx context.Context) error {
 				}
 			}
 			n.BroadcastClients.Start(ctx)
+			n.SyncMonitor.MarkFeedStarted()
 		}()
 	}
 	if n.blockMetadataFetcher != nil {
@@ -1592,7 +1593,7 @@ func (n *Node) Start(ctx context.Context) error {
 	if n.InboxReader != nil {
 		syncFetcher = n.InboxReader
 	}
-	n.SyncMonitor.Initialize(syncFetcher, n.TxStreamer, n.SeqCoordinator)
+	n.SyncMonitor.Initialize(syncFetcher, n.TxStreamer, n.SeqCoordinator, n.BroadcastClients != nil)
 	n.SyncMonitor.Start(ctx)
 	if n.ConsensusExecutionSyncer != nil {
 		n.ConsensusExecutionSyncer.Start(ctx)

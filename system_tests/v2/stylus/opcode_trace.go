@@ -28,23 +28,23 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-// opcodeTraceTests assert that the struct logger shows each hostio as its EVM opcode,
+// The scenarios in this file assert that the struct logger shows each hostio as its EVM opcode,
 // with the stack that opcode would have.
-var opcodeTraceTests = []systest.Scenario{
-	systest.Test(testRunStylusOpcodeTraceStorage, withInkArbOS),
-	systest.Test(testRunStylusOpcodeTraceNativeKeccak, withInkArbOS),
-	systest.Test(testRunStylusOpcodeTraceMath, withInkArbOS),
+func init() {
+	systest.Test(testRunStylusOpcodeTraceStorage, withInkArbOS)
+	systest.Test(testRunStylusOpcodeTraceNativeKeccak, withInkArbOS)
+	systest.Test(testRunStylusOpcodeTraceMath, withInkArbOS)
 	systest.Test(testRunStylusOpcodeTraceExit, withInkArbOS,
 		// The sequencer would otherwise refuse the panicking program's cheap revert instead of mining it.
 		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxRevertGasReject = 0 }),
-	),
-	systest.Test(testRunStylusOpcodeTraceEvmData, withInkArbOS),
-	systest.Test(testRunStylusOpcodeTraceLog, withInkArbOS),
-	systest.Test(testRunStylusOpcodeTraceReturnDataSize, withInkArbOS),
-	systest.Test(testRunStylusOpcodeTraceCall, withInkArbOS),
-	systest.Test(testRunStylusOpcodeTraceCreate, withInkArbOS),
-	systest.Test(testRunStylusOpcodeTraceEquivalence, withInkArbOS),
-	systest.Test(testRunStylusHugeWriteResultTrace, withInkArbOS),
+	)
+	systest.Test(testRunStylusOpcodeTraceEvmData, withInkArbOS)
+	systest.Test(testRunStylusOpcodeTraceLog, withInkArbOS)
+	systest.Test(testRunStylusOpcodeTraceReturnDataSize, withInkArbOS)
+	systest.Test(testRunStylusOpcodeTraceCall, withInkArbOS)
+	systest.Test(testRunStylusOpcodeTraceCreate, withInkArbOS)
+	systest.Test(testRunStylusOpcodeTraceEquivalence, withInkArbOS)
+	systest.Test(testRunStylusHugeWriteResultTrace, withInkArbOS)
 }
 
 // skipStack marks a stack value requireOpcode doesn't check.
@@ -273,11 +273,10 @@ func testRunStylusHugeWriteResultTrace(env *systest.Env) {
 // traceProgramTx sends data to contract and returns the tx's struct-logger trace.
 func traceProgramTx(env *systest.Env, contract common.Address, value *big.Int, data []byte, reverts bool) []arbtest.StructLogRes {
 	tx := env.L2.Info.PrepareTxTo("Owner", &contract, env.L2.Info.TransferGas, value, data)
-	env.L2.SendTx(tx)
 	if reverts {
-		env.L2.EnsureTxFailed(tx)
+		env.L2.Reverts(tx, env.L2.TrySend(tx))
 	} else {
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 	}
 	return structLogs(env, tx)
 }

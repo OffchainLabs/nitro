@@ -56,6 +56,7 @@ var defaultSequencerConfig = gethexec.SequencerConfig{
 	MaxTxDataSize:                95000,
 	NonceFailureCacheSize:        1024,
 	NonceFailureCacheExpiry:      time.Second,
+	RejectNoopReplacements:       true,
 	ExpectedSurplusSoftThreshold: "default",
 	ExpectedSurplusHardThreshold: "default",
 	ExpectedSurplusGasPriceMode:  "CalldataPrice",
@@ -135,4 +136,11 @@ func cloneConfig[T any](cfg *T) *T {
 		}
 	}
 	return &out
+}
+
+// NodeConfig is one L2 node's configuration.
+type NodeConfig struct {
+	Node  *arbnode.Config  // consensus
+	Exec  *gethexec.Config // execution
+	Stack *node.Config     // geth stack: data directory, DB engine, HTTP, and WS
 }

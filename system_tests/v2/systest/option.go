@@ -181,34 +181,39 @@ func MatrixDBEngine(es ...DBEngine) TestOption {
 	}
 }
 
-// MatrixValidator declares a matrix axis over validator kinds. Panics unless the test
-// validates, if no values are given, if combined with WithValidator, or if
+// MatrixValidatorKind declares a matrix axis over validator kinds. Panics unless the test
+// validates, if no values are given, if combined with WithValidatorKind, or if
 // applied twice.
-func MatrixValidator(ks ...ValidatorKind) TestOption {
+func MatrixValidatorKind(ks ...ValidatorKind) TestOption {
 	if len(ks) == 0 {
-		panic("systest: MatrixValidator requires at least one value")
+		panic("systest: MatrixValidatorKind requires at least one value")
 	}
 	seen := map[ValidatorKind]bool{}
 	for _, k := range ks {
 		if !k.Valid() {
-			panic(fmt.Sprintf("systest: MatrixValidator invalid kind %q", k))
+			panic(fmt.Sprintf("systest: MatrixValidatorKind invalid kind %q", k))
 		}
 		if seen[k] {
-			panic(fmt.Sprintf("systest: MatrixValidator has duplicate value %q", k))
+			panic(fmt.Sprintf("systest: MatrixValidatorKind has duplicate value %q", k))
 		}
 		seen[k] = true
 	}
 	variants := mkValidatorAxis(ks)
 	return func(b *builder) {
 		if b.validator.IsSome() {
-			panic(fmt.Sprintf("systest: MatrixValidator(...) conflicts with WithValidator(%q) pin on same axis", b.validator.Unwrap()))
+			panic(fmt.Sprintf("systest: MatrixValidatorKind(...) conflicts with WithValidatorKind(%q) pin on same axis", b.validator.Unwrap()))
 		}
 		if _, ok := b.dims[axisValidator]; ok {
-			panic("systest: MatrixValidator(...) applied twice")
+			panic("systest: MatrixValidatorKind(...) applied twice")
 		}
 		b.dims[axisValidator] = variants
 	}
 }
+
+// MatrixValidator is MatrixValidatorKind under its older name.
+//
+// Deprecated: Use MatrixValidatorKind.
+func MatrixValidator(ks ...ValidatorKind) TestOption { return MatrixValidatorKind(ks...) }
 
 // WithCategory tags this test with a named category; untagged tests are in the
 // default one. Tests run only when their category is enabled.
@@ -589,7 +594,7 @@ func FollowerValidates() FollowerOption {
 }
 
 // WithValidation enables block validation for this test, with JIT unless
-// WithValidator or MatrixValidator picks another validator. Requires a topology
+// WithValidatorKind or MatrixValidatorKind picks another validator. Requires a topology
 // with a parent chain, and panics without one. Validation runs after the
 // scenario returns.
 func WithValidation() TestOption {
@@ -601,25 +606,32 @@ func WithValidation() TestOption {
 	}
 }
 
-// WithValidator declares the validator every validating node in this test runs. Panics
-// unless the test validates, if applied twice, or if combined with MatrixValidator.
-func WithValidator(k ValidatorKind) TestOption {
+// WithValidatorKind declares the validator every validating node in this test runs. Panics
+// unless the test validates, if applied twice, or if combined with MatrixValidatorKind.
+func WithValidatorKind(k ValidatorKind) TestOption {
 	return func(b *builder) {
 		if !k.Valid() {
-			panic(fmt.Sprintf("systest: WithValidator invalid kind %q", k))
+			panic(fmt.Sprintf("systest: WithValidatorKind invalid kind %q", k))
 		}
 		if b.validator.IsSome() {
-			panic(fmt.Sprintf("systest: WithValidator applied twice (existing=%q, new=%q)", b.validator.Unwrap(), k))
+			panic(fmt.Sprintf("systest: WithValidatorKind applied twice (existing=%q, new=%q)", b.validator.Unwrap(), k))
 		}
 		if _, ok := b.dims[axisValidator]; ok {
-			panic(fmt.Sprintf("systest: WithValidator(%q) conflicts with MatrixValidator on same axis", k))
+			panic(fmt.Sprintf("systest: WithValidatorKind(%q) conflicts with MatrixValidatorKind on same axis", k))
 		}
 		b.validator = containers.Some(k)
 	}
 }
 
+// WithValidator is WithValidatorKind under its older name.
+//
+// Deprecated: Use WithValidatorKind.
+func WithValidator(k ValidatorKind) TestOption { return WithValidatorKind(k) }
+
 // WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
 // which its path cells always use. Without it, hash cells use the legacy recorder.
+//
+// Deprecated: The harness picks the block recorder from the state scheme.
 func WithChainTipBlockRecorder() TestOption {
 	return func(b *builder) {
 		if b.chainTipRecorder {

@@ -166,7 +166,7 @@ func generousFeeCap(baseFee *big.Int, tip uint64) *big.Int {
 	return new(big.Int).Add(new(big.Int).Mul(baseFee, big.NewInt(4)), new(big.Int).SetUint64(tip))
 }
 
-func enqueueAndSequence(env *systest.Env, bids []*pgaBid) {
+func enqueueAndSequence(env *systest.Env, bids []*pgaBid, whileParked ...func()) {
 	sequencer := env.L2.ExecNode.Sequencer
 	sequencer.Pause()
 	// Submissions block until sequenced, so the burst needs concurrent senders.
@@ -177,6 +177,22 @@ func enqueueAndSequence(env *systest.Env, bids []*pgaBid) {
 		env.Require(env.Ctx.Err(), "burst interrupted")
 	}()
 	enqueueParked(env, bids, &wg)
+	for _, step := range whileParked {
+		step()
+	}
+}
+
+func rejectWhileParked(env *systest.Env, bid *pgaBid) {
+	env.True(!env.L2.ExecNode.Sequencer.IsActive(), "sequencer still active")
+	bid.seqResult = env.L2.Client.SendTransaction(env.Ctx, bid.tx)
+	env.NotNil(bid.seqResult, "bid %s was admitted by the paused sequencer", bid.label)
+}
+
+// Admission only learns the strategy from a block creation attempt, and the attempt that
+// includes SetCollectTips still ran under FIFO, so one more block is needed.
+func requirePGAAdmission(env *systest.Env) {
+	env.L2.TransferBalance("Faucet", "Faucet", common.Big1)
+	env.Equal("PGA", env.L2.ExecNode.Sequencer.OrderingStrategyForTesting(), "tx admission is not running under PGA")
 }
 
 // enqueueParked submits the bids to the paused sequencer, whose queue must start empty. The
@@ -212,7 +228,7 @@ func enqueueParked(env *systest.Env, bids []*pgaBid, wg *sync.WaitGroup) {
 func requireIncluded(env *systest.Env, bids []*pgaBid) {
 	for _, bid := range bids {
 		env.Require(bid.seqResult, "bid %s", bid.label)
-		bid.receipt = env.L2.EnsureTxSucceeded(bid.tx)
+		bid.receipt = env.L2.Succeeds(bid.tx, nil)
 	}
 }
 

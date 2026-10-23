@@ -11,7 +11,8 @@ pub mod retryable;
 pub mod signed_tx;
 pub mod unsigned;
 
-use alloy_primitives::Bytes;
+use alloy_primitives::{Bytes, U256};
+use arbos::parse_l2::{ParsedL2Message, parse_transactions_from_parts, parsed_tx_to_signed};
 pub use batch::{BatchBuilder, BatchPostingVariant};
 pub use contract::ContractTxBuilder;
 pub use delayed::DelayedTxBuilder;
@@ -42,6 +43,9 @@ pub struct L1MessageHeader {
     #[serde(rename = "baseFeeL1")]
     pub base_fee_l1: u64,
 }
+
+/// The chain these tests build messages for — Arbitrum Sepolia.
+pub const TEST_CHAIN_ID: u64 = 421_614;
 
 pub trait MessageBuilder {
     fn build(&self) -> crate::Result<L1Message>;
@@ -78,16 +82,16 @@ pub fn submit_retryable_ticket_id(
     let body = base64::engine::general_purpose::STANDARD
         .decode(msg.l2_msg.as_bytes())
         .ok()?;
-    let parsed = arbos::parse_l2::parse_l2_transactions(
+    let ParsedL2Message::Transactions(parsed) = parse_transactions_from_parts(
         msg.header.kind,
         msg.header.sender,
         &body,
         msg.header.request_id,
-        Some(alloy_primitives::U256::from(msg.header.base_fee_l1)),
-        chain_id,
-    )
-    .ok()?;
-    let signed = arbos::parse_l2::parsed_tx_to_signed(parsed.first()?, chain_id)?;
+        Some(U256::from(msg.header.base_fee_l1)),
+    ) else {
+        return None;
+    };
+    let signed = parsed_tx_to_signed(parsed.first()?, chain_id)?;
     Some(signed.trie_hash())
 }
 
@@ -128,6 +132,10 @@ pub mod encoding {
 #[cfg(test)]
 pub(crate) mod test_support {
     use alloy_primitives::B256;
+    use arbos::{
+        parse_l2::{ParsedTransaction, parse_incoming_transactions},
+        types::{L1IncomingMessage, parse_incoming_l1_message},
+    };
     use base64::Engine;
 
     use super::*;
@@ -138,7 +146,16 @@ pub(crate) mod test_support {
             .expect("valid base64 in test fixture")
     }
 
-    pub fn round_trip(msg: &L1Message) -> arbos::types::L1IncomingMessage {
+    /// The transactions `msg` carries, after a trip through the wire format.
+    pub fn parse_round_trip(msg: &L1Message) -> Vec<ParsedTransaction> {
+        let ParsedL2Message::Transactions(parsed) = parse_incoming_transactions(&round_trip(msg))
+        else {
+            panic!("ArbOS parses the message");
+        };
+        parsed
+    }
+
+    pub fn round_trip(msg: &L1Message) -> L1IncomingMessage {
         let body = decode_body(msg);
         let mut wire = Vec::with_capacity(1 + 32 + 8 + 8 + 32 + 32 + body.len());
         wire.push(msg.header.kind);
@@ -152,6 +169,6 @@ pub(crate) mod test_support {
         fee_buf[24..].copy_from_slice(&msg.header.base_fee_l1.to_be_bytes());
         wire.extend_from_slice(&fee_buf);
         wire.extend_from_slice(&body);
-        arbos::types::parse_incoming_l1_message(&wire).expect("parses cleanly")
+        parse_incoming_l1_message(&wire).expect("parses cleanly")
     }
 }

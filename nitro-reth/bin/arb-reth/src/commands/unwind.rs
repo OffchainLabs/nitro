@@ -24,7 +24,7 @@ use reth_stages::{
     stages::ExecutionStage,
 };
 use reth_static_file::StaticFileProducer;
-use reth_tracing::{FileWorkerGuard, Layers};
+use reth_tracing::{Layers, TracingGuards};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -52,7 +52,7 @@ pub struct UnwindCommand {
 }
 
 impl UnwindCommand {
-    pub fn init_tracing(&mut self, runner: &CliRunner) -> eyre::Result<Option<FileWorkerGuard>> {
+    pub fn init_tracing(&mut self, runner: &CliRunner) -> eyre::Result<TracingGuards> {
         self.logs.log_file_directory = self
             .logs
             .log_file_directory
@@ -60,7 +60,7 @@ impl UnwindCommand {
         let mut layers = Layers::new();
         let otlp_status = runner.block_on(self.traces.init_otlp_tracing(&mut layers))?;
         let otlp_logs_status = runner.block_on(self.traces.init_otlp_logs(&mut layers))?;
-        let file_guard = self.logs.init_tracing_with_layers(layers, false)?;
+        let guards = self.logs.init_tracing_with_layers(layers, false)?;
 
         match otlp_status {
             OtlpInitStatus::Started(endpoint) => {
@@ -81,7 +81,7 @@ impl UnwindCommand {
             OtlpLogsStatus::Disabled => {}
         }
 
-        Ok(file_guard)
+        Ok(guards)
     }
 
     pub async fn execute(mut self, runtime: reth_tasks::Runtime) -> eyre::Result<()> {

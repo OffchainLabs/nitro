@@ -13,11 +13,12 @@
 //! Node bytes come from an untrusted RPC, and `alloy_trie`/`Nibbles` assert on
 //! over-long paths, so paths are length-screened before decoding.
 
-use alloy_primitives::B256;
-use alloy_rlp::Decodable;
+use alloy_primitives::{B256, Bytes};
+use alloy_rlp::{Decodable, EMPTY_STRING_CODE};
 use alloy_trie::{
     EMPTY_ROOT_HASH, Nibbles,
     nodes::{ExtensionNode, LeafNode, TrieNode},
+    proof::ProofNodes,
 };
 
 use crate::{
@@ -53,6 +54,10 @@ pub enum TrieWalkError {
     /// inclusion nor a proof of absence.
     #[error("trie node {hash} is a branch reached with the whole key walked")]
     PathExhaustedAtBranch { hash: B256 },
+
+    /// A node whose key steps past the requested path without landing on it.
+    #[error("trie node {hash} steps past the requested path, reaching {path:?}")]
+    PathOvershot { hash: B256, path: Nibbles },
 }
 
 /// Reads `hashed_key` under `trie_root` from nodes `resolver` serves by hash.
@@ -61,7 +66,7 @@ pub enum TrieWalkError {
 /// if the nodes are too incomplete or malformed to tell.
 ///
 /// Crate-private: the key must already be hashed, and a raw slot walks the
-/// wrong path and reads as a proven zero. [`crate::storage_root_of`] and
+/// wrong path and reads as a proven zero. [`crate::trie_account_of`] and
 /// [`crate::storage_word`] hash it for you.
 pub(crate) fn read_trie_value<R: PreimageResolver>(
     resolver: &R,
@@ -128,6 +133,93 @@ pub(crate) fn read_trie_value<R: PreimageResolver>(
                     return Ok(None); // no child that way: absent
                 }
                 // `stack` holds only the children that exist, in nibble order.
+                let index = (branch.state_mask.get() & ((1u16 << nibble) - 1)).count_ones();
+                let Some(child) = branch.stack.get(index as usize) else {
+                    return Err(TrieWalkError::MalformedNode {
+                        hash: source_hash,
+                        message: "branch mask names more children than it carries",
+                    });
+                };
+                walked.push(nibble);
+                next = to_trie_node_ref(child.clone(), source_hash);
+            }
+        }
+    }
+}
+
+/// Reads the nodes from `root` towards `path`
+pub fn read_proof_nodes<R: PreimageResolver>(
+    resolver: &R,
+    root: B256,
+    path: &Nibbles,
+) -> Result<ProofNodes, TrieWalkError> {
+    if root == EMPTY_ROOT_HASH {
+        return Ok(ProofNodes::from_iter([(
+            Nibbles::new(),
+            Bytes::from([EMPTY_STRING_CODE]),
+        )]));
+    }
+
+    let mut nodes = Vec::new();
+    let mut walked = Nibbles::new();
+    let mut next = TrieNodeRef::Hash(root);
+
+    loop {
+        let (node, source_hash) = match next {
+            TrieNodeRef::Hash(hash) => {
+                let node_rlp = resolver
+                    .resolve_typed_preimage(PreimageType::Keccak256, hash)
+                    .map_err(|source| match source {
+                        PreimageError::NotFound { .. } => TrieWalkError::MissingNode { hash },
+                        source => TrieWalkError::Unresolved { hash, source },
+                    })?;
+                let decoded = decode_node(&node_rlp, hash)?;
+                nodes.push((walked, Bytes::from(node_rlp)));
+                (decoded, hash)
+            }
+            TrieNodeRef::Inline {
+                node_rlp,
+                source_hash,
+            } => (decode_node(&node_rlp, source_hash)?, source_hash),
+        };
+
+        if walked.len() >= path.len() && !matches!(node, TrieNode::Extension(_)) {
+            return Ok(nodes.into_iter().collect());
+        }
+
+        match node {
+            TrieNode::EmptyRoot => {
+                return Err(TrieWalkError::MalformedNode {
+                    hash: source_hash,
+                    message: "empty-root node reached mid-walk",
+                });
+            }
+
+            TrieNode::Leaf(_) => return Ok(nodes.into_iter().collect()),
+
+            TrieNode::Extension(extension) => {
+                let at_path = walked == *path;
+                extend(&mut walked, &extension.key, source_hash)?;
+                if !at_path && !path.starts_with(&walked) {
+                    return if walked.starts_with(path) {
+                        Err(TrieWalkError::PathOvershot {
+                            hash: source_hash,
+                            path: walked,
+                        })
+                    } else {
+                        Ok(nodes.into_iter().collect())
+                    };
+                }
+                next = to_trie_node_ref(extension.child, source_hash);
+            }
+
+            TrieNode::Branch(branch) => {
+                let nibble = path
+                    .get(walked.len())
+                    .expect("a branch is only descended while short of the path");
+                if !branch.state_mask.is_bit_set(nibble) {
+                    return Ok(nodes.into_iter().collect()); // no child: absent
+                }
                 let index = (branch.state_mask.get() & ((1u16 << nibble) - 1)).count_ones();
                 let Some(child) = branch.stack.get(index as usize) else {
                     return Err(TrieWalkError::MalformedNode {
@@ -228,7 +320,10 @@ mod tests {
     use std::collections::HashMap;
 
     use alloy_primitives::{Bytes, hex, keccak256};
-    use alloy_trie::{HashBuilder, proof::ProofRetainer};
+    use alloy_trie::{
+        HashBuilder,
+        proof::{ProofRetainer, verify_proof},
+    };
 
     use super::*;
     use crate::Preimages;
@@ -704,5 +799,118 @@ mod tests {
             read_trie_value(&nodes, hash, B256::repeat_byte(1)),
             Err(TrieWalkError::UndecodableNode { .. })
         ));
+    }
+
+    /// A key under [`fanned_trie`], whose first nibble is `nibble`.
+    fn fanned_key(nibble: u8) -> B256 {
+        let mut key = [0xcc; 32];
+        key[0] = (nibble << 4) | 0x0b;
+        B256::from(key)
+    }
+
+    /// A root branch with a child at every nibble, each a node of its own.
+    fn fanned_trie() -> (B256, HashMap<B256, Vec<u8>>) {
+        let leaves: Vec<(B256, Vec<u8>)> =
+            (0u8..16).map(|n| (fanned_key(n), vec![n + 1])).collect();
+        trie_of(&leaves)
+    }
+
+    /// alloy's verifier is an independent implementation, so it grades the walk.
+    #[test]
+    fn the_nodes_for_a_full_key_verify_as_an_inclusion_proof() {
+        let (root, nodes) = fanned_trie();
+
+        for nibble in 0u8..16 {
+            let path = Nibbles::unpack(fanned_key(nibble));
+            let proof: Vec<Bytes> = read_proof_nodes(&nodes, root, &path)
+                .unwrap()
+                .nodes_sorted()
+                .into_iter()
+                .map(|(_, node)| node)
+                .collect();
+
+            verify_proof(root, path, Some(vec![nibble + 1]), proof.iter())
+                .expect("the walked nodes prove the leaf");
+        }
+    }
+
+    /// What a collapsing branch asks for: a node partway down, where no key lives.
+    #[test]
+    fn an_interior_path_stops_at_the_node_it_names() {
+        let (root, nodes) = fanned_trie();
+        let child = Nibbles::from_nibbles([0x5]);
+
+        let proof = read_proof_nodes(&nodes, root, &child).unwrap();
+
+        assert_eq!(
+            proof
+                .nodes_sorted()
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect::<Vec<_>>(),
+            vec![Nibbles::new(), child],
+            "the root branch and the child it names, and nothing below"
+        );
+    }
+
+    /// Without this, the tests above could pass on a walk returning fewer nodes
+    /// than it reached.
+    #[test]
+    fn a_missing_node_is_an_error_not_a_short_proof() {
+        let (root, mut nodes) = fanned_trie();
+        let path = Nibbles::unpack(fanned_key(5));
+
+        let leaf_rlp = read_proof_nodes(&nodes, root, &path)
+            .unwrap()
+            .get(&Nibbles::from_nibbles([0x5]))
+            .cloned()
+            .expect("the child at nibble 5 is a node of its own");
+        assert!(nodes.remove(&keccak256(&leaf_rlp)).is_some());
+
+        assert_eq!(
+            read_proof_nodes(&nodes, root, &path),
+            Err(TrieWalkError::MissingNode {
+                hash: keccak256(&leaf_rlp)
+            })
+        );
+    }
+
+    #[test]
+    fn the_empty_root_yields_its_own_node() {
+        let proof = read_proof_nodes(
+            &HashMap::<B256, Vec<u8>>::new(),
+            EMPTY_ROOT_HASH,
+            &Nibbles::new(),
+        )
+        .unwrap();
+
+        let node = Bytes::from([EMPTY_STRING_CODE]);
+        assert_eq!(keccak256(&node), EMPTY_ROOT_HASH);
+        assert_eq!(proof.nodes_sorted(), vec![(Nibbles::new(), node)]);
+    }
+
+    #[test]
+    fn an_extension_stepping_past_the_path_is_an_error() {
+        let leaf = two_item_node(&packed_path(LeafNode::EVEN_FLAG, &[0x11; 30]), &[0x01]);
+        let leaf_hash = keccak256(&leaf);
+        // An extension at the root carrying the four nibbles a, b, c, d.
+        let extension = two_item_node(
+            &packed_path(ExtensionNode::EVEN_FLAG, &[0xab, 0xcd]),
+            leaf_hash.as_slice(),
+        );
+        let extension_hash = keccak256(&extension);
+        let nodes = HashMap::from([(extension_hash, extension), (leaf_hash, leaf)]);
+
+        assert_eq!(
+            read_proof_nodes(
+                &nodes,
+                extension_hash,
+                &Nibbles::from_nibbles([0x0a, 0x0b, 0x0c])
+            ),
+            Err(TrieWalkError::PathOvershot {
+                hash: extension_hash,
+                path: Nibbles::from_nibbles([0x0a, 0x0b, 0x0c, 0x0d]),
+            })
+        );
     }
 }

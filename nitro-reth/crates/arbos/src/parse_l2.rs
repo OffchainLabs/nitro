@@ -1,7 +1,11 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::io::{self, Cursor, Read};
+use std::{
+    fmt,
+    io::{self, Cursor, Read},
+};
 
+use ParsedL2Message::{EmptyBlock, NoBlock, Transactions};
 use alloy_eips::eip2718::{Decodable2718, Typed2718};
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use arb_primitives::{
@@ -13,7 +17,7 @@ use crate::types::{
     L1_MESSAGE_TYPE_BATCH_FOR_GAS_ESTIMATION, L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
     L1_MESSAGE_TYPE_END_OF_BLOCK, L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_INITIALIZE,
     L1_MESSAGE_TYPE_L2_FUNDED_BY_L1, L1_MESSAGE_TYPE_L2_MESSAGE, L1_MESSAGE_TYPE_ROLLUP_EVENT,
-    L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, MAX_L2_MESSAGE_SIZE,
+    L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, L1IncomingMessage, MAX_L2_MESSAGE_SIZE,
     serialization::{
         address_from_256_from_reader, address_from_reader, bytestring_from_reader,
         hash_from_reader, uint64_from_reader, uint256_from_reader,
@@ -32,8 +36,46 @@ pub const L2_MESSAGE_KIND_SIGNED_COMPRESSED_TX: u8 = 7;
 /// The ArbOS version at which heartbeat messages were disabled.
 pub const HEARTBEATS_DISABLED_AT: u64 = 6;
 
+/// What an L1 message contributes to its block.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ParsedL2Message {
+    Transactions(Vec<ParsedTransaction>),
+    /// The fault that can occur on the canonical chain: the block is produced empty.
+    EmptyBlock(String),
+    /// A node or feed bug: no block is produced.
+    NoBlock(NoBlockReason),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoBlockReason {
+    /// A delayed message of this kind arrived without an L1 request id.
+    MissingRequestId { kind: u8 },
+    /// The batch posting report body did not parse.
+    MalformedBatchPostingReport(String),
+}
+
+impl fmt::Display for NoBlockReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingRequestId {
+                kind: L1_MESSAGE_TYPE_L2_FUNDED_BY_L1,
+            } => f.write_str("cannot issue L2 funded by L1 tx without L1 request id"),
+            Self::MissingRequestId {
+                kind: L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
+            } => f.write_str("cannot issue submit retryable tx without L1 request id"),
+            Self::MissingRequestId {
+                kind: L1_MESSAGE_TYPE_ETH_DEPOSIT,
+            } => f.write_str("cannot issue deposit tx without L1 request id"),
+            Self::MissingRequestId { kind } => {
+                write!(f, "cannot issue message kind {kind} without L1 request id")
+            }
+            Self::MalformedBatchPostingReport(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// Fields of a batch posting report delayed message.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchPostingReportTransaction {
     pub batch_timestamp: u64,
     pub batch_poster: Address,
@@ -44,7 +86,7 @@ pub struct BatchPostingReportTransaction {
 }
 
 /// Represents a parsed L2 transaction from an L1 message.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedTransaction {
     /// A signed Ethereum transaction (RLP-encoded).
     Signed(Vec<u8>),
@@ -100,54 +142,59 @@ pub enum ParsedTransaction {
 }
 
 /// Parse L2 transactions from an L1 incoming message.
-pub fn parse_l2_transactions(
+pub fn parse_incoming_transactions(message: &L1IncomingMessage) -> ParsedL2Message {
+    parse_transactions_from_parts(
+        message.header.kind,
+        message.header.poster,
+        &message.l2_msg,
+        message.header.request_id,
+        message.header.l1_base_fee,
+    )
+}
+
+/// The same parse as [`parse_incoming_transactions`], for callers that have an
+/// L1 message's fields but not the message itself.
+pub fn parse_transactions_from_parts(
     kind: u8,
     poster: Address,
     l2_msg: &[u8],
     request_id: Option<B256>,
     l1_base_fee: Option<U256>,
-    chain_id: u64,
-) -> Result<Vec<ParsedTransaction>, io::Error> {
+) -> ParsedL2Message {
     if l2_msg.len() > MAX_L2_MESSAGE_SIZE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "message too large",
-        ));
+        return EmptyBlock("message too large".into());
     }
-    match kind {
-        L1_MESSAGE_TYPE_L2_MESSAGE => parse_l2_message(l2_msg, poster, request_id, 0, chain_id),
+    let parsed = match kind {
+        L1_MESSAGE_TYPE_L2_MESSAGE => parse_l2_message(l2_msg, poster, request_id, 0),
         L1_MESSAGE_TYPE_END_OF_BLOCK => Ok(vec![]),
         L1_MESSAGE_TYPE_L2_FUNDED_BY_L1 => {
-            let request_id = request_id.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "cannot issue L2 funded by L1 tx without L1 request id",
-                )
-            })?;
+            if l2_msg.is_empty() {
+                return EmptyBlock("L2FundedByL1 message has no data".into());
+            }
+            let Some(request_id) = request_id else {
+                return NoBlock(NoBlockReason::MissingRequestId { kind });
+            };
             parse_l2_funded_by_l1(l2_msg, poster, request_id)
         }
         L1_MESSAGE_TYPE_SUBMIT_RETRYABLE => {
-            let request_id = request_id.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "cannot issue submit retryable tx without L1 request id",
-                )
-            })?;
+            let Some(request_id) = request_id else {
+                return NoBlock(NoBlockReason::MissingRequestId { kind });
+            };
             let l1_base_fee = l1_base_fee.unwrap_or(U256::ZERO);
             parse_submit_retryable_message(l2_msg, poster, request_id, l1_base_fee)
         }
         L1_MESSAGE_TYPE_ETH_DEPOSIT => {
-            let request_id = request_id.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "cannot issue deposit tx without L1 request id",
-                )
-            })?;
+            let Some(request_id) = request_id else {
+                return NoBlock(NoBlockReason::MissingRequestId { kind });
+            };
             parse_eth_deposit_message(l2_msg, poster, request_id)
         }
         L1_MESSAGE_TYPE_BATCH_POSTING_REPORT => {
             let request_id = request_id.unwrap_or(B256::ZERO);
-            parse_batch_posting_report(l2_msg, poster, request_id)
+            return match parse_batch_posting_report(l2_msg, poster, request_id) {
+                Ok(transactions) => Transactions(transactions),
+                Err(err) => NoBlock(NoBlockReason::MalformedBatchPostingReport(err.to_string())),
+            };
         }
         L1_MESSAGE_TYPE_BATCH_FOR_GAS_ESTIMATION => Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -155,19 +202,21 @@ pub fn parse_l2_transactions(
         )),
         L1_MESSAGE_TYPE_INITIALIZE | L1_MESSAGE_TYPE_ROLLUP_EVENT => Ok(vec![]),
         _ => Ok(vec![]),
+    };
+    match parsed {
+        Ok(transactions) => Transactions(transactions),
+        Err(err) => EmptyBlock(err.to_string()),
     }
 }
 
 /// Batch-nesting limit: `depth >= 16` → error.
 const MAX_L2_MESSAGE_BATCH_DEPTH: u32 = 16;
 
-#[allow(clippy::only_used_in_recursion)]
 fn parse_l2_message(
     data: &[u8],
     poster: Address,
     request_id: Option<B256>,
     depth: u32,
-    chain_id: u64,
 ) -> Result<Vec<ParsedTransaction>, io::Error> {
     if data.is_empty() {
         return Err(io::Error::new(
@@ -235,8 +284,7 @@ fn parse_l2_message(
                     B256::from(keccak256(preimage))
                 });
                 index += 1;
-                let mut sub_txs =
-                    parse_l2_message(&segment, poster, sub_request_id, depth + 1, chain_id)?;
+                let mut sub_txs = parse_l2_message(&segment, poster, sub_request_id, depth + 1)?;
                 txs.append(&mut sub_txs);
             }
             Ok(txs)
@@ -337,13 +385,6 @@ fn parse_l2_funded_by_l1(
     poster: Address,
     request_id: B256,
 ) -> Result<Vec<ParsedTransaction>, io::Error> {
-    if data.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "L2FundedByL1 message has no data",
-        ));
-    }
-
     let kind = data[0];
 
     // Derive sub-request IDs: keccak256(requestId ++ U256(0)) and keccak256(requestId ++ U256(1))
@@ -646,24 +687,24 @@ mod tests {
         message
     }
 
-    fn parse(message: &[u8]) -> Result<Vec<ParsedTransaction>, io::Error> {
-        parse_l2_transactions(
+    fn parse(message: &[u8]) -> ParsedL2Message {
+        parse_transactions_from_parts(
             L1_MESSAGE_TYPE_L2_MESSAGE,
             Address::ZERO,
             message,
             None,
             None,
-            ARBITRUM_ONE_CHAIN_ID,
         )
     }
 
     #[test]
     fn batch_keeps_valid_transactions_next_to_one_geth_rejects() {
-        let parsed = parse(&batch(&[
+        let Transactions(parsed) = parse(&batch(&[
             CHAIN_ID_OVER_64_BITS_TRANSACTION,
             ARB_ONE_OVERSIZED_TIP_TRANSACTION,
-        ]))
-        .expect("geth decodes every transaction in the batch");
+        ])) else {
+            panic!("geth decodes every transaction in the batch");
+        };
         let signed: Vec<_> = parsed
             .iter()
             .map(|transaction| {
@@ -681,12 +722,12 @@ mod tests {
 
     #[test]
     fn batch_with_a_transaction_geth_cannot_decode_is_rejected() {
-        assert!(
+        assert_eq!(
             parse(&batch(&[
                 LEADING_ZERO_TIP_TRANSACTION,
                 ARB_ONE_OVERSIZED_TIP_TRANSACTION
-            ]))
-            .is_err()
+            ])),
+            EmptyBlock("failed to decode signed transaction".into())
         );
     }
 }

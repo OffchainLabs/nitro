@@ -189,3 +189,15 @@ func (f *FlakyEthClient) SubscribeFilterLogs(ctx context.Context, query ethereum
 	}
 	return f.ChainBackend.SubscribeFilterLogs(ctx, query, ch)
 }
+
+// tickerMinedBackend hides Commit from sol's transact, which would otherwise mine a block per
+// transaction and let the validators' own traffic run out the challenge period.
+type tickerMinedBackend struct {
+	protocol.ChainBackend
+}
+
+func TestTickerMinedBackendHidesCommit(t *testing.T) {
+	var backend protocol.ChainBackend = tickerMinedBackend{}
+	_, ok := backend.(sol.ChainCommitter)
+	require.False(t, ok)
+}

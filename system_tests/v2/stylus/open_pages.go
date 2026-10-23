@@ -15,13 +15,13 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var openPagesTests = []systest.Scenario{
-	systest.Test(testRunProgramMaxStylusOpenPages, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(20)),
-	systest.Test(testRunProgramDelayedInboxPageLimitBypass, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(20), systest.WithL1()),
-	systest.Test(testRunProgramMaxStylusOpenPagesInitialFootprint, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(50)),
-	systest.Test(testRunProgramMaxStylusOpenPagesInitialFootprintConsensus, systest.MinArbOS(params.ArbosVersion_59)),
-	systest.Test(testRunProgramNestedStylusCumulativeFootprint, systest.MinArbOS(params.ArbosVersion_59)),
-	systest.Test(testRunProgramNestedStylusCumulativeFootprintNodeLevel, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(128)),
+func init() {
+	systest.Test(testRunProgramMaxStylusOpenPages, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(20))
+	systest.Test(testRunProgramDelayedInboxPageLimitBypass, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(20), systest.WithL1())
+	systest.Test(testRunProgramMaxStylusOpenPagesInitialFootprint, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(50))
+	systest.Test(testRunProgramMaxStylusOpenPagesInitialFootprintConsensus, systest.MinArbOS(params.ArbosVersion_59))
+	systest.Test(testRunProgramNestedStylusCumulativeFootprint, systest.MinArbOS(params.ArbosVersion_59))
+	systest.Test(testRunProgramNestedStylusCumulativeFootprintNodeLevel, systest.MinArbOS(params.ArbosVersion_Stylus), withMaxOpenPages(128))
 }
 
 func withMaxOpenPages(pages uint16) systest.TestOption {
@@ -40,8 +40,7 @@ func testRunProgramMaxStylusOpenPages(env *systest.Env) {
 	env.ErrorContains(err, "out of gas", "eth_call over MaxOpenPages")
 
 	tx := env.L2.Info.PrepareTxTo("Owner", &memWrite, 1e9, nil, under)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 	requireSequencerFilters(env, memWrite, over)
 }
 
@@ -75,8 +74,7 @@ func testRunProgramMaxStylusOpenPagesInitialFootprintConsensus(env *systest.Env)
 	_, err := env.L2.Client.CallContract(env.Ctx, ethereum.CallMsg{To: &fixed120, Gas: 32_000_000}, nil)
 	env.ErrorContains(err, "out of gas", "eth_call over the chain's page limit")
 	tx := env.L2.Info.PrepareTxTo("Owner", &fixed120, 1e9, nil, nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxFailed(tx)
+	env.L2.Reverts(tx, env.L2.TrySend(tx))
 }
 
 // testRunProgramNestedStylusCumulativeFootprint asserts that the chain's page limit
@@ -88,8 +86,7 @@ func testRunProgramNestedStylusCumulativeFootprint(env *systest.Env) {
 	_, err := env.L2.Client.CallContract(env.Ctx, ethereum.CallMsg{To: &outer, Gas: 32_000_000, Data: data}, nil)
 	env.ErrorContains(err, "execution reverted", "nested eth_call over the chain's page limit")
 	tx := env.L2.Info.PrepareTxTo("Owner", &outer, 1e9, nil, data)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxFailed(tx)
+	env.L2.Reverts(tx, env.L2.TrySend(tx))
 }
 
 // testRunProgramNestedStylusCumulativeFootprintNodeLevel asserts that MaxOpenPages
@@ -124,7 +121,5 @@ func setWasmPageLimit(env *systest.Env, pages uint16) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 	auth := env.L2.TransactOpts("Owner")
-	tx, err := arbOwner.SetWasmPageLimit(&auth, pages)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetWasmPageLimit(&auth, pages))
 }

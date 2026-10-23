@@ -19,15 +19,15 @@ import (
 
 // The follower forwards to the sequencer and gets neither its feed nor its batches, so it can
 // answer eth_sendRawTransactionSync only by forwarding the call.
-var forwardSyncTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunSendRawTransactionSyncForwardReturnsSequencerReceipt, noBatchPoster, systest.WithRPCEndpoints(),
-		txSyncForward, forwardingFollower(true)),
+		txSyncForward, forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncForwardRelaysSequencerError, noBatchPoster, systest.WithRPCEndpoints(),
-		txSyncForward, forwardingFollower(true)),
+		txSyncForward, forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock, noBatchPoster, systest.WithRPCEndpoints(),
-		forwardingFollower(false)),
+		forwardingFollower(false))
 	systest.Test(testRunSendRawTransactionSyncForwardFromStandbySequencer, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
-		txSyncForward, systest.WithMultiNode(systest.FollowerSequences())),
+		txSyncForward, systest.WithMultiNode(systest.FollowerSequences()))
 }
 
 var txSyncForward = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.TxSyncForward = true })
@@ -58,8 +58,7 @@ func testRunSendRawTransactionSyncForwardReturnsSequencerReceipt(env *systest.En
 
 func testRunSendRawTransactionSyncForwardRelaysSequencerError(env *systest.Env) {
 	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	// Replaying the tx: the sequencer rejects it, and the follower must relay that answer.
 	_, seqErr := sendRawTransactionSync(env, env.L2.Client, tx, 5000)
@@ -79,7 +78,7 @@ func testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock(env *systest.
 	var dataErr rpc.DataError
 	env.True(errors.As(err, &rpcErr) && rpcErr.ErrorCode() == 4 && errors.As(err, &dataErr) && dataErr.ErrorData() == tx.Hash().Hex(),
 		"expected the code 4 Sync timeout for %s, got %v", tx.Hash(), err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(tx, nil)
 }
 
 func testRunSendRawTransactionSyncForwardFromStandbySequencer(env *systest.Env) {
@@ -90,7 +89,7 @@ func testRunSendRawTransactionSyncForwardFromStandbySequencer(env *systest.Env) 
 	got, err := sendRawTransactionSync(env, env.L2.Client, tx, 5000)
 	env.Require(err, "eth_sendRawTransactionSync on the standby sequencer")
 	env.Equal(`"`+tx.Hash().Hex()+`"`, string(got["transactionHash"]), "relayed receipt")
-	env.Follower().EnsureTxSucceeded(tx)
+	env.Follower().Succeeds(tx, nil)
 	env.L2.RequireNoReceipt(tx)
 }
 
