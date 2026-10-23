@@ -39,6 +39,7 @@ pub enum Hostio {
     WavmReadInboxMessage,
     WavmReadDelayedInboxMessage,
     WavmHaltAndSetFinished,
+    WavmHaltAndSetYielded,
     WavmLinkModule,
     WavmUnlinkModule,
     ProgramInkLeft,
@@ -90,6 +91,7 @@ impl FromStr for Hostio {
             ("env", "wavm_read_inbox_message") => WavmReadInboxMessage,
             ("env", "wavm_read_delayed_inbox_message") => WavmReadDelayedInboxMessage,
             ("env", "wavm_halt_and_set_finished") => WavmHaltAndSetFinished,
+            ("env", "wavm_halt_and_set_yielded") => WavmHaltAndSetYielded,
             ("hostio", "wavm_link_module") => WavmLinkModule,
             ("hostio", "wavm_unlink_module") => WavmUnlinkModule,
             ("hostio", "program_ink_left") => ProgramInkLeft,
@@ -155,6 +157,7 @@ impl Hostio {
             WavmReadInboxMessage             => func!([I64, I32, I32], [I32]),
             WavmReadDelayedInboxMessage      => func!([I64, I32, I32], [I32]),
             WavmHaltAndSetFinished           => func!(),
+            WavmHaltAndSetYielded            => func!(),
             WavmLinkModule              => func!([I32], [I32]),      // λ(module_hash) → module
             WavmUnlinkModule            => func!(),                  // λ()
             ProgramInkLeft              => func!([I32], [I64]),      // λ(module) → ink_left
@@ -295,6 +298,9 @@ impl Hostio {
             }
             WavmHaltAndSetFinished => {
                 opcode!(HaltAndSetFinished);
+            }
+            WavmHaltAndSetYielded => {
+                opcode!(HaltAndSetYielded);
             }
             WavmLinkModule => {
                 // λ(module_hash) → module

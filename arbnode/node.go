@@ -1575,6 +1575,7 @@ func (n *Node) Start(ctx context.Context) error {
 				}
 			}
 			n.BroadcastClients.Start(ctx)
+			n.SyncMonitor.MarkFeedStarted()
 		}()
 	}
 	if n.blockMetadataFetcher != nil {
@@ -1592,7 +1593,7 @@ func (n *Node) Start(ctx context.Context) error {
 	if n.InboxReader != nil {
 		syncFetcher = n.InboxReader
 	}
-	n.SyncMonitor.Initialize(syncFetcher, n.TxStreamer, n.SeqCoordinator)
+	n.SyncMonitor.Initialize(syncFetcher, n.TxStreamer, n.SeqCoordinator, n.BroadcastClients != nil)
 	n.SyncMonitor.Start(ctx)
 	if n.ConsensusExecutionSyncer != nil {
 		n.ConsensusExecutionSyncer.Start(ctx)

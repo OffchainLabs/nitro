@@ -22,6 +22,8 @@ import (
 type Redis struct {
 	URL    string
 	Client redis.UniversalClient
+	// Miniredis is nil under --test_redis.
+	Miniredis *miniredis.Miniredis
 }
 
 // StartRedis starts a Redis instance for one run and closes it after the nodes
@@ -42,7 +44,9 @@ func StartRedis(s *PreBuildEnv) *Redis {
 			t.Fatalf("systest: starting miniredis: %v", err)
 		}
 		t.Cleanup(srv.Close)
-		return newRedis(s, fmt.Sprintf("redis://%s/0", srv.Addr()))
+		r := newRedis(s, fmt.Sprintf("redis://%s/0", srv.Addr()))
+		r.Miniredis = srv
+		return r
 	}
 	db, err := sharedRedisDBs.acquire(s.Ctx, *testflag.RedisFlag)
 	if err != nil {
