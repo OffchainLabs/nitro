@@ -57,6 +57,7 @@ var defaultSequencerConfig = gethexec.SequencerConfig{
 	MaxTxDataSize:                95000,
 	NonceFailureCacheSize:        1024,
 	NonceFailureCacheExpiry:      time.Second,
+	RejectNoopReplacements:       true,
 	ExpectedSurplusSoftThreshold: "default",
 	ExpectedSurplusHardThreshold: "default",
 	ExpectedSurplusGasPriceMode:  "CalldataPrice",
@@ -148,10 +149,10 @@ type NodeConfig struct {
 	Rollup *chaininfo.RollupAddresses
 }
 
-func cloneRollup(r *chaininfo.RollupAddresses) *chaininfo.RollupAddresses {
-	if r == nil {
+func cloneRollup(addrs *chaininfo.RollupAddresses) *chaininfo.RollupAddresses {
+	if addrs == nil {
 		return nil
 	}
-	c := *r
-	return &c
+	clone := *addrs
+	return &clone
 }

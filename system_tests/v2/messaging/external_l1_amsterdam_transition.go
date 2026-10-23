@@ -21,7 +21,7 @@ import (
 // clock. The scenario jumps over it with AdvanceTime.
 var amsterdamTime = uint64(time.Now().Unix()) + 30000 // #nosec G115 -- current Unix time is non-negative
 
-var amsterdamTransitionTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunExternalL1AmsterdamTransition,
 		systest.WithL1(),
 		systest.RequireL1Fork(forks.Amsterdam),
@@ -32,7 +32,7 @@ var amsterdamTransitionTests = []systest.Scenario{
 		systest.WithExecConfigOverride(func(c *gethexec.Config) {
 			c.Sequencer.MaxAcceptableTimestampDelta = 12 * time.Hour
 		}),
-	),
+	)
 }
 
 // testRunExternalL1AmsterdamTransition runs nitro against an external L1 that

@@ -6,9 +6,6 @@ package systest
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,13 +27,12 @@ const (
 
 var addressFilterSalt = uuid.MustParse("3ccf0cbf-b23f-47ba-9c2f-4e7bd672b4c7")
 
-// newAddressFilter returns a nil backend and a no-op check unless spec asks for a
-// filter. The fake S3 has to exist before the build because the node syncs the
-// bucket in Initialize. check errors if a config hook replaced the filter's Files.
-func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) (backend gofakes3.Backend, check func(*gethexec.Config) error) {
+// newAddressFilter returns a nil backend unless spec asks for a filter. The fake S3
+// has to exist before the build because the node syncs the bucket in Initialize.
+func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) gofakes3.Backend {
 	t.Helper()
 	if !spec.AddressFilter {
-		return nil, func(*gethexec.Config) error { return nil }
+		return nil
 	}
 	emptyList, err := hashListJSON(nil)
 	if err != nil {
@@ -67,13 +63,7 @@ func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) (backen
 		},
 		PollInterval: addressfilter.DefaultFileConfig.PollInterval,
 	}}
-	files := slices.Clone(filtering.AddressFilter.Files)
-	return backend, func(execCfg *gethexec.Config) error {
-		if !reflect.DeepEqual(execCfg.TransactionFiltering.AddressFilter.Files, files) {
-			return errors.New("systest: WithAddressFilter conflicts with a config hook that sets AddressFilter.Files")
-		}
-		return nil
-	}
+	return backend
 }
 
 // SetFilteredAddresses replaces the filtered set with addrs and returns once
