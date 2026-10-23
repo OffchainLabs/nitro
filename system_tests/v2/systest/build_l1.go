@@ -64,13 +64,13 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 }
 
 // buildL1L2Node brings up an L1 parent chain, deploys the rollup, and starts a
-// sequencer L2 wired to it, filling e.L1 and e.L2. ov gains the pre-builds' config
-// mutators, which the followers apply too.
-func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, ov *overrides) func() {
+// sequencer L2 wired to it, filling e.L1 and e.L2. overrides gains the
+// pre-builds' config mutators, which the followers apply too.
+func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
-	chainConfig := chainConfigFor(spec, *ov)
+	chainConfig := chainConfigFor(spec, *overrides)
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
@@ -85,17 +85,17 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, ov *overrides) fun
 	}
 
 	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, ov.RollupConfig)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, overrides.RollupConfig)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e.L1 = l1.handle(e)
 	e.L1.rollup = addresses
-	l2Info := newL2Info(t, chainConfig, ov.InitData)
-	*ov = e.startPreBuilds(ctx, *ov, l2Info)
-	if ov.coordinator != nil {
-		ov.coordinator.writePriorities(e, coordinatorMembers(spec, *ov))
+	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
+	if overrides.coordinator != nil {
+		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, *overrides))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *ov, arbnode.ConfigDefaultL1Test(), addresses)
+	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL1Test(), addresses)
 	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
 	// unreliable on Amsterdam.
 	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
@@ -117,7 +117,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, ov *overrides) fun
 		closeL1Chain()
 	}
 	rb.stage(cleanup)
-	if ov.coordinator != nil {
+	if overrides.coordinator != nil {
 		e.WaitForChosenSequencer(l2Handle)
 	}
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)

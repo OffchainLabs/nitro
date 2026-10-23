@@ -13,19 +13,24 @@ name = "arb-replay"
 path = "src/main.rs"
 
 [features]
-# The MEL build: runs the exit-early stand-in until the real driver lands.
 mel = []
 
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
+alloy-evm = { workspace = true }
 alloy-primitives = { workspace = true }
 arb-chain-state = { workspace = true }
 arb-chainspec = { workspace = true }
+arb-evm = { workspace = true }
 arb-inbox = { workspace = true }
+arb-primitives = { workspace = true }
 arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
+reth-chainspec = { workspace = true }
+reth-evm = { workspace = true }
+revm = { workspace = true }
 nitro-arbutil = { workspace = true }
 wat = { workspace = true }
 
