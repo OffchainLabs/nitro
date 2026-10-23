@@ -31,20 +31,20 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var retryableTests = []systest.Scenario{
-	systest.Test(testRunRetryableNoExist),
-	systest.Test(testRunGetLifetime),
-	systest.Test(testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice, systest.WithSetup(setup), systest.WithCheck(checkBlocksByNumber)),
-	systest.Test(testRunSubmitRetryableImmediateSuccess, withRetryableAccounts),
-	systest.Test(testRunSubmitRetryableProcessResultGasUsed, withRetryableAccounts),
+func init() {
+	systest.Test(testRunRetryableNoExist)
+	systest.Test(testRunGetLifetime)
+	systest.Test(testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice, systest.WithSetup(setup), systest.WithCheck(checkBlocksByNumber))
+	systest.Test(testRunSubmitRetryableImmediateSuccess, withRetryableAccounts)
+	systest.Test(testRunSubmitRetryableProcessResultGasUsed, withRetryableAccounts)
 	systest.Test(testRunSubmitRetryableEmptyEscrow, withRetryableAccounts,
-		systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30)),
-	systest.Test(testRunSubmitRetryableFailThenRetry, withRetryableAccounts),
-	systest.Test(testRunRetryableExpiry, withRetryableAccounts),
-	systest.Test(testRunKeepaliveAndRetryableExpiry, withRetryableAccounts),
-	systest.Test(testRunKeepaliveAndCancelRetryable, withRetryableAccounts),
+		systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30))
+	systest.Test(testRunSubmitRetryableFailThenRetry, withRetryableAccounts)
+	systest.Test(testRunRetryableExpiry, withRetryableAccounts)
+	systest.Test(testRunKeepaliveAndRetryableExpiry, withRetryableAccounts)
+	systest.Test(testRunKeepaliveAndCancelRetryable, withRetryableAccounts)
 	// Below ArbOS 11 the burn transaction fails with "gas limit reached" and never lands.
-	systest.Test(testRunRetryableRedeemBlockGasUsage, withRetryableAccounts, systest.MinArbOS(params.ArbosVersion_11)),
+	systest.Test(testRunRetryableRedeemBlockGasUsage, withRetryableAccounts, systest.MinArbOS(params.ArbosVersion_11))
 }
 
 const noTicketErr = "execution reverted: error NoTicketWithID(): NoTicketWithID()"

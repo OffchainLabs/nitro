@@ -15,9 +15,9 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var delayedTxTests = []systest.Scenario{
-	systest.Test(testRunArbitrumContractTx, systest.WithL1(), systest.WithCheck(checkBlocksByNumber)),
-	systest.Test(testRunL1FundedUnsignedTransaction, systest.WithL1()),
+func init() {
+	systest.Test(testRunArbitrumContractTx, systest.WithL1(), systest.WithCheck(checkBlocksByNumber))
+	systest.Test(testRunL1FundedUnsignedTransaction, systest.WithL1())
 }
 
 // fundAliasedFaucet deploys Simple and funds the L1 Faucet's aliased L2

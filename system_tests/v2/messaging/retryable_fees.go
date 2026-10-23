@@ -21,18 +21,18 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var retryableFeeTests = []systest.Scenario{
+func init() {
 	// Below ArbOS 11 the infra fee account receives nothing from retryables.
-	systest.Test(testRunSubmissionGasCosts, withRetryableAccounts, systest.MinArbOS(params.ArbosVersion_11)),
+	systest.Test(testRunSubmissionGasCosts, withRetryableAccounts, systest.MinArbOS(params.ArbosVersion_11))
 	// Below ArbOS 6 elevateBaseFee raises the base fee past the test info's gas price.
 	systest.Test(testRunSubmitManyRetryableFailThenRetry, withRetryableAccounts,
 		systest.MinArbOS(params.ArbosVersion_6),
 		systest.WithValidation(),
-	),
+	)
 	systest.Test(testRunRetryableSubmissionAndRedeemFees, withRetryableAccounts,
 		systest.MinArbOS(params.ArbosVersion_11),
 		systest.WithValidation(),
-	),
+	)
 }
 
 // feeAccounts points the infra and network fee accounts at fresh addresses.

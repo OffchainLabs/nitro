@@ -128,6 +128,7 @@ mod tests {
             windows: vec![],
             summary: SummaryMetrics::default(),
             host: HostInfo::default(),
+            node_metrics: Default::default(),
         };
         write_run_blocks_csv(&r, &path).unwrap();
         let s = std::fs::read_to_string(&path).unwrap();
