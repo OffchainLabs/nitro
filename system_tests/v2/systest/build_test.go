@@ -7,9 +7,12 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
@@ -18,6 +21,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/yulgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
 func TestChainConfigForSpec(t *testing.T) {
@@ -140,6 +144,40 @@ func TestFatalWatcherSilentAfterAbandon(t *testing.T) {
 	startFatalWatcher(context.Background(), e, fatalCh)()
 	if tb.errCount() != 0 {
 		t.Fatalf("a fatal after abandon reached t: %v", tb.errors)
+	}
+}
+
+func TestNamedModuleRoot(t *testing.T) {
+	root := common.HexToHash("0xc10c")
+	dir := t.TempDir()
+	writeMachine := func(name string, r common.Hash) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name, "module-root.txt"), []byte(r.Hex()+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeMachine(root.Hex(), root)
+	writeMachine("named", root)
+	writeMachine("unserved", common.HexToHash("0x02"))
+	if err := os.Symlink(root.Hex(), filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	locator, err := server_common.NewMachineLocator(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"named", "linked", root.Hex()} {
+		if got, err := namedModuleRoot(locator, name); err != nil || got != root {
+			t.Errorf("namedModuleRoot(%q) = %s, %v; want %s", name, got, err, root)
+		}
+	}
+	for _, name := range []string{"missing", "unserved"} {
+		if _, err := namedModuleRoot(locator, name); err == nil {
+			t.Errorf("namedModuleRoot(%q) succeeded, want an error", name)
+		}
 	}
 }
 
