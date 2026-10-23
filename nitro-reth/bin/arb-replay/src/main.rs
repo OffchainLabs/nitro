@@ -23,6 +23,7 @@ use {
     arb_wavmio::{HostOracle, WavmioOracle},
     arbos::header::{read_chain_id, read_l2_base_fee},
 };
+use arbos::header::extract_arbos_version_from_mix_hash;
 
 fn main() {
     // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
@@ -180,7 +181,8 @@ fn replay_block() {
 
     // 4. Report it. The host reads these two registers back; everything above exists to produce
     //    them.
-    write_global_state(&mut wavmio_oracle, &executed);
+    wavmio_oracle.set_last_block_hash(executed.block_hash);
+    wavmio_oracle.set_send_root(executed.send_root);
     println!(
         "arb-replay global state: ok (block hash {}, send root {})",
         executed.block_hash, executed.send_root,

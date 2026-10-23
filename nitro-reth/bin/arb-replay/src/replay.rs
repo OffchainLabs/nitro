@@ -45,18 +45,3 @@ pub fn derive_new_block_header(
     );
     (derived, header)
 }
-
-/// Reports the block replay just produced.
-///
-/// The inbox position is not written here — the multiplexer already advanced it
-/// while popping the message, which is where Go advances it too.
-pub fn write_global_state<O: WavmioOracle>(oracle: &mut O, executed: &ExecutedBlock) {
-    assert_ne!(
-        extract_arbos_version_from_mix_hash(executed.header.mix_hash),
-        0,
-        "the finalized header carries no ArbOS version, so its send root cannot be trusted"
-    );
-
-    oracle.set_last_block_hash(executed.block_hash);
-    oracle.set_send_root(executed.send_root);
-}
