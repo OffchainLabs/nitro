@@ -135,28 +135,20 @@ func testRunArbOS70CalldataPriceIncrease7976And7981(env *systest.Env) {
 	env.True(!enabled, "EIP-7976 pricing enabled without EIP-7623")
 
 	// The poster cost would otherwise lift every transaction above the floor.
-	tx, err := arbOwner.SetL1PricePerUnit(&ownerAuth, common.Big0)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
-	tx, err = arbOwner.SetCalldataPriceIncrease(&ownerAuth, true)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetL1PricePerUnit(&ownerAuth, common.Big0))
+	env.L2.Succeeds(arbOwner.SetCalldataPriceIncrease(&ownerAuth, true))
 
 	env.L2.Info.GenerateAccount("User")
 	owner, user := env.L2.Info.GetAddress("Owner"), env.L2.Info.GetAddress("User")
 	data := make([]byte, 4000)
 	sendCalldata := func() *types.Receipt {
 		gas := env.L2.EstimateGas(ethereum.CallMsg{From: owner, To: &user, Data: data})
-		tx := env.L2.Info.PrepareTxTo("Owner", &user, gas, nil, data)
-		env.L2.SendTx(tx)
-		return env.L2.EnsureTxSucceeded(tx)
+		return env.L2.Send(env.L2.Info.PrepareTxTo("Owner", &user, gas, nil, data))
 	}
 	receipt := sendCalldata()
 	env.Equal(params.TxGas+params.TxCostFloorPerToken*uint64(len(data)), receipt.GasUsed, "EIP-7623 floor gas")
 
-	tx, err = arbOwner.SetCalldataPriceIncrease7976And7981(&ownerAuth, true)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetCalldataPriceIncrease7976And7981(&ownerAuth, true))
 	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976And7981Enabled(callOpts)
 	env.Require(err)
 	env.True(enabled, "EIP-7976 pricing enabled by the owner")
@@ -170,16 +162,14 @@ func testRunArbOS70CalldataPriceIncrease7976And7981(env *systest.Env) {
 	ownerInfo := env.L2.Info.GetInfoWithPrivKey("Owner")
 	sendAccessList := func() *types.Receipt {
 		gas := env.L2.EstimateGas(ethereum.CallMsg{From: owner, To: &user, AccessList: accessList})
-		tx := env.L2.Info.SignTxAs("Owner", &types.DynamicFeeTx{
+		return env.L2.Send(env.L2.Info.SignTxAs("Owner", &types.DynamicFeeTx{
 			To:         &user,
 			Gas:        gas,
 			GasTipCap:  env.L2.Info.GasPrice,
 			GasFeeCap:  env.L2.Info.GasPrice,
 			Nonce:      ownerInfo.Nonce.Add(1) - 1,
 			AccessList: accessList,
-		})
-		env.L2.SendTx(tx)
-		return env.L2.EnsureTxSucceeded(tx)
+		}))
 	}
 	receipt = sendAccessList()
 	legacyAccessListGas := params.TxAccessListAddressGas + params.TxAccessListStorageKeyGas
@@ -189,9 +179,7 @@ func testRunArbOS70CalldataPriceIncrease7976And7981(env *systest.Env) {
 
 	// Disabling EIP-7623 turns the floor off in every form, so the EIP-7976
 	// bit is cleared with it and pricing returns to the legacy schedule.
-	tx, err = arbOwner.SetCalldataPriceIncrease(&ownerAuth, false)
-	env.Require(err)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Succeeds(arbOwner.SetCalldataPriceIncrease(&ownerAuth, false))
 	enabled, err = arbOwnerPublic.IsCalldataPriceIncrease7976And7981Enabled(callOpts)
 	env.Require(err)
 	env.True(!enabled, "EIP-7976 pricing enabled after disabling EIP-7623")
