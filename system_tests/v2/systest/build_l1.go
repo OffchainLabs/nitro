@@ -100,7 +100,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	closeL1Chain := l1.close
 	rb.stage(closeL1Chain)
 
-	wasmModuleRoot := latestWasmModuleRoot(t)
+	wasmModuleRoot := moduleRootFor(t, spec)
 	if wasmModuleRoot == (common.Hash{}) {
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
@@ -135,6 +135,9 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: cfg.Rollup,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
 		},
+	}
+	if overrides.Sequencer.parentChainFaults {
+		l2Handle.boot.injectParentChainFaults()
 	}
 	bootNode(l2Handle)
 	cleanup := func() {
