@@ -35,14 +35,24 @@ pub fn l2_segment(msg: &[u8]) -> Vec<u8> {
     seg
 }
 
-/// A one-segment batch carrying `msg`, with bounds wide enough that no block
-/// number or timestamp can put it out of range.
-///
-/// This is the whole wire format a sequencer produces: the 40-byte bounds
-/// header, the brotli encoding byte, then brotli over the RLP segment list.
-pub fn l2_message_batch(msg: &[u8]) -> Vec<u8> {
-    // The same byte the decoder dispatches on, so a fixture cannot drift from it.
+/// A batch of `segments` leaving `after_delayed_messages` behind, with bounds
+/// wide enough that no block number or timestamp can put it out of range.
+pub fn batch(segments: &[&[u8]], after_delayed_messages: u64) -> Vec<u8> {
     let mut payload = vec![BROTLI_HEADER_BYTE];
-    payload.extend_from_slice(&brotli_compress(&rlp_segments(&[&l2_segment(msg)])));
-    frame([0, u64::MAX, 0, u64::MAX, 0], &payload)
+    payload.extend_from_slice(&brotli_compress(&rlp_segments(segments)));
+    frame([0, u64::MAX, 0, u64::MAX, after_delayed_messages], &payload)
+}
+
+/// A one-segment batch carrying `msg`, the way a signed transaction reaches the chain.
+pub fn l2_message_batch(msg: &[u8]) -> Vec<u8> {
+    batch(&[&l2_segment(msg)], 0)
+}
+
+/// A batch that reads delayed messages rather than carrying an L2 message, the way a deposit or a
+/// retryable reaches the chain.
+pub fn delayed_message_batch(after_delayed_messages: u64) -> Vec<u8> {
+    batch(
+        &[&[BatchSegmentKind::DelayedMessages as u8]],
+        after_delayed_messages,
+    )
 }

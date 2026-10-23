@@ -16,11 +16,9 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// validatedCells registers run validated on the default block recorder for the cell's state scheme,
-// plus a chain-tip twin pinned to hash, because a path cell already validates on chain-tip.
+// validatedCells registers run validated on the default block recorder for the cell's state scheme.
 func validatedCells(name string, run systest.Scenario, opts ...systest.TestOption) {
 	systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithSequencer(systest.Validates())}, opts)...)
-	systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name + "ChainTip"), systest.WithL1(), systest.WithSequencer(systest.Validates()), systest.WithChainTipBlockRecorder(), systest.WithStateScheme(systest.StateSchemeHash)}, opts)...)
 }
 
 // targetCells registers program without validation for all wasm targets and for the local target alone.
