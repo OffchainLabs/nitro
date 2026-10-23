@@ -3945,11 +3945,13 @@ dependencies = [
 name = "replay-program"
 version = "0.1.0"
 dependencies = [
+ "arbutil",
  "bytes",
  "caller-env",
  "corosensei",
  "hex",
  "once_cell",
+ "prover",
  "rand 0.10.2",
  "replay-io",
  "sp1-zkvm",
