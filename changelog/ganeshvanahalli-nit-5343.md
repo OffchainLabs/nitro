@@ -1,2 +1,3 @@
 ### Fixed
-- Fix a panic on first boot from a snapshot and crashes when closing a database still being read
+- Fix a panic on the first boot of a node from a downloaded snapshot
+- Fix crashes when a database is closed while a background task is still reading it
