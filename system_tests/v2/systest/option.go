@@ -211,6 +211,8 @@ func MatrixValidatorKind(ks ...ValidatorKind) TestOption {
 }
 
 // MatrixValidator is MatrixValidatorKind under its older name.
+//
+// Deprecated: Use MatrixValidatorKind.
 func MatrixValidator(ks ...ValidatorKind) TestOption { return MatrixValidatorKind(ks...) }
 
 // WithCategory tags this test with a named category; untagged tests are in the
@@ -574,10 +576,14 @@ func WithValidatorKind(k ValidatorKind) TestOption {
 }
 
 // WithValidator is WithValidatorKind under its older name.
+//
+// Deprecated: Use WithValidatorKind.
 func WithValidator(k ValidatorKind) TestOption { return WithValidatorKind(k) }
 
 // WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
 // which its path cells always use. Without it, hash cells use the legacy recorder.
+//
+// Deprecated: The harness picks the block recorder from the state scheme.
 func WithChainTipBlockRecorder() TestOption {
 	return func(b *builder) {
 		if b.chainTipRecorder {
@@ -587,59 +593,66 @@ func WithChainTipBlockRecorder() TestOption {
 	}
 }
 
-// WithStakingValidation builds an L1 + sequencer L2 plus a follower L2 (env.L2Followers) that
-// runs block validation and a staker. Requires wasm machines. Panics if combined
-// with WithFollower or WithMultiNode, because it builds its own follower.
+// WithStakingValidation adds a staking follower. Use WithFollower(Stakes()).
 func WithStakingValidation() TestOption {
+	return WithFollower(Stakes())
+}
+
+// WithFastConfirmation deploys the rollup with by as its AnyTrustFastConfirmer and
+// the confirmation period out of reach, so only fast confirmation can move the
+// confirmed assertion. Panics unless a node stakes. The no-argument form is the
+// old one and means ValidatorConfirms, until by becomes a single parameter.
+func WithFastConfirmation(by ...FastConfirmer) TestOption {
+	if len(by) > 1 {
+		panic("systest: WithFastConfirmation takes one FastConfirmer")
+	}
+	confirmer := ValidatorConfirms()
+	if len(by) == 1 {
+		confirmer = by[0]
+	}
 	return func(b *builder) {
-		if b.staking {
-			panic("systest: WithStakingValidation applied twice")
+		if b.fastConfirm.IsSome() {
+			panic("systest: fast confirmation given twice")
 		}
-		b.staking = true
-		b.followers = append(b.followers, nodeSpec{validates: true})
-		b.postHooks = append(b.postHooks, verifyStaked)
+		b.fastConfirm = containers.Some(confirmer)
 	}
 }
 
-// WithFastConfirmation makes the staking follower's own validator the rollup's
-// AnyTrustFastConfirmer and puts the confirmation period out of reach. Only
-// fast confirmation can then advance the confirmed assertion. Requires
-// WithStakingValidation.
-func WithFastConfirmation() TestOption {
-	return func(b *builder) {
-		setFastConfirm(b, FastConfirmValidator, "WithFastConfirmation")
-	}
+// FastConfirmer is the rollup's AnyTrustFastConfirmer, which WithFastConfirmation takes.
+type FastConfirmer struct {
+	safe        bool
+	extraOwners int
 }
 
-// WithSafeFastConfirmation points the rollup's AnyTrustFastConfirmer at a Safe
-// that both staking followers' validators own, so neither confirms alone. This
-// option builds the second follower. Requires WithStakingValidation.
+// ValidatorConfirms is the first staking node's validator.
+func ValidatorConfirms() FastConfirmer {
+	return FastConfirmer{}
+}
+
+// SafeConfirms is a Safe owned by every staking node's validator and extraOwners
+// more accounts that have no node, with a threshold of every owner. The extra
+// owners continue the ValidatorN accounts after the staking nodes. extraOwners
+// above zero keeps the quorum out of reach.
+func SafeConfirms(extraOwners int) FastConfirmer {
+	if extraOwners < 0 {
+		panic(fmt.Sprintf("systest: SafeConfirms(%d) needs zero or more extra owners", extraOwners))
+	}
+	return FastConfirmer{safe: true, extraOwners: extraOwners}
+}
+
+// WithSafeFastConfirmation makes a Safe of two staking followers the fast
+// confirmer. It adds the second follower, which only resolves assertions. Another
+// staking node has to post them, such as WithStakingValidation's follower. Use
+// WithFastConfirmation(SafeConfirms(0)) and declare the second staker with
+// WithFollower(Stakes()).
 func WithSafeFastConfirmation() TestOption {
-	return func(b *builder) {
-		setFastConfirm(b, FastConfirmSafe, "WithSafeFastConfirmation")
-	}
+	return Compose(WithFastConfirmation(SafeConfirms(0)), WithFollower(Stakes(), Config(resolveNodes)))
 }
 
-// WithSafeFastConfirmationWithoutQuorum deploys the same Safe as
-// WithSafeFastConfirmation but starts only the first staker. The threshold then
-// stays out of reach for as long as a scenario watches. Requires
-// WithStakingValidation.
+// WithSafeFastConfirmationWithoutQuorum makes the fast confirmer a Safe with one
+// owner more than the staking nodes. Use WithFastConfirmation(SafeConfirms(1)).
 func WithSafeFastConfirmationWithoutQuorum() TestOption {
-	return func(b *builder) {
-		setFastConfirm(b, FastConfirmSafeWithoutQuorum, "WithSafeFastConfirmationWithoutQuorum")
-	}
-}
-
-// setFastConfirm picks the fast confirmer, rejecting a second fast-confirmation
-// option.
-func setFastConfirm(b *builder, mode FastConfirmMode, name string) {
-	if b.fastConfirm == mode {
-		panic(fmt.Sprintf("systest: %s applied twice", name))
-	}
-	if b.fastConfirm != FastConfirmOff {
-		panic(fmt.Sprintf("systest: %s conflicts with another fast-confirmation option", name))
-	}
-	b.fastConfirm = mode
+	return WithFastConfirmation(SafeConfirms(1))
 }
 
 // Compose collapses multiple TestOptions into one — used to define presets:
