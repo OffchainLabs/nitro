@@ -14,9 +14,12 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, U256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
-    block_producer::execute_and_commit_tx, build::encode_extra_fields, config::ArbEvmConfig,
+    block_producer::{execute_and_commit_tx, take_block_bundle},
+    build::encode_extra_fields,
+    config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
+use arb_state_root::state_root;
 use arbos::{
     header::{
         ArbHeaderInfo, BlockDerivation, ExecutionOutcome, SlotReader, block_send_root,
@@ -30,7 +33,8 @@ use arbos::{
 };
 use reth_chainspec::{Chain, ChainSpec};
 use reth_evm::ConfigureEvm;
-use revm::database::{BundleState, State, StateBuilder, states::bundle_state::BundleRetention};
+use reth_trie_common::{HashedPostState, KeccakKeyHasher};
+use revm::database::{BundleState, State, StateBuilder};
 
 /// What executing the block produced, short of a state root.
 pub struct ExecutedBlock {
@@ -156,24 +160,30 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         "this block schedules retry transactions, which replay does not drain"
     );
 
+    let zombie_accounts = executor.zombie_accounts();
+    let finalise_deleted = executor.finalise_deleted().clone();
+
     let (_, execution_result) = executor.finish().expect("finish");
     let gas_used = execution_result.gas_used;
     let receipts = execution_result.receipts;
 
-    state.merge_transitions(BundleRetention::PlainState);
-    let bundle = state.take_bundle();
+    let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
+        .expect("the bundle the block produced must finalize");
 
     // The ArbOS header info, read off the post-execution state.
     let arb_info = arb_header_info(&state.database, &bundle, message.message.header.poster);
     let parent_extra = parent_header.extra_data.as_ref();
     let send_root = block_send_root(arb_info.as_ref(), parent_extra);
 
+    let hashed = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+    let state_root = state_root(state.database.resolver(), parent_header.state_root, &hashed)
+        .expect("the host must serve the trie nodes the new root needs");
+
     let header = finalize_header(
         provisional,
         arb_info.as_ref(),
         parent_extra,
-        // The state root is NIT-5898's.
-        &ExecutionOutcome::new(&transactions, &receipts, gas_used, B256::ZERO),
+        &ExecutionOutcome::new(&transactions, &receipts, gas_used, state_root),
     );
 
     ExecutedBlock {
@@ -209,7 +219,7 @@ mod tests {
     use arbos::header::{read_chain_id, read_l2_base_fee};
 
     use super::*;
-    use crate::replay::{derive_new_block_header, next_message};
+    use crate::replay::{derive_new_block_header, next_message, write_global_state};
 
     /// Runs the whole pipeline over the fixture, natively: open the parent's
     /// state by hash, pop the batch, derive the header, execute the block.
@@ -232,6 +242,44 @@ mod tests {
             executed,
             base_fee.expect("the fixture bootstraps a base fee"),
         )
+    }
+
+    #[test]
+    fn the_block_gets_a_real_state_root() {
+        let (chain, executed, _) = execute_fixture_block();
+
+        assert_ne!(
+            executed.header.state_root,
+            B256::ZERO,
+            "the root must be computed, not left as the placeholder"
+        );
+        assert_ne!(
+            executed.header.state_root, chain.parent.state_root,
+            "a block that moved balances must move the root"
+        );
+    }
+
+    #[test]
+    fn the_global_state_reports_the_block_replay_produced() {
+        let chain = ChainFixture::build([]);
+        let mut oracle = chain.oracle();
+        let (_, executed, _) = execute_fixture_block();
+
+        assert_eq!(
+            oracle.last_block_hash(),
+            chain.parent_hash,
+            "the host starts us at the parent"
+        );
+        assert_eq!(oracle.send_root(), None, "and with nothing reported yet");
+
+        write_global_state(&mut oracle, &executed);
+
+        assert_eq!(
+            oracle.last_block_hash(),
+            executed.header.hash_slow(),
+            "the host must read back the block replay built"
+        );
+        assert_eq!(oracle.send_root(), Some(executed.send_root));
     }
 
     #[test]

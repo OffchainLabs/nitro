@@ -4,10 +4,12 @@
 use alloy_consensus::Header;
 use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
-use arbos::header::{BlockDerivation, derive_next_block, provisional_header};
+use arbos::header::{
+    BlockDerivation, derive_next_block, extract_arbos_version_from_mix_hash, provisional_header,
+};
 use arbos_types::MessageWithMetadata;
 
-use crate::wavm_inbox::WavmInbox;
+use crate::{execute::ExecutedBlock, wavm_inbox::WavmInbox};
 
 /// Reads the next message off the sequencer inbox.
 pub fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> MessageWithMetadata {
@@ -42,4 +44,19 @@ pub fn derive_new_block_header(
         l2_base_fee,
     );
     (derived, header)
+}
+
+/// Reports the block replay just produced.
+///
+/// The inbox position is not written here — the multiplexer already advanced it
+/// while popping the message, which is where Go advances it too.
+pub fn write_global_state<O: WavmioOracle>(oracle: &mut O, executed: &ExecutedBlock) {
+    assert_ne!(
+        extract_arbos_version_from_mix_hash(executed.header.mix_hash),
+        0,
+        "the finalized header carries no ArbOS version, so its send root cannot be trusted"
+    );
+
+    oracle.set_last_block_hash(executed.header.hash_slow());
+    oracle.set_send_root(executed.send_root);
 }

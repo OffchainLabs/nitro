@@ -16,7 +16,7 @@ use {
     },
     arb_replay::{
         execute::{execute_block, slot_reader},
-        replay::{derive_new_block_header, next_message},
+        replay::{derive_new_block_header, next_message, write_global_state},
     },
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
     arb_wavmio::{HostOracle, WavmioOracle},
@@ -168,11 +168,22 @@ fn replay_block() {
         .expect("ArbOS state must carry a chain id");
     let executed = execute_block(db, &parent, header, &derived, &message, chain_id);
     println!(
-        "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {})",
+        "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {}, state root {})",
         executed.transactions.len(),
         executed.receipts.len(),
         executed.header.gas_used,
         executed.send_root,
         executed.header.receipts_root,
+        executed.header.state_root,
+    );
+
+    // 4. Report it. The host reads these two registers back; everything above exists to produce
+    //    them.
+    let mut wavmio_oracle = HostOracle::ready();
+    write_global_state(&mut wavmio_oracle, &executed);
+    println!(
+        "arb-replay global state: ok (block hash {}, send root {})",
+        executed.header.hash_slow(),
+        executed.send_root,
     );
 }
