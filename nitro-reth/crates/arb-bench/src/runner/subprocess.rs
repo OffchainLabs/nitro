@@ -82,6 +82,68 @@ impl SubprocessConfig {
             metrics_port: None,
         }
     }
+
+    /// Paths replaced by placeholders so records from different machines compare equal.
+    pub fn command_line(&self) -> Vec<String> {
+        let data_dir = self.data_dir.to_str().expect("datadir utf8");
+        let genesis = self.genesis.to_str().expect("genesis path utf8");
+        self.env()
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .chain(std::iter::once("arb-reth".to_string()))
+            .chain(self.args().into_iter().map(|arg| {
+                arg.replace(data_dir, "<datadir>")
+                    .replace(genesis, "<genesis>")
+            }))
+            .collect()
+    }
+
+    fn args(&self) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "node",
+            "--chain",
+            self.genesis.to_str().expect("genesis path utf8"),
+            "--datadir",
+            self.data_dir.to_str().expect("datadir utf8"),
+            "--http",
+            "--http.addr",
+            "127.0.0.1",
+            "--http.port",
+            &self.http_port.to_string(),
+            "--http.api",
+            "eth,web3,net",
+            "--authrpc.addr",
+            "127.0.0.1",
+            "--authrpc.port",
+            &self.authrpc_port.to_string(),
+            "--authrpc.jwtsecret",
+            self.jwt_secret_path.to_str().expect("jwt path utf8"),
+            "--disable-discovery",
+            "--db.exclusive=true",
+            "--db.sync-mode=safe-no-sync",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        if let Some(port) = self.metrics_port {
+            args.push(format!("--metrics=127.0.0.1:{port}"));
+            args.push(format!(
+                "--metrics-summary-window={METRICS_SUMMARY_WINDOW_SECS}"
+            ));
+        }
+        let log_filter = std::env::var("ARBRETH_BENCH_NODE_LOG").unwrap_or_else(|_| "warn".into());
+        args.push(format!("--log.stdout.filter={log_filter}"));
+        args
+    }
+
+    fn env(&self) -> Vec<(&'static str, String)> {
+        let arbos_version =
+            std::env::var("ARB_INITIAL_ARBOS_VERSION").unwrap_or_else(|_| "60".into());
+        vec![
+            ("ARB_FLUSH_INTERVAL", self.flush_interval.to_string()),
+            ("ARB_INITIAL_ARBOS_VERSION", arbos_version),
+        ]
+    }
 }
 
 pub struct SubprocessRunner {
@@ -434,41 +496,7 @@ struct NodeProcess {
 impl NodeProcess {
     fn spawn(cfg: &SubprocessConfig) -> eyre::Result<Self> {
         let mut cmd = Command::new(&cfg.binary);
-        cmd.args([
-            "node",
-            "--chain",
-            cfg.genesis.to_str().expect("genesis path utf8"),
-            "--datadir",
-            cfg.data_dir.to_str().expect("datadir utf8"),
-            "--http",
-            "--http.addr",
-            "127.0.0.1",
-            "--http.port",
-            &cfg.http_port.to_string(),
-            "--http.api",
-            "eth,web3,net",
-            "--authrpc.addr",
-            "127.0.0.1",
-            "--authrpc.port",
-            &cfg.authrpc_port.to_string(),
-            "--authrpc.jwtsecret",
-            cfg.jwt_secret_path.to_str().expect("jwt path utf8"),
-            "--disable-discovery",
-            "--db.exclusive=true",
-            "--db.sync-mode=safe-no-sync",
-        ]);
-        if let Some(port) = cfg.metrics_port {
-            cmd.arg(format!("--metrics=127.0.0.1:{port}"));
-            cmd.arg(format!(
-                "--metrics-summary-window={METRICS_SUMMARY_WINDOW_SECS}"
-            ));
-        }
-        let log_filter = std::env::var("ARBRETH_BENCH_NODE_LOG").unwrap_or_else(|_| "warn".into());
-        cmd.arg(format!("--log.stdout.filter={log_filter}"));
-        cmd.env("ARB_FLUSH_INTERVAL", cfg.flush_interval.to_string());
-        if std::env::var("ARB_INITIAL_ARBOS_VERSION").is_err() {
-            cmd.env("ARB_INITIAL_ARBOS_VERSION", "60");
-        }
+        cmd.args(cfg.args()).envs(cfg.env());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         let mut child = cmd
