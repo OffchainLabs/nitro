@@ -27,6 +27,7 @@ pub const ARBITRATOR_MACHINE_STATUS_RUNNING: u8 = 0;
 pub const ARBITRATOR_MACHINE_STATUS_FINISHED: u8 = 1;
 pub const ARBITRATOR_MACHINE_STATUS_ERRORED: u8 = 2;
 pub const ARBITRATOR_MACHINE_STATUS_TOO_FAR: u8 = 3;
+pub const ARBITRATOR_MACHINE_STATUS_YIELDED: u8 = 4;
 
 // Unfortunately, cbindgen doesn't support constants with non-literal values, so we assert that
 // they're correct.
@@ -45,6 +46,10 @@ const_assert_eq!(
 const_assert_eq!(
     ARBITRATOR_MACHINE_STATUS_TOO_FAR,
     MachineStatus::TooFar as u8,
+);
+const_assert_eq!(
+    ARBITRATOR_MACHINE_STATUS_YIELDED,
+    MachineStatus::Yielded as u8,
 );
 
 #[unsafe(no_mangle)]

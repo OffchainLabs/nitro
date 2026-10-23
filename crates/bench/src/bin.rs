@@ -71,7 +71,7 @@ fn main() -> eyre::Result<()> {
                     bail!("Machine too far => position {}", machine.get_steps())
                 }
                 MachineStatus::Running => {}
-                MachineStatus::Finished => {
+                MachineStatus::Finished | MachineStatus::Yielded => {
                     break;
                 }
             }

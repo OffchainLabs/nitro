@@ -180,7 +180,7 @@ func (c *ChainHandle) rollBackNonce(tx *types.Transaction) {
 func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt {
 	c.e.t.Helper()
 	c.requireSent(tx, err)
-	receipt, err := ensureTxSucceededWithin(c.e.Ctx, c.Client, tx, DefaultTxWaitTimeout)
+	receipt, err := ensureTxSucceeded(c.e.Ctx, c.Client, tx)
 	c.e.Require(err, "%s Succeeds", c.name)
 	return receipt
 }
@@ -189,7 +189,7 @@ func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt 
 func (c *ChainHandle) Reverts(tx *types.Transaction, err error) *types.Receipt {
 	c.e.t.Helper()
 	c.requireSent(tx, err)
-	receipt, err := waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), DefaultTxWaitTimeout)
+	receipt, err := waitForReceipt(c.e.Ctx, c.Client, tx.Hash())
 	c.e.Require(err, "%s Reverts wait tx %s", c.name, tx.Hash())
 	c.e.Equal(types.ReceiptStatusFailed, receipt.Status, "%s transaction %s unexpectedly succeeded", c.name, tx.Hash())
 	return receipt
@@ -217,8 +217,8 @@ func Bind[T any](chain Chain, newContract func(common.Address, bind.ContractBack
 	return contract
 }
 
-// EnsureTxSucceeded polls until tx is included on this chain, up to
-// DefaultTxWaitTimeout. Fails the test on timeout or revert.
+// EnsureTxSucceeded polls until tx is included on this chain and fails the test
+// if tx reverted.
 //
 // Deprecated: Use Send to send tx and wait for it, or Succeeds(tx, nil) for a tx already sent.
 func (c *ChainHandle) EnsureTxSucceeded(tx *types.Transaction) *types.Receipt {
@@ -254,17 +254,19 @@ func (c *ChainHandle) EnsureTxFailed(tx *types.Transaction) *types.Receipt {
 
 // WaitForTx waits for tx's receipt with no success checks.
 //
-// Deprecated: Use WaitForReceipt(tx.Hash()), which fails the scenario after DefaultTxWaitTimeout
-// instead of returning an error.
+// Deprecated: Use WaitForReceipt(tx.Hash()), which fails the scenario instead
+// of returning an error.
 func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*types.Receipt, error) {
-	return waitForTxWithTimeout(c.e.Ctx, c.Client, tx.Hash(), timeout)
+	ctx, cancel := context.WithTimeout(c.e.Ctx, timeout)
+	defer cancel()
+	return waitForReceipt(ctx, c.Client, tx.Hash())
 }
 
 // WaitForReceipt waits for the receipt of a tx known only by its hash, failing
-// the test after DefaultTxWaitTimeout. It doesn't check the receipt's status.
+// the test if the scenario ends first. It doesn't check the receipt's status.
 func (c *ChainHandle) WaitForReceipt(hash common.Hash) *types.Receipt {
 	c.e.t.Helper()
-	receipt, err := waitForTxWithTimeout(c.e.Ctx, c.Client, hash, DefaultTxWaitTimeout)
+	receipt, err := waitForReceipt(c.e.Ctx, c.Client, hash)
 	c.e.Require(err, "%s WaitForReceipt %s", c.name, hash)
 	return receipt
 }
@@ -300,7 +302,7 @@ func (c *ChainHandle) advanceBlock(ctx context.Context) error {
 	if err := c.Client.SendTransaction(ctx, tx); err != nil {
 		return err
 	}
-	_, err := ensureTxSucceededWithin(ctx, c.Client, tx, DefaultTxWaitTimeout)
+	_, err := ensureTxSucceeded(ctx, c.Client, tx)
 	return err
 }
 

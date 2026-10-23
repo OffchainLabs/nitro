@@ -71,6 +71,8 @@ const (
 	MachineStatusRunning  MachineStatus = 0
 	MachineStatusFinished MachineStatus = 1
 	MachineStatusErrored  MachineStatus = 2
+	// 3 is TOO_FAR, which the contracts never use.
+	MachineStatusYielded MachineStatus = 4
 )
 
 type ExecutionState struct {
