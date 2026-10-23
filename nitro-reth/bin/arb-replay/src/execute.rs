@@ -26,9 +26,7 @@ use arbos::{
         derive_arb_header_info, finalize_header, slot_over_bundle,
     },
     internal_tx::{self, create_internal_tx},
-    parse_l2::{
-        ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
-    },
+    parse_l2::{ParsedL2Message, parse_incoming_transactions, parsed_tx_to_signed},
     types::MessageWithMetadata,
 };
 use reth_chainspec::{Chain, ChainSpec};
@@ -146,12 +144,9 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
     for parsed_tx in &parsed {
-        assert!(
-            matches!(parsed_tx, ParsedTransaction::Signed(_)),
-            "this block carries only signed transactions, got {parsed_tx:?}"
-        );
-        let signed = parsed_tx_to_signed(parsed_tx, chain_id).expect("re-encode the transaction");
-        execute_and_commit_tx(&mut executor, &signed, "signed tx")
+        let signed = parsed_tx_to_signed(parsed_tx, chain_id)
+            .unwrap_or_else(|| panic!("{parsed_tx:?} is built by the producer, not converted"));
+        execute_and_commit_tx(&mut executor, &signed, "message transaction")
             .expect("the message's transactions must execute");
         transactions.push(signed);
     }
@@ -217,9 +212,10 @@ fn arb_header_info<R: PreimageResolver>(
 mod tests {
     use alloy_consensus::TxReceipt;
     use arb_chain_state::OracleResolver;
+    use arb_primitives::signed_tx::ArbTypedTransaction;
     use arb_test_utils::{
         ChainFixture,
-        chain::{CHAIN_ID, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
+        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
     use arbos::header::{read_chain_id, read_l2_base_fee};
@@ -227,10 +223,19 @@ mod tests {
     use super::*;
     use crate::replay::{derive_new_block_header, next_message, write_global_state};
 
-    /// Runs the whole pipeline over the fixture, natively: open the parent's
-    /// state by hash, pop the batch, derive the header, execute the block.
+    /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
-        let chain = ChainFixture::build([]);
+        execute_fixture(ChainFixture::build([]))
+    }
+
+    /// The fixture whose block is one ETH deposit.
+    fn execute_deposit_block() -> (ChainFixture, ExecutedBlock, u64) {
+        execute_fixture(ChainFixture::build_with_deposit([]))
+    }
+
+    /// Runs the whole pipeline over `chain`, natively: open the parent's state
+    /// by hash, pop the batch, derive the header, execute the block.
+    fn execute_fixture(chain: ChainFixture) -> (ChainFixture, ExecutedBlock, u64) {
         let oracle = chain.oracle();
 
         let last_block_hash = oracle.last_block_hash();
@@ -248,6 +253,79 @@ mod tests {
             executed,
             base_fee.expect("the fixture bootstraps a base fee"),
         )
+    }
+
+    /// What the bundle says an account is worth after the block.
+    fn balance(executed: &ExecutedBlock, address: Address) -> Option<U256> {
+        executed
+            .bundle
+            .state
+            .get(&address)
+            .and_then(|account| account.info.as_ref())
+            .map(|info| info.balance)
+    }
+
+    /// Every transaction in the block, StartBlock included, has a receipt and succeeded.
+    fn assert_all_succeeded(executed: &ExecutedBlock) {
+        assert_eq!(executed.receipts.len(), executed.transactions.len());
+        for (i, receipt) in executed.receipts.iter().enumerate() {
+            assert!(receipt.status(), "transaction {i} reverted");
+        }
+    }
+
+    #[test]
+    fn the_deposit_block_holds_the_deposit_and_it_succeeds() {
+        let (chain, executed, _) = execute_deposit_block();
+
+        let deposit = chain.block.deposit();
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the deposit"
+        );
+
+        // Not just "two transactions": the second must have come out of the delayed
+        // inbox as a deposit, carrying the recipient and amount the bridge named.
+        let ArbTypedTransaction::Deposit(tx) = executed.transactions[1].inner() else {
+            panic!(
+                "expected a deposit, got {:?}",
+                executed.transactions[1].inner()
+            );
+        };
+        assert_eq!(tx.to, deposit.to);
+        assert_eq!(tx.value, deposit.value);
+        assert_eq!(tx.from, deposit.from);
+
+        assert_all_succeeded(&executed);
+    }
+
+    #[test]
+    fn the_deposit_credits_the_recipient_and_mints_the_value() {
+        let (chain, executed, _) = execute_deposit_block();
+        let deposit = chain.block.deposit();
+
+        assert_eq!(
+            balance(&executed, deposit.to),
+            Some(DEPOSIT_VALUE),
+            "the recipient must hold exactly what was deposited"
+        );
+
+        // A deposit is minted, not moved: the parent-chain sender has no L2
+        // account to debit, so it must not appear in the bundle at all.
+        assert_eq!(
+            balance(&executed, deposit.from),
+            None,
+            "the parent-chain sender must not be touched on L2"
+        );
+    }
+
+    #[test]
+    fn the_deposit_block_burns_no_gas() {
+        let (_, executed, _) = execute_deposit_block();
+        assert_eq!(
+            executed.header.gas_used, 0,
+            "a deposit block burns no gas, so no fee can be charged"
+        );
     }
 
     #[test]
@@ -314,7 +392,10 @@ mod tests {
         // storage, so every slot on it is unwritten.
         assert_eq!(
             reader
-                .read_slot(chain.transfer.sender, B256::from(U256::from(u64::MAX)))
+                .read_slot(
+                    chain.block.transfer().sender,
+                    B256::from(U256::from(u64::MAX))
+                )
                 .expect("infallible reads"),
             None,
             "an unset slot must read as absent, or the arbos::header fallbacks never fire"
@@ -330,33 +411,21 @@ mod tests {
             2,
             "StartBlock, then the transfer"
         );
-        assert_eq!(executed.receipts.len(), executed.transactions.len());
-        for (i, receipt) in executed.receipts.iter().enumerate() {
-            assert!(receipt.status(), "transaction {i} reverted");
-        }
+        assert_all_succeeded(&executed);
     }
 
     #[test]
     fn the_transfer_moves_value_and_the_sender_pays_the_fee() {
         let (chain, executed, base_fee) = execute_fixture_block();
 
-        let balance = |address| {
-            executed
-                .bundle
-                .state
-                .get(&address)
-                .and_then(|account| account.info.as_ref())
-                .map(|info| info.balance)
-        };
-
         assert_eq!(
-            balance(RECIPIENT),
+            balance(&executed, RECIPIENT),
             Some(TRANSFER_VALUE),
             "the recipient must hold exactly what was sent"
         );
 
-        let sender = chain.transfer.sender;
-        let remaining = balance(sender).expect("the sender is in the bundle");
+        let sender = chain.block.transfer().sender;
+        let remaining = balance(&executed, sender).expect("the sender is in the bundle");
         let spent = SENDER_BALANCE - remaining;
         assert!(
             spent > TRANSFER_VALUE,
