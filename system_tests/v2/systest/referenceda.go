@@ -85,7 +85,7 @@ func requireDeployed(t *testing.T, ctx context.Context, client *ethclient.Client
 	if err != nil {
 		t.Fatalf("deploy %s: %v", name, err)
 	}
-	if _, err := ensureTxSucceededWithin(ctx, client, tx, DefaultSetupTxTimeout); err != nil {
+	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
 		t.Fatalf("%s deploy tx: %v", name, err)
 	}
 }

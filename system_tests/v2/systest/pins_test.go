@@ -33,7 +33,7 @@ func configuredWithRoles(t *testing.T, spec Spec, follower *followerParams) (*No
 			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
 			c.Node.Feed.Output.Enable = true
 		}
-		return c, sequencerPins(spec)
+		return c, sequencerPins(spec, nodeSpec{})
 	}
 	fp := *follower
 	base := arbnode.ConfigDefaultL1NonSequencerTest()
@@ -51,9 +51,8 @@ func configuredWithRoles(t *testing.T, spec Spec, follower *followerParams) (*No
 			t.Fatal(err)
 		}
 	}
-	if fp.stakes {
-		c.Node.Staker.Enable = true
-		c.Node.Staker.Strategy = fp.strategy
+	if fp.spec.stakes {
+		enableStaker(c, spec, fp.name, fp.stakerIndex)
 	}
 	return c, followerPins(spec, fp)
 }
@@ -62,7 +61,7 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 	plain := &followerParams{name: "follower"}
 	sequencing := &followerParams{name: "follower", spec: nodeSpec{sequences: true}}
 	validating := &followerParams{name: "follower", spec: nodeSpec{validates: true}}
-	staking := &followerParams{name: "follower2", stakes: true, strategy: "MakeNodes", spec: nodeSpec{validates: true}}
+	staking := &followerParams{name: "follower2", spec: nodeSpec{validates: true, stakes: true}}
 	type hook = func(*NodeConfig)
 	cases := []struct {
 		name     string
@@ -108,12 +107,12 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 		},
 		{
 			name: "staker off", follower: staking,
-			own: func(c *NodeConfig) { c.Node.Staker.Enable = false }, wantErr: "which WithStakingValidation() pins to true",
+			own: func(c *NodeConfig) { c.Node.Staker.Enable = false }, wantErr: "which Stakes() pins to true",
 		},
 		{
 			name: "staker copied onto every node", follower: plain,
 			shared:  func(c *NodeConfig) { c.Node.Staker = legacystaker.TestL1ValidatorConfig },
-			wantErr: "which a node that doesn't stake pins to false",
+			wantErr: "which a node without Stakes() pins to false",
 		},
 		{
 			name: "test-owned valnode", follower: validating,
