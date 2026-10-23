@@ -24,15 +24,15 @@ import (
 
 const inkPerGas = 10000
 
-// gasComparisonTests compare each hostio's gas with its EVM opcode's, within a margin.
-var gasComparisonTests = []systest.Scenario{
-	systest.Test(testRunProgramSimpleCost, withInkArbOS),
-	systest.Test(testRunProgramPowCost, withInkArbOS),
-	systest.Test(testRunProgramStorageCost, withStylusChargingFixesArbOS),
-	systest.Test(testRunProgramLogCost, withInkArbOS),
-	systest.Test(testRunProgramCallCost, withInkArbOS),
-	systest.Test(testRunProgramCreateCost, withInkArbOS),
-	systest.Test(testRunProgramKeccakCost, withInkArbOS),
+// The scenarios in this file compare each hostio's gas with its EVM opcode's, within a margin.
+func init() {
+	systest.Test(testRunProgramSimpleCost, withInkArbOS)
+	systest.Test(testRunProgramPowCost, withInkArbOS)
+	systest.Test(testRunProgramStorageCost, withStylusChargingFixesArbOS)
+	systest.Test(testRunProgramLogCost, withInkArbOS)
+	systest.Test(testRunProgramCallCost, withInkArbOS)
+	systest.Test(testRunProgramCreateCost, withInkArbOS)
+	systest.Test(testRunProgramKeccakCost, withInkArbOS)
 }
 
 func testRunProgramSimpleCost(env *systest.Env) {

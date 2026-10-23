@@ -672,8 +672,10 @@ mod tests {
                 // Add some storage changes to simulate real contract execution
                 for j in 0u64..3 {
                     let slot = U256::from(j);
-                    let mut evm_slot =
-                        revm::state::EvmStorageSlot::new(U256::from(i as u64 * 100 + j), 0);
+                    let mut evm_slot = revm::state::EvmStorageSlot::new(
+                        U256::from(i as u64 * 100 + j),
+                        revm::state::TransactionId::ZERO,
+                    );
                     evm_slot.present_value = U256::from(i as u64 * 100 + j + 1);
                     acct.storage.insert(slot, evm_slot);
                 }
@@ -956,21 +958,19 @@ mod tests {
             // ArbOS account IN the EVM commit — simulates a precompile/SLOAD
             // that caused the EVM to track the ArbOS account
             let _ = state.load_cache_account(arbos);
-            let mut arbos_acct = revm::state::Account {
-                info: revm::state::AccountInfo {
+            let mut arbos_acct =
+                revm::state::Account::default().with_info(revm::state::AccountInfo {
                     nonce: 1,
                     balance: U256::ZERO,
                     code_hash: keccak256([]),
                     code: None,
                     account_id: None,
-                },
-                ..Default::default()
-            };
+                });
             // The EVM "read" the scratch slot — it appears in the EVM's storage
             // with is_changed=false (just loaded, not modified)
             arbos_acct.storage.insert(
                 scratch_1,
-                revm::state::EvmStorageSlot::new(U256::from(99), 0),
+                revm::state::EvmStorageSlot::new(U256::from(99), revm::state::TransactionId::ZERO),
             );
             arbos_acct.mark_touch();
             evm_changes.insert(arbos, arbos_acct);
@@ -1486,16 +1486,14 @@ mod tests {
             // reads ArbOS state — the account appears in the EVM output with
             // is_touched=true but storage unchanged.
             let _ = state.load_cache_account(ARBOS_STATE_ADDRESS);
-            let mut arbos_evm_account = revm::state::Account {
-                info: revm::state::AccountInfo {
+            let mut arbos_evm_account =
+                revm::state::Account::default().with_info(revm::state::AccountInfo {
                     balance: U256::ZERO,
                     nonce: 1,
                     code_hash: keccak256([]),
                     code: None,
                     account_id: None,
-                },
-                ..Default::default()
-            };
+                });
             arbos_evm_account.mark_touch();
             // No storage entries — EVM read slots but didn't write them
             let mut evm_changes: revm::state::EvmState = Default::default();
@@ -1621,23 +1619,24 @@ mod tests {
             // EVM commit with ArbOS account touched AND a storage slot that was
             // read but not written (EvmStorageSlot with original_value == present_value).
             let _ = state.load_cache_account(ARBOS_STATE_ADDRESS);
-            let mut arbos_evm_account = revm::state::Account {
-                info: revm::state::AccountInfo {
+            let mut arbos_evm_account =
+                revm::state::Account::default().with_info(revm::state::AccountInfo {
                     balance: U256::ZERO,
                     nonce: 1,
                     code_hash: keccak256([]),
                     code: None,
                     account_id: None,
-                },
-                ..Default::default()
-            };
+                });
             arbos_evm_account.mark_touch();
 
             // Add gas_backlog slot as READ-ONLY (original == present, is_changed()=false)
             // This is what happens when the EVM loads a storage slot via SLOAD
             arbos_evm_account.storage.insert(
                 gas_backlog_slot,
-                revm::state::EvmStorageSlot::new(U256::from(552756u64), 0),
+                revm::state::EvmStorageSlot::new(
+                    U256::from(552756u64),
+                    revm::state::TransactionId::ZERO,
+                ),
                 // new() sets original_value = present_value, so is_changed() = false
             );
 

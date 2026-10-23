@@ -32,22 +32,23 @@ const (
 	evmAPIInk uint64 = 59673
 )
 
-// inkTests pin each hostio's exact ink cost, so a change to hostio pricing fails here.
-var inkTests = []systest.Scenario{
-	systest.Test(testRunSimpleInkUsage, withInkArbOS),
-	systest.Test(testRunAccountCodeInkUsage, withInkArbOS),
-	systest.Test(testRunPowInkUsage, withInkArbOS),
-	systest.Test(testRunStorageInkCost, withStylusChargingFixesArbOS),
-	systest.Test(testRunLogInkUsage, withInkArbOS),
-	systest.Test(testRunReturnDataInkUsage, withInkArbOS),
-	systest.Test(testRunCallInkUsage, systest.MinArbOS(params.ArbosVersion_StylusFixes)),
-	systest.Test(testRunCreateInkUsage, withInkArbOS),
-	systest.Test(testRunKeccakInkUsage, withInkArbOS),
-	systest.Test(testRunWriteResultInkUsage, withInkArbOS),
-	systest.Test(testRunReadArgsInkUsage, withInkArbOS),
-	systest.Test(testRunMsgReentrantInkUsage, withInkArbOS),
-	systest.Test(testRunStorageCacheBytes32InkUsage, withInkArbOS),
-	systest.Test(testRunPayForMemoryGrowInkUsage, withInkArbOS),
+// The scenarios in this file pin each hostio's exact ink cost, so a change to hostio pricing
+// fails here.
+func init() {
+	systest.Test(testRunSimpleInkUsage, withInkArbOS)
+	systest.Test(testRunAccountCodeInkUsage, withInkArbOS)
+	systest.Test(testRunPowInkUsage, withInkArbOS)
+	systest.Test(testRunStorageInkCost, withStylusChargingFixesArbOS)
+	systest.Test(testRunLogInkUsage, withInkArbOS)
+	systest.Test(testRunReturnDataInkUsage, withInkArbOS)
+	systest.Test(testRunCallInkUsage, systest.MinArbOS(params.ArbosVersion_StylusFixes))
+	systest.Test(testRunCreateInkUsage, withInkArbOS)
+	systest.Test(testRunKeccakInkUsage, withInkArbOS)
+	systest.Test(testRunWriteResultInkUsage, withInkArbOS)
+	systest.Test(testRunReadArgsInkUsage, withInkArbOS)
+	systest.Test(testRunMsgReentrantInkUsage, withInkArbOS)
+	systest.Test(testRunStorageCacheBytes32InkUsage, withInkArbOS)
+	systest.Test(testRunPayForMemoryGrowInkUsage, withInkArbOS)
 }
 
 var withInkArbOS = systest.MinArbOS(params.ArbosVersion_Stylus)

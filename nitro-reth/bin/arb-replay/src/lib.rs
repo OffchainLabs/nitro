@@ -2,6 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 pub mod assertion_end;
+pub mod execute;
 // TEMPORARY (NIT-5968): delete once the real MEL driver lands.
 pub mod exit_early;
 pub mod programs;

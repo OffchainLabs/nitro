@@ -20,15 +20,15 @@ import (
 // DoesntRevert tests are useful to check if precompile calls revert due to differences in the
 // return types of a contract between go and solidity.
 // They are not a substitute for unit tests, as they don't test the actual functionality of the precompile.
-var precompileDoesntRevertTests = []systest.Scenario{
-	systest.Test(testRunArbAddressTableDoesntRevert),
-	systest.Test(testRunArbAggregatorDoesntRevert),
-	systest.Test(testRunArbosTestDoesntRevert),
-	systest.Test(testRunArbSysDoesntRevert),
+func init() {
+	systest.Test(testRunArbAddressTableDoesntRevert)
+	systest.Test(testRunArbAggregatorDoesntRevert)
+	systest.Test(testRunArbosTestDoesntRevert)
+	systest.Test(testRunArbSysDoesntRevert)
 	// Both pins below are the highest ArbOS gate among the methods their scenario calls.
-	systest.Test(testRunArbOwnerDoesntRevert, systest.MinArbOS(params.ArbosVersion_11)),
-	systest.Test(testRunArbGasInfoDoesntRevert, systest.MinArbOS(params.ArbosVersion_20)),
-	systest.Test(testRunArbRetryableTxDoesntRevert),
+	systest.Test(testRunArbOwnerDoesntRevert, systest.MinArbOS(params.ArbosVersion_11))
+	systest.Test(testRunArbGasInfoDoesntRevert, systest.MinArbOS(params.ArbosVersion_20))
+	systest.Test(testRunArbRetryableTxDoesntRevert)
 }
 
 func testRunArbAddressTableDoesntRevert(env *systest.Env) {
