@@ -28,9 +28,11 @@ fi
 
 # download-machine.sh writes into its working directory and leaves a `latest` link there, which
 # must not replace the locally built target/machines/latest.
-tmp=$(mktemp -d)
+# Staging beside dest makes the final mv a rename. An interrupted run then leaves no partial machine
+# for the skip check above to accept.
+mkdir -p target/machines
+tmp=$(mktemp -d "$root/target/machines/.tmp.XXXXXX")
 trap 'rm -r -f "$tmp"' EXIT
 (cd "$tmp" && "$root/scripts/download-machine.sh" "$tag" "$module_root")
-mkdir -p target/machines
 rm -r -f "$dest"
 mv "$tmp/$module_root" "$dest"
