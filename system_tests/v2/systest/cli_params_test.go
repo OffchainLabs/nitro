@@ -71,3 +71,36 @@ func TestBuildCLIParamsMatrixParsing(t *testing.T) {
 		t.Fatalf("MatrixValidators = %v, want [arbitrator jit]", p.MatrixValidators)
 	}
 }
+
+func TestNodesColumn(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []TestOption
+		sp   scheduleParams
+		want string
+	}{
+		{"sequencer alone", nil, scheduleParams{}, "seq"},
+		{"parent chain", []TestOption{WithL1()}, scheduleParams{}, "l1 seq"},
+		{"implied parent chain", []TestOption{WithL1HTTP()}, scheduleParams{}, "l1 seq"},
+		{"validating nodes", []TestOption{WithSequencer(Validates()), WithFollower(Validates())}, scheduleParams{}, "l1 seq(validates) follower(validates)"},
+		{"follower roles", []TestOption{WithL1(), WithFollower(Sequences()), WithFollower(ExecutionClientOnly())}, scheduleParams{}, "l1 seq follower(sequences) follower(exec-client-only)"},
+		{"staking", []TestOption{WithStakingValidation()}, scheduleParams{}, "l1 seq follower(stakes)"},
+		{"staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower()}, scheduleParams{}, "l1 seq(stakes) follower"},
+		{"the Safe's second staker", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, scheduleParams{}, "l1 seq follower(stakes) follower(stakes)"},
+		{"external follower", []TestOption{WithL1()}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external)"},
+		{"L3", []TestOption{WithL1(), WithL3(), WithL3Follower()}, scheduleParams{}, "l1 seq l3 l3-follower"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			Compose(c.opts...)(b)
+			b.validate()
+			applyFollowerExec(b, c.sp)
+			out := expandMatrix(b, c.sp)
+			if got := nodesColumn(out[0]); got != c.want {
+				t.Fatalf("nodesColumn = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
