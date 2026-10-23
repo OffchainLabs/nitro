@@ -36,7 +36,7 @@ use reth_evm::ConfigureEvm;
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use revm::database::{BundleState, State, StateBuilder};
 
-/// What executing the block produced, short of a state root.
+/// What executing the block produced, header and state root included.
 pub struct ExecutedBlock {
     pub header: Header,
     pub transactions: Vec<ArbTransactionSigned>,
@@ -175,9 +175,13 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let parent_extra = parent_header.extra_data.as_ref();
     let send_root = block_send_root(arb_info.as_ref(), parent_extra);
 
-    let hashed = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
-    let state_root = state_root(state.database.resolver(), parent_header.state_root, &hashed)
-        .expect("the host must serve the trie nodes the new root needs");
+    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+    let state_root = state_root(
+        state.database.resolver(),
+        parent_header.state_root,
+        &hashed_state,
+    )
+    .expect("the host must serve the trie nodes the new root needs");
 
     let header = finalize_header(
         provisional,
@@ -261,9 +265,8 @@ mod tests {
 
     #[test]
     fn the_global_state_reports_the_block_replay_produced() {
-        let chain = ChainFixture::build([]);
+        let (chain, executed, _) = execute_fixture_block();
         let mut oracle = chain.oracle();
-        let (_, executed, _) = execute_fixture_block();
 
         assert_eq!(
             oracle.last_block_hash(),

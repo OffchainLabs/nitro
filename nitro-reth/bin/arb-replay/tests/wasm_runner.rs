@@ -1105,21 +1105,12 @@ fn replay_wasm_reports_the_block_through_the_global_state() {
     with_classic_guest(|stdout, env| {
         let writes = &env.wavmio.bytes32_writes;
         assert_eq!(
-            writes.len(),
-            2,
-            "replay reports exactly the block hash and the send root: {writes:?}"
+            writes.iter().map(|(idx, _)| *idx).collect::<Vec<_>>(),
+            [0, 1],
+            "replay writes the block hash to register 0, then the send root to register 1: {writes:?}"
         );
-
-        let last_block_hash = writes
-            .iter()
-            .find(|(idx, _)| *idx == 0)
-            .map(|(_, word)| B256::from(*word))
-            .expect("the guest must write the last block hash to register 0");
-        let send_root = writes
-            .iter()
-            .find(|(idx, _)| *idx == 1)
-            .map(|(_, word)| B256::from(*word))
-            .expect("the guest must write the send root to register 1");
+        let last_block_hash = B256::from(writes[0].1);
+        let send_root = B256::from(writes[1].1);
 
         assert_ne!(
             last_block_hash,
