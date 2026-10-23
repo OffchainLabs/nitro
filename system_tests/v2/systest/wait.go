@@ -111,10 +111,10 @@ func (e *Env) await(w waitSpec) error {
 	watchL1 := false
 	for {
 		done, current, err := w.check()
-		last = current
 		if err != nil {
 			return e.waitFailed(w, last, start, err, false)
 		}
+		last = current
 		if done {
 			return nil
 		}

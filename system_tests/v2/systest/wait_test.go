@@ -111,6 +111,26 @@ func TestAwaitFailureNamesNodeTargetAndLastValue(t *testing.T) {
 	}
 }
 
+func TestAwaitCheckErrorKeepsTheLastValue(t *testing.T) {
+	e := &Env{t: &recordingT{}, Ctx: t.Context()}
+	sentinel := errors.New("boom")
+	checks := 0
+	err := e.await(waitSpec{
+		desc: "a staked assertion on the rollup",
+		check: func() (bool, string, error) {
+			checks++
+			if checks == 1 {
+				return false, "stakers=0", nil
+			}
+			return false, "", sentinel
+		},
+	})
+	want := "waiting for a staked assertion on the rollup (last stakers=0, after "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, sentinel) {
+		t.Fatalf("got %v, want the check error starting %q", err, want)
+	}
+}
+
 func TestAwaitHintsAtAStillL1(t *testing.T) {
 	h := newTestL1(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
