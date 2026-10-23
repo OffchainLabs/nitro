@@ -149,14 +149,14 @@ type Valnode struct {
 // StartValnode starts a valnode with cfg for one run and stops it after the
 // nodes stop. Call it from a PreBuild's start. With Redis streams on, it creates
 // the streams that a client on redis.TestValidationClientConfig leaves uncreated.
-// With no module roots in cfg, the valnode serves the latest one.
+// With no module roots in cfg, the valnode serves the root the rollup deploys on.
 func StartValnode(s *PreBuildEnv, cfg valnode.Config) *Valnode {
 	t := s.T
 	t.Helper()
 	streams := &cfg.Arbitrator.RedisValidationServerConfig
 	if streams.Enabled() {
 		if len(streams.ModuleRoots) == 0 {
-			root := latestWasmModuleRoot(t)
+			root := moduleRootFor(t, s.Spec)
 			if root == (common.Hash{}) {
 				t.Fatalf("systest: StartValnode: no wasm module root found under target/machines; run `make build-replay-env`")
 			}

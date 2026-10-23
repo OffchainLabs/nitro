@@ -22,7 +22,7 @@ import (
 func configuredWithRoles(t *testing.T, spec Spec, follower *followerParams) (*NodeConfig, []pin) {
 	t.Helper()
 	if follower == nil {
-		c := newNodeConfig(t, spec, arbnode.ConfigDefaultL1Test())
+		c := newNodeConfig(t, spec, arbnode.ConfigDefaultL1Test(), nil)
 		if spec.Validate {
 			if err := configureValidation(c, "ws://shared", spec.ChainTipRecorder); err != nil {
 				t.Fatal(err)
@@ -39,7 +39,7 @@ func configuredWithRoles(t *testing.T, spec Spec, follower *followerParams) (*No
 	if fp.spec.sequences {
 		base = arbnode.ConfigDefaultL1Test()
 	}
-	c := newNodeConfig(t, spec, base)
+	c := newNodeConfig(t, spec, base, nil)
 	if fp.spec.addressFilter {
 		newAddressFilter(t, c.Exec)
 	}

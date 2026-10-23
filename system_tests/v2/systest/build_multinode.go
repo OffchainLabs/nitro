@@ -19,6 +19,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/broadcastclient"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution_consensus"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
@@ -33,10 +34,11 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 	if spec.parentChain {
 		buildSequencer = buildL1L2Node
 	}
-	seqCleanup := buildSequencer(t, ctx, env, overrides)
+	seqCleanup := buildSequencer(t, ctx, env, &overrides)
 	var parentInfo *arbtest.BlockchainTestInfo
+	var rollup *chaininfo.RollupAddresses
 	if env.L1 != nil {
-		parentInfo = env.L1.Info
+		parentInfo, rollup = env.L1.Info, env.L1.rollup
 	}
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L2Followers) {
@@ -51,7 +53,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 
 	for _, fp := range followersFor(overrides) {
 		fp.external = spec.FollowerExec != ""
-		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, parentInfo, env.L2, fp))
+		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, parentInfo, env.L2, rollup, fp))
 	}
 
 	rb.commit()
@@ -98,9 +100,9 @@ func followerName(prefix string, i int) string {
 }
 
 // buildFollowerNode spins a follower of seq that reads seq's batches from its
-// parent chain, whose accounts are parentInfo. With a nil parentInfo, the follower
-// reads seq's feed instead.
-func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, parentInfo *arbtest.BlockchainTestInfo, seq *L2Handle, fp followerParams) *L2Handle {
+// parent chain, whose accounts are parentInfo and whose deployed rollup is rollup.
+// With a nil parentInfo, the follower reads seq's feed instead.
+func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, parentInfo *arbtest.BlockchainTestInfo, seq *L2Handle, rollup *chaininfo.RollupAddresses, fp followerParams) *L2Handle {
 	t.Helper()
 
 	if fp.external {
@@ -114,7 +116,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	case fp.spec.sequences:
 		baseNodeConfig = arbnode.ConfigDefaultL1Test()
 	}
-	cfg := newNodeConfig(t, spec, baseNodeConfig)
+	cfg := newNodeConfig(t, spec, baseNodeConfig, rollup)
 	var addressFilter gofakes3.Backend
 	if fp.spec.addressFilter {
 		addressFilter = newAddressFilter(t, cfg.Exec)
@@ -154,10 +156,13 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
-			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: seq.boot.addresses,
+			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: cfg.Rollup,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
+	}
+	if fp.spec.parentChainFaults {
+		h.boot.injectParentChainFaults()
 	}
 	bootNode(h)
 	return h
@@ -228,7 +233,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 
 	chainConfig := chainConfigFor(spec, overrides)
-	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1NonSequencerTest())
+	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1NonSequencerTest(), env.L1.rollup)
 	if err := applyHooks(cfg, env, "follower", nil, overrides.NodeConfig, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +254,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	fatalCh := make(chan error, 10)
 	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
-		env.L1.Client, env.L2.Consensus.DeployInfo, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
+		env.L1.Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
 		newParentChain(t, ctx, env.L1.Client, nodeConfig), false)
 
 	h := &L2Handle{
