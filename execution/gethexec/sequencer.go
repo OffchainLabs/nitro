@@ -89,8 +89,6 @@ var (
 	pgaOrderingCounter = metrics.NewRegisteredCounter("arb/sequencer/ordering/pga", nil)
 )
 
-var ErrQueueFull = errors.New("sequencer transaction queue is full")
-
 type SequencerConfig struct {
 	Enable                       bool             `koanf:"enable"`
 	MaxBlockSpeed                time.Duration    `koanf:"max-block-speed" reload:"hot"`
@@ -1075,6 +1073,15 @@ func (noSequencerError) Error() string  { return "sequencer temporarily not avai
 func (noSequencerError) ErrorCode() int { return noSequencerErrorCode }
 
 var ErrNoSequencer error = noSequencerError{}
+
+const queueFullErrorCode = -32011
+
+type queueFullError struct{}
+
+func (queueFullError) Error() string  { return "sequencer transaction queue is full" }
+func (queueFullError) ErrorCode() int { return queueFullErrorCode }
+
+var ErrQueueFull error = queueFullError{}
 
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout
 // deadline has passed: it is no longer the chosen sequencer and commits would
