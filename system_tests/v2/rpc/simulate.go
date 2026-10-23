@@ -15,7 +15,7 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var simulateTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunSimulateV1Push0,
 		systest.WithInitDataOverride(func(d *statetransfer.ArbosInitializationInfo) {
 			d.Accounts = append(d.Accounts, statetransfer.AccountInitializationInfo{
@@ -27,7 +27,7 @@ var simulateTests = []systest.Scenario{
 					ContractStorage: make(map[common.Hash]common.Hash),
 				},
 			})
-		})),
+		}))
 }
 
 const push0ContractAddr = "0x9930da85e75d753ca1b704ee53ebff948174384a"

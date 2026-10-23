@@ -262,10 +262,20 @@ impl PayloadTypes for ArbPayloadTypes {
         block: SealedBlock<
             <<Self::BuiltPayload as BuiltPayload>::Primitives as NodePrimitives>::Block,
         >,
+        bal: Option<Bytes>,
     ) -> Self::ExecutionData {
-        let (payload, sidecar) =
-            AlloyExecutionPayload::from_block_unchecked(block.hash(), &block.into_block());
+        let (payload, sidecar) = AlloyExecutionPayload::from_block_unchecked_with_extras(
+            block.hash(),
+            &block.into_block(),
+            bal,
+        );
         ExecutionData { payload, sidecar }
+    }
+}
+
+impl From<ArbBuiltPayload> for ExecutionData {
+    fn from(value: ArbBuiltPayload) -> Self {
+        ArbPayloadTypes::block_to_payload(Arc::unwrap_or_clone(value.block), None)
     }
 }
 
@@ -281,6 +291,7 @@ pub struct ArbEngineTypes<T: PayloadTypes = ArbPayloadTypes> {
 impl<T: PayloadTypes<ExecutionData = ExecutionData>> PayloadTypes for ArbEngineTypes<T>
 where
     T::BuiltPayload: BuiltPayload<Primitives: NodePrimitives<Block = ArbBlock>>,
+    ExecutionData: From<T::BuiltPayload>,
 {
     type ExecutionData = T::ExecutionData;
     type BuiltPayload = T::BuiltPayload;
@@ -290,14 +301,16 @@ where
         block: SealedBlock<
             <<Self::BuiltPayload as BuiltPayload>::Primitives as NodePrimitives>::Block,
         >,
+        bal: Option<Bytes>,
     ) -> Self::ExecutionData {
-        T::block_to_payload(block)
+        T::block_to_payload(block, bal)
     }
 }
 
 impl<T> EngineTypes for ArbEngineTypes<T>
 where
     T: PayloadTypes<ExecutionData = ExecutionData>,
+    ExecutionData: From<T::BuiltPayload>,
     T::BuiltPayload: BuiltPayload<Primitives: NodePrimitives<Block = ArbBlock>>
         + TryInto<ExecutionPayloadV1>
         + TryInto<ExecutionPayloadEnvelopeV2>
