@@ -1177,6 +1177,7 @@ dependencies = [
  "alloy-primitives",
  "arb-alloy-consensus",
  "arb-chain-state",
+ "arb-chainspec",
  "arb-context",
  "arb-evm",
  "arb-primitives",

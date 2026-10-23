@@ -6,6 +6,7 @@ pub mod initialize;
 use std::sync::OnceLock;
 
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
+pub use arb_chainspec::arbos_version::MAX_ARBOS_VERSION_SUPPORTED;
 use arb_primitives::arbos_versions::{
     HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE_ARBITRUM, PRECOMPILE_MIN_ARBOS_VERSIONS,
 };
@@ -70,9 +71,6 @@ cached_root_key!(
     transaction_filtering_root_key,
     TRANSACTION_FILTERER_SUBSPACE
 );
-
-/// The maximum ArbOS version supported by this node.
-pub const MAX_ARBOS_VERSION_SUPPORTED: u64 = 60;
 
 /// Central ArbOS state aggregating all subsystem states.
 pub struct ArbosState<'a, D, B: Burner> {

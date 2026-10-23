@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use alloy_eips::eip4895::GWEI_TO_WEI;
 use alloy_primitives::{Address, U256, address};
 use arb_test_utils::ArbosHarness;
 use arbos::l1_pricing::{
@@ -8,8 +9,6 @@ use arbos::l1_pricing::{
     INITIAL_PER_BATCH_GAS_COST_V12, INITIAL_PER_UNIT_REWARD, TX_DATA_NON_ZERO_GAS_EIP2028,
     byte_count_after_brotli_level, compute_poster_cost_standalone, poster_units_from_bytes,
 };
-
-const ONE_GWEI: u64 = 1_000_000_000;
 
 #[test]
 fn eip2028_nonzero_gas_constant_is_16() {
@@ -36,7 +35,7 @@ fn compute_poster_cost_standalone_zero_if_not_batch_poster() {
     let (cost, units) = compute_poster_cost_standalone(
         b"some tx bytes",
         address!("0101010101010101010101010101010101010101"),
-        U256::from(ONE_GWEI),
+        U256::from(GWEI_TO_WEI),
         0,
     );
     assert_eq!(cost, U256::ZERO);
@@ -48,7 +47,7 @@ fn compute_poster_cost_standalone_nonzero_for_batch_poster() {
     let (cost, units) = compute_poster_cost_standalone(
         b"hello world",
         BATCH_POSTER_ADDRESS,
-        U256::from(ONE_GWEI),
+        U256::from(GWEI_TO_WEI),
         11,
     );
     assert!(units > 0);
