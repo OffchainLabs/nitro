@@ -61,7 +61,7 @@ func waitForChosenSequencer(t *testing.T, ctx context.Context, redisClient redis
 	})
 }
 
-func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
+func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -82,7 +82,13 @@ func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
 	// init DB to known state
 	initRedisForTest(t, ctx, builder.nodeConfig.SeqCoordinator.RedisUrl, nodeNames)
 
+	needsStop := make(map[int]*arbnode.Node)
 	createStartNode := func(nodeNum int) {
+		// Two live coordinators sharing a URL would both claim its lockout.
+		if old, ok := needsStop[nodeNum]; ok {
+			old.StopAndWait()
+			delete(needsStop, nodeNum)
+		}
 		builder.nodeConfig.SeqCoordinator.MyUrl = nodeNames[nodeNum]
 		builder.L2Info = l2Info
 		builder.dataDir = t.TempDir() // set new data dir for each node
@@ -141,30 +147,28 @@ func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
 	}
 
 	waitForMsgEverywhere := func(msgNum arbutil.MessageIndex) {
-		for _, testNode := range testNodes {
+		for nodeNum, testNode := range testNodes {
 			currentNode := testNode.ConsensusNode
 			if currentNode == nil {
 				continue
 			}
-			for attempts := 1; ; attempts++ {
+			pollUntilNoError(t, ctx, 30*time.Second, builder.nodeConfig.SeqCoordinator.UpdateInterval/3, fmt.Sprint(nodeNames[nodeNum], " to reach msg ", msgNum), func() error {
 				msgCount, err := currentNode.TxStreamer.GetMessageCountSync(t)
-				Require(t, err)
+				if err != nil {
+					return err
+				}
 				if msgCount >= msgNum {
-					break
+					return nil
 				}
-				if attempts > 10 {
-					Fatal(t, "timeout waiting for msg ", msgNum, " debug: ", currentNode.SeqCoordinator.DebugPrint())
-				}
-				<-time.After(builder.nodeConfig.SeqCoordinator.UpdateInterval / 3)
-			}
+				return fmt.Errorf("have %d", msgCount)
+			})
 		}
 	}
 
-	var needsStop []*arbnode.Node
 	killNode := func(nodeNum int) {
 		if nodeNum%3 == 0 {
 			testNodes[nodeNum].ConsensusNode.SeqCoordinator.PrepareForShutdown()
-			needsStop = append(needsStop, testNodes[nodeNum].ConsensusNode)
+			needsStop[nodeNum] = testNodes[nodeNum].ConsensusNode
 		} else {
 			testNodes[nodeNum].ConsensusNode.StopAndWait()
 		}
@@ -258,14 +262,24 @@ func TestRedisSeqCoordinatorPrioritiesFlaky(t *testing.T) {
 		}
 
 		// cannot sequence until up to date with all messages
-		for attempts := 0; ; attempts++ {
+		deadline := time.Now().Add(time.Duration(float64(30*time.Second) * getTestTimeoutScale()))
+		for {
+			if time.Now().After(deadline) {
+				debug := ""
+				for nodeNum, testNode := range testNodes {
+					if testNode.ConsensusNode != nil {
+						debug += fmt.Sprint(" ", nodeNum, ": ", testNode.ConsensusNode.SeqCoordinator.DebugPrint())
+					}
+				}
+				Fatal(t, "failed to sequence", "expected", currentSequencer, "messages", sequencedMesssages, "debug", debug)
+			}
 			sequencer := trySequencingEverywhere()
-			if sequencer == -1 && attempts > 15 {
-				Fatal(t, "failed to sequence")
+			if sequencer == -1 {
+				// No node holds the lockout between one releasing it and the next acquiring it.
+				time.Sleep(builder.nodeConfig.SeqCoordinator.UpdateInterval)
+				continue
 			}
-			if sequencer != -1 {
-				sequencedMesssages++
-			}
+			sequencedMesssages++
 			if sequencer == currentSequencer {
 				break
 			}

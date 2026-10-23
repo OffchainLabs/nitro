@@ -27,19 +27,19 @@ const (
 	queueFullCacheSize = 5
 )
 
-var nonceTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunSequencerParallelNonces, systest.WithoutChainOwner(),
 		systest.WithDBEngine(systest.DBEnginePebble),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.NonceFailureCacheExpiry = time.Minute })),
+		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.NonceFailureCacheExpiry = time.Minute }))
 	systest.Test(testRunSequencerNonceTooHigh, systest.WithoutChainOwner(),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.NonceFailureCacheExpiry = nonceFailureExpiry })),
+		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.NonceFailureCacheExpiry = nonceFailureExpiry }))
 	systest.Test(testRunSequencerNonceTooHighQueueFull, systest.WithoutChainOwner(),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 			cfg.Sequencer.NonceFailureCacheSize = queueFullCacheSize
 			cfg.Sequencer.NonceFailureCacheExpiry = time.Minute
-		})),
+		}))
 	// Set-code transactions exist from ArbOS 40 on.
-	systest.Test(testRunSequencerSelfSponsoredSetCodeNonce, systest.MinArbOS(params.ArbosVersion_40)),
+	systest.Test(testRunSequencerSelfSponsoredSetCodeNonce, systest.MinArbOS(params.ArbosVersion_40))
 }
 
 func testRunSequencerParallelNonces(env *systest.Env) {

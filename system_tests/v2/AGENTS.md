@@ -22,7 +22,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 
 | Condition | Use |
 |---|---|
-| Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` (30s) |
+| Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` |
 | Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
 | Tx never included | `RequireNoReceipt` |
 | State no named wait reads | `env.WaitFor(desc, fn, wake...)`, with a comment on the line above saying why. Pass a `changefeed.Feed` channel the test's own component notifies. |
