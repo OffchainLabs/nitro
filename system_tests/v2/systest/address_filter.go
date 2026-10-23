@@ -27,8 +27,8 @@ const (
 
 var addressFilterSalt = uuid.MustParse("3ccf0cbf-b23f-47ba-9c2f-4e7bd672b4c7")
 
-// newAddressFilter returns nil unless spec asks for a filter. The fake S3 has
-// to exist before the build because the node syncs the bucket in Initialize.
+// newAddressFilter returns a nil backend unless spec asks for a filter. The fake S3
+// has to exist before the build because the node syncs the bucket in Initialize.
 func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) gofakes3.Backend {
 	t.Helper()
 	if !spec.AddressFilter {
@@ -45,9 +45,6 @@ func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) gofakes
 	filtering.Enable = true
 	if filtering.TransactionFiltererRPCClient.URL == "" {
 		filtering.TransactionFiltererRPCClient.URL = gethexec.TransactionFiltererURLNone
-	}
-	if len(filtering.AddressFilter.Files) > 0 {
-		t.Fatalf("systest: WithAddressFilter conflicts with an exec override that sets AddressFilter.Files")
 	}
 	filtering.AddressFilter.Files = []addressfilter.FileConfig{{
 		Config: s3syncer.Config{

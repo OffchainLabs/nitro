@@ -15,7 +15,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
@@ -31,26 +30,19 @@ import (
 const validationBackstop = time.Hour
 
 // configureValidation enables block validation on a node against the shared
-// valnode. Errors if execCfg already pins a recorder, or a state scheme the
-// legacy recorder can't use.
-func configureValidation(execCfg *gethexec.Config, nodeCfg *arbnode.Config, valnodeURL string, chainTipRecorder bool) error {
-	if m := execCfg.RecordingDatabase.Mode; m != "" && m != gethexec.BlockRecorderModeLegacy {
-		return fmt.Errorf("systest: pick the block recorder with WithChainTipBlockRecorder; remove the exec-config override (%q)", m)
-	}
-	if len(nodeCfg.BlockValidator.ValidationServerConfigs) == 0 {
+// valnode. It runs before the config hooks, which can point the node at another valnode.
+func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder bool) error {
+	if len(c.Node.BlockValidator.ValidationServerConfigs) == 0 {
 		return fmt.Errorf("systest: validation requires a ValidationServerConfigs entry")
 	}
-	hash := string(StateSchemeHash)
 	if chainTipRecorder {
-		execCfg.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip
-	} else if s := execCfg.Caching.StateScheme; s != "" && s != hash {
-		return fmt.Errorf("systest: the legacy block recorder requires the hash state scheme; remove the conflicting exec-config override (%q)", s)
+		c.Exec.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip
 	} else {
-		execCfg.Caching.StateScheme = hash
-		execCfg.Caching.Archive = true
+		c.Exec.Caching.StateScheme = string(StateSchemeHash)
+		c.Exec.Caching.Archive = true
 	}
-	nodeCfg.BlockValidator.Enable = true
-	nodeCfg.BlockValidator.ValidationServerConfigs[0].URL = valnodeURL
+	c.Node.BlockValidator.Enable = true
+	c.Node.BlockValidator.ValidationServerConfigs[0].URL = valnodeURL
 	return nil
 }
 
@@ -126,7 +118,7 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
-func mustEnableValidation(t *testing.T, kind ValidatorKind, execCfg *gethexec.Config, nodeCfg *arbnode.Config, chainTipRecorder bool, missingMsg string) {
+func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chainTipRecorder bool, missingMsg string) {
 	t.Helper()
 	ok, err := machinesAvailable()
 	if err != nil {
@@ -139,7 +131,7 @@ func mustEnableValidation(t *testing.T, kind ValidatorKind, execCfg *gethexec.Co
 	if err != nil {
 		t.Fatalf("systest: start %s valnode: %v", kind, err)
 	}
-	if err := configureValidation(execCfg, nodeCfg, url, chainTipRecorder); err != nil {
+	if err := configureValidation(c, url, chainTipRecorder); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -309,12 +301,9 @@ func lowestValidated(bvs []*staker.BlockValidator) arbutil.MessageIndex {
 	return lowest
 }
 
-// verifyStaked is the WithStakingValidation post-hook: it waits until a
-// validator is staked and an assertion beyond genesis exists on the rollup.
+// verifyStaked is the post-hook of every test with a staking node: it waits until
+// a validator is staked and an assertion beyond genesis exists on the rollup.
 func verifyStaked(e *Env) error {
-	if e.Spec.Topology != TopologyStakingValidation {
-		return nil
-	}
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
