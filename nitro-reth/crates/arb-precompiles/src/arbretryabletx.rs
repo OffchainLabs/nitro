@@ -377,6 +377,14 @@ fn handle_redeem(
     charge_precompile_gas(gas_used, COPY_WORD_GAS);
     let _ = gas_used_so_far;
 
+    let internals = input.internals_mut();
+    ctx.block
+        .arbos_state(internals)
+        .map_err(ArbPrecompileError::fatal)?
+        .l2_pricing_state
+        .shrink_backlog(internals, gas_to_donate)
+        .map_err(ArbPrecompileError::fatal)?;
+
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         retry_tx_hash.to_vec().into(),
@@ -556,50 +564,38 @@ fn compute_actual_backlog_cost(
     if arbos_version >= ARBOS_VERSION_60 {
         return Ok(MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST);
     }
-    if arbos_version >= ARBOS_VERSION_MULTI_CONSTRAINT_FIX {
-        let internals = input.internals_mut();
-        let arb_state = ctx
-            .block
-            .arbos_state(internals)
-            .map_err(ArbPrecompileError::fatal)?;
-        let len = arb_state
-            .l2_pricing_state
+    let internals = input.internals_mut();
+    let l2_pricing_state = &ctx
+        .block
+        .arbos_state(internals)
+        .map_err(ArbPrecompileError::fatal)?
+        .l2_pricing_state;
+    let mut cost = 0;
+    if arbos_version >= ARBOS_VERSION_50 {
+        cost += STORAGE_READ_GAS;
+        let constraint_count = l2_pricing_state
             .gas_constraints_length(internals)
             .map_err(ArbPrecompileError::fatal)?;
-        if len > 0 {
-            let mut total = 2 * STORAGE_READ_GAS;
-            for i in 0..len {
-                let constraint = arb_state.l2_pricing_state.open_gas_constraint_at(i);
-                let backlog = constraint
+        if constraint_count > 0 {
+            cost += STORAGE_READ_GAS;
+            for index in 0..constraint_count {
+                let backlog = l2_pricing_state
+                    .open_gas_constraint_at(index)
                     .backlog(internals)
                     .map_err(ArbPrecompileError::fatal)?;
-                total += constraint_actual_backlog_cost(backlog, gas_to_donate);
+                cost += backlog_update_cost(backlog, gas_to_donate);
             }
-            return Ok(total);
+            return Ok(cost);
         }
     }
-    let mut cost = legacy_actual_backlog_cost(ctx.block.current_gas_backlog(), gas_to_donate);
-    if arbos_version >= ARBOS_VERSION_50 {
-        // Matches the constraints-length read reserved in compute_backlog_update_cost.
-        cost += STORAGE_READ_GAS;
-    }
-    Ok(cost)
+    let backlog = l2_pricing_state
+        .gas_backlog(internals)
+        .map_err(ArbPrecompileError::fatal)?;
+    Ok(cost + backlog_update_cost(backlog, gas_to_donate))
 }
 
-fn legacy_actual_backlog_cost(current_backlog: u64, gas_to_donate: u64) -> u64 {
-    let new_backlog = current_backlog.saturating_sub(gas_to_donate);
-    let write_cost = if new_backlog == 0 {
-        STORAGE_WRITE_ZERO_GAS
-    } else {
-        STORAGE_WRITE_GAS
-    };
-    STORAGE_READ_GAS + write_cost
-}
-
-#[inline]
-fn constraint_actual_backlog_cost(current_backlog: u64, gas_to_donate: u64) -> u64 {
-    let new_backlog = current_backlog.saturating_sub(gas_to_donate);
-    let write_cost = if new_backlog == 0 {
+fn backlog_update_cost(current_backlog: u64, gas_to_donate: u64) -> u64 {
+    let write_cost = if current_backlog.saturating_sub(gas_to_donate) == 0 {
         STORAGE_WRITE_ZERO_GAS
     } else {
         STORAGE_WRITE_GAS
@@ -629,25 +625,25 @@ mod redeem_gas_tests {
     #[test]
     fn drains_backlog_to_zero_uses_sstore_reset() {
         assert_eq!(
-            legacy_actual_backlog_cost(100_000, 100_000),
+            backlog_update_cost(100_000, 100_000),
             STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS,
         );
-        assert_eq!(legacy_actual_backlog_cost(100_000, 100_000), 5_800);
+        assert_eq!(backlog_update_cost(100_000, 100_000), 5_800);
     }
 
     #[test]
     fn drains_backlog_partially_uses_sstore_set() {
         assert_eq!(
-            legacy_actual_backlog_cost(100_000, 99_000),
+            backlog_update_cost(100_000, 99_000),
             STORAGE_READ_GAS + STORAGE_WRITE_GAS,
         );
-        assert_eq!(legacy_actual_backlog_cost(100_000, 99_000), 20_800);
+        assert_eq!(backlog_update_cost(100_000, 99_000), 20_800);
     }
 
     #[test]
     fn donate_exceeds_backlog_saturates_to_zero() {
         assert_eq!(
-            legacy_actual_backlog_cost(50_000, 200_000),
+            backlog_update_cost(50_000, 200_000),
             STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS,
         );
     }
@@ -655,7 +651,7 @@ mod redeem_gas_tests {
     #[test]
     fn empty_backlog_zero_donate_still_writes_zero() {
         assert_eq!(
-            legacy_actual_backlog_cost(0, 0),
+            backlog_update_cost(0, 0),
             STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS,
         );
     }
@@ -663,24 +659,8 @@ mod redeem_gas_tests {
     #[test]
     fn full_drain_uses_reset_cost_15000_below_static_set() {
         let static_set_cost = STORAGE_READ_GAS + STORAGE_WRITE_GAS;
-        let drain_cost = legacy_actual_backlog_cost(100_000, 100_000);
+        let drain_cost = backlog_update_cost(100_000, 100_000);
         assert_eq!(static_set_cost - drain_cost, 15_000);
-    }
-
-    #[test]
-    fn constraint_with_remaining_backlog_charges_sstore_set() {
-        assert_eq!(
-            constraint_actual_backlog_cost(10_000_000, 1_100_000),
-            STORAGE_READ_GAS + STORAGE_WRITE_GAS,
-        );
-    }
-
-    #[test]
-    fn constraint_draining_to_zero_charges_sstore_reset() {
-        assert_eq!(
-            constraint_actual_backlog_cost(100_000, 100_000),
-            STORAGE_READ_GAS + STORAGE_WRITE_ZERO_GAS,
-        );
     }
 
     #[test]
@@ -691,7 +671,7 @@ mod redeem_gas_tests {
         let reservation = 2 * STORAGE_READ_GAS + len * (STORAGE_READ_GAS + STORAGE_WRITE_GAS);
         let actual = 2 * STORAGE_READ_GAS
             + (0..len)
-                .map(|_| constraint_actual_backlog_cost(per_constraint_backlog, gas_to_donate))
+                .map(|_| backlog_update_cost(per_constraint_backlog, gas_to_donate))
                 .sum::<u64>();
         assert_eq!(actual, reservation);
     }
@@ -716,7 +696,7 @@ mod redeem_gas_tests {
 
         let actual = 2 * STORAGE_READ_GAS
             + (0..len)
-                .map(|_| constraint_actual_backlog_cost(backlog_per_constraint, gas_to_donate))
+                .map(|_| backlog_update_cost(backlog_per_constraint, gas_to_donate))
                 .sum::<u64>();
         let total =
             gas_used_so_far + REDEEM_SCHEDULED_EVENT_COST + gas_to_donate + actual + COPY_WORD_GAS;

@@ -10,18 +10,30 @@ mod common;
 
 use alloy_evm::precompiles::DynPrecompile;
 use alloy_primitives::{Address, B256, U256, address};
-use arb_precompiles::{create_arbgasinfo_precompile, create_arbowner_precompile};
+use arb_precompiles::{
+    create_arbgasinfo_precompile, create_arbowner_precompile, create_arbretryabletx_precompile,
+};
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
-    layout::{CHAIN_OWNER_SUBSPACE, ROOT_STORAGE_KEY, derive_subspace_key, map_slot_b256},
+    layout::{
+        CHAIN_OWNER_SUBSPACE, RETRYABLES_SUBSPACE, ROOT_STORAGE_KEY, derive_subspace_key,
+        gas_constraints_vec_key, map_slot, map_slot_b256, vector_element_field,
+    },
 };
-use common::{PrecompileTest, calldata, word_u64};
+use common::{PrecompileRun, PrecompileTest, calldata, word_u64};
+
+const CONSTRAINT_COUNT: u64 = 6;
+const BACKLOG: u64 = 848_198;
+const UNUSED_RESERVATION: u64 = CONSTRAINT_COUNT * (20_000 - 5_000);
 
 fn arbowner(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
     create_arbowner_precompile(ctx)
 }
 fn arbgasinfo(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
     create_arbgasinfo_precompile(ctx)
+}
+fn arbretryabletx(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
+    create_arbretryabletx_precompile(ctx)
 }
 
 const OWNER: Address = address!("00000000000000000000000000000000000000aa");
@@ -206,4 +218,56 @@ fn constraints_storage_replace_clears_old() {
     let got = decode_gas_pricing_constraints(run.output());
     assert_eq!(got.len(), 1, "old constraints must be cleared");
     assert_eq!(got[0], [7_000_000, 12, 50_000_000]);
+}
+
+/// In Arbitrum One block 494496230 one transaction redeemed the same ticket twice with six
+/// constraints. The first redeem drains every backlog, so the second must price its backlog
+/// writes as writes to zero.
+#[test]
+fn second_redeem_prices_backlog_writes_against_drained_backlog() {
+    let ticket_id = B256::repeat_byte(0x33);
+    let retryables_key = derive_subspace_key(ROOT_STORAGE_KEY, RETRYABLES_SUBSPACE);
+    let ticket_key = derive_subspace_key(retryables_key.as_slice(), ticket_id.as_slice());
+    let constraints = owner_fixture(51)
+        .call(
+            arbowner,
+            &set_gas_pricing_calldata(&[[7_000_000, 102, BACKLOG]; CONSTRAINT_COUNT as usize]),
+        )
+        .continue_into(owner_fixture(51), ARBOS_STATE_ADDRESS)
+        .storage(
+            ARBOS_STATE_ADDRESS,
+            map_slot(ticket_key.as_slice(), 5),
+            U256::from(2_000_000_000u64),
+        );
+
+    let redeem = |base: PrecompileTest, gas: u64| {
+        let run = base
+            .gas(gas)
+            .call(arbretryabletx, &calldata("redeem(bytes32)", &[ticket_id]));
+        assert!(!run.assert_ok().is_revert(), "redeem must succeed");
+        run
+    };
+    let backlogs = |run: &PrecompileRun| {
+        (0..CONSTRAINT_COUNT)
+            .map(|index| {
+                run.storage(
+                    ARBOS_STATE_ADDRESS,
+                    vector_element_field(&gas_constraints_vec_key(), index, 2),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let first = redeem(constraints, 2_000_000);
+    assert_eq!(first.gas_used(), 2_000_000 - UNUSED_RESERVATION);
+    assert_eq!(
+        backlogs(&first),
+        vec![U256::ZERO; CONSTRAINT_COUNT as usize]
+    );
+
+    let second = redeem(
+        first.continue_into(owner_fixture(51), ARBOS_STATE_ADDRESS),
+        600_000,
+    );
+    assert_eq!(second.gas_used(), 600_000 - UNUSED_RESERVATION);
 }
