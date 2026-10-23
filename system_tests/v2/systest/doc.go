@@ -17,17 +17,17 @@
 //   - A category is an opt-in group. A test outside the default category runs
 //     only when -systest.categories names it.
 //
-// # Topologies
+// # Nodes
 //
-// A test picks at most one topology option, and weight follows from it:
+// A test declares its nodes, and the topology and weight follow from them:
 //
-//   - none: the L2 sequencer, weight 1
-//   - [WithL1]: L1 and the L2 sequencer, weight 2
-//   - [WithMultiNode]: L1, the L2 sequencer, and an L2 follower, weight 3
-//   - [WithStakingValidation]: L1, the L2 sequencer, and an L2 follower that
-//     validates and stakes, weight 4
+//   - the L2 sequencer alone, weight 1
+//   - a parent chain, from [WithL1] or an option that needs one, weight 2
+//   - an L2 follower from [WithFollower], weight 3
 //
-// Any test that validates weighs 4, and no option sets weight directly.
+// Any test that validates or has more than one follower weighs 4, and no option
+// sets weight directly. [WithSequencer] and [WithFollower] take node options
+// such as [Validates] and [Config]. [WithNodeConfig] changes every node.
 //
 // [WithL3] adds an L3 sequencer on the L2 to any topology but the default, and
 // [WithL3Follower] an L3 follower. Each L3 node adds 1 to the weight, up to 4.
@@ -43,7 +43,7 @@
 // Scenarios never call t.Parallel. The runner decides what runs in parallel,
 // and a scenario uses [Env.Go] or [Env.Group] for concurrent work.
 //
-// Validation is opt-in, through [WithValidation] or [WithStakingValidation].
+// Validation is opt-in, through [Validates] or [Stakes] on a node.
 // It runs after the scenario returns and validates through the last block that
 // holds a non-internal transaction.
 // It uses JIT unless [WithValidator] or [MatrixValidator] picks another validator.
