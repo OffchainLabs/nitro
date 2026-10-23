@@ -12,11 +12,11 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var storageFlushTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunStylusStorageFlush, systest.Named("StylusStorageFlushPublishedMachine"),
 		systest.WithL1(), systest.WithValidation(), systest.WithValidatorKind(systest.ValidatorArbitrator),
 		systest.WithModuleRoot(systest.PublishedRelease().Machine), systest.WithArbOS(params.ArbosVersion_51),
-		withMinedReverts),
+		withMinedReverts)
 }
 
 // testRunStylusStorageFlush asserts that the stylusTracer records a storage cache flush only when

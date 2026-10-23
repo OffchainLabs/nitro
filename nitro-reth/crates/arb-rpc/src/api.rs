@@ -7,8 +7,12 @@
 
 use std::{sync::Arc, time::Duration};
 
+use alloy_eip7928::BlockAccessList;
 use alloy_primitives::{Address, B256, StorageKey, U256};
-use alloy_rpc_types_eth::{BlockId, state::StateOverride};
+use alloy_rpc_types_eth::{
+    BlockId,
+    state::{EvmOverrides, StateOverride},
+};
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
     layout::{
@@ -299,8 +303,6 @@ where
     where
         RpcTxReq<<Rpc as RpcConvert>::Network>: From<alloy_rpc_types_eth::TransactionRequest>,
     {
-        use alloy_rpc_types_eth::state::EvmOverrides;
-
         const CALL_STIPEND: u64 = 2300;
         const ERROR_RATIO: f64 = 0.015;
 
@@ -365,7 +367,7 @@ where
         &self,
         input: &alloy_primitives::Bytes,
         at: BlockId,
-        state_override: Option<StateOverride>,
+        overrides: EvmOverrides,
     ) -> Result<U256, EthApiError>
     where
         RpcTxReq<<Rpc as RpcConvert>::Network>: From<alloy_rpc_types_eth::TransactionRequest>,
@@ -437,8 +439,7 @@ where
         // estimation machinery. The equivalent call has the exact
         // same state transitions as what the auto-redeem runs, so
         // its gas result is the auto-redeem's gas 1:1.
-        let redeem_gas =
-            EstimateCall::estimate_gas_at(self, equivalent_req, at, state_override).await?;
+        let redeem_gas = EstimateCall::estimate_gas_at(self, equivalent_req, at, overrides).await?;
 
         // Submit-retryable intrinsic gas matches the default
         // IntrinsicGas for ArbitrumSubmitRetryableTx: 21,000 tx base +
@@ -466,7 +467,7 @@ where
         &self,
         input: &alloy_primitives::Bytes,
         at: BlockId,
-        _overrides: alloy_rpc_types_eth::state::EvmOverrides,
+        _overrides: EvmOverrides,
     ) -> Result<alloy_primitives::Bytes, EthApiError>
     where
         RpcTxReq<<Rpc as RpcConvert>::Network>: From<alloy_rpc_types_eth::TransactionRequest>,
@@ -913,7 +914,19 @@ where
 {
     /// `eth_gasPrice` returns just the latest base fee — there is no
     /// priority-fee market on this chain.
+    #[allow(clippy::manual_async_fn)]
     fn gas_price(&self) -> impl std::future::Future<Output = Result<U256, Self::Error>> + Send
+    where
+        Self: reth_rpc_eth_api::helpers::LoadBlock,
+    {
+        async move { Ok(EthFees::base_fee(self).await?.unwrap_or_default()) }
+    }
+
+    /// `eth_baseFee` reports the head base fee unchanged, like Nitro; reth's
+    /// default projects it with Ethereum's EIP-1559 formula.
+    fn base_fee(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<U256>, Self::Error>> + Send
     where
         Self: reth_rpc_eth_api::helpers::LoadBlock,
     {
@@ -926,11 +939,9 @@ where
                 .map_err(|e| EthApiError::Internal(e.into()))?;
             let header_opt = HeaderProvider::sealed_header(self.provider(), best)
                 .map_err(|e| EthApiError::Internal(e.into()))?;
-            let base_fee = match header_opt {
-                Some(sealed) => sealed.header().base_fee_per_gas().unwrap_or_default(),
-                None => 0,
-            };
-            Ok(U256::from(base_fee))
+            Ok(header_opt
+                .and_then(|sealed| sealed.header().base_fee_per_gas())
+                .map(U256::from))
         }
     }
 
@@ -972,7 +983,7 @@ where
     async fn get_block_access_list(
         &self,
         _block_id: BlockId,
-    ) -> Result<Option<alloy_eips::eip7928::BlockAccessList>, Self::Error> {
+    ) -> Result<Option<BlockAccessList>, Self::Error> {
         Err(EthApiError::Unsupported(
             "eth_getBlockAccessList is not supported on Arbitrum",
         ))
@@ -1149,6 +1160,11 @@ where
     }
 
     #[inline]
+    fn compute_state_root_for_eth_simulate(&self) -> bool {
+        self.inner.compute_state_root_for_eth_simulate()
+    }
+
+    #[inline]
     fn evm_memory_limit(&self) -> u64 {
         self.inner.evm_memory_limit()
     }
@@ -1191,7 +1207,7 @@ where
         &self,
         request: RpcTxReq<<Self::RpcConvert as RpcConvert>::Network>,
         at: BlockId,
-        state_override: Option<StateOverride>,
+        overrides: EvmOverrides,
     ) -> impl std::future::Future<Output = Result<U256, Self::Error>> + Send {
         async move {
             use alloy_primitives::TxKind;
@@ -1218,17 +1234,14 @@ where
                 && buf.len() >= 4
                 && buf[..4] == [0xc3, 0xdc, 0x58, 0x79]
             {
-                return self
-                    .estimate_retryable_ticket_gas(buf, at, state_override)
-                    .await;
+                return self.estimate_retryable_ticket_gas(buf, at, overrides).await;
             }
 
             // Extract calldata length before request is consumed by the binary search.
             let calldata_len = input_bytes.as_ref().map(|b| b.len()).unwrap_or(0);
 
             // Run the standard binary search to find compute gas.
-            let compute_gas =
-                EstimateCall::estimate_gas_at(self, request, at, state_override).await?;
+            let compute_gas = EstimateCall::estimate_gas_at(self, request, at, overrides).await?;
 
             // Add L1 posting gas.
             let l1_gas = self.l1_posting_gas(calldata_len, at)?;
@@ -1250,7 +1263,7 @@ where
         &self,
         request: RpcTxReq<<Self::RpcConvert as RpcConvert>::Network>,
         block_number: Option<BlockId>,
-        overrides: alloy_rpc_types_eth::state::EvmOverrides,
+        overrides: EvmOverrides,
     ) -> impl std::future::Future<Output = Result<alloy_primitives::Bytes, Self::Error>> + Send
     {
         async move {

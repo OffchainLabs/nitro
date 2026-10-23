@@ -341,6 +341,9 @@ func (c *SeqCoordinator) acquireLockoutAndWriteMessage(ctx context.Context, msgC
 		if !wasEmpty && (current != c.config.Url()) {
 			return fmt.Errorf("%w: failed to catch lock. redis shows chosen: %s", execution.ErrRetrySequencer, current)
 		}
+		if wasEmpty && !setWantsLockout {
+			return fmt.Errorf("%w: avoiding the lockout", execution.ErrRetrySequencer)
+		}
 		remoteMsgCount, err := c.getRemoteMsgCountImpl(ctx, tx)
 		if err != nil {
 			return err
@@ -828,8 +831,10 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 		log.Warn("sequencer is not synced", detailsList...)
 	}
 
+	wantsLockout := synced && !c.AvoidingLockout()
+
 	// can take over as main sequencer?
-	if synced && localMsgCount >= remoteMsgCount && chosenSeq == c.config.Url() {
+	if wantsLockout && localMsgCount >= remoteMsgCount && chosenSeq == c.config.Url() {
 		if c.sequencer == nil {
 			log.Error("myurl main sequencer, but no sequencer exists")
 			return c.noRedisError(), nil
@@ -875,7 +880,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 
 	// update wanting the lockout
 	var wantsLockoutErr error
-	if synced && !c.AvoidingLockout() {
+	if wantsLockout {
 		//nolint:nilerr	// we want to retry after redis error
 		wantsLockoutErr = c.wantsLockoutUpdate(ctx, c.RedisCoordinator().Client)
 	} else {
