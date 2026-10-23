@@ -8,6 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -109,7 +113,7 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
-			initData: l2Info.ArbInitData, wasmRoot: latestWasmModuleRoot(t),
+			initData: l2Info.ArbInitData, wasmRoot: moduleRootFor(t, spec),
 		},
 	}
 	bootNode(h)
@@ -394,14 +398,40 @@ func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *nod
 	return consensusNode
 }
 
-// latestWasmModuleRoot returns the newest wasm module root under target/machines.
-func latestWasmModuleRoot(t *testing.T) common.Hash {
+// moduleRootFor returns the root the rollup deploys on: WithModuleRoot's machine, or else the
+// `latest` machine's, which is the zero hash when none is built.
+func moduleRootFor(t *testing.T, spec Spec) common.Hash {
 	t.Helper()
 	locator, err := server_common.NewMachineLocator("")
 	if err != nil {
 		t.Fatalf("NewMachineLocator: %v", err)
 	}
-	return locator.LatestWasmModuleRoot()
+	if spec.moduleRoot == "" {
+		return locator.LatestWasmModuleRoot()
+	}
+	root, err := namedModuleRoot(locator, spec.moduleRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// namedModuleRoot reads machine's root. The valnode serves a root only from a directory named by
+// its hash, so a root with no such directory is an error too.
+func namedModuleRoot(locator *server_common.MachineLocator, machine string) (common.Hash, error) {
+	dir := locator.RootPath()
+	if dir == "" {
+		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) found no machines; run `make build-replay-env` and build the machine", machine)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, machine, "module-root.txt"))
+	if err != nil {
+		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) needs the machine built under %s: %w", machine, dir, err)
+	}
+	root := common.HexToHash(strings.TrimSpace(string(data)))
+	if !slices.Contains(locator.ModuleRoots(), root) {
+		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) needs %s for the validation server to load its root", machine, filepath.Join(dir, root.Hex()))
+	}
+	return root, nil
 }
 
 // startNode wires the built pieces into h and starts its nodes with the fatal

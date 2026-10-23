@@ -100,7 +100,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	closeL1Chain := l1.close
 	rb.stage(closeL1Chain)
 
-	wasmModuleRoot := latestWasmModuleRoot(t)
+	wasmModuleRoot := moduleRootFor(t, spec)
 	if wasmModuleRoot == (common.Hash{}) {
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}

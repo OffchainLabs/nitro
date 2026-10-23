@@ -55,6 +55,7 @@ type builder struct {
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
 	l1HTTP               bool
+	moduleRoot           string
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
 	fastConfirm          containers.Option[FastConfirmer]
@@ -166,7 +167,7 @@ func (b *builder) validate() {
 // needs one.
 func (b *builder) hasParentChain() bool {
 	return b.l1 || b.validates() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
-		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP
+		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != ""
 }
 
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
@@ -349,6 +350,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
+		moduleRoot:         b.moduleRoot,
 		Validate:           b.sequencer.validates,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
