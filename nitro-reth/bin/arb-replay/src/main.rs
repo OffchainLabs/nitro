@@ -31,10 +31,14 @@ fn main() {
             // Same host imports as the full build.
             arb_crypto::install();
             let mut oracle = HostOracle::ready();
-            let (standin_payload_hash, config) = read_mel_inputs(oracle);
+            let (target_parent_chain_block_hash, config) = read_mel_inputs(oracle);
             let resolver = OracleResolver::new(oracle);
-            let status =
-                arb_replay::exit_early::run(&mut oracle, resolver, standin_payload_hash, config);
+            let status = arb_replay::exit_early::run(
+                &mut oracle,
+                resolver,
+                target_parent_chain_block_hash,
+                config,
+            );
             // A MEL run always ends with an explicit status, never by returning.
             oracle.halt(status);
         }
