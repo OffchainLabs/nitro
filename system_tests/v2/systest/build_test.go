@@ -16,6 +16,9 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
+	"github.com/offchainlabs/nitro/solgen/go/mocks_legacy_gen"
+	"github.com/offchainlabs/nitro/solgen/go/yulgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/validator/server_common"
@@ -180,7 +183,7 @@ func TestNamedModuleRoot(t *testing.T) {
 
 func TestApplyHooksRunsSharedHooksFirst(t *testing.T) {
 	e := newEnv(t, context.Background(), Spec{Name: "Hooked"})
-	c := newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1NonSequencerTest())
+	c := newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1NonSequencerTest(), nil)
 	shared := []func(*NodeConfig, *Env){func(c *NodeConfig, got *Env) {
 		if got.Spec.Name != "Hooked" {
 			t.Error("a WithNodeConfig hook got another Env")
@@ -207,10 +210,51 @@ func TestSequencerConfigReachesOnlyTheSequencer(t *testing.T) {
 		return []func(*NodeConfig, *Env){func(*NodeConfig, *Env) { reached = append(reached, name) }}
 	}
 	ov := overrides{Sequencer: nodeSpec{config: mark("sequencer")}, Followers: []nodeSpec{{config: mark("follower")}}}
-	configureSequencer(t, newEnv(t, context.Background(), Spec{}), Spec{}, ov, arbnode.ConfigDefaultL2Test())
+	configureSequencer(t, newEnv(t, context.Background(), Spec{}), Spec{}, ov, arbnode.ConfigDefaultL2Test(), nil)
 	if !slices.Equal(reached, []string{"sequencer"}) {
 		t.Fatalf("configuring the sequencer ran %v, want only its own hook", reached)
 	}
+}
+
+// deployStubInbox deploys a bridge and a SequencerInboxStub holding the init
+// message, and returns their addresses.
+func deployStubInbox(s *PreBuildEnv) chaininfo.RollupAddresses {
+	l1 := s.L1
+	opts := l1.Info.GetDefaultTransactOpts("RollupOwner", s.Ctx)
+	bridgeAddr, tx, bridge, err := mocks_legacy_gen.DeployBridgeUnproxied(&opts, l1.Client)
+	l1.Succeeds(tx, err)
+	reader4844, tx, _, err := yulgen.DeployReader4844(&opts, l1.Client)
+	l1.Succeeds(tx, err)
+	timeBounds := mocks_legacy_gen.ISequencerInboxMaxTimeVariation{
+		DelayBlocks:   big.NewInt(10000),
+		FutureBlocks:  big.NewInt(10000),
+		DelaySeconds:  big.NewInt(10000),
+		FutureSeconds: big.NewInt(10000),
+	}
+	inboxAddr, tx, inbox, err := mocks_legacy_gen.DeploySequencerInboxStub(&opts, l1.Client, bridgeAddr,
+		l1.Info.GetAddress("Sequencer"), timeBounds, big.NewInt(117964), reader4844, false)
+	l1.Succeeds(tx, err)
+	l1.Succeeds(bridge.SetSequencerInbox(&opts, inboxAddr))
+	l1.Succeeds(bridge.SetDelayedInbox(&opts, inboxAddr, true))
+	l1.Succeeds(inbox.AddInitMessage(&opts, chainConfigForSpec(s.Spec).ChainID))
+	return chaininfo.RollupAddresses{Bridge: bridgeAddr, SequencerInbox: inboxAddr}
+}
+
+func TestNodeConfigRollupPointsOnlyItsOwnNodeAtAPreBuiltInbox(t *testing.T) {
+	stub := NewPreBuild(deployStubInbox)
+	readStub := func(c *NodeConfig, env *Env) {
+		c.Rollup.Bridge = stub.Get(env).Bridge
+		c.Rollup.SequencerInbox = stub.Get(env).SequencerInbox
+	}
+	runOne(t, preBuildItem(func(env *Env) {
+		stubInbox, deployedInbox := stub.Get(env).SequencerInbox, env.L1.Info.GetAddress("SequencerInbox")
+		env.Equal(stubInbox, env.L2.Consensus.DeployInfo.SequencerInbox, "sequencer's inbox")
+		env.Equal(deployedInbox, env.Followers()[0].Consensus.DeployInfo.SequencerInbox, "plain follower's inbox")
+		env.Equal(stubInbox, env.Followers()[1].Consensus.DeployInfo.SequencerInbox, "stub follower's inbox")
+	}, WithL1(), WithPreBuild(stub),
+		WithSequencer(Config(readStub)),
+		WithFollower(),
+		WithFollower(Config(readStub))))
 }
 
 func TestStakingNodesTakeAccountsInNodeOrder(t *testing.T) {

@@ -86,7 +86,7 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	case TopologyL2Only:
 		return buildL2Node(t, ctx, e, overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, overrides)
+		return buildL1L2Node(t, ctx, e, &overrides)
 	case TopologyMultiNode:
 		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
@@ -104,8 +104,9 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 	defer rb.run()
 
 	chainConfig := chainConfigFor(spec, overrides)
-	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	overrides = e.startPreBuilds(ctx, overrides, l2Info)
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
@@ -150,6 +151,8 @@ type nodeBoot struct {
 	blobReader      containers.Option[daprovider.BlobReader]
 	wasmRoot        common.Hash
 	execClientOnly  bool
+	// faults is nil unless the node declared ParentChainFaults.
+	faults *ParentChainFaultInjector
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
@@ -227,16 +230,17 @@ func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
 	return chainConfig
 }
 
-// newNodeConfig returns a node's harness defaults, with base as its consensus config.
-func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config) *NodeConfig {
+// newNodeConfig returns a node's harness defaults, with base as its consensus config
+// and rollup as the contracts it reads.
+func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaininfo.RollupAddresses) *NodeConfig {
 	t.Helper()
-	return &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec)}
+	return &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec), Rollup: cloneRollup(rollup)}
 }
 
 // configureSequencer builds env.L2's config with the roles spec gives it.
-func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config) (*NodeConfig, gofakes3.Backend) {
+func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
-	c := newNodeConfig(t, spec, base)
+	c := newNodeConfig(t, spec, base, rollup)
 	addressFilter := newAddressFilter(t, spec, c.Exec)
 	if spec.Validate {
 		mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")

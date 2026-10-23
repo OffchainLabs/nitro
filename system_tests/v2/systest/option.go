@@ -362,14 +362,15 @@ func WithPostHook(h Hook) TestOption {
 	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
 }
 
-// WithPreBuild runs p's start before each run builds its nodes. Every matrix
-// cell and Named registration gets its own resource. The scenario and the
+// WithPreBuild runs p's start once per run, after the rollup deploys on the L1
+// of a test that has one, and before the first L2 node is configured. Every
+// matrix cell and Named registration gets its own resource. The scenario and the
 // nodes' Config hooks read the result with p.Get.
 //
 // Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
 // fails through T, panics, or returns after the time limit fails the run before
-// the build, and the cleanups registered so far still run. Panics if p is nil or
-// applied twice.
+// any L2 node boots, and the cleanups registered so far still run. Panics if p is
+// nil or applied twice.
 func WithPreBuild[T any](p *PreBuild[T]) TestOption {
 	if p == nil {
 		panic("systest: WithPreBuild requires a non-nil PreBuild")

@@ -199,7 +199,8 @@ func poolCapacity(base int, items []scheduledTest) int {
 
 // buildFunc constructs the node layout for env.Spec into env and returns the
 // node cleanup. buildNode in production; a stub in unit tests so runOneWith's
-// teardown/recover logic is exercisable without spinning a real node.
+// teardown/recover logic is exercisable without spinning a real node. A buildFunc
+// calls env.startPreBuilds before configuring the first L2 node.
 type buildFunc func(context.Context, *Env, overrides) func()
 
 func runOne(t *testing.T, item scheduledTest) {
@@ -362,9 +363,7 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	func() {
 		env.setBuilding(true)
 		defer env.setBuilding(false)
-		ov := runPreBuilds(env.afterNodes, ctx, item.Spec, item.overrides)
-		env.preBuilt = ov.preBuilt
-		cleanup = build(ctx, env, ov)
+		cleanup = build(ctx, env, item.overrides)
 		built = true
 	}()
 	item.Scenario(env)

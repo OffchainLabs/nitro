@@ -166,7 +166,7 @@ func (b *builder) validate() {
 // hasParentChain reports whether the test asked for a parent chain, or for anything that
 // needs one.
 func (b *builder) hasParentChain() bool {
-	return b.l1 || b.validates() || len(b.rollupConfigOverrides) > 0 ||
+	return b.l1 || b.validates() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
 		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != ""
 }
 
@@ -179,6 +179,10 @@ func (b *builder) topology() Topology {
 		return TopologyL1L2
 	}
 	return TopologyL2Only
+}
+
+func (b *builder) injectsParentChainFaults() bool {
+	return b.sequencer.parentChainFaults || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.parentChainFaults })
 }
 
 // validates reports whether any node in this test runs block validation, staking
