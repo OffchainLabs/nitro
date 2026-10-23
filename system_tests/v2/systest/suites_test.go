@@ -82,7 +82,7 @@ func TestEscapeHatchWaitsGiveAReason(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// A comment counts only on its own line, at the call's indentation, so a
+		// A comment counts only on its own line, at the statement's indentation, so a
 		// trailing comment on the statement above doesn't pass.
 		type lineCol struct{ line, col int }
 		commentEnds := map[lineCol]bool{}
@@ -91,15 +91,24 @@ func TestEscapeHatchWaitsGiveAReason(t *testing.T) {
 			commentEnds[lineCol{end.Line, start.Column}] = true
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
+			// A defer or go keyword moves the call off the statement's indentation.
+			var call *ast.CallExpr
+			switch stmt := n.(type) {
+			case *ast.ExprStmt:
+				call, _ = stmt.X.(*ast.CallExpr)
+			case *ast.DeferStmt:
+				call = stmt.Call
+			case *ast.GoStmt:
+				call = stmt.Call
+			}
+			if call == nil {
 				return true
 			}
 			sel, ok := call.Fun.(*ast.SelectorExpr)
 			if !ok || (sel.Sel.Name != "WaitFor" && sel.Sel.Name != "WaitForL1State") {
 				return true
 			}
-			if pos := fset.Position(call.Pos()); !commentEnds[lineCol{pos.Line - 1, pos.Column}] {
+			if pos := fset.Position(n.Pos()); !commentEnds[lineCol{pos.Line - 1, pos.Column}] {
 				t.Errorf("%s:%d: %s needs a comment on the line above saying why no named wait fits", path, pos.Line, sel.Sel.Name)
 			}
 			return true
