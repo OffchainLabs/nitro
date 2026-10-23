@@ -1,16 +1,12 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use caller_env::{
-    ExecEnv, GoRuntimeState,
-    wasmer_traits::{HasMemory, WasmerMem},
-    wavmio::HasInput,
-};
+use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory, wavmio::HasInput};
 use corosensei::Yielder;
 use once_cell::unsync::Lazy;
 use rand::Rng;
 use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
-use wasmer::{FunctionEnvMut, Memory};
+use wasmer::Memory;
 
 use crate::{
     Escape, platform,
@@ -92,13 +88,4 @@ impl HasInput for HostEnv {
     fn input(&mut self) -> Result<&mut ValidationInput, Escape> {
         Ok(&mut *self.input)
     }
-}
-
-/// Extracts (WasmerMem, &mut HostEnv) from a FunctionEnvMut in place.
-pub(crate) fn sp1_env<'a>(
-    ctx: &'a mut FunctionEnvMut<'_, HostEnv>,
-) -> (WasmerMem<'a>, &'a mut HostEnv) {
-    let memory = ctx.data().memory();
-    let (data, store) = ctx.data_and_store_mut();
-    (WasmerMem::new(memory, store), data)
 }

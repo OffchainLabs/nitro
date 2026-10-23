@@ -2,8 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 use caller_env::{
-    arbcrypto::host as arbcrypto, brotli::host as arbcompress, wasip1_stub::host as wasi,
-    wavmio::host as wavmio,
+    arbcrypto::host as arbcrypto, brotli::host as arbcompress,
+    stylus_activation::host as activation, wasip1_stub::host as wasi, wavmio::host as wavmio,
 };
 use corosensei::{Coroutine, CoroutineResult, Yielder, stack::DefaultStack};
 use wasmer::{
@@ -95,8 +95,8 @@ fn build_imports(
             "keccak256" => func!(arbcrypto::keccak256::<HostEnv>),
         },
         "programs" => {
-            "activate" => func!(programs::activate),
-            "activate_v2" => func!(programs::activate_v2),
+            "activate" => func!(activation::activate::<HostEnv>),
+            "activate_v2" => func!(activation::activate_v2::<HostEnv>),
             "program_requires_prepare" => func!(programs::program_requires_prepare),
             "program_prepare" => func!(programs::program_prepare),
         },
