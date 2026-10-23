@@ -69,7 +69,7 @@ func TestCoordinatorMembersAreSequencingFollowers(t *testing.T) {
 	WithMultiNode(FollowerSequences())(b)
 	WithMultiNode()(b)
 	WithMultiNode(FollowerSequences())(b)
-	got := coordinatorMembers(Spec{}, overrides{Followers: b.followers})
+	got := coordinatorMembers(overrides{Followers: b.followers})
 	if want := []string{"l2", "follower", "follower3"}; !slices.Equal(got, want) {
 		t.Fatalf("members = %v, want %v", got, want)
 	}

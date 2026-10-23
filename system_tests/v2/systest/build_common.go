@@ -83,7 +83,7 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 		return buildL2Node(t, ctx, e, overrides)
 	case TopologyL1L2:
 		return buildL1L2Node(t, ctx, e, overrides)
-	case TopologyMultiNode, TopologyStakingValidation:
+	case TopologyMultiNode:
 		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
 		t.Fatalf("systest: unknown topology %d", e.Spec.Topology)
@@ -101,7 +101,7 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 
 	chainConfig := chainConfigFor(spec, overrides)
 	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(spec, overrides))
+		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
 	}
 	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
@@ -245,6 +245,9 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 	}
 	if spec.Validate {
 		mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+	}
+	if o.Sequencer.stakes {
+		enableStaker(c, spec, "l2", 0)
 	}
 	if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
 		// The external follower verifies block hashes against this feed, and
@@ -480,7 +483,7 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 	if err != nil {
 		t.Fatalf("BecomeChainOwner: %v", err)
 	}
-	if _, err := ensureTxSucceededWithin(ctx, client, tx, DefaultSetupTxTimeout); err != nil {
+	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
 		t.Fatal(err)
 	}
 }

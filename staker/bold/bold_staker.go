@@ -590,7 +590,6 @@ func newBOLDChallengeManager(
 	}
 	assertionChainOpts := []sol.Opt{
 		sol.WithRpcHeadBlockNumber(config.blockNum),
-		sol.WithParentChainBlockCreationTime(config.ParentChainBlockTime),
 	}
 	if config.DelegatedStaking.Enable && config.DelegatedStaking.CustomWithdrawalAddress != "" {
 		withdrawalAddr := common.HexToAddress(config.DelegatedStaking.CustomWithdrawalAddress)

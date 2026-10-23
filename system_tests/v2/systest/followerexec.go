@@ -44,9 +44,6 @@ import (
 )
 
 const (
-	// followerExecStartupTimeout bounds the wait for a spawned external exec
-	// client to answer eth_chainId.
-	followerExecStartupTimeout  = 30 * time.Second
 	followerExecShutdownTimeout = 5 * time.Second
 	followerExecLogTailBytes    = 16 * 1024
 )
@@ -304,8 +301,6 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 
 // awaitReady polls until the node answers eth_chainId, keeping the connection.
 func (p *followerExecProc) awaitReady(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, followerExecStartupTimeout)
-	defer cancel()
 	client, err := rpc.DialContext(ctx, p.httpURL)
 	if err != nil {
 		return err
@@ -448,8 +443,6 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 	switch {
 	case !b.hasParentChain():
 		return "L2-only scenarios assume no parent chain"
-	case b.topology() == TopologyStakingValidation:
-		return "staking-validation follower runs a staker; external exec clients lack the recorder API"
 	case b.arbOS.IsSome():
 		return "pinned ArbOS version changes the genesis"
 	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
