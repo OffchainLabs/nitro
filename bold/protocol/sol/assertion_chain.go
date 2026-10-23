@@ -108,7 +108,6 @@ type AssertionChain struct {
 	chalManagerAddr                          common.Address
 	confirmedChallengesByParentAssertionHash *threadsafe.LruSet[protocol.AssertionHash]
 	specChallengeManager                     protocol.SpecChallengeManager
-	averageTimeForBlockCreation              time.Duration
 	minAssertionPeriodBlocks                 uint64
 	transactor                               Transactor
 	withdrawalAddress                        common.Address
@@ -166,14 +165,6 @@ func WithFastConfirmation() Opt {
 	}
 }
 
-// WithParentChainBlockCreationTime sets the average time for block creation of the chain where
-// assertions are posted to and fetched from.
-func WithParentChainBlockCreationTime(d time.Duration) Opt {
-	return func(a *AssertionChain) {
-		a.averageTimeForBlockCreation = d
-	}
-}
-
 // NewAssertionChain instantiates an assertion chain
 // instance from a chain backend and provided options.
 func NewAssertionChain(
@@ -194,7 +185,6 @@ func NewAssertionChain(
 		rollupAddr:                               rollupAddr,
 		chalManagerAddr:                          chalManagerAddr,
 		confirmedChallengesByParentAssertionHash: threadsafe.NewLruSet(1000, threadsafe.LruSetWithMetric[protocol.AssertionHash]("confirmedChallengesByParentAssertionHash")),
-		averageTimeForBlockCreation:              time.Second * 12,
 		transactor:                               transactor,
 		rpcHeadBlockNumber:                       rpc.LatestBlockNumber,
 		withdrawalAddress:                        copiedOpts.From, // Default to the tx opts' sender.

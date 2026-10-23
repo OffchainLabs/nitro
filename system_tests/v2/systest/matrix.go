@@ -121,6 +121,9 @@ func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 		}
 		clone.mergeParams(sp)
 		hooks := clone.postHooks
+		if clone.stakers() > 0 {
+			hooks = append([]Hook{verifyStaked}, hooks...)
+		}
 		if clone.validates() {
 			hooks = append([]Hook{validateToHead}, hooks...)
 		}
