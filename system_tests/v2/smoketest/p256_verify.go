@@ -30,7 +30,7 @@ func testRunP256Verify(env *systest.Env) {
 		Value: big.NewInt(1e12),
 	}, nil)
 	want := common.Hex2Bytes("0000000000000000000000000000000000000000000000000000000000000001")
-	if env.Spec.ArbOSVersion.UnwrapOr(0) < params.ArbosVersion_30 {
+	if env.InitialArbOSVersion() < params.ArbosVersion_30 {
 		want = nil
 	}
 	env.True(bytes.Equal(want, got), "P256Verify() = %x, want %x", got, want)

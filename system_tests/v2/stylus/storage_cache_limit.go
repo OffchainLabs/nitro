@@ -15,13 +15,13 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var storageCacheLimitTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunStylusStorageCacheLimit,
 		systest.MinArbOS(params.ArbosVersion_Stylus),
 		systest.WithExecConfigOverride(func(c *gethexec.Config) {
 			c.StylusTarget.MaxStorageCacheSlots = 1
 		}),
-	),
+	)
 }
 
 // testRunStylusStorageCacheLimit asserts that a call caching more storage slots than
@@ -39,8 +39,7 @@ func testRunStylusStorageCacheLimit(env *systest.Env) {
 	env.ErrorContains(err, "execution reverted")
 
 	revertTx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, revertArgs)
-	env.L2.SendTx(revertTx)
-	env.L2.EnsureTxFailed(revertTx)
+	env.L2.Reverts(revertTx, env.L2.TrySend(revertTx))
 
 	storeArgs := multicallEmptyArgs()
 	storeArgs = multicallAppendStore(storeArgs, common.HexToHash("0x01"), common.HexToHash("0x11"), false, true)

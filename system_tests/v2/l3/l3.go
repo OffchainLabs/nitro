@@ -12,9 +12,9 @@ import (
 
 var l2UserBalance = big.NewInt(1e18)
 
-var l3Tests = []systest.Scenario{
+func init() {
 	systest.Test(testRunSimpleL3, systest.WithL1(), systest.WithGenesisAccount("User", l2UserBalance),
-		systest.WithL3(), systest.WithL3Follower()),
+		systest.WithL3(), systest.WithL3Follower())
 }
 
 func testRunSimpleL3(env *systest.Env) {

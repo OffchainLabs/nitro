@@ -22,12 +22,14 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 // newEnv seeds the runtime Env for a node build.
@@ -62,6 +64,8 @@ type Env struct {
 	L3Followers []*L2Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
 	// unless the test, a flag, or a matrix cell sets them, and None means the default.
+	//
+	// Deprecated: Use InitialArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
 	Spec Spec
 
 	goWG sync.WaitGroup
@@ -157,6 +161,44 @@ func (e *Env) ErrorContains(err error, contains string, msgAndArgs ...any) {
 	e.guarded(func() { require.ErrorContains(e.t, err, contains, msgAndArgs...) })
 }
 
+func (e *Env) False(value bool, msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.False(e.t, value, msgAndArgs...) })
+}
+
+func (e *Env) Nil(object any, msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.Nil(e.t, object, msgAndArgs...) })
+}
+
+func (e *Env) Error(err error, msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.Error(e.t, err, msgAndArgs...) })
+}
+
+func (e *Env) ErrorIs(err, target error, msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.ErrorIs(e.t, err, target, msgAndArgs...) })
+}
+
+// Fail fails the scenario unconditionally.
+func (e *Env) Fail(msgAndArgs ...any) {
+	e.t.Helper()
+	e.guarded(func() { require.Fail(e.t, "scenario failed", msgAndArgs...) })
+}
+
+// RevertedWith fails the scenario unless err reads exactly "execution reverted: "
+// plus reason, or the bare "execution reverted" when reason is empty. A node also
+// answers bare for revert data it can't decode. Check a mined revert with Reverts.
+func (e *Env) RevertedWith(err error, reason string, msgAndArgs ...any) {
+	e.t.Helper()
+	want := vm.ErrExecutionReverted.Error()
+	if reason != "" {
+		want += ": " + reason
+	}
+	e.guarded(func() { require.EqualError(e.t, err, want, msgAndArgs...) })
+}
+
 // Logf logs to the test log.
 func (e *Env) Logf(format string, args ...any) {
 	e.t.Helper()
@@ -169,6 +211,29 @@ func (e *Env) Logf(format string, args ...any) {
 func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.t.Helper()
 	e.Require(waitFor(e.Ctx, desc, fn))
+}
+
+// Never fails the scenario if cond turns true within d, checking it as WaitFor does
+// and once more at d. It also fails if Ctx ends first, because the check then didn't
+// run for d.
+func (e *Env) Never(desc string, d time.Duration, cond func() bool) {
+	e.t.Helper()
+	ctx, cancel := context.WithTimeout(e.Ctx, d)
+	defer cancel()
+	err := defaultBackoff.until(ctx, func() (bool, error) { return cond(), nil })
+	e.Require(e.Ctx.Err(), "checking that %s never happens", desc)
+	// The backoff's last poll can come up to 2s before d.
+	if err == nil || cond() {
+		e.Fail("%s happened within %v", desc, d)
+	}
+}
+
+// TempDir returns a directory removed when the scenario's test ends, after node teardown.
+func (e *Env) TempDir() string {
+	e.t.Helper()
+	var dir string
+	e.guarded(func() { dir = e.t.TempDir() })
+	return dir
 }
 
 // l1BlocksPerPoll is how many parent-chain blocks WaitForL1State mines per
@@ -209,6 +274,29 @@ func (e *Env) Followers() []*L2Handle {
 	e.t.Helper()
 	e.requireFollower()
 	return e.L2Followers
+}
+
+// InitialArbOSVersion returns the ArbOS version the chain started on, defaults included.
+func (e *Env) InitialArbOSVersion() uint64 {
+	return e.L2.boot.chainCfg.ArbitrumChainParams.InitialArbOSVersion
+}
+
+// StateScheme returns the state scheme the sequencer runs on, defaults included.
+func (e *Env) StateScheme() StateScheme {
+	return StateScheme(e.L2.boot.execCfg.Caching.StateScheme)
+}
+
+// ValidatorKind returns the kind of valnode the run's validating nodes use. It
+// fails the scenario when no node validates.
+func (e *Env) ValidatorKind() ValidatorKind {
+	e.t.Helper()
+	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; register it with systest.WithValidation() or systest.FollowerValidates()")
+	return e.Spec.validator.Unwrap()
+}
+
+// ChainConfig returns a copy of the L2 chain config the run built.
+func (e *Env) ChainConfig() *params.ChainConfig {
+	return cloneConfig(e.L2.boot.chainCfg)
 }
 
 // WaitForFollowersSync blocks until every follower catches up to the sequencer.
@@ -341,9 +429,7 @@ func (e *Env) PostSignedTxToDelayedInbox(delayedTx *types.Transaction) *types.Re
 	txbytes, err := delayedTx.MarshalBinary()
 	e.Require(err, "MarshalBinary")
 	wrapped := append([]byte{arbos.L2MessageKind_SignedTx}, txbytes...)
-	l1tx, err := e.L1.DelayedInbox().SendL2Message(&opts, wrapped)
-	e.Require(err, "SendL2Message")
-	return e.L1.EnsureTxSucceeded(l1tx)
+	return e.L1.Succeeds(e.L1.DelayedInbox().SendL2Message(&opts, wrapped))
 }
 
 // SendSignedTxViaL1 posts a signed L2 tx through the L1 delayed inbox, advances
@@ -352,7 +438,7 @@ func (e *Env) SendSignedTxViaL1(delayedTx *types.Transaction) *types.Receipt {
 	e.t.Helper()
 	e.PostSignedTxToDelayedInbox(delayedTx)
 	e.L1.WaitForDelayBlocks()
-	return e.L2.EnsureTxSucceeded(delayedTx)
+	return e.L2.Succeeds(delayedTx, nil)
 }
 
 // SendSignedTxBatchViaL1 posts a batch of signed L2 txs through the delayed
@@ -361,13 +447,11 @@ func (e *Env) SendSignedTxBatchViaL1(txes types.Transactions) types.Receipts {
 	e.t.Helper()
 	e.requireL1()
 	opts := e.L1.Info.GetDefaultTransactOpts("User", e.Ctx)
-	l1tx, err := e.L1.DelayedInbox().SendL2Message(&opts, e.l2MessageBatchData(txes))
-	e.Require(err, "SendL2Message batch")
-	e.L1.EnsureTxSucceeded(l1tx)
+	e.L1.Succeeds(e.L1.DelayedInbox().SendL2Message(&opts, e.l2MessageBatchData(txes)))
 	e.L1.WaitForDelayBlocks()
 	receipts := make(types.Receipts, 0, len(txes))
 	for _, tx := range txes {
-		receipts = append(receipts, e.L2.EnsureTxSucceeded(tx))
+		receipts = append(receipts, e.L2.Succeeds(tx, nil))
 	}
 	return receipts
 }
@@ -542,7 +626,7 @@ func (e *Env) reportFatal(err error) {
 		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
 		return
 	}
-	e.t.Errorf("fatal error from consensus node: %v", err)
+	e.t.Errorf("fatal error from consensus node: %v", testhelpers.WithStaleMachineHint(err))
 	e.cancel()
 }
 

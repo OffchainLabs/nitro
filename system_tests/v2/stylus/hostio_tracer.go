@@ -19,8 +19,8 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-var hostioTracerTests = []systest.Scenario{
-	systest.Test(testRunStylusTracer, withInkArbOS),
+func init() {
+	systest.Test(testRunStylusTracer, withInkArbOS)
 }
 
 // testRunStylusTracer asserts the stylusTracer's hostio trace for calls within and across
@@ -124,8 +124,7 @@ func testRunStylusTracer(env *systest.Env) {
 		},
 	} {
 		tx := env.L2.Info.PrepareTxTo("Owner", &tc.contract, env.L2.Info.TransferGas, nil, tc.args)
-		env.L2.SendTx(tx)
-		env.L2.EnsureTxSucceeded(tx)
+		env.L2.Send(tx)
 
 		native := stylusTrace(env, tx.Hash(), "stylusTracer")
 		env.Empty(cmp.Diff(tc.want, native, traceOptions...), "%s: stylusTracer trace against the expected one", tc.name)

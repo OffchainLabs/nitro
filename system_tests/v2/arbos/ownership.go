@@ -13,13 +13,13 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var ownershipTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunChainOwnerManagement,
 		systest.MatrixArbOS(params.ArbosVersion_51, params.ArbosVersion_60),
-		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true})),
+		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true}))
 	systest.Test(testRunNativeTokenOwnerManagement,
 		systest.MatrixArbOS(params.ArbosVersion_51, params.ArbosVersion_60),
-		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true})),
+		systest.WithArbOSInit(params.ArbOSInit{NativeTokenSupplyManagementEnabled: true}))
 }
 
 func testRunChainOwnerManagement(env *systest.Env) {
@@ -32,7 +32,7 @@ func testRunNativeTokenOwnerManagement(env *systest.Env) {
 
 func runOwnerManagement(env *systest.Env, ownerType string) {
 	auth := env.L2.TransactOpts("Owner")
-	callOpts := &bind.CallOpts{Context: env.Ctx}
+	callOpts := env.L2.CallOpts()
 
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
@@ -66,12 +66,10 @@ func runOwnerManagement(env *systest.Env, ownerType string) {
 	env.True(!isOwner, "account should not be owner initially")
 
 	// 2. Add account as owner
-	tx, err := addOwner(arbOwner, &auth, ownerType, testAddr)
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(addOwner(arbOwner, &auth, ownerType, testAddr))
 
 	// 3. Verify Added event was emitted (only for ArbOS 60)
-	shouldEmit := env.Spec.ArbOSVersion.UnwrapOr(0) >= params.ArbosVersion_60
+	shouldEmit := env.InitialArbOSVersion() >= params.ArbosVersion_60
 	foundEvent := findAndParseEvent(receipt.Logs, addedTopic, parseAdded, testAddr)
 	env.Equal(shouldEmit, foundEvent, "%sAdded event emission mismatch", ownerType)
 
@@ -81,9 +79,7 @@ func runOwnerManagement(env *systest.Env, ownerType string) {
 	env.True(isOwner, "account should be owner after adding")
 
 	// 5. Remove account as owner
-	tx, err = removeOwner(arbOwner, &auth, ownerType, testAddr)
-	env.Require(err)
-	receipt = env.L2.EnsureTxSucceeded(tx)
+	receipt = env.L2.Succeeds(removeOwner(arbOwner, &auth, ownerType, testAddr))
 
 	// 6. Verify Removed event was emitted (only for ArbOS 60)
 	foundEvent = findAndParseEvent(receipt.Logs, removedTopic, parseRemoved, testAddr)

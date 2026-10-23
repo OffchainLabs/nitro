@@ -17,7 +17,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -46,7 +45,7 @@ var ipcPath = filepath.Join(os.TempDir(), fmt.Sprintf("systest-ipc-%d.ipc", os.G
 // redirect to it fails on ClassicRedirectTimeout rather than on a refusal.
 var hungListener = sync.OnceValues(testhelpers.FreeTCPPortListener)
 
-var apiTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunClassicRedirectURLNotLeaked, systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 			listener, err := hungListener()
@@ -55,21 +54,21 @@ var apiTests = []systest.Scenario{
 			}
 			cfg.RPC.ClassicRedirect = "http://" + listener.Addr().String()
 			cfg.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
-		})),
-	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70)),
+		}))
+	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70))
 	systest.Test(testRunEthSyncing,
 		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
 			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
-		}))),
-	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks()),
+		})))
+	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath })),
-	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1()),
-	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1()),
+		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath }))
+	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
+	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,
 		systest.WithNodeConfigOverride(func(cfg *arbnode.Config) { cfg.TransactionStreamer.TrackBlockMetadataFrom = 1 }),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.BlockMetadataApiCacheSize = 0 })),
+		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.BlockMetadataApiCacheSize = 0 }))
 }
 
 func testRunClassicRedirectURLNotLeaked(env *systest.Env) {
@@ -98,7 +97,7 @@ func testRunEthConfig(env *systest.Env) {
 		Last    *config `json:"last"`
 	}
 	// The fork id hashes the genesis block, which the initial ArbOS version shapes.
-	arbosVersion := env.Spec.ArbOSVersion.Unwrap()
+	arbosVersion := env.InitialArbOSVersion()
 	forkIds := map[uint64]string{
 		params.ArbosVersion_59: "0x01be853f",
 		params.ArbosVersion_70: "0xba6d4b76",
@@ -203,9 +202,7 @@ func testRunLogSubscription(env *systest.Env) {
 	env.Require(err)
 	defer subscription.Unsubscribe()
 
-	tx, err := arbSys.WithdrawEth(&auth, common.Address{})
-	env.Require(err)
-	receipt := env.L2.EnsureTxSucceeded(tx)
+	receipt := env.L2.Succeeds(arbSys.WithdrawEth(&auth, common.Address{}))
 	env.Len(receipt.Logs, 1, "WithdrawEth logs")
 
 	var subscriptionLog types.Log
@@ -258,7 +255,7 @@ func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 }
 
 func getL1Confirmations(env *systest.Env, nodeInterface *node_interfacegen.NodeInterface, block *types.Block) (uint64, uint64) {
-	confsNodeInterface, err := nodeInterface.GetL1Confirmations(&bind.CallOpts{Context: env.Ctx}, block.Hash())
+	confsNodeInterface, err := nodeInterface.GetL1Confirmations(env.L2.CallOpts(), block.Hash())
 	env.Require(err, "NodeInterface.GetL1Confirmations")
 	var confsRPC uint64
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &confsRPC, "arb_getL1Confirmations", block.Number()), "arb_getL1Confirmations")
