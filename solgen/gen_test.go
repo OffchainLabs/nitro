@@ -4,11 +4,109 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestGenerationManifest_Validate_RejectsMalformedManifests(t *testing.T) {
+	v3 := generation{Name: "v3_2_0", Checkout: "contracts"}
+	mel0 := generation{Name: "mel0", Checkout: "contracts-mel0"}
+	tests := []struct {
+		name     string
+		manifest generationManifest
+		want     error
+	}{
+		{
+			name:     "no generations",
+			manifest: generationManifest{Current: "v3_2_0"},
+			want:     errNoGenerations,
+		},
+		{
+			name:     "generation without a name",
+			manifest: generationManifest{Current: "v3_2_0", Generations: []generation{v3, {Checkout: "contracts-mel0"}}},
+			want:     errIncompleteGeneration,
+		},
+		{
+			name:     "generation without a checkout",
+			manifest: generationManifest{Current: "v3_2_0", Generations: []generation{v3, {Name: "mel0"}}},
+			want:     errIncompleteGeneration,
+		},
+		{
+			name:     "duplicate name",
+			manifest: generationManifest{Current: "v3_2_0", Generations: []generation{v3, {Name: "v3_2_0", Checkout: "contracts-mel0"}}},
+			want:     errDuplicateGeneration,
+		},
+		{
+			name:     "duplicate checkout",
+			manifest: generationManifest{Current: "v3_2_0", Generations: []generation{v3, {Name: "mel0", Checkout: "contracts"}}},
+			want:     errDuplicateCheckout,
+		},
+		{
+			name:     "unknown current",
+			manifest: generationManifest{Current: "mel1", Generations: []generation{v3, mel0}},
+			want:     errUnknownCurrent,
+		},
+		{
+			name:     "no current",
+			manifest: generationManifest{Generations: []generation{v3, mel0}},
+			want:     errUnknownCurrent,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, got := tt.manifest.validate(); !errors.Is(got, tt.want) {
+				t.Fatalf("validate() error = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGenerationManifest_Validate_ReturnsCurrentGeneration(t *testing.T) {
+	v3 := generation{Name: "v3_2_0", Checkout: "contracts"}
+	mel0 := generation{Name: "mel0", Checkout: "contracts-mel0"}
+	manifest := generationManifest{Current: "mel0", Generations: []generation{v3, mel0}}
+
+	got, err := manifest.validate()
+
+	if err != nil {
+		t.Fatalf("validate() error = %v", err)
+	}
+	if got != mel0 {
+		t.Fatalf("validate() = %+v, want %+v", got, mel0)
+	}
+}
+
+func TestParseManifest_RejectsUnknownKey(t *testing.T) {
+	data := `{"currentGeneration":"v3_2_0","generations":[{"name":"v3_2_0","checkout":"contracts"}]}`
+
+	_, _, err := parseManifest([]byte(data))
+
+	if err == nil || !strings.Contains(err.Error(), `unknown field "currentGeneration"`) {
+		t.Fatalf("parseManifest() error = %v, want the unknown field named", err)
+	}
+}
+
+func TestParseManifest_CheckedInManifest_ListsExistingCheckouts(t *testing.T) {
+	data, err := os.ReadFile("generations.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manifest, _, err := parseManifest(data)
+
+	if err != nil {
+		t.Fatalf("parseManifest(generations.json) error = %v", err)
+	}
+	for _, gen := range manifest.Generations {
+		if info, err := os.Stat(filepath.Join("..", gen.Checkout)); err != nil || !info.IsDir() {
+			t.Errorf("checkout %s of generation %s is not a directory at the repository root: %v", gen.Checkout, gen.Name, err)
+		}
+	}
+}
 
 func TestModuleSet_Get_CreatesEachPackageOnce(t *testing.T) {
 	modules := moduleSet{}
