@@ -14,8 +14,8 @@ import (
 	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
-var relayTests = []systest.Scenario{
-	systest.Test(testRunRelayedSequencerFeed, systest.WithFollower(systest.Config(readThroughRelay))),
+func init() {
+	systest.Test(testRunRelayedSequencerFeed, systest.WithFollower(systest.Config(readThroughRelay)))
 }
 
 // readThroughRelay starts a relay on the sequencer's feed and points the
