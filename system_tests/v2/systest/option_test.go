@@ -54,7 +54,6 @@ func TestSpecWeightDerivation(t *testing.T) {
 		{"L2-only", TopologyL2Only, weightLight},
 		{"L1L2", TopologyL1L2, weightMedium},
 		{"multi-node", TopologyMultiNode, weightHeavy},
-		{"staking-validation", TopologyStakingValidation, weightMax},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -291,8 +290,9 @@ func TestTopologyOptionsCombine(t *testing.T) {
 		{"WithL1 twice", []TestOption{WithL1(), WithL1()}, TopologyL1L2},
 		{"WithL1 then WithMultiNode", []TestOption{WithL1(), WithMultiNode()}, TopologyMultiNode},
 		{"WithMultiNode then WithL1", []TestOption{WithMultiNode(), WithL1()}, TopologyMultiNode},
-		{"WithStakingValidation then WithL1", []TestOption{WithStakingValidation(), WithL1()}, TopologyStakingValidation},
-		{"WithL1 then WithStakingValidation", []TestOption{WithL1(), WithStakingValidation()}, TopologyStakingValidation},
+		{"WithStakingValidation then WithL1", []TestOption{WithStakingValidation(), WithL1()}, TopologyMultiNode},
+		{"WithL1 then WithStakingValidation", []TestOption{WithL1(), WithStakingValidation()}, TopologyMultiNode},
+		{"a staking sequencer", []TestOption{WithSequencer(Stakes())}, TopologyL1L2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -338,7 +338,7 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 	}{
 		{WithL1(), TopologyL1L2},
 		{WithMultiNode(), TopologyMultiNode},
-		{WithStakingValidation(), TopologyStakingValidation},
+		{WithStakingValidation(), TopologyMultiNode},
 	} {
 		b := newBuilder()
 		b.name = "X"

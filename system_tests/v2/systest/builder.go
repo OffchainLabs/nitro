@@ -31,7 +31,6 @@ type builder struct {
 	pkgPath  string // import path of the suite package that registered the test
 
 	l1      bool
-	staking bool
 	l3      bool
 	timeout time.Duration // 0 = use the runner default
 
@@ -58,7 +57,7 @@ type builder struct {
 	l1HTTP               bool
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
-	fastConfirm          FastConfirmMode
+	fastConfirm          containers.Option[FastConfirmer]
 	followerExec         string
 	skipExternalFollower bool
 
@@ -129,15 +128,16 @@ func (b *builder) validate() {
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
-	if b.staking && len(b.followers) > 1 {
-		panic("systest: WithStakingValidation builds its own follower and conflicts with WithFollower and WithMultiNode")
-	}
 	if len(b.followers) > 0 && !b.hasParentChain() {
 		panic("systest: WithFollower requires a parent chain; add WithL1()")
 	}
 	for _, f := range b.followers {
 		if f.validates && f.execClientOnly {
-			panic("systest: Validates conflicts with ExecutionClientOnly, whose consensus has no execution recorder")
+			role := "Validates"
+			if f.stakes {
+				role = "Stakes"
+			}
+			panic("systest: " + role + " conflicts with ExecutionClientOnly, whose consensus has no execution recorder")
 		}
 		if f.sequences && f.execClientOnly {
 			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
@@ -146,8 +146,8 @@ func (b *builder) validate() {
 	if b.coordinator != nil && !b.hasParentChain() {
 		panic("systest: WithSeqCoordinator requires a parent chain")
 	}
-	if b.fastConfirm != FastConfirmOff && !b.staking {
-		panic("systest: fast confirmation requires WithStakingValidation")
+	if b.fastConfirm.IsSome() && b.stakers() == 0 {
+		panic("systest: fast confirmation requires a staking node; give a node systest.Stakes()")
 	}
 	if b.l3 && !b.hasParentChain() {
 		panic("systest: WithL3 requires WithL1, WithMultiNode, or WithStakingValidation")
@@ -156,7 +156,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly {
+		if f.validates || f.sequences || f.execClientOnly || f.stakes {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -172,8 +172,6 @@ func (b *builder) hasParentChain() bool {
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
 func (b *builder) topology() Topology {
 	switch {
-	case b.staking:
-		return TopologyStakingValidation
 	case len(b.followers) > 0:
 		return TopologyMultiNode
 	case b.hasParentChain():
@@ -186,10 +184,24 @@ func (b *builder) injectsParentChainFaults() bool {
 	return b.sequencer.parentChainFaults || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.parentChainFaults })
 }
 
-// validates reports whether any node in this test runs block validation, including
-// WithStakingValidation's staker follower.
+// validates reports whether any node in this test runs block validation, staking
+// nodes included.
 func (b *builder) validates() bool {
 	return b.sequencer.validates || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.validates })
+}
+
+// stakers counts the declared staking nodes.
+func (b *builder) stakers() int {
+	n := 0
+	if b.sequencer.stakes {
+		n++
+	}
+	for _, f := range b.followers {
+		if f.stakes {
+			n++
+		}
+	}
+	return n
 }
 
 func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
@@ -340,7 +352,8 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		Validate:           b.sequencer.validates,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
-		FastConfirm:        b.fastConfirm,
+		fastConfirm:        b.fastConfirm,
+		stakers:            b.stakers(),
 		FollowerExec:       b.followerExec,
 	}
 }

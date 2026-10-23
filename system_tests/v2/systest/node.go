@@ -43,6 +43,7 @@ type nodeSpec struct {
 
 	execClientOnly    bool
 	validates         bool
+	stakes            bool
 	sequences         bool
 	parentChainFaults bool
 }
@@ -55,8 +56,30 @@ func (s nodeSpec) customized() bool {
 // valnode for the test's validator kind. After the scenario, the harness waits for
 // the node to validate every message the scenario produced. Implies WithL1.
 func Validates() NodeOption {
-	return func(s *nodeSpec) { setRole(&s.validates, "Validates") }
+	return func(s *nodeSpec) {
+		if s.stakes {
+			panic(stakesValidates)
+		}
+		setRole(&s.validates, "Validates")
+	}
 }
+
+// Stakes runs a BOLD staker on this node, which also validates, so Validates beside
+// it is a role given twice. Staking nodes post from the parent-chain accounts
+// Validator, Validator2, and on, the sequencer first and then followers in
+// WithFollower order. After the scenario, the harness waits for a staked assertion.
+// A strategy or interval is production config, set through Config. Implies WithL1.
+func Stakes() NodeOption {
+	return func(s *nodeSpec) {
+		setRole(&s.stakes, "Stakes")
+		if s.validates {
+			panic(stakesValidates)
+		}
+		s.validates = true
+	}
+}
+
+const stakesValidates = "systest: Validates given twice to one node, because Stakes implies Validates"
 
 // Sequences makes a follower a second sequencer, with its batch poster off.
 // Followers only.
