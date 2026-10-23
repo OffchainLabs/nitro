@@ -9,7 +9,10 @@ use alloy_consensus::{
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::{Address, B256, TxKind, U256, b256};
 use arbos::parse_l2::L2_MESSAGE_KIND_SIGNED_TX;
-use arbos_types::{L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage};
+use arbos_types::{
+    L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage,
+    L1IncomingMessageHeader,
+};
 
 /// A transfer's own gas limit. Comfortably above the 21_000 intrinsic cost.
 pub const TRANSFER_GAS_LIMIT: u64 = 1_000_000;
@@ -67,12 +70,46 @@ pub fn signed_transfer(
     }
 }
 
+/// An ETH deposit from the parent chain, and the delayed message carrying it.
+#[derive(Debug, Clone)]
+pub struct EthDeposit {
+    pub from: Address,
+    pub to: Address,
+    pub value: U256,
+    pub message: L1IncomingMessage,
+}
+
+/// One ETH deposit crediting `to`, as a delayed-inbox message.
+pub fn eth_deposit(from: Address, to: Address, value: U256, request_id: B256) -> EthDeposit {
+    let mut body = Vec::with_capacity(20 + 32);
+    body.extend_from_slice(to.as_slice());
+    body.extend_from_slice(&value.to_be_bytes::<32>());
+
+    let message = L1IncomingMessage {
+        header: L1IncomingMessageHeader {
+            kind: L1_MESSAGE_TYPE_ETH_DEPOSIT,
+            poster: from,
+            request_id: Some(request_id),
+            ..Default::default()
+        },
+        l2_msg: body.into(),
+        ..Default::default()
+    };
+
+    EthDeposit {
+        from,
+        to,
+        value,
+        message,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloy_consensus::Transaction;
     use alloy_eips::eip2718::Decodable2718;
     use alloy_primitives::address;
-    use arbos::parse_l2::{ParsedTransaction, parse_incoming_transactions};
+    use arbos::parse_l2::{ParsedL2Message, ParsedTransaction, parse_incoming_transactions};
 
     use super::*;
 
@@ -103,8 +140,10 @@ mod tests {
         let value = U256::from(1_000u64);
         let transfer = signed_transfer(CHAIN_ID, 3, RECIPIENT, value, 7);
 
-        let parsed =
-            parse_incoming_transactions(&transfer.message).expect("ArbOS parses the message");
+        let ParsedL2Message::Transactions(parsed) = parse_incoming_transactions(&transfer.message)
+        else {
+            panic!("ArbOS parses the message");
+        };
 
         let tx = only_signed_tx(&parsed);
         assert_eq!(

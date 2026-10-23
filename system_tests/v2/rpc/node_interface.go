@@ -21,9 +21,9 @@ import (
 	"github.com/offchainlabs/nitro/util/merkletree"
 )
 
-var nodeInterfaceTests = []systest.Scenario{
-	systest.Test(testRunL2BlockRangeForL1, systest.WithL1()),
-	systest.Test(testRunOutboxProofs),
+func init() {
+	systest.Test(testRunL2BlockRangeForL1, systest.WithL1())
+	systest.Test(testRunOutboxProofs)
 }
 
 // blockRangeTransfers is how many L2 transfers to send before querying the

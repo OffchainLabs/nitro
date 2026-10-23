@@ -258,6 +258,7 @@ where
         flush_interval,
         cross_block_cache_size,
         head.num_hash(),
+        &ctx.config().engine.tree_config(),
     );
 
     ctx.node()

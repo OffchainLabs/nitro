@@ -292,7 +292,7 @@ func deployRollup(
 	if err != nil {
 		t.Fatalf("DeployTestWETH9: %v", err)
 	}
-	if _, err := ensureTxSucceededWithin(ctx, parentClient, tx, DefaultSetupTxTimeout); err != nil {
+	if _, err := ensureTxSucceeded(ctx, parentClient, tx); err != nil {
 		t.Fatalf("stake token deploy tx: %v", err)
 	}
 

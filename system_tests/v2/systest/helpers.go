@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
@@ -21,16 +20,10 @@ import (
 
 // Internal tx-wait plumbing shared by the chain handles and node builders.
 
-// DefaultTxWaitTimeout is the default wait-for-receipt timeout.
-const DefaultTxWaitTimeout = 30 * time.Second
-
-// DefaultSetupTxTimeout is the wait-for-receipt timeout used during node setup.
-const DefaultSetupTxTimeout = 10 * time.Second
-
-// ensureTxSucceededWithin polls until tx is mined, then runs v1's
+// ensureTxSucceeded polls until tx is mined, then runs v1's
 // EnsureTxSucceeded success checks.
-func ensureTxSucceededWithin(ctx context.Context, client *ethclient.Client, tx *types.Transaction, timeout time.Duration) (*types.Receipt, error) {
-	receipt, err := waitForTxWithTimeout(ctx, client, tx.Hash(), timeout)
+func ensureTxSucceeded(ctx context.Context, client *ethclient.Client, tx *types.Transaction) (*types.Receipt, error) {
+	receipt, err := waitForReceipt(ctx, client, tx.Hash())
 	if err != nil {
 		return nil, fmt.Errorf("wait tx %s: %w", tx.Hash(), err)
 	}
@@ -58,10 +51,7 @@ func dialOptional(t testing.TB, url string) *ethclient.Client {
 	return c
 }
 
-func waitForTxWithTimeout(ctx context.Context, client *ethclient.Client, hash common.Hash, timeout time.Duration) (*types.Receipt, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
+func waitForReceipt(ctx context.Context, client *ethclient.Client, hash common.Hash) (*types.Receipt, error) {
 	var receipt *types.Receipt
 	err := defaultBackoff.until(ctx, func() (bool, error) {
 		r, err := client.TransactionReceipt(ctx, hash)

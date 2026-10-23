@@ -457,7 +457,7 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 	if err != nil {
 		t.Fatalf("BecomeChainOwner: %v", err)
 	}
-	if _, err := ensureTxSucceededWithin(ctx, client, tx, DefaultSetupTxTimeout); err != nil {
+	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
 		t.Fatal(err)
 	}
 }

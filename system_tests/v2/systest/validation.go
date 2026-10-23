@@ -30,7 +30,7 @@ import (
 // legacy recorder can't use.
 func configureValidation(execCfg *gethexec.Config, nodeCfg *arbnode.Config, valnodeURL string, chainTipRecorder bool) error {
 	if m := execCfg.RecordingDatabase.Mode; m != "" && m != gethexec.BlockRecorderModeLegacy {
-		return fmt.Errorf("systest: pick the block recorder with WithChainTipBlockRecorder; remove the exec-config override (%q)", m)
+		return fmt.Errorf("systest: the harness picks the block recorder from the state scheme, chain-tip on path and legacy on hash; remove the exec-config override (%q)", m)
 	}
 	if len(nodeCfg.BlockValidator.ValidationServerConfigs) == 0 {
 		return fmt.Errorf("systest: validation requires a ValidationServerConfigs entry")

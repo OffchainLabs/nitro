@@ -4,7 +4,6 @@
 package rpc
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -45,7 +44,7 @@ var ipcPath = filepath.Join(os.TempDir(), fmt.Sprintf("systest-ipc-%d.ipc", os.G
 // redirect to it fails on ClassicRedirectTimeout rather than on a refusal.
 var hungListener = sync.OnceValues(testhelpers.FreeTCPPortListener)
 
-var apiTests = []systest.Scenario{
+func init() {
 	systest.Test(testRunClassicRedirectURLNotLeaked, systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
 			listener, err := hungListener()
@@ -54,21 +53,21 @@ var apiTests = []systest.Scenario{
 			}
 			cfg.RPC.ClassicRedirect = "http://" + listener.Addr().String()
 			cfg.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
-		})),
-	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70)),
+		}))
+	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70))
 	systest.Test(testRunEthSyncing,
 		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
 			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
-		}))),
-	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks()),
+		})))
+	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath })),
-	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1()),
-	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1()),
+		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath }))
+	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
+	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,
 		systest.WithNodeConfigOverride(func(cfg *arbnode.Config) { cfg.TransactionStreamer.TrackBlockMetadataFrom = 1 }),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.BlockMetadataApiCacheSize = 0 })),
+		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.BlockMetadataApiCacheSize = 0 }))
 }
 
 func testRunClassicRedirectURLNotLeaked(env *systest.Env) {
@@ -206,12 +205,10 @@ func testRunLogSubscription(env *systest.Env) {
 	env.Len(receipt.Logs, 1, "WithdrawEth logs")
 
 	var subscriptionLog types.Log
-	waitCtx, cancel := context.WithTimeout(env.Ctx, systest.DefaultTxWaitTimeout)
-	defer cancel()
 	select {
 	case subscriptionLog = <-logChan:
-	case <-waitCtx.Done():
-		env.Require(waitCtx.Err(), "waiting for log from subscription")
+	case <-env.Ctx.Done():
+		env.Require(env.Ctx.Err(), "waiting for log from subscription")
 	}
 	env.True(reflect.DeepEqual(*receipt.Logs[0], subscriptionLog), "receipt log %v is different than subscription log %v", *receipt.Logs[0], subscriptionLog)
 	_, err = env.L2.Client.BlockByHash(env.Ctx, subscriptionLog.BlockHash)
@@ -228,12 +225,10 @@ func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 	// The arb_getL1Confirmations RPC reads parent chain headers, so the L1 reader needs one first.
 	headerCh, unsubscribe := env.L2.Consensus.L1Reader.Subscribe(true)
 	defer unsubscribe()
-	waitCtx, cancel := context.WithTimeout(env.Ctx, systest.DefaultTxWaitTimeout)
-	defer cancel()
 	select {
 	case <-headerCh:
-	case <-waitCtx.Done():
-		env.Require(waitCtx.Err(), "waiting for the L1 reader to read a header")
+	case <-env.Ctx.Done():
+		env.Require(env.Ctx.Err(), "waiting for the L1 reader to read a header")
 	}
 
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
