@@ -233,15 +233,18 @@ func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaini
 	return &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec), Rollup: cloneRollup(rollup)}
 }
 
-// configureSequencer builds env.L2's config with the roles spec gives it.
-func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses) (*NodeConfig, gofakes3.Backend) {
+// newSequencerConfig returns env.L2's config with the roles spec and ns give it, before
+// any hook runs. valnodeURL is unused unless spec.Validate is set.
+func newSequencerConfig(t *testing.T, spec Spec, ns nodeSpec, base *arbnode.Config, rollup *chaininfo.RollupAddresses, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	c := newNodeConfig(t, spec, base, rollup)
 	addressFilter := newAddressFilter(t, spec, c.Exec)
 	if spec.Validate {
-		mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if o.Sequencer.stakes {
+	if ns.stakes {
 		enableStaker(c, spec, "l2", 0)
 	}
 	if spec.FollowerExec != "" {
@@ -250,6 +253,17 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		c.Node.Feed.Output.Enable = true
 		c.Node.Feed.Output.Port = "0"
 	}
+	return c, addressFilter
+}
+
+// configureSequencer builds env.L2's config with the roles spec gives it.
+func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses) (*NodeConfig, gofakes3.Backend) {
+	t.Helper()
+	var valnodeURL string
+	if spec.Validate {
+		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "validation requested but no wasm machines found")
+	}
+	c, addressFilter := newSequencerConfig(t, spec, o.Sequencer, base, rollup, valnodeURL)
 	if err := applyHooks(c, e, "l2", sequencerPins(spec, o.Sequencer), o.NodeConfig, o.Sequencer.config); err != nil {
 		t.Fatal(err)
 	}

@@ -32,6 +32,9 @@ const validationBackstop = time.Hour
 // configureValidation enables block validation on a node against the shared
 // valnode. It runs before the config hooks, which can point the node at another valnode.
 func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder bool) error {
+	if valnodeURL == "" {
+		return fmt.Errorf("systest: validation requires a valnode URL")
+	}
 	if len(c.Node.BlockValidator.ValidationServerConfigs) == 0 {
 		return fmt.Errorf("systest: validation requires a ValidationServerConfigs entry")
 	}
@@ -118,7 +121,7 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
-func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chainTipRecorder bool, missingMsg string) {
+func mustValnodeURL(t *testing.T, kind ValidatorKind, missingMsg string) string {
 	t.Helper()
 	ok, err := machinesAvailable()
 	if err != nil {
@@ -131,9 +134,7 @@ func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chain
 	if err != nil {
 		t.Fatalf("systest: start %s valnode: %v", kind, err)
 	}
-	if err := configureValidation(c, url, chainTipRecorder); err != nil {
-		t.Fatal(err)
-	}
+	return url
 }
 
 // startValnode brings up a standalone validation node.

@@ -97,25 +97,11 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
 	}
 
-	baseNodeConfig := arbnode.ConfigDefaultL1NonSequencerTest()
-	if fp.spec.sequences {
-		baseNodeConfig = arbnode.ConfigDefaultL1Test()
-	}
-	cfg := newNodeConfig(t, spec, baseNodeConfig, rollup)
-	if fp.spec.sequences {
-		// The sequencer's batch poster already signs with the same L1 key.
-		cfg.Node.BatchPoster.Enable = false
-	} else {
-		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
-		// silently forking the chain.
-		cfg.Exec.Sequencer.Enable = false
-	}
+	var valnodeURL string
 	if fp.spec.validates {
-		mustEnableValidation(t, spec.validator.Unwrap(), cfg, spec.ChainTipRecorder, "follower validation requires wasm machines")
+		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "follower validation requires wasm machines")
 	}
-	if fp.spec.stakes {
-		enableStaker(cfg, spec, fp.name, fp.stakerIndex)
-	}
+	cfg := newFollowerConfig(t, spec, fp, rollup, valnodeURL)
 	if err := applyHooks(cfg, env, fp.name, followerPins(spec, fp), overrides.NodeConfig, fp.spec.config); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +129,34 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	}
 	bootNode(h)
 	return h
+}
+
+// newFollowerConfig returns a follower's config with the roles fp gives it, before any
+// hook runs. valnodeURL is unused unless the follower validates.
+func newFollowerConfig(t *testing.T, spec Spec, fp followerParams, rollup *chaininfo.RollupAddresses, valnodeURL string) *NodeConfig {
+	t.Helper()
+	base := arbnode.ConfigDefaultL1NonSequencerTest()
+	if fp.spec.sequences {
+		base = arbnode.ConfigDefaultL1Test()
+	}
+	c := newNodeConfig(t, spec, base, rollup)
+	if fp.spec.sequences {
+		// The sequencer's batch poster already signs with the same L1 key.
+		c.Node.BatchPoster.Enable = false
+	} else {
+		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
+		// silently forking the chain.
+		c.Exec.Sequencer.Enable = false
+	}
+	if fp.spec.validates {
+		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fp.spec.stakes {
+		enableStaker(c, spec, fp.name, fp.stakerIndex)
+	}
+	return c
 }
 
 // enableStaker turns on a node's staker with the harness's default strategy, which
