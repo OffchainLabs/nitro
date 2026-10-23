@@ -185,9 +185,10 @@ pub(crate) fn imports(store: &mut Store, func_env: &FunctionEnv<WasmEnv>) -> was
             "resolvePreImage" => func!(wavmio::resolve_keccak_preimage::<WasmEnv>),
             "resolveTypedPreimage" => func!(wavmio::resolve_typed_preimage::<WasmEnv>),
             "validateCertificate" => func!(wavmio::validate_certificate::<WasmEnv>),
-            // The JIT reports no machine status: FINISHED and YIELDED both end the run as a success.
+            // The JIT reports only a global state, which Go treats as FINISHED, so it refuses YIELDED.
             "haltAndSetStatus" => func!(|_: WasmEnvMut, status: u32| match status {
-                0 | 1 => Escape::exit(0),
+                0 => Escape::exit(0),
+                1 => Escape::hostio("the JIT cannot report a YIELDED machine; validate with the arbitrator"),
                 _ => Escape::hostio(format!("invalid halt status {status}")),
             }),
         },

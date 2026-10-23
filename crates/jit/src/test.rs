@@ -1350,7 +1350,7 @@ fn jit_serves_the_parent_chain_inputs() -> Result<()> {
 }
 
 #[test]
-fn imports_halt_and_set_status_exits_only_for_finished_and_yielded() -> Result<()> {
+fn imports_halt_and_set_status_exits_only_for_finished() -> Result<()> {
     use wasmer::FunctionEnv;
 
     use crate::machine::Escape;
@@ -1376,7 +1376,8 @@ fn imports_halt_and_set_status_exits_only_for_finished_and_yielded() -> Result<(
             .call(&mut store, &[])
             .expect_err("a halt must not return to the guest");
         match (status, Escape::from(err)) {
-            (0 | 1, Escape::Exit(0)) => {}
+            (0, Escape::Exit(0)) => {}
+            (1, Escape::HostIO(msg)) => assert!(msg.contains("cannot report a YIELDED"), "{msg}"),
             (2, Escape::HostIO(msg)) => assert!(msg.contains("invalid halt status 2"), "{msg}"),
             (status, escape) => bail!("status {status} ended with {escape}"),
         }
