@@ -2969,15 +2969,19 @@ func sequenceTransactions(
 	header *arbostypes.L1IncomingMessageHeader,
 	hooks *gethexec.FullSequencingHooks,
 ) (*types.Block, []gethexec.TxResult) {
-	sequencedMsg, block, err := builder.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
-	Require(t, err)
-	if sequencedMsg == nil {
-		Fatal(t, "sequencedMsg is nil")
-	}
-	err = builder.L2.ConsensusNode.TxStreamer.WriteSequencedMsg(sequencedMsg)
-	Require(t, err)
-	err = builder.L2.ExecNode.AppendLastSequencedBlock()
-	Require(t, err)
+	var block *types.Block
+	builder.L2.ConsensusNode.TxStreamer.RunAsSequencingTurnForTest(t, func() {
+		sequencedMsg, sequencedBlock, err := builder.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
+		Require(t, err)
+		block = sequencedBlock
+		if sequencedMsg == nil {
+			Fatal(t, "sequencedMsg is nil")
+		}
+		err = builder.L2.ConsensusNode.TxStreamer.WriteSequencedMsg(sequencedMsg)
+		Require(t, err)
+		err = builder.L2.ExecNode.AppendLastSequencedBlock()
+		Require(t, err)
+	})
 	return block, hooks.SequencedTxes()
 }
 
