@@ -28,13 +28,13 @@ func TestBatchCalldataFloorGas(t *testing.T) {
 		want        uint64
 	}{
 		// 10*(1000 + 900*3 + 172) + 21000
-		{"pre-Glamsterdam", false, 10, 1000, 900, 59_720},
+		{name: "pre-Glamsterdam", glamsterdam: false, rate: 10, length: 1000, nonZeros: 900, want: 59_720},
 		// 16*(1000*4 + 752) + 15000
-		{"Glamsterdam", true, 16, 1000, 900, 91_032},
-		{"Glamsterdam all zero bytes", true, 16, 1000, 0, 91_032},
-		{"pre-Glamsterdam rate 0", false, 0, 1000, 900, params.TxGas},
-		{"Glamsterdam rate 0", true, 0, 1000, 900, 15_000},
-		{"Glamsterdam saturates", true, math.MaxUint64, math.MaxUint64, 0, math.MaxUint64},
+		{name: "Glamsterdam", glamsterdam: true, rate: 16, length: 1000, nonZeros: 900, want: 91_032},
+		{name: "Glamsterdam all zero bytes", glamsterdam: true, rate: 16, length: 1000, nonZeros: 0, want: 91_032},
+		{name: "pre-Glamsterdam rate 0", glamsterdam: false, rate: 0, length: 1000, nonZeros: 900, want: params.TxGas},
+		{name: "Glamsterdam rate 0", glamsterdam: true, rate: 0, length: 1000, nonZeros: 900, want: 15_000},
+		{name: "Glamsterdam saturates", glamsterdam: true, rate: math.MaxUint64, length: math.MaxUint64, nonZeros: 0, want: math.MaxUint64},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
