@@ -1088,6 +1088,18 @@ func (p *TxProcessor) IsCalldataPricingIncreaseEnabled() bool {
 	return enabled
 }
 
+func (p *TxProcessor) IsCalldataPricingIncrease7976And7981Enabled() bool {
+	if p.state.ArbOSVersion() < params.ArbosVersion_70 {
+		return false
+	}
+	enabled, err := p.state.Features().IsCalldataPriceIncrease7976And7981Enabled()
+	if err != nil {
+		log.Error("failed to check if EIP-7976 calldata pricing is enabled", "err", err)
+		return false
+	}
+	return enabled
+}
+
 func (p *TxProcessor) RevertedTxHook(gasRemaining *uint64) error {
 	if p.msg.Tx == nil {
 		return nil

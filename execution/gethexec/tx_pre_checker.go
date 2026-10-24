@@ -171,6 +171,14 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	// carry Difficulty = 1, so a difficulty-based check would wrongly disable
 	// the timestamp-gated fork rules (Shanghai and later).
 	rules := chainConfig.Rules(header.Number, true, header.Time, extraInfo.ArbOSFormatVersion)
+	if arbos.ArbOSVersion() >= params.ArbosVersion_70 {
+		enabled, err := arbos.Features().IsCalldataPriceIncrease7976And7981Enabled()
+		if err != nil {
+			return err
+		}
+		rules.IsEIP7976 = enabled
+		rules.IsEIP7981 = enabled
+	}
 	value, overflow := uint256.FromBig(tx.Value())
 	if overflow {
 		return core.ErrInsufficientFunds
@@ -181,6 +189,21 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	}
 	if tx.Gas() < intrinsic {
 		return core.ErrIntrinsicGas
+	}
+	if arbos.ArbOSVersion() >= params.ArbosVersion_40 {
+		floorEnabled, err := arbos.Features().IsIncreasedCalldataPriceEnabled()
+		if err != nil {
+			return err
+		}
+		if floorEnabled {
+			floor, err := core.FloorDataGas(rules, sender, tx.To(), value, tx.Data(), tx.AccessList())
+			if err != nil {
+				return err
+			}
+			if tx.Gas() < floor {
+				return core.ErrFloorDataGas
+			}
+		}
 	}
 	if config.Strictness < TxPreCheckerStrictnessLikelyCompatible {
 		return nil
