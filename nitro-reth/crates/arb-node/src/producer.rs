@@ -79,6 +79,7 @@ use revm::{
     inspector::NoOpInspector,
 };
 use revm_database::{CacheState, State};
+use tokio::runtime::Handle;
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -665,9 +666,24 @@ where
         self.producer_job_sender.set(jobs).map_err(|_| {
             BlockProducerError::Unexpected("block producer task already started".into())
         })?;
-        task_executor.spawn_critical_blocking_task(
+        let producer = Arc::clone(self);
+        let blocking_executor = task_executor.clone();
+        task_executor.spawn_critical_with_graceful_shutdown_signal(
             "block producer",
-            Self::run_producer_jobs(Arc::clone(self), receiver),
+            move |shutdown| async move {
+                let runtime = Handle::current();
+                let jobs_finished = blocking_executor
+                    .spawn_blocking(move || {
+                        runtime.block_on(Self::run_producer_jobs(producer, receiver))
+                    })
+                    .await;
+                if let Err(err) = jobs_finished
+                    && err.is_panic()
+                {
+                    std::panic::resume_unwind(err.into_panic());
+                }
+                drop(shutdown);
+            },
         );
         Ok(())
     }
@@ -693,7 +709,11 @@ where
                     .idle_duration_seconds
                     .record(finished.elapsed().as_secs_f64());
             }
+            let shutdown_flush = matches!(job, ProducerJob::FlushForShutdown { .. });
             prefetched = producer.run_job(job, prefetched.take()).await;
+            if shutdown_flush {
+                break;
+            }
             last_job_finished = Some(Instant::now());
         }
     }
