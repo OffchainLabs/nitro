@@ -7,13 +7,21 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
+	"github.com/offchainlabs/nitro/solgen/go/mocks_legacy_gen"
+	"github.com/offchainlabs/nitro/solgen/go/yulgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
 func TestChainConfigForSpec(t *testing.T) {
@@ -136,5 +144,230 @@ func TestFatalWatcherSilentAfterAbandon(t *testing.T) {
 	startFatalWatcher(context.Background(), e, fatalCh)()
 	if tb.errCount() != 0 {
 		t.Fatalf("a fatal after abandon reached t: %v", tb.errors)
+	}
+}
+
+func TestNamedModuleRoot(t *testing.T) {
+	root := common.HexToHash("0xc10c")
+	dir := t.TempDir()
+	writeMachine := func(name string, r common.Hash) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name, "module-root.txt"), []byte(r.Hex()+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeMachine(root.Hex(), root)
+	writeMachine("named", root)
+	writeMachine("unserved", common.HexToHash("0x02"))
+	if err := os.Symlink(root.Hex(), filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	locator, err := server_common.NewMachineLocator(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"named", "linked", root.Hex()} {
+		if got, err := namedModuleRoot(locator, name); err != nil || got != root {
+			t.Errorf("namedModuleRoot(%q) = %s, %v; want %s", name, got, err, root)
+		}
+	}
+	for _, name := range []string{"missing", "unserved"} {
+		if _, err := namedModuleRoot(locator, name); err == nil {
+			t.Errorf("namedModuleRoot(%q) succeeded, want an error", name)
+		}
+	}
+}
+
+func TestApplyHooksRunsSharedHooksFirst(t *testing.T) {
+	e := newEnv(t, context.Background(), Spec{Name: "Hooked"})
+	c := newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1NonSequencerTest(), nil)
+	shared := []func(*NodeConfig, *Env){func(c *NodeConfig, got *Env) {
+		if got.Spec.Name != "Hooked" {
+			t.Error("a WithNodeConfig hook got another Env")
+		}
+		c.Exec.RPC.RPCGasCap = 1
+	}}
+	own := []func(*NodeConfig, *Env){func(c *NodeConfig, _ *Env) {
+		if c.Exec.RPC.RPCGasCap != 1 {
+			t.Error("a node's Config hook ran before the WithNodeConfig hooks")
+		}
+		c.Exec.RPC.RPCGasCap = 2
+	}}
+	if err := applyHooks(c, e, "node", nil, shared, own); err != nil {
+		t.Fatal(err)
+	}
+	if c.Exec.RPC.RPCGasCap != 2 {
+		t.Fatalf("RPCGasCap = %d, want the node's own hook to win", c.Exec.RPC.RPCGasCap)
+	}
+}
+
+func TestSequencerConfigReachesOnlyTheSequencer(t *testing.T) {
+	var reached []string
+	mark := func(name string) []func(*NodeConfig, *Env) {
+		return []func(*NodeConfig, *Env){func(*NodeConfig, *Env) { reached = append(reached, name) }}
+	}
+	ov := overrides{Sequencer: nodeSpec{config: mark("sequencer")}, Followers: []nodeSpec{{config: mark("follower")}}}
+	configureSequencer(t, newEnv(t, context.Background(), Spec{}), Spec{}, ov, arbnode.ConfigDefaultL2Test(), nil)
+	if !slices.Equal(reached, []string{"sequencer"}) {
+		t.Fatalf("configuring the sequencer ran %v, want only its own hook", reached)
+	}
+}
+
+// deployStubInbox deploys a bridge and a SequencerInboxStub holding the init
+// message, and returns their addresses.
+func deployStubInbox(s *PreBuildEnv) chaininfo.RollupAddresses {
+	l1 := s.L1
+	opts := l1.Info.GetDefaultTransactOpts("RollupOwner", s.Ctx)
+	bridgeAddr, tx, bridge, err := mocks_legacy_gen.DeployBridgeUnproxied(&opts, l1.Client)
+	l1.Succeeds(tx, err)
+	reader4844, tx, _, err := yulgen.DeployReader4844(&opts, l1.Client)
+	l1.Succeeds(tx, err)
+	timeBounds := mocks_legacy_gen.ISequencerInboxMaxTimeVariation{
+		DelayBlocks:   big.NewInt(10000),
+		FutureBlocks:  big.NewInt(10000),
+		DelaySeconds:  big.NewInt(10000),
+		FutureSeconds: big.NewInt(10000),
+	}
+	inboxAddr, tx, inbox, err := mocks_legacy_gen.DeploySequencerInboxStub(&opts, l1.Client, bridgeAddr,
+		l1.Info.GetAddress("Sequencer"), timeBounds, big.NewInt(117964), reader4844, false)
+	l1.Succeeds(tx, err)
+	l1.Succeeds(bridge.SetSequencerInbox(&opts, inboxAddr))
+	l1.Succeeds(bridge.SetDelayedInbox(&opts, inboxAddr, true))
+	l1.Succeeds(inbox.AddInitMessage(&opts, chainConfigForSpec(s.Spec).ChainID))
+	return chaininfo.RollupAddresses{Bridge: bridgeAddr, SequencerInbox: inboxAddr}
+}
+
+func TestNodeConfigRollupPointsOnlyItsOwnNodeAtAPreBuiltInbox(t *testing.T) {
+	stub := NewPreBuild(deployStubInbox)
+	readStub := func(c *NodeConfig, env *Env) {
+		c.Rollup.Bridge = stub.Get(env).Bridge
+		c.Rollup.SequencerInbox = stub.Get(env).SequencerInbox
+	}
+	runOne(t, preBuildItem(func(env *Env) {
+		stubInbox, deployedInbox := stub.Get(env).SequencerInbox, env.L1.Info.GetAddress("SequencerInbox")
+		env.Equal(stubInbox, env.L2.Consensus.DeployInfo.SequencerInbox, "sequencer's inbox")
+		env.Equal(deployedInbox, env.Followers()[0].Consensus.DeployInfo.SequencerInbox, "plain follower's inbox")
+		env.Equal(stubInbox, env.Followers()[1].Consensus.DeployInfo.SequencerInbox, "stub follower's inbox")
+	}, WithL1(), WithPreBuild(stub),
+		WithSequencer(Config(readStub)),
+		WithFollower(),
+		WithFollower(Config(readStub))))
+}
+
+func TestStakingNodesTakeAccountsInNodeOrder(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithFollower(Stakes())(b)
+	WithFollower()(b)
+	WithFollower(Stakes())(b)
+	WithSequencer(Stakes())(b)
+	b.validate()
+	it := expandMatrix(b, scheduleParams{})[0]
+
+	var got []string
+	for _, fp := range followersFor(it.overrides) {
+		account := ""
+		if fp.spec.stakes {
+			account = stakerAccount(fp.stakerIndex)
+		}
+		got = append(got, account)
+	}
+	if want := []string{"Validator2", "", "Validator3"}; !slices.Equal(got, want) {
+		t.Fatalf("follower accounts = %q, want %q", got, want)
+	}
+	accounts := l1AccountsFor(it.Spec)
+	for _, acct := range []string{"Validator", "Validator2", "Validator3"} {
+		if !slices.Contains(accounts, acct) {
+			t.Errorf("l1AccountsFor = %q, missing %s", accounts, acct)
+		}
+	}
+	if slices.Contains(accounts, "Validator4") {
+		t.Errorf("l1AccountsFor = %q, funds more stakers than declared", accounts)
+	}
+}
+
+func TestSafeConfirmsOwnsEveryStakerAndItsExtraOwners(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []TestOption
+		want []string
+	}{
+		{"validator", []TestOption{WithStakingValidation(), WithFastConfirmation(ValidatorConfirms())}, []string{"Validator"}},
+		{"Safe of two stakers", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"Validator", "Validator2"}},
+		{"Safe without quorum", []TestOption{WithStakingValidation(), WithSafeFastConfirmationWithoutQuorum()}, []string{"Validator", "Validator2"}},
+		{"Safe with a staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(2))},
+			[]string{"Validator", "Validator2", "Validator3", "Validator4"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			Compose(c.opts...)(b)
+			b.validate()
+			spec := expandMatrix(b, scheduleParams{})[0].Spec
+			var got []string
+			for i := range stakerAccounts(spec) {
+				got = append(got, stakerAccount(i))
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("Safe owners = %q, want %q", got, c.want)
+			}
+			if funded := l1AccountsFor(spec); !slices.Equal(funded[len(funded)-len(c.want)+1:], c.want[1:]) {
+				t.Fatalf("l1AccountsFor = %q, want the owners past Validator funded", funded)
+			}
+		})
+	}
+}
+
+func TestOnlyAConfirmingStakerFastConfirms(t *testing.T) {
+	for _, tc := range []struct {
+		confirmer FastConfirmer
+		want      []bool
+	}{
+		{ValidatorConfirms(), []bool{true, false}},
+		{SafeConfirms(0), []bool{true, true}},
+	} {
+		spec := Spec{stakers: 2, fastConfirm: containers.Some(tc.confirmer)}
+		for i, want := range tc.want {
+			if got := fastConfirms(spec, i); got != want {
+				t.Errorf("%+v: staker %d fast-confirms = %v, want %v", tc.confirmer, i, got, want)
+			}
+		}
+	}
+	if fastConfirms(Spec{stakers: 1}, 0) {
+		t.Error("a staker fast-confirms with no fast confirmer")
+	}
+}
+
+func TestSafeFastConfirmationAddsOnlyAResolver(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []TestOption
+		want []string
+	}{
+		{"alone", []TestOption{WithSafeFastConfirmation()}, []string{"ResolveNodes"}},
+		{"beside a staking follower", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"MakeNodes", "ResolveNodes"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			Compose(tc.opts...)(b)
+			b.validate()
+			var got []string
+			for i, f := range b.followers {
+				c := &NodeConfig{Node: arbnode.ConfigDefaultL1NonSequencerTest()}
+				enableStaker(c, Spec{}, followerName("follower", i), i)
+				for _, hook := range f.config {
+					hook(c, nil)
+				}
+				got = append(got, c.Node.Staker.Strategy)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("staker strategies = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

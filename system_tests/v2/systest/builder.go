@@ -14,12 +14,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -33,9 +30,9 @@ type builder struct {
 	scenario Scenario
 	pkgPath  string // import path of the suite package that registered the test
 
-	topology Topology
-	l3       bool
-	timeout  time.Duration // 0 = use the runner default
+	l1      bool
+	l3      bool
+	timeout time.Duration // 0 = use the runner default
 
 	arbOS       containers.Option[uint64]
 	stateScheme containers.Option[StateScheme]
@@ -58,24 +55,23 @@ type builder struct {
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
 	l1HTTP               bool
-	validation           bool
+	moduleRoot           string
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
-	fastConfirm          FastConfirmMode
+	fastConfirm          containers.Option[FastConfirmer]
 	followerExec         string
 	skipExternalFollower bool
 
 	postHooks []Hook
 	dims      map[axis][]axisVariant
 
-	nodeOverrides         []func(*arbnode.Config)
-	execOverrides         []func(*gethexec.Config)
-	stackOverrides        []func(*node.Config)
+	nodeConfig            []func(*NodeConfig, *Env)
 	initDataOverrides     []func(*arbtest.BlockchainTestInfo)
 	chainConfigOverrides  []func(*params.ChainConfig)
 	rollupConfigOverrides []func(*rollupgen.Config)
-	followers             []followerSpec
-	l3Followers           []followerSpec
+	sequencer             nodeSpec
+	followers             []nodeSpec
+	l3Followers           []nodeSpec
 	preBuilds             []preBuilder
 	coordinator           *coordinatorSpec
 }
@@ -93,14 +89,8 @@ func (b *builder) clone() *builder {
 	if len(b.postHooks) > 0 {
 		out.postHooks = append([]Hook{}, b.postHooks...)
 	}
-	if len(b.nodeOverrides) > 0 {
-		out.nodeOverrides = append([]func(*arbnode.Config){}, b.nodeOverrides...)
-	}
-	if len(b.execOverrides) > 0 {
-		out.execOverrides = append([]func(*gethexec.Config){}, b.execOverrides...)
-	}
-	if len(b.stackOverrides) > 0 {
-		out.stackOverrides = append([]func(*node.Config){}, b.stackOverrides...)
+	if len(b.nodeConfig) > 0 {
+		out.nodeConfig = append([]func(*NodeConfig, *Env){}, b.nodeConfig...)
 	}
 	if len(b.initDataOverrides) > 0 {
 		out.initDataOverrides = append([]func(*arbtest.BlockchainTestInfo){}, b.initDataOverrides...)
@@ -112,10 +102,10 @@ func (b *builder) clone() *builder {
 		out.rollupConfigOverrides = append([]func(*rollupgen.Config){}, b.rollupConfigOverrides...)
 	}
 	if len(b.followers) > 0 {
-		out.followers = append([]followerSpec{}, b.followers...)
+		out.followers = append([]nodeSpec{}, b.followers...)
 	}
 	if len(b.l3Followers) > 0 {
-		out.l3Followers = append([]followerSpec{}, b.l3Followers...)
+		out.l3Followers = append([]nodeSpec{}, b.l3Followers...)
 	}
 	if len(b.preBuilds) > 0 {
 		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
@@ -130,12 +120,6 @@ func (b *builder) validate() {
 	if b.maxArbOS != 0 && b.minArbOS > b.maxArbOS {
 		panic(fmt.Sprintf("systest: MinArbOS(%d) > MaxArbOS(%d)", b.minArbOS, b.maxArbOS))
 	}
-	if b.validation && b.topology == TopologyL2Only {
-		panic("systest: WithValidation requires a parent chain")
-	}
-	if len(b.rollupConfigOverrides) > 0 && b.topology == TopologyL2Only {
-		panic("systest: WithRollupConfigOverride requires a parent chain")
-	}
 	if b.validator.IsSome() && !b.validates() {
 		panic("systest: WithValidatorKind requires a validating node")
 	}
@@ -145,50 +129,80 @@ func (b *builder) validate() {
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
-	if b.requiredL1Fork.IsSome() && b.topology == TopologyL2Only {
-		panic("systest: RequireL1Fork requires a parent chain")
-	}
-	if b.l1GenesisOverrides != nil && b.topology == TopologyL2Only {
-		panic("systest: WithL1GenesisOverrides requires a parent chain")
-	}
-	if b.l1HTTP && b.topology == TopologyL2Only {
-		panic("systest: WithL1HTTP requires a parent chain")
-	}
-	hasFollowerTopology := b.topology == TopologyMultiNode || b.topology == TopologyStakingValidation
-	if hasFollowerTopology != (len(b.followers) > 0) {
-		panic(fmt.Sprintf("systest: topology %d has %d followers; only WithMultiNode and WithStakingValidation declare followers", b.topology, len(b.followers)))
+	if len(b.followers) > 0 && !b.hasParentChain() {
+		panic("systest: WithFollower requires a parent chain; add WithL1()")
 	}
 	for _, f := range b.followers {
 		if f.validates && f.execClientOnly {
-			panic("systest: FollowerValidates conflicts with FollowerExecutionClientOnly, whose consensus has no execution recorder")
+			role := "Validates"
+			if f.stakes {
+				role = "Stakes"
+			}
+			panic("systest: " + role + " conflicts with ExecutionClientOnly, whose consensus has no execution recorder")
 		}
 		if f.sequences && f.execClientOnly {
-			panic("systest: FollowerSequences conflicts with FollowerExecutionClientOnly, whose consensus has no sequencer")
+			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
 	}
-	if b.coordinator != nil && b.topology == TopologyL2Only {
+	if b.coordinator != nil && !b.hasParentChain() {
 		panic("systest: WithSeqCoordinator requires a parent chain")
 	}
-	if b.fastConfirm != FastConfirmOff && b.topology != TopologyStakingValidation {
-		panic("systest: fast confirmation requires WithStakingValidation")
+	if b.fastConfirm.IsSome() && b.stakers() == 0 {
+		panic("systest: fast confirmation requires a staking node; give a node systest.Stakes()")
 	}
-	if b.l3 && b.topology == TopologyL2Only {
+	if b.l3 && !b.hasParentChain() {
 		panic("systest: WithL3 requires WithL1, WithMultiNode, or WithStakingValidation")
 	}
 	if len(b.l3Followers) > 0 && !b.l3 {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly {
-			panic("systest: WithL3Follower takes only FollowerNodeConfig, FollowerExecConfig, and FollowerStackConfig")
+		if f.validates || f.sequences || f.execClientOnly || f.stakes {
+			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
 }
 
-// validates reports whether any node in this test runs block validation: requested via
-// WithValidation, FollowerValidates, or WithStakingValidation's staker follower.
+// hasParentChain reports whether the test asked for a parent chain, or for anything that
+// needs one.
+func (b *builder) hasParentChain() bool {
+	return b.l1 || b.validates() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
+		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != ""
+}
+
+// topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
+func (b *builder) topology() Topology {
+	switch {
+	case len(b.followers) > 0:
+		return TopologyMultiNode
+	case b.hasParentChain():
+		return TopologyL1L2
+	}
+	return TopologyL2Only
+}
+
+func (b *builder) injectsParentChainFaults() bool {
+	return b.sequencer.parentChainFaults || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.parentChainFaults })
+}
+
+// validates reports whether any node in this test runs block validation, staking
+// nodes included.
 func (b *builder) validates() bool {
-	return b.validation || slices.ContainsFunc(b.followers, func(f followerSpec) bool { return f.validates })
+	return b.sequencer.validates || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.validates })
+}
+
+// stakers counts the declared staking nodes.
+func (b *builder) stakers() int {
+	n := 0
+	if b.sequencer.stakes {
+		n++
+	}
+	for _, f := range b.followers {
+		if f.stakes {
+			n++
+		}
+	}
+	return n
 }
 
 func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
@@ -306,7 +320,7 @@ func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
-	w := specWeight(b.topology)
+	w := specWeight(b.topology())
 	if b.l3 {
 		w += weight(1 + len(b.l3Followers))
 	}
@@ -325,7 +339,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		StateScheme:        b.stateScheme,
 		DBEngine:           b.dbEngine,
 		Category:           b.category,
-		Topology:           b.topology,
+		Topology:           b.topology(),
 		L3:                 b.l3,
 		Timeout:            b.timeout,
 		Exclusive:          b.exclusive || b.logCapture.IsSome(), // A capture can't tell a concurrent test's records from its own.
@@ -336,10 +350,12 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
-		Validate:           b.validation,
+		moduleRoot:         b.moduleRoot,
+		Validate:           b.sequencer.validates,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
-		FastConfirm:        b.fastConfirm,
+		fastConfirm:        b.fastConfirm,
+		stakers:            b.stakers(),
 		FollowerExec:       b.followerExec,
 	}
 }
