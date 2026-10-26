@@ -596,38 +596,29 @@ where
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
-    pub fn next_scheduled_tx(&mut self) -> Option<Vec<u8>> {
+    pub fn next_scheduled_tx(&mut self) -> Result<Option<Vec<u8>>, BlockExecutionError> {
         while let Some(encoded) = self.redeem_queue.pop_front() {
-            let Some(retry) = decode_retry_tx(&encoded) else {
-                continue;
-            };
-            if self.retryable_exists(retry.ticket_id) {
-                return Some(encoded);
+            let retry = decode_retry_tx(&encoded)
+                .ok_or_else(|| BlockExecutionError::msg("scheduled tx is not a retry tx"))?;
+            if self.retryable_exists(retry.ticket_id)? {
+                return Ok(Some(encoded));
             }
         }
-        None
+        Ok(None)
     }
 
-    fn retryable_exists(&mut self, ticket_id: B256) -> bool {
+    fn retryable_exists(&mut self, ticket_id: B256) -> Result<bool, BlockExecutionError> {
         let current_time = Block::timestamp(self.inner.evm().block()).to::<u64>();
         let database: &mut State<DB> = self.inner.evm_mut().db_mut();
-        let arbos_state = match self.precompile_ctx.block.arbos_state(database) {
-            Ok(arbos_state) => arbos_state,
-            Err(err) => {
-                warn!(target: "arb::executor", %err, %ticket_id, "failed to open ArbOS state for a scheduled retry");
-                return false;
-            }
-        };
-        match arbos_state
+        let retryable = self
+            .precompile_ctx
+            .block
+            .arbos_state(database)
+            .map_err(BlockExecutionError::other)?
             .retryable_state
             .open_retryable(database, ticket_id, current_time)
-        {
-            Ok(retryable) => retryable.is_some(),
-            Err(err) => {
-                warn!(target: "arb::executor", %err, %ticket_id, "failed to open the retryable for a scheduled retry");
-                false
-            }
-        }
+            .map_err(BlockExecutionError::other)?;
+        Ok(retryable.is_some())
     }
 
     /// Re-read the per-tx ArbOS state parameters from committed state into the

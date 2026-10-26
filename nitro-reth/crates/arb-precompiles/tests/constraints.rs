@@ -20,7 +20,8 @@ use arb_storage::{
         gas_constraints_vec_key, map_slot, map_slot_b256, vector_element_field,
     },
 };
-use common::{PrecompileRun, PrecompileTest, calldata, word_u64};
+use common::{PrecompileFailure, PrecompileRun, PrecompileTest, calldata, word_u64};
+use revm::precompile::PrecompileHalt;
 
 const CONSTRAINT_COUNT: u64 = 6;
 const BACKLOG: u64 = 848_198;
@@ -270,4 +271,38 @@ fn second_redeem_prices_backlog_writes_against_drained_backlog() {
         600_000,
     );
     assert_eq!(second.gas_used(), 600_000 - UNUSED_RESERVATION);
+}
+
+fn redeem_at_v50_with_one_constraint(backlog: u64) -> PrecompileRun {
+    let ticket_id = B256::repeat_byte(0x44);
+    let retryables_key = derive_subspace_key(ROOT_STORAGE_KEY, RETRYABLES_SUBSPACE);
+    let ticket_key = derive_subspace_key(retryables_key.as_slice(), ticket_id.as_slice());
+    owner_fixture(50)
+        .call(
+            arbowner,
+            &set_gas_pricing_calldata(&[[7_000_000, 102, backlog]]),
+        )
+        .continue_into(owner_fixture(50), ARBOS_STATE_ADDRESS)
+        .storage(
+            ARBOS_STATE_ADDRESS,
+            map_slot(ticket_key.as_slice(), 5),
+            U256::from(2_000_000_000u64),
+        )
+        .gas(2_000_000)
+        .call(arbretryabletx, &calldata("redeem(bytes32)", &[ticket_id]))
+}
+
+#[test]
+fn redeem_at_v50_runs_out_of_gas_when_a_constraint_outlasts_the_donation() {
+    let run = redeem_at_v50_with_one_constraint(10_000_000);
+    assert!(matches!(
+        run.assert_err(),
+        PrecompileFailure::Halt(PrecompileHalt::OutOfGas)
+    ));
+}
+
+#[test]
+fn redeem_at_v50_succeeds_when_the_donation_drains_the_constraint() {
+    let run = redeem_at_v50_with_one_constraint(1_000);
+    assert!(!run.assert_ok().is_revert(), "redeem must succeed");
 }

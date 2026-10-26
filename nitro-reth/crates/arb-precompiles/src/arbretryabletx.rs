@@ -386,7 +386,7 @@ fn handle_redeem(
         .map_err(ArbPrecompileError::fatal)?;
 
     Ok(PrecompileOutput::new(
-        (*gas_used).min(gas_limit),
+        *gas_used,
         retry_tx_hash.to_vec().into(),
         0,
     ))

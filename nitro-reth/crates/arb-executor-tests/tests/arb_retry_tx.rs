@@ -407,7 +407,7 @@ fn scheduled_redeems_execute_in_fifo_order_across_generations() {
     // Drain like the producer: pop one, execute, commit; retries scheduled along the way
     // (r1 redeems t3, scheduling r3) join the back.
     let mut executed = Vec::new();
-    while let Some(encoded) = executor.next_scheduled_tx() {
+    while let Some(encoded) = executor.next_scheduled_tx().expect("next scheduled tx") {
         let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..]).expect("decode retry");
         let ArbTypedTransaction::Retry(inner) = retry.inner() else {
             panic!("scheduled tx is not a retry");
@@ -504,7 +504,7 @@ fn retry_for_ticket_redeemed_earlier_in_block_is_skipped() {
         .expect("double redeem commit");
 
     let mut executed_tickets = Vec::new();
-    while let Some(encoded) = executor.next_scheduled_tx() {
+    while let Some(encoded) = executor.next_scheduled_tx().expect("next scheduled tx") {
         let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..]).expect("decode retry");
         let ArbTypedTransaction::Retry(retry_transaction) = retry.inner() else {
             panic!("scheduled tx is not a retry");
