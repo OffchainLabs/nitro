@@ -30,7 +30,7 @@ func testRunRedisSwitchover(env *systest.Env) {
 	verifyTxIsProcessed(env, 1e12*2)
 
 	newRedis := newCoordinatorRedis.Get(env).Client
-	// WaitForChosenSequencer reads a node's coordinator, not a key in another Redis.
+	// systest lacks a dedicated wait for a sequencer chosen in the new Redis.
 	env.WaitFor("a sequencer chosen in the new Redis", func() bool {
 		return newRedis.Exists(env.Ctx, redisutil.CHOSENSEQ_KEY).Val() == 1
 	})

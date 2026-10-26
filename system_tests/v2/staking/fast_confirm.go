@@ -24,7 +24,7 @@ func init() {
 func testRunFastConfirmation(env *systest.Env) {
 	rollup := bindRollup(env)
 	genesis := latestConfirmed(env, rollup)
-	// No named wait reads rollup confirmations yet.
+	// systest lacks a dedicated wait for a rollup confirmation.
 	env.WaitForL1State("an assertion to be fast-confirmed", func() bool {
 		return latestConfirmed(env, rollup) != genesis
 	})
@@ -56,7 +56,7 @@ func testRunSafeFastConfirmationWithoutQuorum(env *systest.Env) {
 	rollup := bindRollup(env)
 	safe := bindSafe(env, rollup)
 	genesis := latestConfirmed(env, rollup)
-	// A Safe approval is one contract's storage, which no named wait reads.
+	// systest lacks a dedicated wait for a Safe approval.
 	env.WaitForL1State("the sole staker to approve a fast confirmation", func() bool {
 		return safeApprovedBy(env, safe, env.L1.Info.GetAddress("Validator"))
 	})

@@ -109,7 +109,7 @@ func TestEscapeHatchWaitsGiveAReason(t *testing.T) {
 				return true
 			}
 			if pos := fset.Position(n.Pos()); !commentEnds[lineCol{pos.Line - 1, pos.Column}] {
-				t.Errorf("%s:%d: %s needs a comment on the line above saying why no named wait fits", path, pos.Line, sel.Sel.Name)
+				t.Errorf("%s:%d: %s needs a comment on the line above naming the dedicated wait systest lacks", path, pos.Line, sel.Sel.Name)
 			}
 			return true
 		})

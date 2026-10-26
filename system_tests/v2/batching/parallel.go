@@ -86,7 +86,7 @@ func sequenceTransfersForPosting(env *systest.Env, signerFunds *big.Int) ([]*typ
 func requireFollowerReadTransfers(env *systest.Env, txs []*types.Transaction) {
 	lastTxHash := txs[len(txs)-1].Hash()
 	follower := env.Follower()
-	// The follower syncs from the L1 inbox. No named wait reads its receipts yet.
+	// systest lacks a dedicated wait for a follower to read a tx from L1.
 	env.WaitForL1State("follower to read the batch holding the last tx", func() bool {
 		_, err := follower.Client.TransactionReceipt(env.Ctx, lastTxHash)
 		return err == nil

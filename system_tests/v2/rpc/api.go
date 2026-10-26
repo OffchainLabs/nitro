@@ -179,7 +179,7 @@ func testRunEthSyncing(env *systest.Env) {
 	env.NotNil(progress, "eth_syncing returned nil while messages were unexecuted")
 	for streamer.ExecuteNextMsg(env.Ctx) {
 	}
-	// The sync monitor behind eth_syncing signals nothing.
+	// systest lacks a dedicated wait for eth_syncing to report a node synced.
 	env.WaitFor("eth_syncing to return nil", func() bool {
 		progress, err := follower.Client.SyncProgress(env.Ctx)
 		env.Require(err)
@@ -260,7 +260,7 @@ func testRunParentChainEthConfigPolling(env *systest.Env) {
 	defer pc.StopAndWait()
 
 	var blobConfig *params.BlobConfig
-	// This test's own poller signals nothing.
+	// systest lacks a dedicated wait for the eth_config poller to cache a blob config.
 	env.WaitFor("parent chain blob config from L1 eth_config", func() bool {
 		blobConfig = pc.CachedBlobConfig()
 		return blobConfig != nil
