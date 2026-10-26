@@ -172,7 +172,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let send_root = block_send_root(arb_info.as_ref(), parent_extra);
 
     let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
-    let state_root = state_root(
+    let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
         &hashed_state,
@@ -183,7 +183,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         provisional,
         arb_info.as_ref(),
         parent_extra,
-        &ExecutionOutcome::new(&transactions, &receipts, gas_used, state_root),
+        &ExecutionOutcome::new(&transactions, &receipts, gas_used, post_state_root),
     );
 
     ExecutedBlock {
