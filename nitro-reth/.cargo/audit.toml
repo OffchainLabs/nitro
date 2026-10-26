@@ -1,7 +1,7 @@
 # Advisories ignored by `cargo audit` (the sole source of truth for advisory
 # ignores — cargo-deny's CI invocation excludes the advisories category so
 # the two don't keep two independently-drifting ignore lists).
-# Every entry below is transitive via reth, wasmer, or revm's ark-* deps,
+# Every entry below is transitive via reth, wasmer, alloy, or revm's ark-* deps,
 # and cannot be fixed without an upstream version bump or fork.
 
 [advisories]
@@ -25,4 +25,5 @@ ignore = [
     "RUSTSEC-2026-0344", # ruzstd decompression - transitive via vendored wasmer/object, pinned to 0.8
     "RUSTSEC-2026-0381", # webpki-roots 0.26.11 shim re-exports 1.x, pinned to patched 1.0.10 - via tokio-tungstenite/ureq 2
     "RUSTSEC-2026-0383", # webpki-root-certs 0.26.11 shim re-exports 1.x, pinned to patched 1.0.10 - via tokio-tungstenite
+    "RUSTSEC-2026-0387", # crypto-bigint timing variability - transitive via alloy-consensus/k256/elliptic-curve
 ]
