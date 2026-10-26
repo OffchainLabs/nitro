@@ -22,7 +22,7 @@ use alloy_evm::{
     Evm, EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
 };
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
@@ -37,7 +37,7 @@ use arb_rpc::{
 };
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, ParentBlock, derive_block, finalize_block},
-    internal_tx::{self, create_internal_tx},
+    internal_tx::{build_batch_posting_report_tx, start_block_tx},
     parse_l2::{
         ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
     },
@@ -1116,20 +1116,12 @@ where
     ) -> Result<Vec<ArbTransactionSigned>, BlockProducerError> {
         let mut transactions: Vec<ArbTransactionSigned> = Vec::new();
 
-        let l1_base_fee = input.message.header.l1_base_fee.unwrap_or(U256::ZERO);
-        let start_block_data = internal_tx::encode_start_block(
-            l1_base_fee,
-            input.message.header.block_number,
-            context.derived.number,
-            context.derived.time_passed,
-        );
-
-        let start_block_tx = create_internal_tx(chain_id, &start_block_data);
+        let start_block = start_block_tx(chain_id, &input.message.header, &context.derived);
         let transaction_start = Instant::now();
-        execute_and_commit_tx(executor, &start_block_tx, "StartBlock")?;
+        execute_and_commit_tx(executor, &start_block, "StartBlock")?;
         self.engine_metrics
             .record_transaction_execution(transaction_start.elapsed());
-        transactions.push(start_block_tx);
+        transactions.push(start_block);
 
         // Warm sender caches in parallel.
         let sender_recovery_start = Instant::now();
@@ -1157,7 +1149,7 @@ where
                     continue;
                 }
                 ParsedTransaction::BatchPostingReport(report) => {
-                    let report_tx = internal_tx::build_batch_posting_report_tx(
+                    let report_tx = build_batch_posting_report_tx(
                         chain_id,
                         context.derived.arbos_version,
                         report,

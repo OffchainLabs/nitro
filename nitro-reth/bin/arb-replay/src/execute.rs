@@ -10,7 +10,7 @@ use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
 };
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
     block_producer::{execute_and_commit_tx, take_block_bundle},
@@ -21,7 +21,7 @@ use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arb_state_root::state_root;
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
-    internal_tx::{self, create_internal_tx},
+    internal_tx::start_block_tx,
     parse_l2::{ParsedL2Message, parse_incoming_transactions, parsed_tx_to_signed},
     types::MessageWithMetadata,
 };
@@ -123,15 +123,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
 
     // Step 7: The StartBlock internal transaction, always first.
     let mut transactions = Vec::with_capacity(parsed.len() + 1);
-    let start_block = create_internal_tx(
-        chain_id,
-        &internal_tx::encode_start_block(
-            message.message.header.l1_base_fee.unwrap_or(U256::ZERO),
-            message.message.header.block_number,
-            derived.number,
-            derived.time_passed,
-        ),
-    );
+    let start_block = start_block_tx(chain_id, &message.message.header, derived);
     execute_and_commit_tx(&mut executor, &start_block, "StartBlock").expect("StartBlock");
     transactions.push(start_block);
 
@@ -190,6 +182,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
 #[cfg(test)]
 mod tests {
     use alloy_consensus::TxReceipt;
+    use alloy_primitives::U256;
     use arb_chain_state::OracleResolver;
     use arb_primitives::signed_tx::ArbTypedTransaction;
     use arb_test_utils::{
