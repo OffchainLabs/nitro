@@ -452,6 +452,27 @@ pub fn finalize_header(
     }
 }
 
+/// What the next block is before anything runs: the values its parent and the
+/// incoming message settle between them, and the provisional header to execute
+/// against. [`finalize_block`] completes that header afterwards.
+pub fn derive_block<R: SlotReader>(
+    parent: &ParentBlock,
+    message: &L1IncomingMessageHeader,
+    delayed_messages_read: u64,
+    reader: &R,
+) -> Result<(BlockDerivation, Header), R::Error> {
+    let derived = derive_next_block(*parent, message);
+    let base_fee_from_state = read_l2_base_fee(reader)?;
+    let header = provisional_header(
+        parent,
+        &derived,
+        message,
+        delayed_messages_read,
+        base_fee_from_state,
+    );
+    Ok((derived, header))
+}
+
 /// Seals the block: reads ArbOS's header info off the executed state, and uses it
 /// to finish `provisional` and name the send root.
 pub fn finalize_block<R: SlotReader>(

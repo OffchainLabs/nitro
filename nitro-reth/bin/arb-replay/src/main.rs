@@ -17,11 +17,11 @@ use {
     },
     arb_replay::{
         execute::{execute_block, slot_reader},
-        replay::{derive_new_block_header, next_message},
+        replay::next_message,
     },
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
     arb_wavmio::{HostOracle, WavmioOracle},
-    arbos::header::{read_chain_id, read_l2_base_fee},
+    arbos::header::{derive_block, read_chain_id},
 };
 
 fn main() {
@@ -150,8 +150,13 @@ fn replay_block() {
     // 2. Read the message to process, and derive the header it implies.
     let delayed_messages_read = u64::from_be_bytes(parent.nonce.0);
     let message = next_message(wavmio_oracle, delayed_messages_read);
-    let base_fee = read_l2_base_fee(&slot_reader(&db)).expect("infallible reads");
-    let (derived, header) = derive_new_block_header(&parent, &message, base_fee);
+    let (derived, header) = derive_block(
+        &(&parent).into(),
+        &message.message.header,
+        message.delayed_messages_read,
+        &slot_reader(&db),
+    )
+    .expect("infallible reads");
     println!(
         "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, delayed read {}, beneficiary {}, parent {})",
         derived.number,

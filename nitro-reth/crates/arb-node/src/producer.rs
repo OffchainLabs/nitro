@@ -37,10 +37,7 @@ use arb_rpc::{
     stylus_tracer::{cache_trace, with_trace_buffer},
 };
 use arbos::{
-    header::{
-        BlockDerivation, ExecutionOutcome, ParentBlock, derive_next_block, finalize_block,
-        provisional_header, read_l2_base_fee,
-    },
+    header::{BlockDerivation, ExecutionOutcome, ParentBlock, derive_block, finalize_block},
     internal_tx::{self, create_internal_tx},
     parse_l2::{
         ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
@@ -252,17 +249,13 @@ impl BlockContext {
             gas_limit: parent_header.gas_limit(),
             base_fee_per_gas: parent_header.base_fee_per_gas(),
         };
-        let derived = derive_next_block(parent, &input.message.header);
-        let read_slot = |address: Address, slot: B256| state_provider.storage(address, slot);
-        let base_fee_from_state = read_l2_base_fee(&read_slot)
-            .map_err(|err| BlockProducerError::Storage(err.to_string()))?;
-        let provisional_header = provisional_header(
+        let (derived, provisional_header) = derive_block(
             &parent,
-            &derived,
             &input.message.header,
             input.delayed_messages_read,
-            base_fee_from_state,
-        );
+            &|address: Address, slot: B256| state_provider.storage(address, slot),
+        )
+        .map_err(|err| BlockProducerError::Storage(err.to_string()))?;
         Ok(Self {
             parent_header,
             derived,

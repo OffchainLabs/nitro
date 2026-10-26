@@ -200,10 +200,10 @@ mod tests {
         chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
-    use arbos::header::{read_chain_id, read_l2_base_fee};
+    use arbos::header::{derive_block, read_chain_id, read_l2_base_fee};
 
     use super::*;
-    use crate::replay::{derive_new_block_header, next_message};
+    use crate::replay::next_message;
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
@@ -227,7 +227,13 @@ mod tests {
 
         let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
         let base_fee = read_l2_base_fee(&slot_reader(&db)).expect("infallible reads");
-        let (derived, provisional) = derive_new_block_header(&parent, &message, base_fee);
+        let (derived, provisional) = derive_block(
+            &(&parent).into(),
+            &message.message.header,
+            message.delayed_messages_read,
+            &slot_reader(&db),
+        )
+        .expect("infallible reads");
 
         let executed = execute_block(db, &parent, provisional, &derived, &message, CHAIN_ID);
         (
