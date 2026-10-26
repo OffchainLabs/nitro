@@ -21,8 +21,8 @@ use arbos_types::BATCH_POSTER_ADDRESS;
 use revm::database::states::bundle_state::BundleRetention;
 
 use crate::{
-    ArbosHarness, BatchPostingReport, EthDeposit, SignedTransfer, batch_posting_report,
-    eth_deposit, signed_transfer,
+    ArbosHarness, BatchPostingReport, EthDeposit, SignedTransfer, SubmitRetryable,
+    batch_posting_report, eth_deposit, signed_transfer, submit_retryable,
 };
 
 pub const CHAIN_ID: u64 = 412346;
@@ -53,6 +53,18 @@ pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 
 pub const DEPOSIT_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
 
+/// Who the fixture's retryable is from, where it points, and what it locks up.
+pub const RETRYABLE_FROM: Address = Address::repeat_byte(0xa1);
+pub const RETRYABLE_TO: Address = Address::repeat_byte(0xa2);
+pub const RETRYABLE_BENEFICIARY: Address = Address::repeat_byte(0xa3);
+pub const RETRYABLE_CALL_VALUE: U256 = U256::from_limbs([500_000_000_000_000_000, 0, 0, 0]);
+pub const RETRYABLE_DEPOSIT: U256 = U256::from_limbs([3_000_000_000_000_000_000, 0, 0, 0]);
+/// Generous, so the fee ArbOS computes from the message's L1 base fee fits under it.
+pub const RETRYABLE_MAX_SUBMISSION_FEE: U256 =
+    U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
+pub const RETRYABLE_REQUEST_ID: B256 =
+    b256!("0x00000000000000000000000000000000000000000000000000000000000000d2");
+
 /// What the fixture's report says the parent chain charged for the batch.
 pub const REPORT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
 
@@ -62,6 +74,7 @@ pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
     Report(BatchPostingReport),
+    Retryable(SubmitRetryable),
 }
 
 impl FixtureBlock {
@@ -79,6 +92,13 @@ impl FixtureBlock {
         }
     }
 
+    pub fn retryable(&self) -> &SubmitRetryable {
+        match self {
+            Self::Retryable(retryable) => retryable,
+            other => panic!("this fixture's block is a {other:?}, not a retryable"),
+        }
+    }
+
     pub fn report(&self) -> &BatchPostingReport {
         match self {
             Self::Report(report) => report,
@@ -87,12 +107,12 @@ impl FixtureBlock {
     }
 
     /// The accounts this block needs funded before it can run. Only a transfer
-    /// does: a deposit mints, its sender lives on the parent chain, and a report
-    /// only moves pricing state.
+    /// does: a deposit and a retryable both mint, their senders live on the parent
+    /// chain, and a report only moves pricing state.
     fn prefunded(&self) -> Option<(Address, U256)> {
         match self {
             Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
-            Self::Deposit(_) | Self::Report(_) => None,
+            Self::Deposit(_) | Self::Report(_) | Self::Retryable(_) => None,
         }
     }
 }
@@ -227,6 +247,35 @@ impl ChainFixtureBuilder {
         let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
         Self {
             block: FixtureBlock::Deposit(deposit),
+            sequencer_batch,
+            delayed,
+            accounts: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// The same chain, but the block is one submit-retryable. Like a deposit, it
+    /// comes off the delayed inbox.
+    ///
+    /// The ticket asks for no gas, so it schedules no auto-redeem: replay does not
+    /// drain the redeem queue yet (NIT-6436), and asserts the queue is empty.
+    pub fn retryable() -> Self {
+        let retryable = submit_retryable(
+            RETRYABLE_FROM,
+            RETRYABLE_TO,
+            RETRYABLE_BENEFICIARY,
+            RETRYABLE_CALL_VALUE,
+            RETRYABLE_DEPOSIT,
+            RETRYABLE_MAX_SUBMISSION_FEE,
+            0,
+            RETRYABLE_REQUEST_ID,
+            REPORT_L1_BASE_FEE,
+        );
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        let delayed =
+            BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, retryable.message.serialize())]);
+        Self {
+            block: FixtureBlock::Retryable(retryable),
             sequencer_batch,
             delayed,
             accounts: Vec::new(),
