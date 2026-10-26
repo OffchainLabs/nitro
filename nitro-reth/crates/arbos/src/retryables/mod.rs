@@ -1,6 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_rlp::Encodable;
+use arb_alloy_consensus::tx::{ArbRetryTx, ArbTxType};
 use arb_storage::{
     Queue, Storage, StorageBackedAddress, StorageBackedAddressOrNil, StorageBackedBigUint,
     StorageBackedBytes, StorageBackedUint64, StorageBackend, SystemStateBackend, initialize_queue,
@@ -623,6 +625,12 @@ impl<D> Retryable<'_, D> {
             submission_fee_refund,
         })
     }
+}
+
+pub fn encode_retry_tx(retry_tx: &ArbRetryTx) -> Vec<u8> {
+    let mut encoded = vec![ArbTxType::ArbitrumRetryTx.as_u8()];
+    retry_tx.encode(&mut encoded);
+    encoded
 }
 
 /// Computes the escrow address for a retryable ticket.
