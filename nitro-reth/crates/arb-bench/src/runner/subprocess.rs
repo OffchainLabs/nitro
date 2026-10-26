@@ -26,6 +26,7 @@ use crate::metrics::{
     BlockMetric, HostInfo, RunResult, SummaryMetrics,
     clock::{CpuClock, Stopwatch},
     memory::RssMonitor,
+    node_reported,
     rolling::build_windows,
 };
 
@@ -35,6 +36,11 @@ const L2_KIND_BATCH: u8 = 3;
 const L2_KIND_SIGNED_TX: u8 = 4;
 const SEQUENCER_SENDER: Address =
     alloy_primitives::address!("a4b000000000000000000073657175656e636572");
+const METRICS_SUMMARY_WINDOW_SECS: u64 = 86_400;
+
+const HTTP_PORT: u16 = 38545;
+const AUTHRPC_PORT: u16 = 38551;
+pub const METRICS_PORT: u16 = 38552;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubprocessConfig {
@@ -53,6 +59,7 @@ pub struct SubprocessConfig {
     pub flush_interval: u64,
     /// Stream the node's stderr to our stderr.
     pub stream_node_logs: bool,
+    pub metrics_port: Option<u16>,
 }
 
 impl SubprocessConfig {
@@ -65,13 +72,14 @@ impl SubprocessConfig {
             binary,
             genesis,
             data_dir,
-            http_port: 38545,
-            authrpc_port: 38551,
+            http_port: HTTP_PORT,
+            authrpc_port: AUTHRPC_PORT,
             startup_timeout: Duration::from_secs(60),
             request_timeout: Duration::from_secs(30),
             jwt_secret_path,
             flush_interval: 128,
             stream_node_logs: stream,
+            metrics_port: None,
         }
     }
 }
@@ -145,6 +153,12 @@ impl SubprocessRunner {
             blocks.push(metric);
         }
 
+        let node_metrics = match self.sub.metrics_port {
+            Some(port) => {
+                node_reported::scrape(&client, &format!("http://127.0.0.1:{port}/metrics"))?
+            }
+            None => Default::default(),
+        };
         node.shutdown();
 
         let windows = build_windows(&blocks, self.config.rolling_window_blocks);
@@ -155,6 +169,7 @@ impl SubprocessRunner {
             windows,
             summary,
             host: HostInfo::collect(),
+            node_metrics,
         })
     }
 
@@ -442,6 +457,12 @@ impl NodeProcess {
             "--db.exclusive=true",
             "--db.sync-mode=safe-no-sync",
         ]);
+        if let Some(port) = cfg.metrics_port {
+            cmd.arg(format!("--metrics=127.0.0.1:{port}"));
+            cmd.arg(format!(
+                "--metrics-summary-window={METRICS_SUMMARY_WINDOW_SECS}"
+            ));
+        }
         let log_filter = std::env::var("ARBRETH_BENCH_NODE_LOG").unwrap_or_else(|_| "warn".into());
         cmd.arg(format!("--log.stdout.filter={log_filter}"));
         cmd.env("ARB_FLUSH_INTERVAL", cfg.flush_interval.to_string());

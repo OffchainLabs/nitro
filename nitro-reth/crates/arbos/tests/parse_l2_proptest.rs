@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256};
-use arbos::parse_l2::parse_transactions_from_parts;
+use arbos::parse_l2::{ParsedL2Message, parse_transactions_from_parts};
 use proptest::prelude::*;
 
 const KINDS: &[u8] = &[0, 1, 3, 6, 7, 9, 11, 12, 100, 255];
@@ -44,11 +44,16 @@ proptest! {
 
 #[test]
 fn empty_l2_message_returns_err() {
-    assert!(parse_transactions_from_parts(3, Address::ZERO, &[], None, None).is_err());
+    assert_eq!(
+        parse_transactions_from_parts(3, Address::ZERO, &[], None, None),
+        ParsedL2Message::EmptyBlock("L2 message is empty (missing kind byte)".into())
+    );
 }
 
 #[test]
 fn end_of_block_returns_no_txs() {
-    let res = parse_transactions_from_parts(6, Address::ZERO, &[], None, None).unwrap();
-    assert!(res.is_empty());
+    assert_eq!(
+        parse_transactions_from_parts(6, Address::ZERO, &[], None, None),
+        ParsedL2Message::Transactions(vec![])
+    );
 }

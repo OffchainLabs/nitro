@@ -10,6 +10,7 @@ version.workspace = true
 [dependencies]
 alloy-consensus = { workspace = true }
 alloy-eips = { workspace = true }
+alloy-eip7928 = { workspace = true }
 alloy-evm = { workspace = true, features = ["rpc"] }
 alloy-network = { workspace = true }
 alloy-primitives = { workspace = true }
