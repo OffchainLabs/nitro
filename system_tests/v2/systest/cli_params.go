@@ -49,13 +49,13 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 			"A test that declares its validator with WithValidatorKind still runs once, on that validator, and a test that doesn't validate runs once"),
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
-			"A WithL1 test gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including an ArbOS version the test sets, or an ArbOS matrix from the test or a flag; -systest.arbos applies to the follower as well), "+
-			"use WithStakingValidation, pass WithMultiNode options or call it twice, or opt out with WithoutExternalFollower. The runner logs the reason. "+
+			"A test with a parent chain and no follower gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including an ArbOS version the test sets, or an ArbOS matrix from the test or a flag; -systest.arbos applies to the follower as well), "+
+			"declare more than one follower or a follower with options, or opt out with WithoutExternalFollower. The runner logs the reason. "+
 			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; the suite's default version is ahead of it and arb-reth fails to start there"),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
 
-		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, settings, and skip reason, then exit without running"),
+		dryRun: fs.Bool("systest.dry-run", false, "print each scheduled run with its weight, nodes, settings, and skip reason, then exit without running"),
 
 		testTimeout: fs.Duration("systest.test-timeout", defaultTestTimeout, fmt.Sprintf("time limit for each scenario, to stop a hang (0 = none, which also lifts the teardown bounds). Keep it at least %v below go test's -timeout so a hang fails one test instead of the whole binary", teardownMargin())),
 	}
@@ -179,7 +179,7 @@ func baseCapacity() int {
 
 func printDryRun(items []scheduledTest) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tWEIGHT\tARBOS\tSTATE\tDB\tVALIDATOR\tCATEGORY\tNOTE")
+	fmt.Fprintln(w, "NAME\tWEIGHT\tNODES\tARBOS\tSTATE\tDB\tVALIDATOR\tCATEGORY\tNOTE")
 	for _, it := range items {
 		note := ""
 		if it.SkipReason != "" {
@@ -187,12 +187,70 @@ func printDryRun(items []scheduledTest) {
 		} else if it.Spec.Exclusive {
 			note = "exclusive"
 		}
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			it.Spec.Name, it.Spec.Weight, dashIfNone(it.Spec.ArbOSVersion),
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			it.Spec.Name, it.Spec.Weight, nodesColumn(it), dashIfNone(it.Spec.ArbOSVersion),
 			dashIfNone(it.Spec.StateScheme), dashIfNone(it.Spec.DBEngine), dashIfNone(it.Spec.validator),
 			it.Spec.Category, note)
 	}
 	w.Flush()
+}
+
+// nodesColumn lists the nodes a run builds, declared or implied, such as
+// "l1 seq(validates) follower(stakes) l3".
+func nodesColumn(it scheduledTest) string {
+	var nodes []string
+	if it.Spec.Topology != TopologyL2Only {
+		nodes = append(nodes, "l1")
+	}
+	seqRoles := validationRoles(it.overrides.Sequencer)
+	if it.overrides.Sequencer.parentChainFaults {
+		seqRoles = append(seqRoles, "parent-chain-faults")
+	}
+	nodes = append(nodes, "seq"+roleSuffix(seqRoles))
+	for _, fp := range followersFor(it.overrides) {
+		var roles []string
+		if it.Spec.FollowerExec != "" {
+			roles = append(roles, "external")
+		} else {
+			roles = validationRoles(fp.spec)
+			if fp.spec.sequences {
+				roles = append(roles, "sequences")
+			}
+			if fp.spec.execClientOnly {
+				roles = append(roles, "exec-client-only")
+			}
+		}
+		if fp.spec.parentChainFaults {
+			roles = append(roles, "parent-chain-faults")
+		}
+		nodes = append(nodes, "follower"+roleSuffix(roles))
+	}
+	if it.Spec.L3 {
+		nodes = append(nodes, "l3")
+		for range it.overrides.L3Followers {
+			nodes = append(nodes, "l3-follower")
+		}
+	}
+	return strings.Join(nodes, " ")
+}
+
+// validationRoles prints a staking node as stakes alone, because Stakes implies
+// Validates.
+func validationRoles(s nodeSpec) []string {
+	switch {
+	case s.stakes:
+		return []string{"stakes"}
+	case s.validates:
+		return []string{"validates"}
+	}
+	return nil
+}
+
+func roleSuffix(roles []string) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	return "(" + strings.Join(roles, ",") + ")"
 }
 
 func dashIfNone[T any](o containers.Option[T]) string {

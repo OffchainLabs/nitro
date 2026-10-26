@@ -30,7 +30,7 @@ const (
 	weightLight  weight = iota + 1 // L2-only, single node
 	weightMedium                   // L1 + L2
 	weightHeavy                    // multi-node
-	weightMax                      // staking validation, or any validating run
+	weightMax                      // any validating run, or more than one follower
 )
 
 // specWeight projects a topology onto a scheduler-slot cost.
@@ -40,8 +40,6 @@ func specWeight(topology Topology) weight {
 		return weightMedium
 	case TopologyMultiNode:
 		return weightHeavy
-	case TopologyStakingValidation:
-		return weightMax
 	}
 	return weightLight
 }
@@ -85,20 +83,9 @@ func (e DBEngine) Valid() bool {
 type Topology int
 
 const (
-	TopologyL2Only            Topology = iota // L2-only sequencer, no parent chain
-	TopologyL1L2                              // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                         // L1 + sequencer L2 + follower L2
-	TopologyStakingValidation                 // L1 + sequencer L2 + follower L2 running block validation + staker
-)
-
-// FastConfirmMode selects the rollup's AnyTrustFastConfirmer, if any.
-type FastConfirmMode int
-
-const (
-	FastConfirmOff               FastConfirmMode = iota
-	FastConfirmValidator                         // the staking follower's own validator
-	FastConfirmSafe                              // a Safe both staking followers' validators own, so neither confirms alone
-	FastConfirmSafeWithoutQuorum                 // the same Safe with only the first staker, so its threshold stays out of reach
+	TopologyL2Only    Topology = iota // L2-only sequencer, no parent chain
+	TopologyL1L2                      // L1 + sequencer L2 (batch posting + inbox reading)
+	TopologyMultiNode                 // L1 + sequencer L2 + follower L2
 )
 
 // Spec is the resolved per-variant config. Scenarios receive it by value on
@@ -132,6 +119,9 @@ type Spec struct {
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
 	l1HTTP             bool
+	// moduleRoot names the target/machines directory the rollup deploys on. Empty means the
+	// `latest` machine.
+	moduleRoot string
 	// Validate requests block validation for this node.
 	Validate bool
 	// validator is None when no node in the test validates.
@@ -139,10 +129,13 @@ type Spec struct {
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating
 	// path cell always has it, because the legacy recorder requires hash.
 	ChainTipRecorder bool
-	// FastConfirm picks the rollup's AnyTrustFastConfirmer. Any mode but
-	// FastConfirmOff stretches the confirmation period out of reach, so only
+	// fastConfirm picks the rollup's AnyTrustFastConfirmer. Any confirmer
+	// stretches the confirmation period out of reach, so only
 	// fast confirmation can advance the confirmed assertion.
-	FastConfirm FastConfirmMode
+	fastConfirm containers.Option[FastConfirmer]
+	// stakers counts the declared staking nodes, which post from Validator,
+	// Validator2, and on.
+	stakers int
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

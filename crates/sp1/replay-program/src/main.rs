@@ -6,12 +6,9 @@
 #[cfg(target_os = "zkvm")]
 sp1_zkvm::entrypoint!(main);
 
-use replay_program::wasm_module::WasmModule;
-
 fn main() {
     let inputs = replay_io::recv::bootload_inputs();
-    WasmModule::instantiate(inputs.wasmu).run();
-    unreachable!("replay.wasm halts inside proc_exit, or inside the bootload sentinel read");
+    replay_program::run(inputs.wasmu);
 }
 
 // Soft-float negation intrinsics, required to link but never invoked.
