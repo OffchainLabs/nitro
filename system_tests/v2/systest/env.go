@@ -29,6 +29,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 // newEnv seeds the runtime Env for a node build.
@@ -51,10 +52,11 @@ type Env struct {
 	// WithoutChainOwner.
 	L2 *L2Handle
 	// L2Followers are the follower handles. Empty unless
-	// TopologyMultiNode or TopologyStakingValidation.
+	// TopologyMultiNode.
 	L2Followers []*L2Handle
 	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
-	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts.
+	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts,
+	// plus Validator2 and on for further staking nodes and Safe owners.
 	L1 *L1Handle
 	// L3 is the L3 sequencer, whose parent chain is L2. Nil unless WithL3. L3.Info
 	// starts with Owner and Faucet, and Owner is not a chain owner.
@@ -289,7 +291,7 @@ func (e *Env) StateScheme() StateScheme {
 // fails the scenario when no node validates.
 func (e *Env) ValidatorKind() ValidatorKind {
 	e.t.Helper()
-	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; register it with systest.WithValidation() or systest.FollowerValidates()")
+	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates()")
 	return e.Spec.validator.Unwrap()
 }
 
@@ -309,7 +311,7 @@ func (e *Env) WaitForFollowersSync() {
 // requireFollower fails the scenario if it has no follower node.
 func (e *Env) requireFollower() {
 	e.t.Helper()
-	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithMultiNode() or systest.WithStakingValidation()")
+	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower()")
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
@@ -356,7 +358,7 @@ func (e *Env) waitFollowersSynced() error {
 				sendErr = err
 				return true
 			}
-			_, _ = ensureTxSucceededWithin(e.Ctx, e.L1.Client, tx, DefaultTxWaitTimeout)
+			_, _ = ensureTxSucceeded(e.Ctx, e.L1.Client, tx)
 			return false
 		})
 		unsubscribe()
@@ -625,7 +627,7 @@ func (e *Env) reportFatal(err error) {
 		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
 		return
 	}
-	e.t.Errorf("fatal error from consensus node: %v", err)
+	e.t.Errorf("fatal error from consensus node: %v", testhelpers.WithStaleMachineHint(err))
 	e.cancel()
 }
 

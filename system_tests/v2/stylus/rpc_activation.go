@@ -16,12 +16,12 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var rpcActivationTests = []systest.Scenario{
-	systest.Test(testRunStylusActivationRefusedOverRPC, systest.MinArbOS(params.ArbosVersion_Stylus)),
+func init() {
+	systest.Test(testRunStylusActivationRefusedOverRPC, systest.MinArbOS(params.ArbosVersion_Stylus))
 	systest.Test(testRunStylusActivationAllowedOverRPCWhenConfigured,
 		systest.MinArbOS(params.ArbosVersion_Stylus),
 		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.StylusTarget.AllowOffchainActivation = true }),
-	),
+	)
 }
 
 // testRunStylusActivationRefusedOverRPC asserts that a default node refuses the

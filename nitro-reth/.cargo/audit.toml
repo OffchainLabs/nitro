@@ -23,4 +23,10 @@ ignore = [
     "RUSTSEC-2026-0118", # hickory-dns NSEC3 - transitive via reth/discv5
     "RUSTSEC-2026-0119", # hickory-dns name compression - transitive via reth/discv5
     "RUSTSEC-2026-0344", # ruzstd decompression - transitive via vendored wasmer/object, pinned to 0.8
+    "RUSTSEC-2026-0381", # webpki-roots 0.26.11 shim re-exports 1.x, pinned to patched 1.0.10 - via tokio-tungstenite/ureq 2
+    "RUSTSEC-2026-0383", # webpki-root-certs 0.26.11 shim re-exports 1.x, pinned to patched 1.0.10 - via tokio-tungstenite
+    "RUSTSEC-2026-0387", # crypto-bigint 0.5 timing variability - transitive via alloy/reth elliptic-curve 0.13
+    "RUSTSEC-2026-0391", # zstd 0.13 stream data on context reuse - transitive via reth
+    "RUSTSEC-2026-0398", # zstd-safe 7 Seekable::decompress - transitive via reth/zstd 0.13
+    "RUSTSEC-2026-0403", # zstd-safe 7 legacy frame decompression - transitive via reth/zstd 0.13
 ]

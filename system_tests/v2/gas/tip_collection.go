@@ -20,15 +20,15 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var tipCollectionTests = []systest.Scenario{
-	systest.Test(testRunTipCollectionDefault, systest.WithArbOS(params.ArbosVersion_60)),
-	systest.Test(testRunTipCollectionEnabled, systest.WithArbOS(params.ArbosVersion_60)),
-	systest.Test(testRunTipCollectionPreV60, systest.MatrixArbOS(params.ArbosVersion_9, params.ArbosVersion_51)),
-	systest.Test(testRunTipCollectionDisableAfterEnable, systest.WithArbOS(params.ArbosVersion_60)),
-	systest.Test(testRunTipCollectionDelayedInboxDropsTips, systest.WithArbOS(params.ArbosVersion_60), systest.WithL1()),
-	systest.Test(testRunTipCollectionGetPaidGasPrice, systest.WithArbOS(params.ArbosVersion_60)),
-	systest.Test(testRunTipCollectionPrecompileVersionGating, systest.WithArbOS(params.ArbosVersion_51)),
-	systest.Test(testRunTipCollectionCallTracing, systest.WithArbOS(params.ArbosVersion_60)),
+func init() {
+	systest.Test(testRunTipCollectionDefault, systest.WithArbOS(params.ArbosVersion_60))
+	systest.Test(testRunTipCollectionEnabled, systest.WithArbOS(params.ArbosVersion_60))
+	systest.Test(testRunTipCollectionPreV60, systest.MatrixArbOS(params.ArbosVersion_9, params.ArbosVersion_51))
+	systest.Test(testRunTipCollectionDisableAfterEnable, systest.WithArbOS(params.ArbosVersion_60))
+	systest.Test(testRunTipCollectionDelayedInboxDropsTips, systest.WithArbOS(params.ArbosVersion_60), systest.WithL1())
+	systest.Test(testRunTipCollectionGetPaidGasPrice, systest.WithArbOS(params.ArbosVersion_60))
+	systest.Test(testRunTipCollectionPrecompileVersionGating, systest.WithArbOS(params.ArbosVersion_51))
+	systest.Test(testRunTipCollectionCallTracing, systest.WithArbOS(params.ArbosVersion_60))
 }
 
 // testRunTipCollectionDefault verifies that by default (collect=false), tips are dropped on v60.

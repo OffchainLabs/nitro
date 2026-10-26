@@ -87,6 +87,7 @@ type TransactionStreamer struct {
 	broadcasterQueuedMessages            []arbostypes.MessageWithMetadataAndBlockInfo
 	broadcasterQueuedMessagesFirstMsgIdx atomic.Uint64
 	broadcasterQueuedMessagesActiveReorg bool
+	receivedFeedMessage                  atomic.Bool
 
 	coordinator       *SeqCoordinator
 	broadcastServer   *broadcaster.Broadcaster
@@ -396,6 +397,9 @@ func deleteFromRange(ctx context.Context, db ethdb.Database, prefix []byte, star
 			}
 			batch.Reset()
 		}
+	}
+	if err := startIter.Error(); err != nil {
+		return nil, err
 	}
 	if batch.ValueSize() > 0 {
 		if err := batch.Write(); err != nil {
@@ -724,6 +728,11 @@ func (s *TransactionStreamer) AddMessages(ctx context.Context, firstMsgIdx arbut
 	return s.AddMessagesAndEndBatch(ctx, firstMsgIdx, messagesAreConfirmed, messages, blockMetadataArr, nil)
 }
 
+// ReceivedFeedMessage reports whether a valid live feed message has arrived since startup.
+func (s *TransactionStreamer) ReceivedFeedMessage() bool {
+	return s.receivedFeedMessage.Load()
+}
+
 func (s *TransactionStreamer) FeedPendingMessageCount() arbutil.MessageIndex {
 	firstMsgIdx := s.broadcasterQueuedMessagesFirstMsgIdx.Load()
 	if firstMsgIdx == 0 {
@@ -841,6 +850,7 @@ func (s *TransactionStreamer) AddBroadcastMessages(feedMessages []*message.Broad
 	if err != nil {
 		return err
 	}
+	s.receivedFeedMessage.Store(true)
 
 	s.insertionMutex.Lock()
 	defer s.insertionMutex.Unlock()

@@ -34,7 +34,7 @@ pub use db::{BlockStateDb, BlockStateError};
 pub use resolver::{CachingResolver, OracleResolver, PreimageError, PreimageResolver};
 pub use state::StorageReadError;
 pub(crate) use state::{resolve_header, storage_word, trie_account_of};
-pub use trie::TrieWalkError;
+pub use trie::{TrieWalkError, read_proof_nodes};
 
 /// Recorded preimages by type and hash: the native [`PreimageResolver`].
 pub type Preimages = HashMap<PreimageType, HashMap<B256, Vec<u8>>>;
