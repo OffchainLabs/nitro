@@ -84,7 +84,7 @@ impl SubprocessConfig {
     }
 
     /// Paths replaced by placeholders so records from different machines compare equal.
-    pub fn command_line(&self) -> Vec<String> {
+    pub fn command_line(&self) -> String {
         let data_dir = self.data_dir.to_str().expect("datadir utf8");
         let genesis = self.genesis.to_str().expect("genesis path utf8");
         self.env()
@@ -95,7 +95,8 @@ impl SubprocessConfig {
                 arg.replace(data_dir, "<datadir>")
                     .replace(genesis, "<genesis>")
             }))
-            .collect()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn args(&self) -> Vec<String> {

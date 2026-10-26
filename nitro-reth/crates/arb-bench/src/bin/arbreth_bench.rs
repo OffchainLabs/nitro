@@ -7,7 +7,8 @@ use std::{num::NonZeroUsize, path::PathBuf};
 use arb_bench::{
     capture::synthetic::generate,
     corpus::manifest::{Manifest, MessageSource},
-    metrics::{RunResult, definitions::MetricDefinitions},
+    metrics::RunResult,
+    record::BenchRecord,
     report::{
         self,
         compare::{ComparisonReport, Verdict, compare},
@@ -16,10 +17,11 @@ use arb_bench::{
     runner::{
         BenchRunner, RunnerConfig, Workload,
         abba::{AbbaConfig, AbbaResult, run_abba},
-        bench::{BenchConfig, run_bench},
+        bench::BenchConfig,
         in_process::InProcessRunner,
         subprocess::{SubprocessConfig, SubprocessRunner},
     },
+    stage::synthetic::SyntheticStage,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use tracing_subscriber::{EnvFilter, fmt};
@@ -151,18 +153,22 @@ struct ProfileCommand {
 
 #[derive(Parser, Debug)]
 struct BenchCommand {
-    /// Manifest path.
-    manifest: PathBuf,
-    /// Metric definitions.
-    #[arg(long, default_value = "bench/metrics/synthetic.json")]
-    metrics: PathBuf,
+    /// nitro-private commit the binaries were built from.
+    #[arg(long)]
+    commit: String,
+    /// Machine configuration label, e.g. `i7ie-3xlarge`.
+    #[arg(long)]
+    setup: String,
+    /// Synthetic manifest file or directory; repeatable.
+    #[arg(long = "synthetic", required = true)]
+    synthetic: Vec<PathBuf>,
     #[arg(short = 'k', long, default_value_t = NonZeroUsize::MIN)]
     repetitions: NonZeroUsize,
     #[arg(long, default_value = "target/release/arb-reth")]
     arbreth_binary: PathBuf,
     #[arg(long, default_value = "genesis/arbitrum-sepolia.json")]
     genesis: PathBuf,
-    #[arg(long, default_value = "report_bench_synthetic.json")]
+    #[arg(long, default_value = "record.json")]
     out: PathBuf,
 }
 
@@ -436,18 +442,33 @@ fn profile_cmd(cmd: ProfileCommand) -> eyre::Result<()> {
 }
 
 fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
-    let manifest = Manifest::from_path(&cmd.manifest)?;
-    let definitions = MetricDefinitions::from_path(&cmd.metrics)?;
-    let workload = build_workload(&manifest)?;
+    let manifests = expand_manifests(&cmd.synthetic)?;
+    if manifests.is_empty() {
+        eyre::bail!("no manifests found");
+    }
+    // Build every workload before the first node run so a bad manifest fails fast.
+    let stages = manifests
+        .iter()
+        .map(|(_, manifest)| {
+            Ok(SyntheticStage {
+                workload: build_workload(manifest)?,
+                genesis: cmd.genesis.clone(),
+            })
+        })
+        .collect::<eyre::Result<Vec<_>>>()?;
     let work_dir = tempfile::tempdir()?;
     let config = BenchConfig {
         repetitions: cmd.repetitions,
         arbreth_binary: cmd.arbreth_binary,
-        genesis: cmd.genesis,
         work_dir: work_dir.path().to_path_buf(),
     };
-    let result = run_bench(&config, &definitions, &workload)?;
-    report::json::write_bench_result(&result, &cmd.out)?;
+    let mut runs = Vec::with_capacity(stages.len());
+    for stage in &stages {
+        tracing::info!(manifest = stage.workload.manifest_name, "bench");
+        runs.push(stage.run(&config)?);
+    }
+    let record = BenchRecord::new(cmd.commit, cmd.setup, runs);
+    report::json::write_bench_record(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
     Ok(())
 }
@@ -492,5 +513,25 @@ fn parse_wei(s: &str) -> eyre::Result<alloy_primitives::U256> {
         Ok(alloy_primitives::U256::from_str_radix(stripped, 16)?)
     } else {
         Ok(alloy_primitives::U256::from_str_radix(s, 10)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bench_requires_a_stage() {
+        let base = [
+            "arbreth-bench",
+            "bench",
+            "--commit",
+            "abc",
+            "--setup",
+            "local",
+        ];
+        assert!(Cli::try_parse_from(base).is_err());
+        let with_stage = base.into_iter().chain(["--synthetic", "bench/corpus"]);
+        assert!(Cli::try_parse_from(with_stage).is_ok());
     }
 }

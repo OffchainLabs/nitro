@@ -3,9 +3,8 @@
 use std::path::Path;
 
 use crate::{
-    metrics::RunResult,
-    report::compare::ComparisonReport,
-    runner::{abba::AbbaResult, bench::BenchResult},
+    metrics::RunResult, record::BenchRecord, report::compare::ComparisonReport,
+    runner::abba::AbbaResult,
 };
 
 pub fn write_run_result(result: &RunResult, path: &Path) -> eyre::Result<()> {
@@ -20,8 +19,8 @@ pub fn write_comparison(report: &ComparisonReport, path: &Path) -> eyre::Result<
     write_json(report, path)
 }
 
-pub fn write_bench_result(result: &BenchResult, path: &Path) -> eyre::Result<()> {
-    write_json(result, path)
+pub fn write_bench_record(record: &BenchRecord, path: &Path) -> eyre::Result<()> {
+    write_json(record, path)
 }
 
 pub fn read_run_result(path: &Path) -> eyre::Result<RunResult> {

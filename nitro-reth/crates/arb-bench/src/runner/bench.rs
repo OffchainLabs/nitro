@@ -5,17 +5,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use eyre::{ensure, eyre};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use super::{
-    RunnerConfig, Workload,
-    subprocess::{METRICS_PORT, SubprocessConfig, SubprocessRunner},
-};
 use crate::metrics::{
     definitions::{MetricDefinition, MetricDefinitions},
     median_f64,
@@ -26,8 +22,12 @@ use crate::metrics::{
 pub struct BenchConfig {
     pub repetitions: NonZeroUsize,
     pub arbreth_binary: PathBuf,
-    pub genesis: PathBuf,
     pub work_dir: PathBuf,
+}
+
+pub struct Repetition {
+    pub node_metrics: Series,
+    pub seconds: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,25 +64,20 @@ impl MetricStatistic {
 pub fn run_bench(
     config: &BenchConfig,
     definitions: &MetricDefinitions,
-    workload: &Workload,
+    mut repetition: impl FnMut(&Path) -> eyre::Result<Repetition>,
 ) -> eyre::Result<BenchResult> {
     let mut samples = Vec::with_capacity(config.repetitions.get());
-    for repetition in 0..config.repetitions.get() {
-        info!(repetition, "bench");
+    for n in 0..config.repetitions.get() {
+        info!(repetition = n, "bench");
         // Fresh node per repetition: empty data dir, new process.
-        let data_dir = config.work_dir.join(format!("repetition-{repetition}"));
-        let mut subprocess = SubprocessConfig::new(
-            config.arbreth_binary.clone(),
-            config.genesis.clone(),
-            data_dir.clone(),
-        );
-        subprocess.metrics_port = Some(METRICS_PORT);
-        let result =
-            SubprocessRunner::new(RunnerConfig::default(), subprocess).run(workload.clone())?;
+        let data_dir = config.work_dir.join(format!("repetition-{n}"));
+        let Repetition {
+            node_metrics,
+            seconds,
+        } = repetition(&data_dir)?;
         // Clear data dir after each repetition.
         std::fs::remove_dir_all(&data_dir)?;
-        let seconds = result.summary.total_wall_clock_ns as f64 / 1e9;
-        samples.push(sample(definitions, &result.node_metrics, seconds)?);
+        samples.push(sample(definitions, &node_metrics, seconds)?);
     }
     Ok(BenchResult::new(samples))
 }
