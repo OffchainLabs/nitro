@@ -270,7 +270,7 @@ type SequencingHooks interface {
 	// (for a tx with scheduled redeems: once its whole group did). The block processor fills
 	// exec's Header, Tx and Receipt; they point at live block state, which the block
 	// processor keeps modifying until the block is finished.
-	TxSucceeded(exec arbitrum_types.TxExecution)
+	TxSucceeded(exec TxExecution)
 	// TxFailed records an error for the last user tx from NextTxToSequence.
 	TxFailed(error)
 	// TxAccepted is called for each transaction appended to the block under construction
@@ -309,7 +309,7 @@ func (n *NoopSequencingHooks) BlockFilter(header *types.Header, db *state.StateD
 	return nil
 }
 
-func (n *NoopSequencingHooks) TxSucceeded(arbitrum_types.TxExecution) {}
+func (n *NoopSequencingHooks) TxSucceeded(TxExecution) {}
 
 func (n *NoopSequencingHooks) TxFailed(error) {}
 
@@ -422,7 +422,7 @@ func ProduceBlockAdvanced(
 			log.Warn("emitGroupAccepted was called with no active group checkpoint")
 			return
 		}
-		sequencingHooks.TxSucceeded(arbitrum_types.TxExecution{
+		sequencingHooks.TxSucceeded(TxExecution{
 			Header:  header,
 			Tx:      buildState.activeGroupCP.userTx,
 			Receipt: buildState.receipts[buildState.activeGroupCP.receiptsLen],
@@ -762,7 +762,7 @@ func ProduceBlockAdvanced(
 
 		if isUserTx {
 			if !buildState.hasActiveGroupCheckpoint() {
-				sequencingHooks.TxSucceeded(arbitrum_types.TxExecution{Header: header, Tx: tx, Receipt: receipt})
+				sequencingHooks.TxSucceeded(TxExecution{Header: header, Tx: tx, Receipt: receipt})
 				sequencingHooks.TxAccepted(header, tx, receipt)
 			}
 

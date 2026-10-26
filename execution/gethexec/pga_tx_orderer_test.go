@@ -33,12 +33,12 @@ func makePGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) txQueueItem {
 		GasTipCap: big.NewInt(gasTipCap),
 		Gas:       21000,
 	})
-	return newRegularTxQueueItem(context.Background(), tx, nil, make(chan arbitrum_types.TxResult, 1), arbitrum_types.WaitForCompletion, false, 0)
+	return newRegularTxQueueItem(context.Background(), tx, nil, make(chan submissionResult, 1), arbitrum_types.WaitForCompletion, false, 0)
 }
 
 // makeExpiredPGAQueueItem builds a queue item whose submission context is already cancelled,
 // returning its result channel.
-func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQueueItem, <-chan arbitrum_types.TxResult) {
+func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQueueItem, <-chan submissionResult) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -48,7 +48,7 @@ func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQue
 		GasTipCap: big.NewInt(gasTipCap),
 		Gas:       21000,
 	})
-	resultChan := make(chan arbitrum_types.TxResult, 1)
+	resultChan := make(chan submissionResult, 1)
 	item := newRegularTxQueueItem(ctx, tx, nil, resultChan, arbitrum_types.WaitForCompletion, false, 0)
 	return item, resultChan
 }
@@ -638,7 +638,7 @@ func TestPGATxOrdererStartBlockAllFeeCapRejected(t *testing.T) {
 	if o.StartBlock(nil) {
 		t.Fatal("StartBlock = true with only rejected txs, want false")
 	}
-	for i, resultChan := range []<-chan arbitrum_types.TxResult{firstResult, secondResult} {
+	for i, resultChan := range []<-chan submissionResult{firstResult, secondResult} {
 		select {
 		case res := <-resultChan:
 			if !errors.Is(res.Err, core.ErrFeeCapTooLow) {

@@ -106,7 +106,7 @@ func (s *FullSequencingHooks) SequencedTxes() []TxResult {
 	return res
 }
 
-func (s *FullSequencingHooks) TxSucceeded(exec arbitrum_types.TxExecution) {
+func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 	if s.setLastTxResult(nil) {
 		queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
 		s.fetcher.OnTxInclusion(queueItem)
@@ -119,7 +119,7 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbitrum_types.TxExecution) {
 		if queueItem.waitMode == arbitrum_types.WaitForExecution {
 			exec.PGARound = s.currentPGARound()
 			exec.Timeboosted = queueItem.isTimeboosted
-			queueItem.publishResult(arbitrum_types.TxResult{Value: exec.Snapshot()})
+			queueItem.publishResult(submissionResult{Value: exec.Snapshot()})
 		}
 	}
 }
@@ -144,7 +144,7 @@ func (s *FullSequencingHooks) TxFailed(err error) {
 	}
 	queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
 	if queueItem.waitMode == arbitrum_types.WaitForExecution && !isNonceTooHigh(err) {
-		queueItem.publishResult(arbitrum_types.TxResult{Err: err})
+		queueItem.publishResult(submissionResult{Err: err})
 	}
 }
 

@@ -72,7 +72,7 @@ func TestSequencerBlockFilterAccept(t *testing.T) {
 	defer cleanup()
 	_, _, err := hooks.NextTxToSequence(nil, math.MaxUint64) // remove first transaction from hooks
 	Require(t, err)
-	hooks.TxSucceeded(arbitrum_types.TxExecution{})
+	hooks.TxSucceeded(arbos.TxExecution{})
 	_, block, err := builder.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
 	Require(t, err)
 	if block == nil {

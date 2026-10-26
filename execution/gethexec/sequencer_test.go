@@ -212,7 +212,7 @@ func TestEndSequencingTracksDataLimitedBlockStreak(t *testing.T) {
 		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
 			hooks: &FullSequencingHooks{
 				ordererStatus: status,
-				sequencedTxs:  []sequencedTx{{queueItem: txQueueItem{resultChan: make(chan arbitrum_types.TxResult, 1), returnedResult: &atomic.Bool{}, done: make(chan struct{}), completed: &atomic.Bool{}}, err: txErr}},
+				sequencedTxs:  []sequencedTx{{queueItem: txQueueItem{resultChan: make(chan submissionResult, 1), returnedResult: &atomic.Bool{}, done: make(chan struct{}), completed: &atomic.Bool{}}, err: txErr}},
 			},
 		}
 		seq.EndSequencing(context.Background(), errWhileSequencing)
@@ -259,14 +259,14 @@ func TestEndSequencingTracksDataLimitedBlockStreak(t *testing.T) {
 }
 
 func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
-	newSeqWithStagedItem := func(t *testing.T) (*Sequencer, <-chan arbitrum_types.TxResult) {
+	newSeqWithStagedItem := func(t *testing.T) (*Sequencer, <-chan submissionResult) {
 		engine := &ExecutionEngine{}
 		configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
 		seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resultChan := make(chan arbitrum_types.TxResult, 1)
+		resultChan := make(chan submissionResult, 1)
 		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
 			hooks: &FullSequencingHooks{
 				sequencedTxs: []sequencedTx{{queueItem: txQueueItem{resultChan: resultChan, returnedResult: &atomic.Bool{}, done: make(chan struct{}), completed: &atomic.Bool{}}}},
@@ -491,7 +491,7 @@ func TestBackgroundForwarderDrainsQueuesWhileInactive(t *testing.T) {
 	if n := seq.txRetryQueue.Len(); n != 3 {
 		t.Errorf("txRetryQueue.Len() = %d, want 3", n)
 	}
-	for name, ch := range map[string]<-chan arbitrum_types.TxResult{"queued": queuedChan, "retried": retriedChan, "parked": parkedChan} {
+	for name, ch := range map[string]<-chan submissionResult{"queued": queuedChan, "retried": retriedChan, "parked": parkedChan} {
 		select {
 		case res := <-ch:
 			t.Errorf("%s tx was resolved with %v; it should only be re-queued", name, res.Err)
@@ -509,7 +509,7 @@ func TestBackgroundForwarderExpiresNonceFailuresWhileInactive(t *testing.T) {
 	}
 
 	nonceErr := errors.New("nonce too high")
-	resultChan := make(chan arbitrum_types.TxResult, 1)
+	resultChan := make(chan submissionResult, 1)
 	seq.nonceFailures.cache.Add(
 		addressAndNonce{nonce: 7},
 		&nonceFailure{
@@ -550,11 +550,11 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pendingChan := make(chan arbitrum_types.TxResult, 1)
+	pendingChan := make(chan submissionResult, 1)
 	tx := types.NewTx(&types.DynamicFeeTx{Gas: 21000})
 	seq.txQueue <- newRegularTxQueueItem(context.Background(), tx, nil, pendingChan, arbitrum_types.WaitForCompletion, false, 0)
 
-	parkedChan := make(chan arbitrum_types.TxResult, 1)
+	parkedChan := make(chan submissionResult, 1)
 	seq.nonceFailures.cache.Add(
 		addressAndNonce{nonce: 7},
 		&nonceFailure{
@@ -570,7 +570,7 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 
 	seq.failQueuedItems()
 
-	for name, resultChan := range map[string]<-chan arbitrum_types.TxResult{"pending tx": pendingChan, "parked nonce failure": parkedChan} {
+	for name, resultChan := range map[string]<-chan submissionResult{"pending tx": pendingChan, "parked nonce failure": parkedChan} {
 		select {
 		case res := <-resultChan:
 			if !errors.Is(res.Err, ErrNoSequencer) {

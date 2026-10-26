@@ -24,7 +24,7 @@ const (
 	testBaseFee     = 100
 )
 
-func makeTestQueueItem(t *testing.T, nonce uint64, gasFeeCap int64) (txQueueItem, <-chan arbitrum_types.TxResult) {
+func makeTestQueueItem(t *testing.T, nonce uint64, gasFeeCap int64) (txQueueItem, <-chan submissionResult) {
 	t.Helper()
 	tx := types.NewTx(&types.DynamicFeeTx{
 		Nonce:     nonce,
@@ -32,7 +32,7 @@ func makeTestQueueItem(t *testing.T, nonce uint64, gasFeeCap int64) (txQueueItem
 		GasTipCap: big.NewInt(0),
 		Gas:       21000,
 	})
-	resultChan := make(chan arbitrum_types.TxResult, 1)
+	resultChan := make(chan submissionResult, 1)
 	item := newRegularTxQueueItem(context.Background(), tx, nil, resultChan, arbitrum_types.WaitForCompletion, false, 0)
 	return item, resultChan
 }
