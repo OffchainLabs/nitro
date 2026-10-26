@@ -47,17 +47,20 @@ pub fn replay_block<O: WavmioOracle + Clone + Debug>(oracle: O) -> ReplayedBlock
     let parent = db.header().clone();
 
     let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
-    let (derived, provisional) = derive_block(
-        &(&parent).into(),
-        &message.message.header,
-        message.delayed_messages_read,
-        &slot_reader(&db),
-    )
-    .expect("infallible reads");
-
-    let chain_id = read_chain_id(&slot_reader(&db))
-        .expect("infallible reads")
-        .expect("ArbOS state must carry a chain id");
+    let (derived, provisional, chain_id) = {
+        let reader = slot_reader(&db);
+        let (derived, provisional) = derive_block(
+            (&parent).into(),
+            &message.message.header,
+            message.delayed_messages_read,
+            &reader,
+        )
+        .expect("infallible reads");
+        let chain_id = read_chain_id(&reader)
+            .expect("infallible reads")
+            .expect("ArbOS state must carry a chain id");
+        (derived, provisional, chain_id)
+    };
     let executed = execute_block(db, &parent, provisional, &derived, &message, chain_id);
 
     ReplayedBlock {

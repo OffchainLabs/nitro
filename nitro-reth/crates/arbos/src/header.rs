@@ -456,15 +456,15 @@ pub fn finalize_header(
 /// incoming message settle between them, and the provisional header to execute
 /// against. [`finalize_block`] completes that header afterwards.
 pub fn derive_block<R: SlotReader>(
-    parent: &ParentBlock,
+    parent: ParentBlock,
     message: &L1IncomingMessageHeader,
     delayed_messages_read: u64,
     reader: &R,
 ) -> Result<(BlockDerivation, Header), R::Error> {
-    let derived = derive_next_block(*parent, message);
+    let derived = derive_next_block(parent, message);
     let base_fee_from_state = read_l2_base_fee(reader)?;
     let header = provisional_header(
-        parent,
+        &parent,
         &derived,
         message,
         delayed_messages_read,

@@ -249,7 +249,7 @@ impl BlockContext {
             base_fee_per_gas: parent_header.base_fee_per_gas(),
         };
         let (derived, provisional_header) = derive_block(
-            &parent,
+            parent,
             &input.message.header,
             input.delayed_messages_read,
             &|address: Address, slot: B256| state_provider.storage(address, slot),
