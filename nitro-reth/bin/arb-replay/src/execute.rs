@@ -9,13 +9,12 @@ use alloy_consensus::Header;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
-    eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, U256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
     block_producer::{execute_and_commit_tx, take_block_bundle},
-    build::encode_extra_fields,
+    build::block_execution_ctx,
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
@@ -98,15 +97,13 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     };
 
     // Step 5: The execution context.
-    let execution_context = EthBlockExecutionCtx {
-        tx_count_hint: Some(parsed.len() + 1),
-        parent_hash: provisional.parent_hash,
-        parent_beacon_block_root: None,
-        ommers: &[],
-        withdrawals: None,
-        slot_number: None,
-        extra_data: encode_extra_fields(&parent_header.extra_data, message.delayed_messages_read),
-    };
+    let execution_context = block_execution_ctx(
+        provisional.parent_hash,
+        &parent_header.extra_data,
+        message.delayed_messages_read,
+        // StartBlock, then the message's own.
+        parsed.len() + 1,
+    );
 
     // Step 6: The executor, and the Arbitrum-specific context the node sets by hand.
     let evm = evm_config

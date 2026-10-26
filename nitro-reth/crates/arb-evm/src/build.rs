@@ -3383,6 +3383,28 @@ fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
     TX_MIN_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
 }
 
+/// The context a block executes in: where it sits in the chain, as opposed to what
+/// it contains.
+///
+/// `tx_count_hint` only sizes the receipts vector, so the two callers may count the
+/// internal transactions they add differently without affecting the block.
+pub fn block_execution_ctx(
+    parent_hash: B256,
+    parent_extra_data: &[u8],
+    delayed_messages_read: u64,
+    tx_count_hint: usize,
+) -> EthBlockExecutionCtx<'static> {
+    EthBlockExecutionCtx {
+        parent_hash,
+        parent_beacon_block_root: None,
+        ommers: &[],
+        withdrawals: None,
+        slot_number: None,
+        extra_data: encode_extra_fields(parent_extra_data, delayed_messages_read),
+        tx_count_hint: Some(tx_count_hint),
+    }
+}
+
 /// The `extra_data` an executing block carries: the parent's first 32 bytes, zero-padded
 /// or truncated to fit, then `delayed_messages_read`.
 pub fn encode_extra_fields(parent_extra_data: &[u8], delayed_messages_read: u64) -> Bytes {

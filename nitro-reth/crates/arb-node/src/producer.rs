@@ -21,14 +21,13 @@ use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
     Evm, EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
-    eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, U256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
     block_producer::{BlockProducerError, ProducedBlock, execute_and_commit_tx, take_block_bundle},
-    build::{encode_extra_fields, is_block_gas_limit_reached},
+    build::{block_execution_ctx, is_block_gas_limit_reached},
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbPrimitives, ArbReceipt, signed_tx::ArbTransactionSigned};
@@ -915,18 +914,13 @@ where
             .map_err(|err| BlockProducerError::Execution(err.to_string()))?;
         }
 
-        let execution_context = EthBlockExecutionCtx {
-            tx_count_hint: Some(parsed_transactions.len() + 2), // +2 for internal txs
-            parent_hash: context.parent_header.hash(),
-            parent_beacon_block_root: None,
-            ommers: &[],
-            withdrawals: None,
-            slot_number: None,
-            extra_data: encode_extra_fields(
-                context.parent_header.extra_data(),
-                input.delayed_messages_read,
-            ),
-        };
+        let execution_context = block_execution_ctx(
+            context.parent_header.hash(),
+            context.parent_header.extra_data(),
+            input.delayed_messages_read,
+            // StartBlock and a possible batch posting report, then the message's own.
+            parsed_transactions.len() + 2,
+        );
         let evm = self
             .evm_config
             .block_executor_factory()
