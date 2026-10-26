@@ -27,7 +27,7 @@ use arb_chainspec::{
 };
 use arb_primitives::{TX_MIN_GAS, signed_tx::ArbTransactionExt, tx_types::ArbTxType};
 use arbos::{
-    arbos_state::{ArbosState, arbos_from_input_system},
+    arbos_state::ArbosState,
     balance_ledger::{BalanceLedger, to_i512},
     burn::SystemBurner,
     compute_budget::ComputeBudget,
@@ -611,7 +611,7 @@ where
     fn retryable_exists(&mut self, ticket_id: B256) -> bool {
         let current_time = Block::timestamp(self.inner.evm().block()).to::<u64>();
         let database: &mut State<DB> = self.inner.evm_mut().db_mut();
-        let arbos_state = match arbos_from_input_system(database, SystemBurner::new(None, false)) {
+        let arbos_state = match self.precompile_ctx.block.arbos_state(database) {
             Ok(arbos_state) => arbos_state,
             Err(err) => {
                 warn!(target: "arb::executor", %err, %ticket_id, "failed to open ArbOS state for a scheduled retry");
