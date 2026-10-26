@@ -196,17 +196,23 @@ pub fn execute_block<R: PreimageResolver + Debug>(
 mod tests {
     use std::collections::BTreeSet;
 
-    use alloy_consensus::TxReceipt;
+    use alloy_consensus::{TxReceipt, transaction::TxHashRef};
     use alloy_primitives::U256;
     use arb_chain_state::OracleResolver;
     use arb_primitives::signed_tx::ArbTypedTransaction;
     use arb_storage::ARBOS_STATE_ADDRESS;
     use arb_test_utils::{
         ChainFixture, ChainFixtureBuilder,
-        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
+        chain::{
+            CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, REPORT_L1_BASE_FEE, SENDER_BALANCE, TRANSFER_VALUE,
+        },
     };
     use arb_wavmio::WavmioOracle;
-    use arbos::{header::read_chain_id, internal_tx::INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID};
+    use arbos::{
+        header::read_chain_id,
+        internal_tx::INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
+        retryables::{retryable_escrow_address, retryable_submission_fee},
+    };
 
     use super::*;
     use crate::replay::replay_block;
@@ -224,6 +230,11 @@ mod tests {
     /// The fixture whose block is one batch posting report.
     fn execute_report_block() -> (ChainFixture, ExecutedBlock) {
         execute_fixture(ChainFixtureBuilder::batch_posting_report().build())
+    }
+
+    /// The fixture whose block is one submit-retryable.
+    fn execute_retryable_block() -> (ChainFixture, ExecutedBlock) {
+        execute_fixture(ChainFixtureBuilder::retryable().build())
     }
 
     /// The same sequence the guest runs over `chain`.
@@ -258,6 +269,72 @@ mod tests {
         for (i, receipt) in executed.receipts.iter().enumerate() {
             assert!(receipt.status(), "transaction {i} reverted");
         }
+    }
+
+    #[test]
+    fn the_retryable_block_holds_the_submit_and_it_succeeds() {
+        let (chain, executed) = execute_retryable_block();
+        let retryable = chain.block.retryable();
+
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the submit"
+        );
+        assert_all_succeeded(&executed);
+
+        let ArbTypedTransaction::SubmitRetryable(tx) = executed.transactions[1].inner() else {
+            panic!(
+                "expected a submit-retryable, got {:?}",
+                executed.transactions[1].inner()
+            );
+        };
+        assert_eq!(tx.retry_to, Some(retryable.retry_to));
+        assert_eq!(tx.retry_value, retryable.call_value);
+        assert_eq!(tx.beneficiary, retryable.beneficiary);
+    }
+
+    #[test]
+    fn the_submit_escrows_the_call_value() {
+        let (chain, executed) = execute_retryable_block();
+        let retryable = chain.block.retryable();
+
+        let escrow = retryable_escrow_address(*executed.transactions[1].tx_hash());
+        assert_eq!(balance(&executed, escrow), Some(retryable.call_value));
+        assert_eq!(
+            balance(&executed, retryable.retry_to),
+            None,
+            "an unredeemed ticket must not pay its recipient yet"
+        );
+    }
+
+    #[test]
+    fn the_submit_leaves_the_sender_nonce_alone() {
+        let (chain, executed) = execute_retryable_block();
+        let sender = chain.block.retryable().from;
+
+        let nonce = executed
+            .bundle
+            .state
+            .get(&sender)
+            .and_then(|account| account.info.as_ref())
+            .map(|info| info.nonce)
+            .expect("the sender is in the bundle");
+        assert_eq!(nonce, 0, "a submit must not bump the sender's nonce");
+    }
+
+    #[test]
+    fn the_submit_charges_the_sender_a_submission_fee() {
+        let (chain, executed) = execute_retryable_block();
+        let retryable = chain.block.retryable();
+
+        let submission_fee = retryable_submission_fee(0, REPORT_L1_BASE_FEE);
+
+        assert_eq!(
+            balance(&executed, retryable.from),
+            Some(retryable.deposit - retryable.call_value - submission_fee),
+            "the sender keeps the deposit less what the ticket escrowed and cost"
+        );
     }
 
     #[test]
