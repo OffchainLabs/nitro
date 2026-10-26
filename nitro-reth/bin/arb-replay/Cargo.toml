@@ -30,6 +30,7 @@ arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
 reth-chainspec = { workspace = true }
+reth-primitives-traits = { workspace = true }
 reth-evm = { workspace = true }
 reth-trie-common = { workspace = true }
 revm = { workspace = true }

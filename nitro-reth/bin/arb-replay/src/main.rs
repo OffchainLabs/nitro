@@ -181,10 +181,11 @@ fn replay_block() {
     // 4. Report it. The host reads these two registers back; everything above exists to produce
     //    them. The inbox position is not among them — the multiplexer already advanced it while
     //    popping the message.
-    wavmio_oracle.set_last_block_hash(executed.block_hash);
+    wavmio_oracle.set_last_block_hash(executed.header.hash());
     wavmio_oracle.set_send_root(executed.send_root);
     println!(
         "arb-replay global state: ok (block hash {}, send root {})",
-        executed.block_hash, executed.send_root,
+        executed.header.hash(),
+        executed.send_root,
     );
 }

@@ -31,14 +31,13 @@ use arbos::{
 };
 use reth_chainspec::{Chain, ChainSpec};
 use reth_evm::ConfigureEvm;
+use reth_primitives_traits::SealedHeader;
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use revm::database::{BundleState, State, StateBuilder};
 
-/// What executing the block produced: the finished header, its hash, and everything
-/// under it.
+/// What executing the block produced: the sealed header and everything under it.
 pub struct ExecutedBlock {
-    pub header: Header,
-    pub block_hash: B256,
+    pub header: SealedHeader<Header>,
     pub transactions: Vec<ArbTransactionSigned>,
     pub receipts: Vec<ArbReceipt>,
     pub bundle: BundleState,
@@ -188,8 +187,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     );
 
     ExecutedBlock {
-        block_hash: header.hash_slow(),
-        header,
+        header: SealedHeader::seal_slow(header),
         transactions,
         receipts,
         bundle,
