@@ -15,12 +15,13 @@ use {
         EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
     },
     arb_replay::{
+        chain_spec::ReplayChainSpec,
         execute::{execute_block, slot_reader},
         replay::{derive_new_block_header, next_message},
     },
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
     arb_wavmio::{HostOracle, WavmioOracle},
-    arbos::header::{read_chain_id, read_l2_base_fee},
+    arbos::header::read_l2_base_fee,
 };
 
 fn main() {
@@ -146,9 +147,16 @@ fn replay_block() {
         parent.number, parent.state_root, parent.mix_hash,
     );
 
-    // 2. Read the message to process, and derive the header it implies.
+    // 2. Read the chain spec out of ArbOS state.
+    let chain_spec = ReplayChainSpec::read(&db);
+
+    // 3. Read the message to process, and derive the header it implies.
     let delayed_messages_read = u64::from_be_bytes(parent.nonce.0);
-    let message = next_message(wavmio_oracle, delayed_messages_read);
+    let message = next_message(
+        wavmio_oracle,
+        delayed_messages_read,
+        chain_spec.max_uncompressed_batch_size(),
+    );
     let base_fee = read_l2_base_fee(&slot_reader(&db)).expect("infallible reads");
     let (derived, header) = derive_new_block_header(&parent, &message, base_fee);
     println!(
@@ -162,11 +170,8 @@ fn replay_block() {
         header.parent_hash,
     );
 
-    // 3. Execute it.
-    let chain_id = read_chain_id(&slot_reader(&db))
-        .expect("infallible reads")
-        .expect("ArbOS state must carry a chain id");
-    let executed = execute_block(db, &parent, header, &derived, &message, chain_id);
+    // 4. Execute it.
+    let executed = execute_block(db, &parent, header, &derived, &message, &chain_spec);
     println!(
         "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {})",
         executed.transactions.len(),

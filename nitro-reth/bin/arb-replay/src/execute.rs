@@ -3,7 +3,6 @@
 //! Executing the derived block over preimage-backed state.
 
 use core::{convert::Infallible, fmt::Debug};
-use std::sync::Arc;
 
 use alloy_consensus::Header;
 use alloy_evm::{
@@ -26,9 +25,10 @@ use arbos::{
     parse_l2::{ParsedL2Message, parse_incoming_transactions, parsed_tx_to_signed},
     types::MessageWithMetadata,
 };
-use reth_chainspec::{Chain, ChainSpec};
 use reth_evm::ConfigureEvm;
 use revm::database::{BundleState, State, StateBuilder, states::bundle_state::BundleRetention};
+
+use crate::chain_spec::ReplayChainSpec;
 
 /// What executing the block produced, short of a state root.
 pub struct ExecutedBlock {
@@ -62,17 +62,14 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     provisional: Header,
     derived: &BlockDerivation,
     message: &MessageWithMetadata,
-    chain_id: u64,
+    chain_spec: &ReplayChainSpec,
 ) -> ExecutedBlock {
-    // Step 1: The chain spec. The node is configured with one; replay has only the chain id it
-    // read out of ArbOS state, so everything else here is a placeholder: the hardforks, the
-    // genesis, and the Arbitrum chain params, `allow_debug_precompiles` among them. ArbOS stores
-    // the real config as JSON under `CHAIN_CONFIG_SUBSPACE`, which Go's replay reads and
-    // cross-checks against the chain id and the genesis block number (NIT-6371).
-    let evm_config = ArbEvmConfig::new(Arc::new(ChainSpec {
-        chain: Chain::from_id(chain_id),
-        ..Default::default()
-    }));
+    // Step 1: The EVM config, built from the chain spec as the node builds it.
+    let evm_config = ArbEvmConfig::with_allow_debug_precompiles(
+        chain_spec.spec.clone(),
+        chain_spec.arbitrum.allow_debug_precompiles,
+    );
+    let chain_id = chain_spec.spec.chain.id();
 
     // Step 2: The EVM environment.
     let evm_env = evm_config
@@ -196,6 +193,7 @@ fn arb_header_info<R: PreimageResolver>(
 mod tests {
     use alloy_consensus::TxReceipt;
     use arb_chain_state::OracleResolver;
+    use arb_inbox::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE;
     use arb_primitives::signed_tx::ArbTypedTransaction;
     use arb_test_utils::{
         ChainFixture,
@@ -227,11 +225,16 @@ mod tests {
             .expect("open the parent");
         let parent = db.header().clone();
 
-        let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
+        let message = next_message(
+            oracle,
+            u64::from_be_bytes(parent.nonce.0),
+            DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
+        );
         let base_fee = read_l2_base_fee(&slot_reader(&db)).expect("infallible reads");
         let (derived, provisional) = derive_new_block_header(&parent, &message, base_fee);
 
-        let executed = execute_block(db, &parent, provisional, &derived, &message, CHAIN_ID);
+        let chain_spec = ReplayChainSpec::read(&db);
+        let executed = execute_block(db, &parent, provisional, &derived, &message, &chain_spec);
         (
             chain,
             executed,

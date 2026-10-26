@@ -103,6 +103,20 @@ impl ChainFixture {
             FixtureBlock::Transfer(transfer),
             sequencer_batch,
             BTreeMap::new(),
+            Vec::new(),
+        )
+    }
+
+    /// The transfer chain, with `chain_config` stored in ArbOS state.
+    pub fn build_with_chain_config(chain_config: Vec<u8>) -> Self {
+        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
+        let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
+        Self::assemble(
+            [],
+            FixtureBlock::Transfer(transfer),
+            sequencer_batch,
+            BTreeMap::new(),
+            chain_config,
         )
     }
 
@@ -127,6 +141,7 @@ impl ChainFixture {
             FixtureBlock::Deposit(deposit),
             sequencer_batch,
             delayed,
+            Vec::new(),
         )
     }
 
@@ -135,9 +150,13 @@ impl ChainFixture {
         block: FixtureBlock,
         sequencer_batch: Vec<u8>,
         delayed: BTreeMap<u64, Vec<u8>>,
+        chain_config: Vec<u8>,
     ) -> Self {
         // `ArbosHarness` already defaults to ARBOS_VERSION_30.
-        let mut harness = ArbosHarness::new().with_chain_id(CHAIN_ID).initialize();
+        let mut harness = ArbosHarness::new()
+            .with_chain_id(CHAIN_ID)
+            .with_chain_config(chain_config)
+            .initialize();
 
         // `ArbosHarness` builds its `State` with bundle updates on, so the
         // bootstrap writes sit in transitions until merged.
