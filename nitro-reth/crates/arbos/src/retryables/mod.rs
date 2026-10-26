@@ -2,9 +2,9 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256, keccak256};
 use arb_storage::{
-    Queue, Storage, StorageBackedAddress, StorageBackedAddressOrNil, StorageBackedBigUint,
-    StorageBackedBytes, StorageBackedUint64, StorageBackend, SystemStateBackend, initialize_queue,
-    open_queue,
+    ARBOS_STATE_ADDRESS, Detached, Queue, Storage, StorageBackedAddress, StorageBackedAddressOrNil,
+    StorageBackedBigUint, StorageBackedBytes, StorageBackedUint64, StorageBackend,
+    SystemStateBackend, initialize_queue, layout::RETRYABLES_SUBSPACE, open_queue,
 };
 use revm::Database;
 
@@ -91,6 +91,13 @@ pub fn open_retryable_state<D>(sto: Storage<'_, D>, arbos_version: u64) -> Retry
         timeout_queue: open_queue(queue_sto),
         retryables: sto,
         arbos_version,
+    }
+}
+
+impl RetryableState<'static, Detached> {
+    pub fn detached(arbos_version: u64) -> Self {
+        let root = Storage::detached(ARBOS_STATE_ADDRESS, B256::ZERO);
+        Self::open(root.open_sub_storage(RETRYABLES_SUBSPACE), arbos_version)
     }
 }
 

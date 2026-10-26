@@ -633,16 +633,10 @@ where
             let block = self.inner.evm().block();
             Block::timestamp(block).to::<u64>()
         };
+        let retryables = retryables::RetryableState::detached(self.arb_ctx.arbos_version);
         let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-        let Ok(arb_state) = ArbosState::open(db, SystemBurner::new(None, false)) else {
-            return false;
-        };
-        // SAFETY: see `Storage::state_mut()` invariant.
-        let state_ref = unsafe { arb_state.backing_storage.state_mut() };
         matches!(
-            arb_state
-                .retryable_state
-                .open_retryable(state_ref, ticket_id, current_time),
+            retryables.open_retryable(db, ticket_id, current_time),
             Ok(Some(_))
         )
     }
