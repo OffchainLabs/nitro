@@ -877,8 +877,8 @@ fn handle_multi_gas_pricing_constraints(
 }
 
 /// Returns `uint256[]` with the base fee for every multi-gas resource
-/// kind. The per-kind fee reads are still charged so ArbOS 60 blocks replay
-/// identically.
+/// kind. The per-kind fee reads are still charged so ArbOS 60 and 61 blocks
+/// replay identically.
 fn handle_multi_gas_base_fee(
     input: &mut PrecompileInput<'_>,
     gas_used: &mut u64,

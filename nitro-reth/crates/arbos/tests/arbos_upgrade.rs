@@ -59,11 +59,9 @@ fn scheduled_upgrade_beyond_61_is_rejected() {
 
     let result = arbos_state.upgrade_arbos_version_if_necessary(&mut backend, UPGRADE_TIMESTAMP);
 
-    assert!(matches!(
-        result,
-        Err(ArbosStateError::UnsupportedScheduledVersion {
-            version: 62,
-            max: ARBOS_VERSION_61,
-        })
-    ));
+    let Err(ArbosStateError::UnsupportedScheduledVersion { version, max }) = result else {
+        panic!("expected UnsupportedScheduledVersion, got {result:?}");
+    };
+    assert_eq!(version, ARBOS_VERSION_61 + 1);
+    assert_eq!(max, ARBOS_VERSION_61);
 }
