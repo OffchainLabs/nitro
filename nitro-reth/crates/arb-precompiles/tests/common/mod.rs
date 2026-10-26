@@ -283,7 +283,8 @@ impl PrecompileTest {
             self.block_number,
             self.block_number,
             self.allow_debug_precompiles,
-        );
+        )
+        .with_header_base_fee(self.block_basefee);
         for (l2, l1) in &self.l1_block_cache {
             block_ctx.cache_l1_block_number(*l2, *l1);
         }

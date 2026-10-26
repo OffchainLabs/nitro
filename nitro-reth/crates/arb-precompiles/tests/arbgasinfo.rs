@@ -833,3 +833,11 @@ fn get_multi_gas_base_fee_returns_block_base_fee_from_v61() {
         vec![common::word_u64(200_000_000); 9]
     );
 }
+
+#[test]
+fn get_multi_gas_base_fee_returns_a_zero_header_base_fee_from_v61() {
+    assert_eq!(
+        multi_gas_base_fees(61, 999_999_999, 0),
+        vec![common::word_u64(0); 9]
+    );
+}

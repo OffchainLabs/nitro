@@ -25,7 +25,7 @@ use arb_chainspec::arbos_version::{ARBOS_VERSION_60, ARBOS_VERSION_61};
 use arb_context::{ArbPrecompileCtx, BlockCtx};
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{deploy_contract, fund_account};
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS, signed_tx::ArbTypedTransaction};
 use arb_storage::{set_account_code, write_storage_at};
 use arb_stylus::{activate_program, decompress_wasm};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -60,6 +60,7 @@ const CALLER: Address = address!("00000000000000000000000000000000cafecafe");
 const STORAGE_CLEARER: Address = address!("00000000000000000000000000000000c1ea4e00");
 const REFUND_TO: Address = address!("0000000000000000000000000000000000000b0b");
 const TICKET_ID: B256 = B256::repeat_byte(0xab);
+const RETRY_GAS: u64 = 100_000;
 
 const PROGRAM_HEX: &str = include_str!(concat!(
     "../../arb-spec-tests/fixtures/regression/stylus_nested_oog/program.hex"
@@ -306,6 +307,7 @@ fn execute_in_block(
     let result = executor
         .execute_transaction_without_commit(Recovered::new_unchecked(tx, sender))
         .expect("tx");
+    assert!(result.result.result.is_success(), "tx must succeed");
     let gas_used = result.result.result.tx_gas_used();
     executor.try_commit_transaction(result).expect("commit tx");
     let _ = executor.finish().expect("finish");
@@ -372,7 +374,7 @@ fn run_retry_tx(arbos_version: u64, base_fee: u128) -> (u64, U256) {
             nonce: 0,
             from: SENDER,
             gas_fee_cap: U256::from(base_fee),
-            gas: 100_000,
+            gas: RETRY_GAS,
             to: Some(FORWARDER),
             value: U256::ZERO,
             data: Bytes::new(),
@@ -478,10 +480,15 @@ fn floor_priced_tx_is_not_refunded_at_arbos_61() {
 
 #[test]
 fn retry_is_refunded_at_arbos_60_and_not_at_arbos_61() {
-    let (gas_used, refund_at_60) = run_retry_tx(ARBOS_VERSION_60, 2 * BASE_FEE);
-    let (_, refund_at_61) = run_retry_tx(ARBOS_VERSION_61, 2 * BASE_FEE);
+    let block_base_fee = 2 * BASE_FEE;
+    let (gas_used_at_60, refund_at_60) = run_retry_tx(ARBOS_VERSION_60, block_base_fee);
+    let (gas_used_at_61, refund_at_61) = run_retry_tx(ARBOS_VERSION_61, block_base_fee);
+    assert_eq!(gas_used_at_60, TX_MIN_GAS);
+    assert_eq!(gas_used_at_61, TX_MIN_GAS);
+    let unused_gas_refund = U256::from(RETRY_GAS - TX_MIN_GAS) * U256::from(block_base_fee);
+    assert_eq!(refund_at_61, unused_gas_refund);
     assert_eq!(
-        refund_at_60 - refund_at_61,
-        U256::from(gas_used) * U256::from(BASE_FEE)
+        refund_at_60,
+        unused_gas_refund + U256::from(TX_MIN_GAS) * U256::from(block_base_fee - BASE_FEE)
     );
 }

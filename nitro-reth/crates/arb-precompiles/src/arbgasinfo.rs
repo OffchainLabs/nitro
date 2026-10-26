@@ -885,7 +885,6 @@ fn handle_multi_gas_base_fee(
     ctx: &ArbPrecompileCtx,
 ) -> ArbPrecompileResult {
     let gas_limit = input.gas;
-    let block_basefee = U256::from(input.internals().block_env().basefee());
     load_arbos(input)?;
 
     let internals = input.internals_mut();
@@ -894,13 +893,13 @@ fn handle_multi_gas_base_fee(
         .arbos_state(internals)
         .map_err(ArbPrecompileError::fatal)?;
     let reads_state_base_fee = arbos_state.arbos_version() < ARBOS_VERSION_61;
-    let base_fee = if reads_state_base_fee || block_basefee.is_zero() {
+    let base_fee = if reads_state_base_fee {
         arbos_state
             .l2_pricing_state
             .base_fee_wei(internals)
             .map_err(ArbPrecompileError::fatal)?
     } else {
-        block_basefee
+        U256::from(ctx.block.header_base_fee)
     };
     let body_sloads = MULTI_GAS_RESOURCE_KINDS + u64::from(reads_state_base_fee);
 
