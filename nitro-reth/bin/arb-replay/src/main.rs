@@ -11,17 +11,12 @@ use arb_replay::programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS};
 #[cfg(target_family = "wasm")]
 use {
     alloy_primitives::hex,
-    arb_chain_state::{BlockStateDb, OracleResolver},
     arb_replay::programs::{
         EVM_DATA, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS, SET_RESPONSE_PARAMS,
     },
-    arb_replay::{
-        execute::{execute_block, slot_reader},
-        replay::next_message,
-    },
+    arb_replay::replay::{ReplayedBlock, replay_block},
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
     arb_wavmio::{HostOracle, WavmioOracle},
-    arbos::header::{derive_block, read_chain_id},
 };
 
 fn main() {
@@ -44,7 +39,7 @@ fn main() {
     #[cfg(target_family = "wasm")]
     stylus_program_lifecycle();
     #[cfg(target_family = "wasm")]
-    replay_block();
+    replay_and_report();
 }
 
 /// Reads the two parent-chain inputs MEL extraction runs up to, and echoes them
@@ -133,46 +128,30 @@ fn stylus_program_lifecycle() {
 /// derives the block header, executes the block, and reports the result back
 /// through the global state.
 #[cfg(target_family = "wasm")]
-fn replay_block() {
+fn replay_and_report() {
     arb_crypto::install();
 
-    // 1. Open the state of the block the host pinned in register 0.
-    let mut wavmio_oracle = HostOracle::ready();
-    let last_block_hash = wavmio_oracle.last_block_hash();
-    let db = BlockStateDb::open(OracleResolver::new(wavmio_oracle), last_block_hash)
-        .expect("the host must serve the block it pinned in register 0");
-    let parent = db.header().clone();
+    let ReplayedBlock {
+        parent,
+        derived,
+        executed,
+    } = replay_block(HostOracle::ready());
+
     println!(
         "arb-replay last block: ok (number {}, state root {}, mix hash {})",
         parent.number, parent.state_root, parent.mix_hash,
     );
-
-    // 2. Read the message to process, and derive the header it implies.
-    let delayed_messages_read = u64::from_be_bytes(parent.nonce.0);
-    let message = next_message(wavmio_oracle, delayed_messages_read);
-    let (derived, header) = derive_block(
-        &(&parent).into(),
-        &message.message.header,
-        message.delayed_messages_read,
-        &slot_reader(&db),
-    )
-    .expect("infallible reads");
     println!(
         "arb-replay next block: ok (number {}, timestamp {}, l1 block {}, arbos {}, delayed read {}, beneficiary {}, parent {})",
         derived.number,
         derived.timestamp,
         derived.l1_block_number,
         derived.arbos_version,
-        u64::from_be_bytes(header.nonce.0),
-        header.beneficiary,
-        header.parent_hash,
+        u64::from_be_bytes(executed.header.nonce.0),
+        executed.header.beneficiary,
+        executed.header.parent_hash,
     );
 
-    // 3. Execute it.
-    let chain_id = read_chain_id(&slot_reader(&db))
-        .expect("infallible reads")
-        .expect("ArbOS state must carry a chain id");
-    let executed = execute_block(db, &parent, header, &derived, &message, chain_id);
     println!(
         "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {}, state root {})",
         executed.transactions.len(),
@@ -183,9 +162,10 @@ fn replay_block() {
         executed.header.state_root,
     );
 
-    // 4. Report it. The host reads these two registers back; everything above exists to produce
-    //    them. The inbox position is not among them — the multiplexer already advanced it while
-    //    popping the message.
+    // Report it. The host reads these two registers back; everything above exists to produce
+    // them. The inbox position is not among them — the multiplexer already advanced it while
+    // popping the message.
+    let mut wavmio_oracle = HostOracle::ready();
     wavmio_oracle.set_last_block_hash(executed.header.hash());
     wavmio_oracle.set_send_root(executed.send_root);
     println!(

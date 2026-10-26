@@ -200,10 +200,10 @@ mod tests {
         chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
-    use arbos::header::{derive_block, read_chain_id, read_l2_base_fee};
+    use arbos::header::read_chain_id;
 
     use super::*;
-    use crate::replay::next_message;
+    use crate::replay::replay_block;
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
@@ -215,32 +215,15 @@ mod tests {
         execute_fixture(ChainFixture::build_with_deposit([]))
     }
 
-    /// Runs the whole pipeline over `chain`, natively: open the parent's state
-    /// by hash, pop the batch, derive the header, execute the block.
+    /// The same sequence the guest runs over `chain`.
     fn execute_fixture(chain: ChainFixture) -> (ChainFixture, ExecutedBlock, u64) {
-        let oracle = chain.oracle();
-
-        let last_block_hash = oracle.last_block_hash();
-        let db = BlockStateDb::open(OracleResolver::new(oracle.clone()), last_block_hash)
-            .expect("open the parent");
-        let parent = db.header().clone();
-
-        let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
-        let base_fee = read_l2_base_fee(&slot_reader(&db)).expect("infallible reads");
-        let (derived, provisional) = derive_block(
-            &(&parent).into(),
-            &message.message.header,
-            message.delayed_messages_read,
-            &slot_reader(&db),
-        )
-        .expect("infallible reads");
-
-        let executed = execute_block(db, &parent, provisional, &derived, &message, CHAIN_ID);
-        (
-            chain,
-            executed,
-            base_fee.expect("the fixture bootstraps a base fee"),
-        )
+        let replayed = replay_block(chain.oracle());
+        let base_fee = replayed
+            .executed
+            .header
+            .base_fee_per_gas
+            .expect("the fixture bootstraps a base fee");
+        (chain, replayed.executed, base_fee)
     }
 
     /// What the bundle says an account is worth after the block.
