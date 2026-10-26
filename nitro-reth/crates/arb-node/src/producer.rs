@@ -240,14 +240,7 @@ impl BlockContext {
         parent_header: SealedHeader<Header>,
         state_provider: &(dyn StateProvider + Send),
     ) -> Result<Self, BlockProducerError> {
-        let parent = ParentBlock {
-            hash: parent_header.hash(),
-            number: parent_header.number(),
-            timestamp: parent_header.timestamp(),
-            mix_hash: parent_header.mix_hash().unwrap_or_default(),
-            gas_limit: parent_header.gas_limit(),
-            base_fee_per_gas: parent_header.base_fee_per_gas(),
-        };
+        let parent = ParentBlock::with_hash(parent_header.hash(), &parent_header);
         let (derived, provisional_header) = derive_block(
             parent,
             &input.message.header,

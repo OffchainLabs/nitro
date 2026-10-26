@@ -54,9 +54,10 @@ pub fn slot_reader<R: PreimageResolver>(
 
 /// Runs the block the parent and the message imply, and finalizes its header.
 ///
-/// The numbered steps are what replay has to assemble by hand; in the node each
-/// of them comes from the surrounding infrastructure. Together they are the
-/// specification for the `ProduceBlockAdvanced` extraction (NIT-5621).
+/// The numbered steps are the block-production sequence; the node runs the same one,
+/// reaching each step through its own infrastructure. Where the two agree outright the
+/// step is a single call into `arbos`/`arb-evm` (NIT-5621); what is still spelled out
+/// here is what genuinely differs.
 pub fn execute_block<R: PreimageResolver + Debug>(
     db: BlockStateDb<R>,
     parent_header: &Header,

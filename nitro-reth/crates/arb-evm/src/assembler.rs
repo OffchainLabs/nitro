@@ -11,7 +11,7 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{B64, B256, U256};
-use arbos::header::{ArbHeaderInfo, derive_arb_header_info, read_l2_base_fee};
+use arbos::header::{ArbHeaderInfo, derive_arb_header_info, read_l2_base_fee, slot_over_bundle};
 use reth_evm::execute::{BlockAssembler, BlockAssemblerInput};
 use reth_primitives_traits::{Receipt, SignedTransaction, logs_bloom};
 use revm::context::Block as RevmBlock;
@@ -178,17 +178,8 @@ fn derive_header_info_from_state(
     bundle_state: &revm_database::BundleState,
     coinbase: alloy_primitives::Address,
 ) -> Result<Option<ArbHeaderInfo>, BlockExecutionError> {
-    let read_slot = |addr: alloy_primitives::Address, slot: B256| {
-        // Check bundle state first (post-execution changes).
-        if let Some(account) = bundle_state.state.get(&addr) {
-            let slot_u256 = U256::from_be_bytes(slot.0);
-            if let Some(storage_slot) = account.storage.get(&slot_u256) {
-                return Ok(Some(storage_slot.present_value));
-            }
-        }
-        // Fall back to the committed state provider.
-        state_provider.storage(addr, slot)
-    };
-
-    derive_arb_header_info(&read_slot, coinbase).map_err(BlockExecutionError::other)
+    let committed =
+        |addr: alloy_primitives::Address, slot: B256| state_provider.storage(addr, slot);
+    derive_arb_header_info(&slot_over_bundle(bundle_state, committed), coinbase)
+        .map_err(BlockExecutionError::other)
 }

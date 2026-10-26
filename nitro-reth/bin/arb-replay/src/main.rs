@@ -124,18 +124,18 @@ fn stylus_program_lifecycle() {
 
 /// The actual replay body. Currently, just a fraction of the final work.
 ///
-/// Opens the state of the block provided by the host, reads the next message,
-/// derives the block header, executes the block, and reports the result back
-/// through the global state.
+/// Runs [`replay_block`], echoes what it produced, and reports the new block hash
+/// and send root back through the global state.
 #[cfg(target_family = "wasm")]
 fn replay_and_report() {
     arb_crypto::install();
 
+    let mut oracle = HostOracle::ready();
     let ReplayedBlock {
         parent,
         derived,
         executed,
-    } = replay_block(HostOracle::ready());
+    } = replay_block(oracle);
 
     println!(
         "arb-replay last block: ok (number {}, state root {}, mix hash {})",
@@ -165,9 +165,8 @@ fn replay_and_report() {
     // Report it. The host reads these two registers back; everything above exists to produce
     // them. The inbox position is not among them — the multiplexer already advanced it while
     // popping the message.
-    let mut wavmio_oracle = HostOracle::ready();
-    wavmio_oracle.set_last_block_hash(executed.header.hash());
-    wavmio_oracle.set_send_root(executed.send_root);
+    oracle.set_last_block_hash(executed.header.hash());
+    oracle.set_send_root(executed.send_root);
     println!(
         "arb-replay global state: ok (block hash {}, send root {})",
         executed.header.hash(),

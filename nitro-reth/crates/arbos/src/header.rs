@@ -109,15 +109,15 @@ pub struct ParentBlock {
     pub base_fee_per_gas: Option<u64>,
 }
 
-impl From<&Header> for ParentBlock {
-    fn from(parent_header: &Header) -> Self {
+impl ParentBlock {
+    pub fn with_hash(hash: B256, header: &Header) -> Self {
         Self {
-            hash: parent_header.hash_slow(),
-            number: parent_header.number,
-            timestamp: parent_header.timestamp,
-            mix_hash: parent_header.mix_hash,
-            gas_limit: parent_header.gas_limit,
-            base_fee_per_gas: parent_header.base_fee_per_gas,
+            hash,
+            number: header.number,
+            timestamp: header.timestamp,
+            mix_hash: header.mix_hash,
+            gas_limit: header.gas_limit,
+            base_fee_per_gas: header.base_fee_per_gas,
         }
     }
 }
@@ -453,8 +453,9 @@ pub fn finalize_header(
 }
 
 /// What the next block is before anything runs: the values its parent and the
-/// incoming message settle between them, and the provisional header to execute
-/// against. [`finalize_block`] completes that header afterwards.
+/// incoming message settle between them, plus the base fee read off ArbOS state,
+/// assembled into the provisional header to execute against. [`finalize_block`]
+/// completes that header afterwards.
 pub fn derive_block<R: SlotReader>(
     parent: ParentBlock,
     message: &L1IncomingMessageHeader,
@@ -473,8 +474,9 @@ pub fn derive_block<R: SlotReader>(
     Ok((derived, header))
 }
 
-/// Seals the block: reads ArbOS's header info off the executed state, and uses it
-/// to finish `provisional` and name the send root.
+/// Completes the block's header: reads ArbOS's header info off the executed state,
+/// and uses it to finish `provisional` and name the send root. Sealing the header
+/// that comes back is the caller's.
 pub fn finalize_block<R: SlotReader>(
     provisional: Header,
     parent_extra_data: &[u8],

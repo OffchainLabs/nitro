@@ -7,7 +7,7 @@ use alloy_consensus::Header;
 use arb_chain_state::{BlockStateDb, OracleResolver};
 use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
-use arbos::header::{BlockDerivation, derive_block, read_chain_id};
+use arbos::header::{BlockDerivation, ParentBlock, derive_block, read_chain_id};
 use arbos_types::MessageWithMetadata;
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Reads the next message off the sequencer inbox.
-pub fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> MessageWithMetadata {
+fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> MessageWithMetadata {
     let readers = DaReaderRegistry::new();
     let mut inbox = InboxMultiplexer::new(
         WavmInbox::new(oracle),
@@ -39,18 +39,16 @@ pub struct ReplayedBlock {
 /// Produces the block the host is asking about: opens the parent's state, reads
 /// the message, derives the header it implies, and executes it.
 pub fn replay_block<O: WavmioOracle + Clone + Debug>(oracle: O) -> ReplayedBlock {
-    let db = BlockStateDb::open(
-        OracleResolver::new(oracle.clone()),
-        oracle.last_block_hash(),
-    )
-    .expect("the host must serve the block it pinned in register 0");
+    let last_block_hash = oracle.last_block_hash();
+    let db = BlockStateDb::open(OracleResolver::new(oracle.clone()), last_block_hash)
+        .expect("the host must serve the block it pinned in register 0");
     let parent = db.header().clone();
 
     let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
     let (derived, provisional, chain_id) = {
         let reader = slot_reader(&db);
         let (derived, provisional) = derive_block(
-            (&parent).into(),
+            ParentBlock::with_hash(last_block_hash, &parent),
             &message.message.header,
             message.delayed_messages_read,
             &reader,
