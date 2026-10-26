@@ -16,6 +16,7 @@ use std::{
 
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::Address;
+use arb_chainspec::arbos_version::MAX_ARBOS_VERSION_SUPPORTED;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -60,6 +61,7 @@ pub struct SubprocessConfig {
     /// Stream the node's stderr to our stderr.
     pub stream_node_logs: bool,
     pub metrics_port: Option<u16>,
+    pub arbos_version: u64,
 }
 
 impl SubprocessConfig {
@@ -80,6 +82,7 @@ impl SubprocessConfig {
             flush_interval: 128,
             stream_node_logs: stream,
             metrics_port: None,
+            arbos_version: MAX_ARBOS_VERSION_SUPPORTED,
         }
     }
 
@@ -93,7 +96,7 @@ impl SubprocessConfig {
             .chain(std::iter::once("arb-reth".to_string()))
             .chain(self.args().into_iter().map(|arg| {
                 arg.replace(data_dir, "<datadir>")
-                    .replace(genesis, "<genesis>")
+                    .replace(genesis, "<datadir>/genesis.json")
             }))
             .collect::<Vec<_>>()
             .join(" ")
@@ -138,11 +141,9 @@ impl SubprocessConfig {
     }
 
     fn env(&self) -> Vec<(&'static str, String)> {
-        let arbos_version =
-            std::env::var("ARB_INITIAL_ARBOS_VERSION").unwrap_or_else(|_| "60".into());
         vec![
             ("ARB_FLUSH_INTERVAL", self.flush_interval.to_string()),
-            ("ARB_INITIAL_ARBOS_VERSION", arbos_version),
+            ("ARB_INITIAL_ARBOS_VERSION", self.arbos_version.to_string()),
         ]
     }
 }
@@ -193,6 +194,7 @@ impl SubprocessRunner {
         build_custom_genesis(&self.sub.genesis, &custom_genesis, &workload)?;
         let mut sub = self.sub.clone();
         sub.genesis = custom_genesis;
+        sub.arbos_version = workload.arbos_version;
 
         tracing::info!(
             data_dir = %sub.data_dir.display(),

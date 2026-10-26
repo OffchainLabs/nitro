@@ -28,6 +28,8 @@ impl Workload {
     pub fn digest(&self, genesis: &[u8]) -> String {
         let mut hasher = Keccak256::new();
         hasher.update(alloy_rlp::encode(genesis));
+        hasher.update(alloy_rlp::encode(self.chain_id));
+        hasher.update(alloy_rlp::encode(self.arbos_version));
         for (address, balance) in &self.funded_accounts {
             hasher.update(alloy_rlp::encode(address));
             hasher.update(alloy_rlp::encode(balance));
@@ -72,5 +74,8 @@ mod tests {
         assert_eq!(workload(1).digest(genesis), digest);
         assert_ne!(workload(2).digest(genesis), digest);
         assert_ne!(workload(1).digest(b"other"), digest);
+        let mut other_chain = workload(1);
+        other_chain.chain_id += 1;
+        assert_ne!(other_chain.digest(genesis), digest);
     }
 }

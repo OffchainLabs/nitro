@@ -30,7 +30,7 @@ pub struct Repetition {
     pub seconds: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchResult {
     pub samples: Vec<Series>,
     pub metrics: BTreeMap<String, MetricStatistic>,

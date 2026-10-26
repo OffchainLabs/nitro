@@ -9,7 +9,7 @@ use crate::runner::bench::BenchResult;
 
 pub const RECORD_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchRecord {
     pub version: u32,
     pub commit: String,
@@ -18,7 +18,7 @@ pub struct BenchRecord {
     pub runs: Vec<StageRun>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StageRun {
     #[serde(flatten)]
     pub stage: BenchStage,
@@ -26,7 +26,7 @@ pub struct StageRun {
     pub result: BenchResult,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum BenchStage {
     Synthetic { corpus: String, digest: String },
@@ -59,7 +59,7 @@ mod tests {
                 "stage": "synthetic",
                 "corpus": "synthetic/mega-block/short",
                 "digest": "keccak256:9f1c",
-                "command": "arb-reth node --chain <genesis> --datadir <datadir>",
+                "command": "arb-reth node --chain <datadir>/genesis.json --datadir <datadir>",
                 "result": {
                     "samples": [{ "gas_per_second": 1.0 }, { "gas_per_second": 3.0 }],
                     "metrics": { "gas_per_second": { "median": 2.0, "min": 1.0, "max": 3.0 } }

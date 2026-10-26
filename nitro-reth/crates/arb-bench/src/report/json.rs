@@ -96,11 +96,7 @@ mod tests {
         let path = dir.path().join("record.json");
         let record = BenchRecord::new("abc".into(), "local".into(), vec![]);
         write_bench_record(&record, &path).unwrap();
-        let read = read_bench_record(&path).unwrap();
-        assert_eq!(
-            serde_json::to_value(&read).unwrap(),
-            serde_json::to_value(&record).unwrap()
-        );
+        assert_eq!(read_bench_record(&path).unwrap(), record);
 
         let mut other = record.clone();
         other.version += 1;

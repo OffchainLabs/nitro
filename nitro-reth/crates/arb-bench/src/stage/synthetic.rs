@@ -39,6 +39,7 @@ impl SyntheticStage {
                 data_dir.to_path_buf(),
             );
             subprocess.metrics_port = Some(METRICS_PORT);
+            subprocess.arbos_version = self.workload.arbos_version;
             subprocess
         };
         let command = subprocess(&config.work_dir).command_line();

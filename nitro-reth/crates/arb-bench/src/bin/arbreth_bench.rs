@@ -518,7 +518,14 @@ fn parse_wei(s: &str) -> eyre::Result<alloy_primitives::U256> {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
+
     use super::*;
+
+    #[test]
+    fn cli_is_well_formed() {
+        Cli::command().debug_assert();
+    }
 
     #[test]
     fn bench_requires_a_stage() {
