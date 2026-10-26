@@ -86,7 +86,7 @@ use crate::{
     genesis,
     persistence::{FlushResult, start_unwind},
     progress::ProgressCounters,
-    state_root::{StateRootStrategy, compute_parallel_state_root, compute_serial_state_root},
+    state_root::compute_serial_state_root,
 };
 
 /// Trait to access the in-memory canonical state from a provider.
@@ -157,8 +157,6 @@ struct ArbBlockProducerMetrics {
     post_processing_duration_seconds: Histogram,
     /// Time spent making an executed block canonical and advancing producer caches.
     commit_duration_seconds: Histogram,
-    /// Blocks whose parallel state root failed and fell back to the serial root.
-    state_root_serial_fallbacks_total: Counter,
     /// Time the producer task waited for the next job after finishing the previous one.
     idle_duration_seconds: Histogram,
     /// Prefetched blocks committed without re-execution.
@@ -343,7 +341,6 @@ pub struct ArbBlockProducer<Provider> {
     caches: BlockCaches,
     progress_counters: Arc<ProgressCounters>,
     producer_job_sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ProducerJob>>,
-    state_root_strategy: StateRootStrategy,
     metrics: ArbBlockProducerMetrics,
     cache_lookups_enabled: bool,
     engine_metrics: EngineApiMetrics,
@@ -378,7 +375,6 @@ where
             caches: BlockCaches::new(cross_block_cache_size),
             progress_counters: Arc::clone(&progress_counters),
             producer_job_sender: std::sync::OnceLock::new(),
-            state_root_strategy: StateRootStrategy::from_config(tree_config),
             metrics: ArbBlockProducerMetrics::default(),
             cache_lookups_enabled: !tree_config.disable_cache_metrics(),
             engine_metrics: EngineApiMetrics::default(),
@@ -1200,25 +1196,9 @@ where
         gas_used: u64,
     ) -> Result<(B256, TrieUpdates), BlockProducerError> {
         let state_root_start = Instant::now();
-        let parallel = match self.state_root_strategy {
-            StateRootStrategy::ParallelAfterExecution => {
-                let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
-                Some(compute_parallel_state_root(overlay, prefix_sets))
-            }
-            StateRootStrategy::SerialAfterExecution => None,
-        };
-        let (state_root, trie_updates) = match parallel {
-            Some(Ok(result)) => result,
-            parallel => {
-                if let Some(Err(err)) = parallel {
-                    warn!(target: "block_producer", %err, "Falling back to the serial state root");
-                    self.metrics.state_root_serial_fallbacks_total.increment(1);
-                }
-                let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
-                compute_serial_state_root(overlay, prefix_sets)
-                    .map_err(|err| BlockProducerError::Execution(format!("state root: {err}")))?
-            }
-        };
+        let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
+        let (state_root, trie_updates) = compute_serial_state_root(overlay, prefix_sets)
+            .map_err(|err| BlockProducerError::Execution(format!("state root: {err}")))?;
         let state_root_duration = state_root_start.elapsed();
         self.engine_metrics
             .block_validation

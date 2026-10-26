@@ -1281,7 +1281,6 @@ dependencies = [
  "reth-engine-util",
  "reth-evm",
  "reth-execution-cache",
- "reth-execution-errors",
  "reth-execution-types",
  "reth-exex",
  "reth-metrics",
