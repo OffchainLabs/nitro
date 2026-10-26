@@ -196,24 +196,19 @@ mod tests {
     use crate::replay::replay_block;
 
     /// The fixture whose block is one signed transfer.
-    fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
+    fn execute_fixture_block() -> (ChainFixture, ExecutedBlock) {
         execute_fixture(ChainFixture::build([]))
     }
 
     /// The fixture whose block is one ETH deposit.
-    fn execute_deposit_block() -> (ChainFixture, ExecutedBlock, u64) {
+    fn execute_deposit_block() -> (ChainFixture, ExecutedBlock) {
         execute_fixture(ChainFixture::build_with_deposit([]))
     }
 
     /// The same sequence the guest runs over `chain`.
-    fn execute_fixture(chain: ChainFixture) -> (ChainFixture, ExecutedBlock, u64) {
-        let replayed = replay_block(chain.oracle());
-        let base_fee = replayed
-            .executed
-            .header
-            .base_fee_per_gas
-            .expect("the fixture bootstraps a base fee");
-        (chain, replayed.executed, base_fee)
+    fn execute_fixture(chain: ChainFixture) -> (ChainFixture, ExecutedBlock) {
+        let executed = replay_block(chain.oracle()).executed;
+        (chain, executed)
     }
 
     /// What the bundle says an account is worth after the block.
@@ -236,7 +231,7 @@ mod tests {
 
     #[test]
     fn the_deposit_block_holds_the_deposit_and_it_succeeds() {
-        let (chain, executed, _) = execute_deposit_block();
+        let (chain, executed) = execute_deposit_block();
 
         let deposit = chain.block.deposit();
         assert_eq!(
@@ -262,7 +257,7 @@ mod tests {
 
     #[test]
     fn the_deposit_credits_the_recipient_and_mints_the_value() {
-        let (chain, executed, _) = execute_deposit_block();
+        let (chain, executed) = execute_deposit_block();
         let deposit = chain.block.deposit();
 
         assert_eq!(
@@ -282,7 +277,7 @@ mod tests {
 
     #[test]
     fn the_deposit_block_burns_no_gas() {
-        let (_, executed, _) = execute_deposit_block();
+        let (_, executed) = execute_deposit_block();
         assert_eq!(
             executed.header.gas_used, 0,
             "a deposit block burns no gas, so no fee can be charged"
@@ -322,7 +317,7 @@ mod tests {
 
     #[test]
     fn the_block_holds_both_transactions_and_both_succeed() {
-        let (_, executed, _) = execute_fixture_block();
+        let (_, executed) = execute_fixture_block();
 
         assert_eq!(
             executed.transactions.len(),
@@ -334,7 +329,11 @@ mod tests {
 
     #[test]
     fn the_transfer_moves_value_and_the_sender_pays_the_fee() {
-        let (chain, executed, base_fee) = execute_fixture_block();
+        let (chain, executed) = execute_fixture_block();
+        let base_fee = executed
+            .header
+            .base_fee_per_gas
+            .expect("the fixture bootstraps a base fee");
 
         assert_eq!(
             balance(&executed, RECIPIENT),
