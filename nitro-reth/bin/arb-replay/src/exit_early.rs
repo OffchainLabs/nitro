@@ -143,34 +143,15 @@ fn resolve_exact<O: WavmioOracle>(oracle: &O, hash: B256, len: usize, what: &str
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{cell::RefCell, collections::HashMap};
+    use std::collections::HashMap;
 
-    use alloy_primitives::{Address, B256, b256, keccak256};
-    use arb_wavmio::{PreimageType, WavmioOracle};
+    use alloy_primitives::{B256, b256, keccak256};
 
     use super::{
         END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
         jump_to_recorded_end_state, read_recorded_end_state,
     };
-
-    /// Serves preimages under the stand-in payload hash it is given and records what
-    /// replay wrote. Anything the stand-in must not touch is unreachable,
-    /// mirroring a host trap.
-    #[derive(Debug, Default)]
-    pub(crate) struct MockOracle {
-        // What the oracle serves.
-        pub(crate) standin_payload_hash: B256, /* what the host serves as the target
-                                                * parent-chain block hash */
-        preimages: HashMap<B256, Vec<u8>>,
-        pub(crate) config: Address,
-        pub(crate) start: (u64, u64), // inbox position, position within message
-        // What replay asked for and wrote.
-        pub(crate) resolved: RefCell<Vec<B256>>,
-        pub(crate) last_block_hash: Option<B256>,
-        pub(crate) send_root: Option<B256>,
-        pub(crate) inbox_position: Option<u64>,
-        pub(crate) position_within_message: Option<u64>,
-    }
+    use crate::test_utils::MockOracle;
 
     impl MockOracle {
         /// What the Go recorder serves for `target_parent_chain_block_hash` and `end_global_state`.
@@ -198,72 +179,10 @@ pub(crate) mod tests {
             let mut preimages = HashMap::from([(standin_payload_hash, payload)]);
             preimages.extend(other_preimages);
             Self {
-                standin_payload_hash,
+                target_parent_chain_block_hash: standin_payload_hash,
                 preimages,
                 ..Self::default()
             }
-        }
-    }
-
-    impl WavmioOracle for MockOracle {
-        fn last_block_hash(&self) -> B256 {
-            unreachable!("the stand-in never reads a register")
-        }
-
-        fn set_last_block_hash(&mut self, hash: B256) {
-            self.last_block_hash = Some(hash);
-        }
-
-        fn set_send_root(&mut self, root: B256) {
-            self.send_root = Some(root);
-        }
-
-        fn target_parent_chain_block_hash(&self) -> B256 {
-            self.standin_payload_hash
-        }
-
-        fn mel_config_address(&self) -> Address {
-            self.config
-        }
-
-        fn inbox_position(&self) -> u64 {
-            self.inbox_position.unwrap_or(self.start.0)
-        }
-
-        fn set_inbox_position(&mut self, pos: u64) {
-            self.inbox_position = Some(pos);
-        }
-
-        fn position_within_message(&self) -> u64 {
-            self.position_within_message.unwrap_or(self.start.1)
-        }
-
-        fn set_position_within_message(&mut self, pos: u64) {
-            self.position_within_message = Some(pos);
-        }
-
-        fn read_inbox_message(&self, _msg_num: u64) -> Vec<u8> {
-            unreachable!("the stand-in never reads the inbox")
-        }
-
-        fn read_delayed_inbox_message(&self, _seq_num: u64) -> Vec<u8> {
-            unreachable!("the stand-in never reads the inbox")
-        }
-
-        fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
-            assert!(
-                matches!(ty, PreimageType::Keccak256),
-                "both hops are keccak preimages"
-            );
-            self.resolved.borrow_mut().push(hash);
-            self.preimages
-                .get(&hash)
-                .cloned()
-                .unwrap_or_else(|| panic!("no preimage served for {hash}"))
-        }
-
-        fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
-            unreachable!("the stand-in never validates a certificate")
         }
     }
 
@@ -320,11 +239,11 @@ pub(crate) mod tests {
             MockOracle::serving(TARGET_PARENT_CHAIN_BLOCK_HASH, end.to_bytes().to_vec());
         // Pinned in Go's `melstandin` tests too.
         assert_eq!(
-            oracle.standin_payload_hash,
+            oracle.target_parent_chain_block_hash,
             b256!("1b2069217d5ca21173b53aca718f5b64e445bc6810b62d13e1b8b981b61ed95d")
         );
 
-        let standin_payload_hash = oracle.standin_payload_hash;
+        let standin_payload_hash = oracle.target_parent_chain_block_hash;
         assert_eq!(
             read_recorded_end_state(&oracle, standin_payload_hash),
             (TARGET_PARENT_CHAIN_BLOCK_HASH, end)
@@ -345,7 +264,7 @@ pub(crate) mod tests {
     #[should_panic(expected = "stand-in payload preimage has the wrong length")]
     fn read_rejects_a_payload_of_the_wrong_length() {
         let oracle = MockOracle::serving_payload(TARGET_PARENT_CHAIN_BLOCK_HASH.to_vec(), []);
-        read_recorded_end_state(&oracle, oracle.standin_payload_hash);
+        read_recorded_end_state(&oracle, oracle.target_parent_chain_block_hash);
     }
 
     #[test]
@@ -356,6 +275,6 @@ pub(crate) mod tests {
             TARGET_PARENT_CHAIN_BLOCK_HASH,
             fixture().to_bytes()[..END_GLOBAL_STATE_LEN - 1].to_vec(),
         );
-        read_recorded_end_state(&oracle, oracle.standin_payload_hash);
+        read_recorded_end_state(&oracle, oracle.target_parent_chain_block_hash);
     }
 }

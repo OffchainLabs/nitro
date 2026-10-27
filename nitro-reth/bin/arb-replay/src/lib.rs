@@ -8,4 +8,6 @@ pub mod exit_early;
 pub mod mel_driver;
 pub mod programs;
 pub mod replay;
+#[cfg(test)]
+mod test_utils;
 pub mod wavm_inbox;

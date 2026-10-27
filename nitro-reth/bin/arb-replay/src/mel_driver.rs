@@ -87,30 +87,16 @@ mod tests {
     use super::run_with;
     use crate::{
         assertion_end::GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH,
-        exit_early::{
-            EndGlobalState,
-            tests::{MockOracle, fixture},
-        },
+        exit_early::{EndGlobalState, tests::fixture},
+        test_utils::MockOracle,
     };
 
     const BATCH_COUNT: u64 = 3;
 
     impl MockOracle {
-        fn starting_at(mut self, batch: u64, pos_in_batch: u64) -> Self {
-            self.start = (batch, pos_in_batch);
-            self
-        }
-
         fn run(&mut self, target_state: &Preimages) -> HaltStatus {
             self.config = MEL_CONFIG;
             run_with(self, target_state)
-        }
-
-        fn wrote_nothing(&self) -> bool {
-            self.last_block_hash.is_none()
-                && self.send_root.is_none()
-                && self.inbox_position.is_none()
-                && self.position_within_message.is_none()
         }
     }
 
@@ -145,7 +131,10 @@ mod tests {
         assert_eq!(oracle.run(&target_state), HaltStatus::Yielded);
         assert_eq!(
             *oracle.resolved.borrow(),
-            vec![oracle.standin_payload_hash, keccak256(end.to_bytes())],
+            vec![
+                oracle.target_parent_chain_block_hash,
+                keccak256(end.to_bytes())
+            ],
             "the stand-in payload, then the end global state; the target state comes from the resolver"
         );
         assert_wrote(&oracle, &end);
