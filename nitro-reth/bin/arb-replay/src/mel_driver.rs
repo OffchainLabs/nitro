@@ -109,10 +109,10 @@ mod tests {
     }
 
     fn standin_to(end: &EndGlobalState) -> (MockOracle, Preimages) {
-        let (target_state, target) = record_batch_count(BATCH_COUNT);
+        let (preimages, target_block_hash) = record_batch_count(BATCH_COUNT);
         (
-            MockOracle::serving(target, end.to_bytes().to_vec()),
-            target_state,
+            MockOracle::serving(target_block_hash, end.to_bytes().to_vec()),
+            preimages,
         )
     }
 
@@ -135,7 +135,7 @@ mod tests {
                 oracle.target_parent_chain_block_hash,
                 keccak256(end.to_bytes())
             ],
-            "the stand-in payload, then the end global state; the target state comes from the resolver"
+            "the stand-in payload, then the end global state"
         );
         assert_wrote(&oracle, &end);
     }
@@ -166,10 +166,10 @@ mod tests {
 
     #[test]
     fn run_with_finishes_without_writing_when_started_at_the_batch_count() {
-        let (oracle, target_state) = standin_to(&end_at(BATCH_COUNT + 1, 0));
+        let (oracle, preimages) = standin_to(&end_at(BATCH_COUNT + 1, 0));
         let mut oracle = oracle.starting_at(BATCH_COUNT, 0);
 
-        assert_eq!(oracle.run(&target_state), HaltStatus::Finished);
+        assert_eq!(oracle.run(&preimages), HaltStatus::Finished);
         assert!(oracle.wrote_nothing());
     }
 
