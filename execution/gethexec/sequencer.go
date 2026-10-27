@@ -731,11 +731,10 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// PublishTransaction forwards while this sequencer is on standby, where the live sequencer
-// answers per the forwarded RPC method. Locally, WaitForExecution answers as soon as the tx
-// has executed, with its provisional receipt, never (nil, nil); WaitForCompletion answers once
-// the tx is in a committed block or finally rejected, with no receipt. params.Timeout bounds
-// the wait and withdraws a tx that has not been answered; zero means no request bound, but the
+// PublishTransaction forwards while this sequencer is on standby. Locally it answers at the
+// point params.WaitMode asks for, with a receipt exactly when the mode returns one: the
+// provisional receipt at execution, the final receipt at completion. params.Timeout bounds the
+// wait and withdraws a tx that has not been answered; zero means no request bound, but the
 // queue timeout and the abort deadline of submitLocally still apply.
 func (s *Sequencer) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
@@ -753,13 +752,41 @@ func (s *Sequencer) PublishTransaction(ctx context.Context, tx *types.Transactio
 	if res.Err != nil {
 		return nil, res.Err
 	}
-	if params.WaitMode != arbitrum_types.WaitForExecution {
+	if !params.WaitMode.ReturnsReceipt() {
 		return nil, nil
 	}
-	if res.Value == nil {
-		return nil, errors.New("execution result carried no details")
+	if params.WaitMode == arbitrum_types.WaitForExecution {
+		if res.Value == nil {
+			return nil, errors.New("execution result carried no details")
+		}
+		return marshalProvisionalReceipt(res.Value, s.execEngine.bc.Config()), nil
 	}
-	return marshalProvisionalReceipt(res.Value, s.execEngine.bc.Config()), nil
+	return s.finalReceipt(ctx, tx)
+}
+
+// finalReceipt renders the receipt of a sequenced tx as eth_getTransactionReceipt would.
+func (s *Sequencer) finalReceipt(ctx context.Context, tx *types.Transaction) (map[string]interface{}, error) {
+	bc := s.execEngine.bc
+	lookup, _ := bc.GetCanonicalTransaction(tx.Hash())
+	if lookup == nil {
+		return nil, fmt.Errorf("sequenced tx %s is not in the canonical chain", tx.Hash())
+	}
+	receipt, err := bc.GetCanonicalReceipt(tx, lookup.BlockHash, lookup.BlockIndex, lookup.Index)
+	if err != nil {
+		return nil, err
+	}
+	header := bc.GetHeaderByHash(lookup.BlockHash)
+	if header == nil {
+		return nil, fmt.Errorf("header of block %s is missing", lookup.BlockHash)
+	}
+	var blockMetadata common.BlockMetadata
+	if msgIdx, err := s.execEngine.BlockNumberToMessageIndex(lookup.BlockIndex); err == nil {
+		// Missing metadata only drops the timeboosted field, as eth_getTransactionReceipt does.
+		blockMetadata, _ = s.execEngine.BlockMetadataAtMessageIndex(ctx, msgIdx)
+	}
+	arbosVersion := types.DeserializeHeaderExtraInformation(header).ArbOSFormatVersion
+	signer := types.MakeSigner(bc.Config(), header.Number, header.Time, arbosVersion)
+	return arbitrum.MarshalReceipt(receipt, lookup.BlockHash, lookup.BlockIndex, signer, tx, int(lookup.Index), bc.Config(), header, blockMetadata), nil // #nosec G115
 }
 
 // submitLocally queues tx on this sequencer and waits for its answer as params ask; the

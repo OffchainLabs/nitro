@@ -16,9 +16,6 @@ import (
 type TransactionPublisher interface {
 	PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error
 	PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error
-	// PublishTransaction submits tx and returns at the point params.WaitMode asks for: in
-	// WaitForExecution with the provisional receipt, never (nil, nil); in WaitForCompletion
-	// with no receipt, (nil, nil) on success.
 	PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error)
 	CheckHealth(ctx context.Context) error
 	Initialize(context.Context) error
