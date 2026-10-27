@@ -164,7 +164,8 @@ func PebbleConfigAddOptions(prefix string, f *pflag.FlagSet, defaultConfig *Pebb
 func (c *PebbleConfig) ResolveWithStateScheme(stateScheme string) error {
 	if c.Experimental.ReadSamplingMultiplier == UninitializedReadSamplingMultiplier {
 		switch stateScheme {
-		case "", rawdb.HashScheme: // unset is resolved from the database
+		case "": // resolved from the database by nitroinit.ResolvePersistentConfig
+		case rawdb.HashScheme:
 			c.Experimental.ReadSamplingMultiplier = HashdbReadSamplingMultiplier
 		case rawdb.PathScheme:
 			c.Experimental.ReadSamplingMultiplier = PathdbReadSamplingMultiplier
@@ -288,9 +289,6 @@ func PebbleExperimentalConfigAddOptions(prefix string, f *pflag.FlagSet, default
 func (c *PebbleExperimentalConfig) Validate() error {
 	if c.WALDir != "" && !filepath.IsAbs(c.WALDir) {
 		return fmt.Errorf("invalid .wal-dir directory (%s) - has to be an absolute path", c.WALDir)
-	}
-	if c.ReadSamplingMultiplier == UninitializedReadSamplingMultiplier {
-		return fmt.Errorf("pebble read-sampling-multiplier config uninitialized")
 	}
 	return nil
 }

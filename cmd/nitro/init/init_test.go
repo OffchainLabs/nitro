@@ -473,7 +473,7 @@ func TestEmptyDatabaseDir(t *testing.T) {
 	}
 }
 
-func TestOpenInitializeExecutionDBIncompatibleStateScheme(t *testing.T) {
+func TestOpenInitializeExecutionDBStateScheme(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -550,6 +550,11 @@ func TestOpenInitializeExecutionDBIncompatibleStateScheme(t *testing.T) {
 	blockchain.Stop()
 	err = executionDB.Close()
 	Require(t, err)
+	persistentConfig, err := ResolvePersistentConfig(stack, &nodeConfig)
+	Require(t, err)
+	if got := persistentConfig.Pebble.Experimental.ReadSamplingMultiplier; got != conf.PathdbReadSamplingMultiplier {
+		t.Fatalf("unset state scheme on path database got read sampling multiplier %d", got)
+	}
 
 	// opening with a different state scheme errors
 	nodeConfig.Execution.Caching.StateScheme = rawdb.HashScheme

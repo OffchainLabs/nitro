@@ -180,8 +180,8 @@ func (c *NodeConfig) Validate() error {
 	if err := c.BlocksReExecutor.Validate(); err != nil {
 		return err
 	}
-	if c.Node.ValidatorRequired() && (c.Execution.Caching.StateScheme == rawdb.PathScheme) {
-		return errors.New("path cannot be used as execution.caching.state-scheme when validator is required")
+	if c.Node.ValidatorRequired() && (c.Execution.Caching.StateScheme == rawdb.PathScheme) && c.Execution.RecordingDatabase.Mode != gethexec.BlockRecorderModeChainTip {
+		return errors.New("path cannot be used as execution.caching.state-scheme when validator is required, unless execution.recording-database.mode is chain-tip")
 	}
 	if err := c.VersionAlerter.Validate(); err != nil {
 		return err

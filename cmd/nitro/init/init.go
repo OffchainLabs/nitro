@@ -1209,8 +1209,30 @@ func openDownloadedExecutionDB(stack *node.Node, config *config.NodeConfig, cach
 	return opened.executionDB, opened.wasmDB, nil
 }
 
-func OpenConsensusDB(stack *node.Node, config *config.NodeConfig) (ethdb.Database, error) {
-	consensusDB, err := stack.OpenDatabaseWithOptions("arbitrumdata", node.DatabaseOptions{MetricsNamespace: "arbitrumdata/", PebbleExtraOptions: config.Persistent.Pebble.ExtraOptions("arbitrumdata"), NoFreezer: true})
+// ResolvePersistentConfig returns a copy of the persistent config with pebble options fitted to the state scheme on disk.
+func ResolvePersistentConfig(stack *node.Node, config *config.NodeConfig) (*conf.PersistentConfig, error) {
+	persistentConfig := config.Persistent
+	scheme := config.Execution.Caching.StateScheme
+	if scheme == "" {
+		scheme = rawdb.HashScheme
+		readOnlyDb, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", ReadOnly: true, NoFreezer: true, PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("l2chaindata")})
+		if err == nil {
+			if rawdb.ReadStateScheme(readOnlyDb) == rawdb.PathScheme {
+				scheme = rawdb.PathScheme
+			}
+			readOnlyDb.Close()
+		} else if !dbutil.IsNotExistError(err) {
+			return nil, fmt.Errorf("failed to open database: %w", err)
+		}
+	}
+	if err := persistentConfig.Pebble.ResolveWithStateScheme(scheme); err != nil {
+		return nil, err
+	}
+	return &persistentConfig, nil
+}
+
+func OpenConsensusDB(stack *node.Node, persistentConfig *conf.PersistentConfig) (ethdb.Database, error) {
+	consensusDB, err := stack.OpenDatabaseWithOptions("arbitrumdata", node.DatabaseOptions{MetricsNamespace: "arbitrumdata/", PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("arbitrumdata"), NoFreezer: true})
 	if err != nil {
 		log.Error("failed to open database", "err", err)
 		log.Error("database is corrupt; delete it and try again", "database-directory", stack.InstanceDir())
@@ -1271,8 +1293,8 @@ func openExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *c
 	if err != nil {
 		return nil, err
 	}
-	if config.Node.ValidatorRequired() && cacheConfig.StateScheme == rawdb.PathScheme {
-		return nil, errors.New("path state scheme, set or found in the database, is not supported when validator is required")
+	if config.Node.ValidatorRequired() && cacheConfig.StateScheme == rawdb.PathScheme && config.Execution.RecordingDatabase.Mode != gethexec.BlockRecorderModeChainTip {
+		return nil, errors.New("path state scheme, set or found in the database, is not supported when validator is required, unless execution.recording-database.mode is chain-tip")
 	}
 
 	return &openedExecutionDB{executionDB: executionDB, wasmDB: wasmDB, wavmPurged: wavmPurged}, nil
