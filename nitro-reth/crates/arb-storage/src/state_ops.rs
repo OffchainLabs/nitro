@@ -102,12 +102,12 @@ pub fn write_storage_at<D: Database>(
             .map(|s| s.present_value)
     });
 
-    let original_value = state
+    let db_value = state
         .database
         .storage(account, slot)
         .map_err(db_read_error)?;
 
-    let prev_value = current_value.unwrap_or(original_value);
+    let prev_value = current_value.unwrap_or(db_value);
 
     if value == prev_value {
         return Ok(());
@@ -145,7 +145,7 @@ pub fn write_storage_at<D: Database>(
             ?slot,
             ?value,
             ?prev_value,
-            ?original_value,
+            ?db_value,
             "write_storage_at applying transition"
         );
     }

@@ -457,4 +457,67 @@ mod tests {
 
         assert_root(before, post, after);
     }
+
+    #[test]
+    fn a_deleted_account_collapses_the_state_trie() {
+        let before = StateFixture::build([
+            AccountFixture::with_storage(addr(0xaa), []),
+            AccountFixture::with_storage(addr(0xbb), []),
+        ]);
+        let after = StateFixture::build([AccountFixture::with_storage(addr(0xbb), [])]);
+
+        let post = HashedPostState {
+            accounts: B256Map::from_iter([(keccak256(addr(0xaa)), None)]),
+            storages: B256Map::default(),
+        };
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn storage_keeps_an_account_with_empty_info() {
+        let before = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [(slot(1), U256::from(7))],
+        )]);
+        let after = StateFixture::build([AccountFixture {
+            nonce: 0,
+            ..AccountFixture::with_storage(addr(0xaa), [(slot(1), U256::from(7))])
+        }]);
+
+        let mut post = HashedPostState::default();
+        post.accounts
+            .insert(keccak256(addr(0xaa)), Some(Account::default()));
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn clearing_the_last_slot_of_an_empty_account_removes_it() {
+        let before = StateFixture::build([
+            AccountFixture {
+                nonce: 0,
+                ..AccountFixture::with_storage(addr(0xaa), [(slot(1), U256::from(7))])
+            },
+            AccountFixture::with_storage(addr(0xbb), []),
+        ]);
+        let after = StateFixture::build([AccountFixture::with_storage(addr(0xbb), [])]);
+
+        let post = storage_change(addr(0xaa), false, [(slot(1), U256::ZERO)]);
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn a_wipe_without_writes_empties_the_storage_trie() {
+        let before = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [(slot(1), U256::from(7)), (slot(2), U256::from(9))],
+        )]);
+        let after = StateFixture::build([AccountFixture::with_storage(addr(0xaa), [])]);
+
+        let post = storage_change(addr(0xaa), true, []);
+
+        assert_root(before, post, after);
+    }
 }

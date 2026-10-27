@@ -181,9 +181,7 @@ where
 
     async fn build_evm(self, ctx: &BuilderContext<N>) -> eyre::Result<Self::EVM> {
         if ctx.config().jit.enabled {
-            eyre::bail!(
-                "JIT compilation was requested but this binary was compiled without the `jit` feature"
-            );
+            eyre::bail!("arb-reth does not support JIT compilation (--jit)");
         }
         let chain_spec = ctx.chain_spec();
         let allow_debug = chain_spec.allow_debug_precompiles();
