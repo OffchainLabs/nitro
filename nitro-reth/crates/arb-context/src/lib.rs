@@ -72,6 +72,8 @@ pub struct BlockCtx {
     pub l2_block_number: u64,
     pub allow_debug_precompiles: bool,
     pub code_size_limit: usize,
+    /// The block header's base fee, kept when `eth_call` lowers the EVM base fee to zero.
+    pub header_base_fee: u64,
     /// Live counter mutated by the executor between transactions in the same block.
     pub current_gas_backlog: AtomicU64,
     /// Set by an owner setter when a transaction changes a per-tx state
@@ -106,6 +108,7 @@ impl std::fmt::Debug for BlockCtx {
             .field("l1_block_number_for_evm", &self.l1_block_number_for_evm)
             .field("l2_block_number", &self.l2_block_number)
             .field("allow_debug_precompiles", &self.allow_debug_precompiles)
+            .field("header_base_fee", &self.header_base_fee)
             .field("current_gas_backlog", &self.current_gas_backlog)
             .field("chain_caches", &self.chain_caches)
             .field("recent_wasms", &self.recent_wasms)
@@ -149,12 +152,18 @@ impl BlockCtx {
             l2_block_number,
             allow_debug_precompiles,
             code_size_limit,
+            header_base_fee: 0,
             current_gas_backlog: AtomicU64::new(0),
             state_params_dirty: AtomicBool::new(false),
             chain_caches,
             recent_wasms: Mutex::new(RecentWasms::default()),
             arbos_state: OnceLock::new(),
         }
+    }
+
+    pub fn with_header_base_fee(mut self, header_base_fee: u64) -> Self {
+        self.header_base_fee = header_base_fee;
+        self
     }
 
     /// Borrow the cached [`ArbosState`], constructing it on first call via
