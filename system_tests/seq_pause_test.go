@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/execution/gethexec"
@@ -60,7 +61,7 @@ func TestSequencerPause(t *testing.T) {
 
 	for _, tx := range txs {
 		go func(ptx *types.Transaction) {
-			err := sequencer.PublishTransaction(ctx, ptx, nil)
+			_, err := sequencer.PublishTransaction(ctx, ptx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.WaitForCompletion})
 			Require(t, err)
 		}(tx)
 	}

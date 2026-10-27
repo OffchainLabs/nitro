@@ -278,19 +278,11 @@ func checkConditionalOptions(bc *core.BlockChain, header *types.Header, l1BlockN
 	return nil
 }
 
-func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
-	if err := c.precheck(ctx, tx, options); err != nil {
-		return err
-	}
-	return c.TransactionPublisher.PublishTransaction(ctx, tx, options)
-}
-
-// PublishTransactionWithReceipt prechecks the tx as PublishTransaction does and hands it on.
-func (c *TxPreChecker) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
-	if err := c.precheck(ctx, tx, nil); err != nil {
+func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+	if err := c.precheck(ctx, tx, params.Conditional); err != nil {
 		return nil, err
 	}
-	return c.TransactionPublisher.PublishTransactionWithReceipt(ctx, tx, params)
+	return c.TransactionPublisher.PublishTransaction(ctx, tx, params)
 }
 
 func (c *TxPreChecker) precheck(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {

@@ -116,7 +116,7 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 		// The block builder filled the block facts; the sequencer adds its own, then snapshots,
 		// because the builder keeps modifying the live header and receipt. Nothing is copied
 		// for other submissions.
-		if queueItem.waitMode == arbitrum_types.WaitForExecution {
+		if queueItem.params.WaitMode == arbitrum_types.WaitForExecution {
 			exec.PGARound = s.currentPGARound()
 			exec.Timeboosted = queueItem.isTimeboosted
 			queueItem.publishResult(submissionResult{Value: exec.Snapshot()})
@@ -143,7 +143,7 @@ func (s *FullSequencingHooks) TxFailed(err error) {
 		return
 	}
 	queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
-	if queueItem.waitMode == arbitrum_types.WaitForExecution && !isNonceTooHigh(err) {
+	if queueItem.params.WaitMode == arbitrum_types.WaitForExecution && !isNonceTooHigh(err) {
 		queueItem.publishResult(submissionResult{Err: err})
 	}
 }
@@ -195,7 +195,7 @@ func (s *FullSequencingHooks) NextTxToSequence(statedb *state.StateDB, blockGasL
 		return nil, nil, nil
 	}
 	s.sequencedTxs = append(s.sequencedTxs, sequencedTx{queueItem: item, err: txNotFinalized})
-	return item.tx, item.options, nil
+	return item.tx, item.params.Conditional, nil
 }
 
 func (s *FullSequencingHooks) CanDiscardTx() bool {

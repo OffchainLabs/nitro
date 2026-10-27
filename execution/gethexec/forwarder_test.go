@@ -42,23 +42,23 @@ func TestTxForwarder_PublishTransaction_ReturnsErrorWhenContextEnds(t *testing.T
 	assertReturnsErrorWhenContextEnds(t, publishTransaction())
 }
 
-func TestTxForwarder_PublishTransactionWithReceipt_FailsOverToNextTarget(t *testing.T) {
-	assertFailsOverToNextTarget(t, publishTransactionWithReceipt())
+func TestTxForwarder_PublishTransactionSync_FailsOverToNextTarget(t *testing.T) {
+	assertFailsOverToNextTarget(t, publishTransactionSync())
 }
 
-func TestTxForwarder_PublishTransactionWithReceipt_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
-	assertReturnsTargetRejectionWithoutFailover(t, publishTransactionWithReceipt())
+func TestTxForwarder_PublishTransactionSync_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
+	assertReturnsTargetRejectionWithoutFailover(t, publishTransactionSync())
 }
 
-func TestTxForwarder_PublishTransactionWithReceipt_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
-	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishTransactionWithReceipt())
+func TestTxForwarder_PublishTransactionSync_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
+	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishTransactionSync())
 }
 
-func TestTxForwarder_PublishTransactionWithReceipt_ReturnsErrorWhenContextEnds(t *testing.T) {
-	assertReturnsErrorWhenContextEnds(t, publishTransactionWithReceipt())
+func TestTxForwarder_PublishTransactionSync_ReturnsErrorWhenContextEnds(t *testing.T) {
+	assertReturnsErrorWhenContextEnds(t, publishTransactionSync())
 }
 
-func TestTxForwarder_PublishTransactionWithReceipt_RelaysTargetErrorCodeAndData(t *testing.T) {
+func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	const txHash = "0x0000000000000000000000000000000000000000000000000000000000000001"
@@ -67,7 +67,7 @@ func TestTxForwarder_PublishTransactionWithReceipt_RelaysTargetErrorCodeAndData(
 	})
 	forwarder := newTestForwarder(t, ctx, target.URL())
 
-	_, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: time.Second})
+	_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: time.Second, WaitMode: arbitrum_types.WaitForExecution})
 	var rpcErr rpc.Error
 	var dataErr rpc.DataError
 	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {
@@ -440,18 +440,19 @@ func publishTransaction() publishOp {
 		accepts:    sequencerAccepts,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			return forwarder.PublishTransaction(ctx, testTransaction(), nil)
+			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.WaitForCompletion})
+			return err
 		},
 	}
 }
 
-func publishTransactionWithReceipt() publishOp {
+func publishTransactionSync() publishOp {
 	return publishOp{
 		rpcMethod:  "eth_sendRawTransactionSync",
 		accepts:    sequencerReturnsReceipt,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			_, err := forwarder.PublishTransactionWithReceipt(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: 100 * time.Millisecond})
+			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: 100 * time.Millisecond, WaitMode: arbitrum_types.WaitForExecution})
 			return err
 		},
 	}
