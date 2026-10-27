@@ -1174,7 +1174,7 @@ where
                             if !hostio_records.is_empty() {
                                 cache_trace(tx_hash, hostio_records);
                             }
-                            drain_scheduled_txs(executor, &mut transactions, &self.engine_metrics);
+                            drain_scheduled_txs(executor, &mut transactions, &self.engine_metrics)?;
                         }
                         Err(err) => {
                             warn!(target: "block_producer", error = %err, "Failed to commit transaction");
@@ -1456,8 +1456,11 @@ fn drain_scheduled_txs(
     executor: &mut ProducerExecutor<'_, '_, '_>,
     transactions: &mut Vec<ArbTransactionSigned>,
     metrics: &EngineApiMetrics,
-) {
-    while let Some(encoded) = executor.next_scheduled_tx() {
+) -> Result<(), BlockProducerError> {
+    while let Some(encoded) = executor
+        .next_scheduled_tx()
+        .map_err(|err| BlockProducerError::Execution(err.to_string()))?
+    {
         let Ok(retry_tx) = ArbTransactionSigned::decode_2718(&mut &encoded[..]) else {
             continue;
         };
@@ -1508,6 +1511,7 @@ fn drain_scheduled_txs(
             cache_trace(retry_hash, retry_records);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

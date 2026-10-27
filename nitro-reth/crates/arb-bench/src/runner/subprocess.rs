@@ -467,7 +467,7 @@ impl NodeProcess {
         cmd.arg(format!("--log.stdout.filter={log_filter}"));
         cmd.env("ARB_FLUSH_INTERVAL", cfg.flush_interval.to_string());
         if std::env::var("ARB_INITIAL_ARBOS_VERSION").is_err() {
-            cmd.env("ARB_INITIAL_ARBOS_VERSION", "60");
+            cmd.env("ARB_INITIAL_ARBOS_VERSION", "61");
         }
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
