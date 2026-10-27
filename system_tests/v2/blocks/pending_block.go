@@ -21,7 +21,6 @@ func testRunPendingBlockTimeAndNumberAdvance(env *systest.Env) {
 
 	_, tx, pendingBlkTimeAndNrAdvanceCheck, err := localgen.DeployPendingBlkTimeAndNrAdvanceCheck(&auth, env.L2.Client)
 	deployBlock := env.L2.HeaderByNumber(env.L2.Succeeds(tx, err).BlockNumber)
-	// systest lacks a dedicated wait for the wall clock to pass a block timestamp.
 	env.WaitFor("wall clock to pass the deploy block timestamp", func() bool {
 		// #nosec G115 -- current Unix time is non-negative
 		return uint64(time.Now().Unix()) > deployBlock.Time

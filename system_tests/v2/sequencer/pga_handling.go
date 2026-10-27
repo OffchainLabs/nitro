@@ -90,7 +90,6 @@ func init() {
 		sequencer.Pause()
 		enqueueParked(env, []*pgaBid{n2}, &wg)
 		sequencer.Activate()
-		// systest lacks a dedicated wait for the sequencer's queue to drain.
 		env.WaitFor("successor left the incoming queue", func() bool {
 			return sequencer.QueuedTxCount() == 0
 		})

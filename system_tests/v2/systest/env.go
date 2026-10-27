@@ -206,8 +206,8 @@ func (e *Env) Logf(format string, args ...any) {
 
 // WaitFor checks fn on a backoff and on each receive from wake, such as a
 // changefeed.Feed subscription, until fn returns true. Use it only when no
-// dedicated wait such as WaitForBatchCount fits, and say why in a comment on the
-// line above. A condition that needs new parent-chain blocks takes WaitForL1State.
+// dedicated wait such as WaitForBatchCount fits. A condition that needs new
+// parent-chain blocks takes WaitForL1State.
 func (e *Env) WaitFor(desc string, fn func() bool, wake ...<-chan struct{}) {
 	e.t.Helper()
 	e.Require(e.await(waitSpec{

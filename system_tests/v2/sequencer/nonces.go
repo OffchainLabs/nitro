@@ -60,7 +60,6 @@ func testRunSequencerParallelNonces(env *systest.Env) {
 	}
 
 	addr := env.L2.Info.GetAddress("Destination")
-	// systest lacks a dedicated wait for an account balance.
 	env.WaitFor("destination balance to reach 100", func() bool {
 		return env.L2.BalanceAt(addr).Cmp(big.NewInt(100)) == 0
 	})
@@ -97,7 +96,6 @@ func testRunSequencerNonceTooHighQueueFull(env *systest.Env) {
 
 	overflowed := uint64(count - queueFullCacheSize)
 	seq := env.L2.ExecNode.Sequencer
-	// systest lacks a dedicated wait for parked txs or this test's rejection count.
 	env.WaitFor("overflow rejections and parked transactions", func() bool {
 		return rejected.Load() == overflowed && seq.NonceFailureCount() == queueFullCacheSize
 	})

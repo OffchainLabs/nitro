@@ -72,7 +72,6 @@ func waitForBatchExecuted(env *systest.Env, batchNum uint64) {
 	env.L2.WaitForBatchCount(batchNum + 1)
 	count, err := env.L2.Consensus.GetParentChainDataSource().GetBatchMessageCount(batchNum)
 	env.Require(err)
-	// systest lacks a dedicated wait for the executed message count.
 	env.WaitFor("L2 to execute the posted batch", func() bool {
 		processed, err := env.L2.Consensus.TxStreamer.GetProcessedMessageCount(env.Ctx)
 		env.Require(err)

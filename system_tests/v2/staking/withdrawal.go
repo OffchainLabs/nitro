@@ -110,7 +110,6 @@ func executeWithdrawalWhenConfirmed(env *systest.Env, receipt *types.Receipt) {
 	l1Auth := env.L1.TransactOpts("User")
 	var execTx *types.Transaction
 	lastErr := ""
-	// systest lacks a dedicated wait for a send root to reach the outbox.
 	env.WaitForL1State("the assertion holding the withdrawal to confirm", func() bool {
 		execTx, err = outbox.ExecuteTransaction(&l1Auth, proof.Proof, send.Position, send.Caller,
 			send.Destination, send.ArbBlockNum, send.EthBlockNum, send.Timestamp, send.Callvalue, send.Data)
