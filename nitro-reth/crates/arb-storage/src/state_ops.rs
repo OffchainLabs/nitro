@@ -149,8 +149,7 @@ pub fn write_storage_at<D: Database>(
             "write_storage_at applying transition"
         );
     }
-    // revm drops slots whose original equals present, so the original must be the
-    // pre-write value: the DB value would drop a write that restores it.
+    // Original must be the pre-write value; revm drops slots whose original equals present.
     let mut storage_changes = EvmStorage::default();
     storage_changes.insert(
         slot,

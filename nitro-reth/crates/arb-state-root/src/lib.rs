@@ -107,7 +107,6 @@ fn touched_accounts(post_state: &HashedPostState) -> Vec<B256> {
     accounts
 }
 
-/// Reveals `account`'s leaf in the state trie, returning it if it exists.
 fn reveal_account<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
@@ -127,7 +126,6 @@ fn reveal_account<R: PreimageResolver>(
         .transpose()
 }
 
-/// Applies `storage` to `account`'s storage trie, returning its new root.
 fn apply_storage<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
@@ -174,8 +172,6 @@ enum TrieRoot {
     Storage { account: B256, root: B256 },
 }
 
-/// Applies `updates` to the trie `target` names, revealing each blinded path
-/// it asks for, until every update lands.
 fn update_leaves<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,

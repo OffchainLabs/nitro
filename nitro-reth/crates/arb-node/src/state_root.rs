@@ -22,8 +22,6 @@ type StateRootFn = Box<
         + Sync,
 >;
 
-/// Installs the serial state root for produced blocks. reth v2.4 removed `ParallelStateRoot` and
-/// made its state-root task engine-private.
 pub fn install_serial_state_root<N: ProviderNodeTypes>(
     provider_factory: ProviderFactory<N>,
 ) -> eyre::Result<()> {

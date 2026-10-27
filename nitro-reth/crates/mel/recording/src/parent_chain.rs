@@ -218,7 +218,6 @@ mod tests {
         let params = &calls[0]["params"];
         assert_eq!(params[0], format!("{:?}", Address::repeat_byte(0xb0)));
         assert_eq!(params[1][0], format!("{slot:?}"));
-        // alloy 2.1 sends a hash without `requireCanonical` as a bare string.
         assert_eq!(
             params[2],
             format!("{block:?}"),

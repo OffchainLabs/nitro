@@ -84,7 +84,6 @@ mel-inbox = { path = "crates/mel/inbox" }
 mel-recording = { path = "crates/mel/recording" }
 
 # Reth SDK (official)
-# v2.3 defaults (plus `reth-revm/portable` in arb-reth); v2.4 adds `jit` and `gmp`.
 reth = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.4.1", default-features = false, features = [
     "jemalloc",
     "otlp",
