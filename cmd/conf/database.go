@@ -164,7 +164,7 @@ func PebbleConfigAddOptions(prefix string, f *pflag.FlagSet, defaultConfig *Pebb
 func (c *PebbleConfig) ResolveWithStateScheme(stateScheme string) error {
 	if c.Experimental.ReadSamplingMultiplier == UninitializedReadSamplingMultiplier {
 		switch stateScheme {
-		case rawdb.HashScheme:
+		case "", rawdb.HashScheme: // unset is resolved from the database
 			c.Experimental.ReadSamplingMultiplier = HashdbReadSamplingMultiplier
 		case rawdb.PathScheme:
 			c.Experimental.ReadSamplingMultiplier = PathdbReadSamplingMultiplier

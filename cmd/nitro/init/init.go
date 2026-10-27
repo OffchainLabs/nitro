@@ -1264,9 +1264,15 @@ func openExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *c
 		return nil, fmt.Errorf("wasm unfinished database conversion check error: %w", err)
 	}
 	executionDB := rawdb.WrapDatabaseWithWasm(chainData, wasmDB)
-	_, err = rawdb.ParseStateScheme(cacheConfig.StateScheme, executionDB)
+	if cacheConfig.StateScheme == "" && rawdb.ReadStateScheme(executionDB) == "" {
+		cacheConfig.StateScheme = rawdb.HashScheme
+	}
+	cacheConfig.StateScheme, err = rawdb.ParseStateScheme(cacheConfig.StateScheme, executionDB)
 	if err != nil {
 		return nil, err
+	}
+	if config.Node.ValidatorRequired() && cacheConfig.StateScheme == rawdb.PathScheme {
+		return nil, errors.New("path state scheme, set or found in the database, is not supported when validator is required")
 	}
 
 	return &openedExecutionDB{executionDB: executionDB, wasmDB: wasmDB, wavmPurged: wavmPurged}, nil

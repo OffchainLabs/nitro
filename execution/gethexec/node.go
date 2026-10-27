@@ -484,7 +484,8 @@ func CreateExecutionNode(
 	if config.TransactionFiltering.EnableETHCallFilter {
 		backendTxFilterer = &txFilterer{execEngine: execEngine, eventFilter: eventFilter}
 	}
-	backend, filterSystem, err := arbitrum.NewBackend(stack, &config.RPC, executionDB, arbInterface, filterConfig, config.Caching.StateScheme, backendTxFilterer)
+	scheme := l2BlockChain.TrieDB().Scheme()
+	backend, filterSystem, err := arbitrum.NewBackend(stack, &config.RPC, executionDB, arbInterface, filterConfig, scheme, backendTxFilterer)
 	if err != nil {
 		return nil, err
 	}
