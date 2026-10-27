@@ -2,22 +2,13 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Seed of the classic replay entrypoint (replay.wasm design doc, P3).
 //!
-//! Reads the chain the host serves and derives the next block's header from it.
-//! Alongside, it activates a Stylus program and runs it through the request loop,
-//! against whatever `programs` host the runner provides.
+//! Reads the chain the host serves and replays its next block.
 
-use alloy_primitives::B256;
-use arb_replay::programs::{ACTIVATE_FIXTURE_WAT, ACTIVATION_PARAMS, INVALID_FIXTURE_WAT};
-use arbos::programs::types::ActivationResult;
 use cfg_if::cfg_if;
 #[cfg(target_family = "wasm")]
 use {
-    alloy_primitives::hex,
+    alloy_consensus::TxReceipt,
     arb_chain_state::{BlockStateDb, OracleResolver},
-    arb_replay::programs::{
-        CALLER_FIXTURE_WAT, NEW_PROGRAM_PARAMS, PREPARE_MAX_WASM_SIZE, PROGRAM_PARAMS,
-        SET_RESPONSE_PARAMS, contract_call_response, evm_data, parse_contract_call,
-    },
     arb_replay::{
         execute::{execute_block, slot_reader},
         replay::{derive_new_block_header, next_message},
@@ -25,18 +16,12 @@ use {
     // Wasm-only: natively there is no `wavmio` host to read any of this from.
     arb_wavmio::{HostOracle, WavmioOracle},
     arbos::header::{read_chain_id, read_l2_base_fee},
-    nitro_arbutil::evm::{
-        api::{EvmApiMethod, Gas, VecReader},
-        req::RequestHandler,
-        user::UserOutcome,
-    },
 };
 
 fn main() {
-    // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
-    if cfg!(all(feature = "mel", target_family = "wasm")) {
-        #[cfg(all(feature = "mel", target_family = "wasm"))]
-        {
+    cfg_if! {
+        // TEMPORARY (NIT-5968): remove once the real MEL driver takes over the `mel` build.
+        if #[cfg(all(feature = "mel", target_family = "wasm"))] {
             // Same host imports as the full build.
             arb_crypto::install();
             let mut oracle = HostOracle::ready();
@@ -45,23 +30,8 @@ fn main() {
                 &mut oracle,
                 target_parent_chain_block_hash,
             );
-        }
-        return;
-    }
-    cfg_if! {
-        if #[cfg(target_family = "wasm")] {
-            let module_hash = stylus_activation();
-            if cfg!(feature = "test-nested-program") {
-                let caller = activate(CALLER_FIXTURE_WAT).0.module_hash;
-                let mut handler = NestedCall { callee: module_hash };
-                stylus_program_lifecycle(caller, CALLER_FIXTURE_WAT, &mut handler);
-            } else {
-                let mut handler = SET_RESPONSE_PARAMS;
-                stylus_program_lifecycle(module_hash, ACTIVATE_FIXTURE_WAT, &mut handler);
-            }
+        } else if #[cfg(target_family = "wasm")] {
             replay_block();
-        } else {
-            stylus_activation();
         }
     }
 }
@@ -83,132 +53,13 @@ fn read_mel_inputs(oracle: impl WavmioOracle) -> alloy_primitives::B256 {
     target_parent_chain_block_hash
 }
 
-/// Activates the fixture program and echoes the result, so the harness can assert
-/// the ABI end to end. On wasm this reaches the runner through
-/// `programs.activate_v2`; natively the same call runs real prover activation on
-/// the same bytes.
-fn stylus_activation() -> B256 {
-    let fixture = if cfg!(feature = "test-invalid-program") {
-        INVALID_FIXTURE_WAT
-    } else {
-        ACTIVATE_FIXTURE_WAT
-    };
-    let (result, gas) = activate(fixture);
-    println!(
-        "arb-replay stylus activation: ok (module {}, footprint {}, init {}, cached {}, asm {}, gas left {})",
-        result.module_hash,
-        result.footprint,
-        result.init_gas,
-        result.cached_init_gas,
-        result.asm_estimate,
-        gas
-    );
-    result.module_hash
-}
-
-fn activate(wat: &str) -> (ActivationResult, u64) {
-    let p = ACTIVATION_PARAMS;
-    let wasm = wat::parse_str(wat).expect("compile activation fixture");
-    let mut gas = p.gas;
-    let result = arb_stylus::activate_program(
-        &wasm,
-        &p.codehash,
-        p.stylus_version,
-        p.arbos_version,
-        p.page_limit,
-        p.debug,
-        &mut gas,
-    )
-    .expect("activation failed");
-    (result, gas)
-}
-
-/// Runs the program activated under `module_hash` with the fixture calldata and echoes the
-/// outcome.
-#[cfg(target_family = "wasm")]
-fn stylus_program_lifecycle(
-    module_hash: B256,
-    wat: &str,
-    handler: &mut impl RequestHandler<VecReader>,
-) {
-    let params = NEW_PROGRAM_PARAMS;
-    let (gas_left, outcome) = run_program(module_hash, wat, params.calldata, params.gas, handler);
-    let (status, output) = outcome.into_data();
-    println!(
-        "arb-replay stylus program: ok (gas left {}, status {}, output {})",
-        gas_left.0,
-        u8::from(status),
-        hex::encode(&output),
-    );
-}
-
-/// Ports of `handleProgramPrepare` and `CallProgramLoop`, as Go's `callProgram` runs them.
-#[cfg(target_family = "wasm")]
-fn run_program(
-    module_hash: B256,
-    wat: &str,
-    calldata: &[u8],
-    gas: u64,
-    handler: &mut impl RequestHandler<VecReader>,
-) -> (Gas, UserOutcome) {
-    let activation = ACTIVATION_PARAMS;
-    arb_stylus::prepare_program(
-        &module_hash.0,
-        &activation.codehash,
-        PREPARE_MAX_WASM_SIZE,
-        activation.page_limit,
-        activation.debug,
-        activation.stylus_version,
-        || wat::parse_str(wat).expect("compile activation fixture"),
-    );
-    arb_stylus::call_program_loop(
-        &module_hash.0,
-        calldata,
-        gas,
-        &evm_data(module_hash),
-        &PROGRAM_PARAMS,
-        handler,
-    )
-}
-
-/// Answers a `ContractCall` by running the `callee` program with the call's
-/// calldata and gas.
-#[cfg(target_family = "wasm")]
-struct NestedCall {
-    callee: B256,
-}
-
-#[cfg(target_family = "wasm")]
-impl RequestHandler<VecReader> for NestedCall {
-    fn request(
-        &mut self,
-        method: EvmApiMethod,
-        data: impl AsRef<[u8]>,
-    ) -> (Vec<u8>, VecReader, Gas) {
-        assert!(
-            matches!(method, EvmApiMethod::ContractCall),
-            "the caller fixture made a {method:?} request"
-        );
-        let (calldata, gas) = parse_contract_call(data.as_ref());
-        let mut response = SET_RESPONSE_PARAMS;
-        let (gas_left, outcome) = run_program(
-            self.callee,
-            ACTIVATE_FIXTURE_WAT,
-            calldata,
-            gas,
-            &mut response,
-        );
-        let (status, output) = outcome.into_data();
-        contract_call_response(gas, gas_left.0, u8::from(status), output)
-    }
-}
-
 /// The actual replay body. Currently, just a fraction of the final work.
 ///
 /// Opens the state of the block provided by the host, reads the next message,
 /// derives the block header, and executes the block — everything but the state
 /// root.
 #[cfg(target_family = "wasm")]
+#[cfg_attr(feature = "mel", expect(dead_code))]
 fn replay_block() {
     arb_crypto::install();
 
@@ -245,9 +96,14 @@ fn replay_block() {
         .expect("ArbOS state must carry a chain id");
     let executed = execute_block(db, &parent, header, &derived, &message, chain_id);
     println!(
-        "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {})",
+        "arb-replay executed: ok (txs {}, receipts {}, statuses {:?}, gas used {}, send root {}, receipts root {})",
         executed.transactions.len(),
         executed.receipts.len(),
+        executed
+            .receipts
+            .iter()
+            .map(|receipt| u8::from(receipt.status()))
+            .collect::<Vec<_>>(),
         executed.header.gas_used,
         executed.send_root,
         executed.header.receipts_root,

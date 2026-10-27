@@ -38,8 +38,8 @@ const REQUEST_ID_BASE: u32 = 0x10000;
 type Requestor = EvmApiRequestor<VecReader, ChannelRequestor>;
 
 pub(super) struct StylusHost {
-    /// Activated programs by module hash, as the validator is handed them:
-    /// activating a program links nothing.
+    /// What the validator is handed as its validation input, which the node
+    /// records as it activates programs.
     modules: HashMap<[u8; 32], Activated>,
     configs: HashMap<u64, StylusConfig>,
     evm_data: HashMap<u64, EvmData>,
@@ -47,7 +47,7 @@ pub(super) struct StylusHost {
     /// Linked programs, innermost last.
     programs: Vec<Program>,
     last_request_id: u32,
-    pub(super) activation: Option<ActivationCall>,
+    pub(super) activations: Vec<ActivationCall>,
     pub(super) program_requires_prepare: Option<[u8; 32]>,
     pub(super) program_prepare: Option<PrepareCall>,
     pub(super) create_stylus_config: Option<StylusConfigCall>,
@@ -56,23 +56,23 @@ pub(super) struct StylusHost {
     pub(super) calls: Vec<Call>,
 }
 
-pub(super) struct Activated {
-    pub(super) wasm: Vec<u8>,
+struct Activated {
+    wasm: Vec<u8>,
     /// Fixed at activation: `create_stylus_config`'s own flag is ignored, as
     /// `user_host` ignores it.
-    pub(super) debug: bool,
+    debug: bool,
 }
 
-impl StylusHost {
-    pub(super) fn serving(modules: impl IntoIterator<Item = ([u8; 32], Activated)>) -> Self {
+impl Default for StylusHost {
+    fn default() -> Self {
         Self {
-            modules: modules.into_iter().collect(),
+            modules: HashMap::new(),
             configs: HashMap::new(),
             evm_data: HashMap::new(),
             last_handle: 0,
             programs: vec![],
             last_request_id: REQUEST_ID_BASE,
-            activation: None,
+            activations: vec![],
             program_requires_prepare: None,
             program_prepare: None,
             create_stylus_config: None,
@@ -81,7 +81,9 @@ impl StylusHost {
             calls: vec![],
         }
     }
+}
 
+impl StylusHost {
     fn next_handle(&mut self) -> u64 {
         self.last_handle += 1;
         self.last_handle
@@ -303,7 +305,7 @@ pub(super) fn activate(
 }
 
 /// The bytes `user_host` reports for a rejected activation.
-pub(super) fn activation_error(error: eyre::Report, err_buf_len: u32) -> Vec<u8> {
+fn activation_error(error: eyre::Report, err_buf_len: u32) -> Vec<u8> {
     let mut bytes = error.wrap_err("failed to activate").debug_bytes();
     bytes.truncate(err_buf_len as usize);
     bytes
@@ -395,7 +397,7 @@ pub(super) struct NewProgramCall {
 }
 
 /// `programs.set_response` arguments as recorded; both slices copied out.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct SetResponseCall {
     pub(super) id: u32,
     pub(super) gas: u64,
@@ -404,7 +406,7 @@ pub(super) struct SetResponseCall {
 }
 
 /// One request-loop call as the guest made it, in order.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Call {
     GetRequest(u32),
     GetRequestData(u32),
@@ -437,7 +439,7 @@ fn activate_v2(
     let codehash = mem.read_fixed(codehash_ptr);
     let page_limit = mem.read_u16(pages_ptr);
     let mut gas = mem.read_u64(gas_ptr);
-    data.stylus.activation = Some(ActivationCall {
+    data.stylus.activations.push(ActivationCall {
         wasm: wasm.clone(),
         codehash,
         stylus_version,
@@ -460,6 +462,10 @@ fn activate_v2(
     );
     match activated {
         Ok((module_hash, info)) => {
+            let debug = debug != 0;
+            data.stylus
+                .modules
+                .insert(module_hash, Activated { wasm, debug });
             mem.write_u64(gas_ptr, gas);
             mem.write_u16(pages_ptr, info.footprint);
             mem.write_u32(asm_estimate_ptr, info.asm_estimate);

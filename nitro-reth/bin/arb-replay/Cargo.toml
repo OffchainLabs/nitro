@@ -14,8 +14,6 @@ path = "src/main.rs"
 
 [features]
 mel = []
-test-invalid-program = []
-test-nested-program = []
 
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
@@ -26,7 +24,6 @@ arb-chainspec = { workspace = true }
 arb-evm = { workspace = true }
 arb-inbox = { workspace = true }
 arb-primitives = { workspace = true }
-arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
@@ -34,7 +31,6 @@ cfg-if = { workspace = true }
 reth-chainspec = { workspace = true }
 reth-evm = { workspace = true }
 revm = { workspace = true }
-nitro-arbutil = { workspace = true }
 wat = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
@@ -48,9 +44,11 @@ nitro-brotli = { workspace = true, features = ["link"] }
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 arb-replay-abi = { workspace = true }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
+arb-stylus = { workspace = true }
 arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 eyre = { workspace = true }
+nitro-arbutil = { workspace = true }
 nitro-prover = { workspace = true }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 

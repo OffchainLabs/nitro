@@ -199,13 +199,16 @@ mod tests {
     use arb_primitives::signed_tx::ArbTypedTransaction;
     use arb_test_utils::{
         ChainFixture,
-        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
+        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, StylusTx, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
     use arbos::header::{read_chain_id, read_l2_base_fee};
 
     use super::*;
-    use crate::replay::{derive_new_block_header, next_message};
+    use crate::{
+        programs::{CALLEE, CALLER, INVALID, SLOT, stylus_programs},
+        replay::{derive_new_block_header, next_message},
+    };
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
@@ -378,5 +381,39 @@ mod tests {
             U256::from(executed.header.gas_used) * U256::from(base_fee),
             "the fee must be exactly gas used times the L2 base fee"
         );
+    }
+
+    fn execute_stylus_block(txs: &[StylusTx]) -> ExecutedBlock {
+        execute_fixture(ChainFixture::build_with_stylus(stylus_programs(), txs)).1
+    }
+
+    fn statuses(executed: &ExecutedBlock) -> Vec<bool> {
+        executed.receipts.iter().map(TxReceipt::status).collect()
+    }
+
+    #[test]
+    fn stylus_call() {
+        let executed = execute_stylus_block(&[
+            StylusTx::Activate(CALLEE),
+            StylusTx::Call(CALLEE, SLOT.into()),
+        ]);
+        assert_eq!(statuses(&executed), [true; 3]);
+    }
+
+    #[test]
+    fn stylus_nested_call() {
+        let calldata = [SLOT.as_slice(), CALLEE.as_slice()].concat();
+        let executed = execute_stylus_block(&[
+            StylusTx::Activate(CALLEE),
+            StylusTx::Activate(CALLER),
+            StylusTx::Call(CALLER, calldata.into()),
+        ]);
+        assert_eq!(statuses(&executed), [true; 4]);
+    }
+
+    #[test]
+    fn stylus_invalid_activation() {
+        let executed = execute_stylus_block(&[StylusTx::Activate(INVALID)]);
+        assert_eq!(statuses(&executed), [true, false]);
     }
 }
