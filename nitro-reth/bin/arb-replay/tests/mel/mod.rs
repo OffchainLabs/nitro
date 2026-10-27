@@ -141,13 +141,17 @@ impl WavmioOracle for MelOracle {
         self.start.0
     }
 
-    fn set_inbox_position(&mut self, _pos: u64) {}
+    fn set_inbox_position(&mut self, pos: u64) {
+        self.start.0 = pos;
+    }
 
     fn position_within_message(&self) -> u64 {
         self.start.1
     }
 
-    fn set_position_within_message(&mut self, _pos: u64) {}
+    fn set_position_within_message(&mut self, pos: u64) {
+        self.start.1 = pos;
+    }
 
     fn read_inbox_message(&self, _msg_num: u64) -> Vec<u8> {
         unimplemented!("the stand-in reads no inbox")

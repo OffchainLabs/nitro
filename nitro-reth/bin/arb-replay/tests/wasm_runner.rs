@@ -543,10 +543,6 @@ fn record_bytes32_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: G
 
 fn serve_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
     let data = ctx.data_mut();
-    // A register reads back what the guest last wrote, as in the machine.
-    if let Some(&(_, val)) = data.wavmio.u64_writes.iter().rev().find(|(i, _)| *i == idx) {
-        return val;
-    }
     match idx {
         0 => data.oracle.inbox_position(),
         1 => data.oracle.position_within_message(),
@@ -555,7 +551,13 @@ fn serve_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
 }
 
 fn record_u64_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
-    ctx.data_mut().wavmio.u64_writes.push((idx, val));
+    let data = ctx.data_mut();
+    data.wavmio.u64_writes.push((idx, val));
+    match idx {
+        0 => data.oracle.set_inbox_position(val),
+        1 => data.oracle.set_position_within_message(val),
+        _ => panic!("guest wrote an unknown u64 register {idx}"),
+    }
 }
 
 fn serve_inbox_message(
