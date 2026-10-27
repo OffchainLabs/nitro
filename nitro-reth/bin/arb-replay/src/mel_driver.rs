@@ -9,7 +9,8 @@ use arb_wavmio::{HaltStatus, WavmioOracle};
 
 use crate::{
     assertion_end::{
-        GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH, batch_count_at_target, reached_batch_count,
+        GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH, assert_batch_in_bounds, batch_count_at_target,
+        reached_batch_count,
     },
     exit_early,
 };
@@ -69,13 +70,11 @@ fn read_mel_inputs(oracle: &impl WavmioOracle) -> (B256, Address) {
     (target_parent_chain_block_hash, mel_config_address)
 }
 
-/// Whether the global-state registers sit at the batch count.
+/// Whether the global-state registers sit at the batch count; panics if they are past it.
 fn is_finished(oracle: &impl WavmioOracle, batch_count: u64) -> bool {
-    reached_batch_count(
-        oracle.inbox_position(),
-        oracle.position_within_message(),
-        batch_count,
-    )
+    let (batch, pos_in_batch) = (oracle.inbox_position(), oracle.position_within_message());
+    assert_batch_in_bounds(batch, pos_in_batch, batch_count);
+    reached_batch_count(batch, pos_in_batch, batch_count)
 }
 
 #[cfg(test)]
@@ -162,12 +161,18 @@ mod tests {
     }
 
     #[test]
-    fn run_with_yields_with_the_end_state_inside_the_batch_at_the_count() {
-        let end = end_at(BATCH_COUNT, 1);
-        let (mut oracle, target_state) = standin_to(&end);
+    #[should_panic(expected = "position (3, 1) is past the target batch count 3")]
+    fn run_with_traps_on_an_end_state_past_the_batch_count() {
+        let (mut oracle, target_state) = standin_to(&end_at(BATCH_COUNT, 1));
+        oracle.run(&target_state);
+    }
 
-        assert_eq!(oracle.run(&target_state), HaltStatus::Yielded);
-        assert_wrote(&oracle, &end);
+    #[test]
+    #[should_panic(expected = "position (4, 0) is past the target batch count 3")]
+    fn run_with_traps_on_a_start_past_the_batch_count() {
+        let (oracle, target_state) = standin_to(&end_at(BATCH_COUNT, 0));
+        let mut oracle = oracle.starting_at(BATCH_COUNT + 1, 0);
+        oracle.run(&target_state);
     }
 
     #[test]

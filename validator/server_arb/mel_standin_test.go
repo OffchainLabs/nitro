@@ -106,7 +106,10 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 			t.Fatalf("%s: end global state %v, want %v", name, got, want)
 		}
 	}
-	runTo("short of the batch count", targetBlockHash, end, validator.MachineStatusYielded, end)
+	shortOfCount := end
+	shortOfCount.Batch--
+	runTo("short of the batch count", targetBlockHash, shortOfCount, validator.MachineStatusYielded, shortOfCount)
+	runTo("past the batch count", targetBlockHash, end, validator.MachineStatusErrored, end)
 	atCount := validator.GoGlobalState{BlockHash: end.BlockHash, SendRoot: end.SendRoot, Batch: end.Batch}
 	runTo("at the batch count", targetBlockHash, atCount, validator.MachineStatusFinished, atCount)
 	genesis := crypto.Keccak256Hash([]byte("genesis"))

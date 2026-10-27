@@ -25,6 +25,15 @@ pub fn reached_batch_count(batch: u64, pos_in_batch: u64, batch_count: u64) -> b
     batch == batch_count && pos_in_batch == 0
 }
 
+/// Panics, which traps the machine, if the position is past the start of batch `batch_count`:
+/// no correct run reaches a batch the target block does not hold.
+pub fn assert_batch_in_bounds(batch: u64, pos_in_batch: u64, batch_count: u64) {
+    assert!(
+        batch < batch_count || (batch == batch_count && pos_in_batch == 0),
+        "position ({batch}, {pos_in_batch}) is past the target batch count {batch_count}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use alloy_primitives::keccak256;
@@ -66,5 +75,24 @@ mod tests {
         assert!(!reached_batch_count(2, 5, 3));
         assert!(!reached_batch_count(3, 1, 3));
         assert!(!reached_batch_count(4, 0, 3));
+    }
+
+    #[test]
+    fn assert_batch_in_bounds_accepts_positions_up_to_the_batch_count() {
+        for (batch, pos) in [(0, 0), (2, 7), (3, 0)] {
+            assert_batch_in_bounds(batch, pos, 3);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "position (3, 1) is past the target batch count 3")]
+    fn assert_batch_in_bounds_rejects_a_position_inside_the_batch_at_the_count() {
+        assert_batch_in_bounds(3, 1, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "position (4, 0) is past the target batch count 3")]
+    fn assert_batch_in_bounds_rejects_a_batch_past_the_count() {
+        assert_batch_in_bounds(4, 0, 3);
     }
 }
