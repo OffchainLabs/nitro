@@ -69,12 +69,20 @@ mod tests {
 
     #[test]
     fn reached_batch_count_only_at_the_start_of_the_batch_past_the_last() {
-        assert!(reached_batch_count(3, 0, 3));
-        assert!(reached_batch_count(0, 0, 0));
-        assert!(!reached_batch_count(2, 0, 3));
-        assert!(!reached_batch_count(2, 5, 3));
-        assert!(!reached_batch_count(3, 1, 3));
-        assert!(!reached_batch_count(4, 0, 3));
+        for (batch, pos, count, want) in [
+            (3, 0, 3, true),
+            (0, 0, 0, true),
+            (2, 0, 3, false),
+            (2, 5, 3, false),
+            (3, 1, 3, false),
+            (4, 0, 3, false),
+        ] {
+            assert_eq!(
+                reached_batch_count(batch, pos, count),
+                want,
+                "({batch}, {pos}) against {count}"
+            );
+        }
     }
 
     #[test]
