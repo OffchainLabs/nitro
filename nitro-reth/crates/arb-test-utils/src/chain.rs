@@ -8,18 +8,22 @@
 use std::collections::BTreeMap;
 
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B64, B256, U256, b256};
+use alloy_primitives::{Address, B64, B256, Bytes, U256, address, b256, keccak256};
 use arb_chain_state::{
     Preimages,
     test_utils::{AccountFixture, StateFixture, accounts_from_bundle, record_header_preimage},
 };
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_inbox::test_utils::{delayed_message_batch, l2_message_batch};
+use arb_stylus::compress_classic_program_code;
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
 use revm::database::states::bundle_state::BundleRetention;
 
-use crate::{ArbosHarness, EthDeposit, SignedTransfer, eth_deposit, signed_transfer};
+use crate::{
+    ArbosHarness, EthDeposit, SignedTransfer, eth_deposit, inbox::l2_batch, signed_call,
+    signed_transfer,
+};
 
 pub const CHAIN_ID: u64 = 412346;
 
@@ -49,25 +53,59 @@ pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 
 pub const DEPOSIT_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
 
-/// The one transaction a [`ChainFixture`]'s block carries.
+pub const ARB_WASM: Address = address!("0000000000000000000000000000000000000071");
+pub const STYLUS_TX_GAS_LIMIT: u64 = 10_000_000;
+/// ArbWasm refunds whatever the data fee does not use.
+pub const ACTIVATION_VALUE: U256 = U256::from_limbs([1_000_000_000_000_000, 0, 0, 0]);
+
+#[derive(Debug, Clone)]
+pub enum StylusTx {
+    Activate(Address),
+    Call(Address, Bytes),
+}
+
+impl StylusTx {
+    fn signed(&self, nonce: u64) -> (Address, Vec<u8>) {
+        let (to, input, value) = match self {
+            Self::Activate(program) => {
+                let selector = &keccak256("activateProgram(address)")[..4];
+                let input = [selector, program.into_word().as_slice()].concat();
+                (ARB_WASM, input.into(), ACTIVATION_VALUE)
+            }
+            Self::Call(program, calldata) => (*program, calldata.clone(), U256::ZERO),
+        };
+        signed_call(
+            CHAIN_ID,
+            nonce,
+            to,
+            input,
+            value,
+            TRANSFER_GAS_PRICE,
+            STYLUS_TX_GAS_LIMIT,
+        )
+    }
+}
+
+/// The transactions a [`ChainFixture`]'s block carries.
 #[derive(Debug, Clone)]
 pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
+    Stylus { sender: Address, txs: Vec<StylusTx> },
 }
 
 impl FixtureBlock {
     pub fn transfer(&self) -> &SignedTransfer {
         match self {
             Self::Transfer(transfer) => transfer,
-            Self::Deposit(_) => panic!("this fixture's block is a deposit, not a transfer"),
+            other => panic!("this fixture's block is not a transfer: {other:?}"),
         }
     }
 
     pub fn deposit(&self) -> &EthDeposit {
         match self {
             Self::Deposit(deposit) => deposit,
-            Self::Transfer(_) => panic!("this fixture's block is a transfer, not a deposit"),
+            other => panic!("this fixture's block is not a deposit: {other:?}"),
         }
     }
 
@@ -77,6 +115,7 @@ impl FixtureBlock {
         match self {
             Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
             Self::Deposit(_) => None,
+            Self::Stylus { sender, .. } => Some((*sender, SENDER_BALANCE)),
         }
     }
 }
@@ -100,6 +139,7 @@ impl ChainFixture {
         let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
         Self::assemble(
             accounts,
+            [],
             FixtureBlock::Transfer(transfer),
             sequencer_batch,
             BTreeMap::new(),
@@ -124,14 +164,44 @@ impl ChainFixture {
         let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
         Self::assemble(
             accounts,
+            [],
             FixtureBlock::Deposit(deposit),
             sequencer_batch,
             delayed,
         )
     }
 
+    /// The same chain, with each `(address, wasm)` deployed as Stylus code, and
+    /// a block that runs `txs` in order.
+    pub fn build_with_stylus(
+        programs: impl IntoIterator<Item = (Address, Vec<u8>)>,
+        txs: &[StylusTx],
+    ) -> Self {
+        let (senders, calls): (Vec<_>, Vec<_>) =
+            (0..).zip(txs).map(|(nonce, tx)| tx.signed(nonce)).unzip();
+        let sender = *senders
+            .first()
+            .expect("a Stylus block needs at least one tx");
+        let sequencer_batch = l2_message_batch(&l2_batch(&calls));
+        let deployed = programs.into_iter().map(|(address, wasm)| {
+            let code = compress_classic_program_code(&wasm).expect("compress the program");
+            AccountFixture::with_storage(address, []).with_code(code.into())
+        });
+        Self::assemble(
+            [],
+            deployed,
+            FixtureBlock::Stylus {
+                sender,
+                txs: txs.to_vec(),
+            },
+            sequencer_batch,
+            BTreeMap::new(),
+        )
+    }
+
     fn assemble(
         accounts: impl IntoIterator<Item = (Address, U256)>,
+        deployed: impl IntoIterator<Item = AccountFixture>,
         block: FixtureBlock,
         sequencer_batch: Vec<u8>,
         delayed: BTreeMap<u64, Vec<u8>>,
@@ -155,6 +225,7 @@ impl ChainFixture {
             account.balance = balance;
             account
         }));
+        fixture_accounts.extend(deployed);
 
         let state = StateFixture::build(fixture_accounts);
 
