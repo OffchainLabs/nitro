@@ -275,25 +275,6 @@ impl<'a, D> RetryableState<'a, D> {
         Ok((size, extra_gas))
     }
 
-    /// Increments `num_tries` on an open retryable and returns the *previous*
-    /// value (i.e. the nonce used by the retry transaction).
-    ///
-    /// Returns `NoTicketWithId` if the ticket is missing or expired.
-    pub fn increment_num_tries_for<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-        ticket_id: B256,
-        current_timestamp: u64,
-    ) -> Result<RetryableLookup<u64>, RetryableError> {
-        let (opened, extra_gas) =
-            self.open_retryable_metered(backend, ticket_id, current_timestamp)?;
-        let outcome = match opened {
-            Some(ret) => LookupOutcome::Found(ret.increment_num_tries(backend)? - 1),
-            None => LookupOutcome::NoTicket,
-        };
-        Ok(RetryableLookup { outcome, extra_gas })
-    }
-
     /// Extends the lifetime of a retryable ticket.
     pub fn keepalive<B: StorageBackend>(
         &self,
