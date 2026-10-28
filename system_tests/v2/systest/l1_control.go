@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -23,6 +24,12 @@ func (h *L1Handle) AdvanceTime(d time.Duration) {
 func (h *L1Handle) MineInOneBlock(txs ...*types.Transaction) {
 	h.e.t.Helper()
 	h.e.Require(h.miner.CommitTransactions(h.e.Ctx, txs), "%s MineInOneBlock", h.name)
+}
+
+// commitEmptyBlock seals one block with no transactions. Unlike a Faucet
+// transfer, it moves no account's nonce and waits on no receipt.
+func (h *L1Handle) commitEmptyBlock(ctx context.Context) error {
+	return h.miner.CommitTransactions(ctx, nil)
 }
 
 // ReorgTo rewinds the parent chain to target. For reorgs of 64 blocks or

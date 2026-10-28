@@ -168,6 +168,12 @@ func TestConfigureValidationOnRequestLeavesTheBlockValidatorOff(t *testing.T) {
 	}
 }
 
+func TestConfigureValidationRejectsEmptyValnodeURL(t *testing.T) {
+	if err := configureValidation(newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1Test(), nil), "", false, true); err == nil {
+		t.Fatal("want error, got nil")
+	}
+}
+
 func TestConfigureValidationSetsUpNode(t *testing.T) {
 	cases := []struct {
 		name        string

@@ -6,6 +6,7 @@
 //! executing them against the current state, and persisting the results.
 
 use std::{
+    pin::pin,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -68,6 +69,7 @@ use reth_provider::{
 };
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
+use reth_tasks::shutdown::GracefulShutdown;
 use reth_trie_common::{
     HashedPostState, HashedPostStateSorted, KeccakKeyHasher, TrieInputSorted,
     prefix_set::TriePrefixSets,
@@ -79,6 +81,10 @@ use revm::{
     inspector::NoOpInspector,
 };
 use revm_database::{CacheState, State};
+use tokio::{
+    runtime::Handle,
+    time::{Instant as TokioInstant, sleep},
+};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -94,6 +100,8 @@ use crate::{
         compute_parallel_state_root, compute_serial_state_root,
     },
 };
+
+const SHUTDOWN_FLUSH_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Trait to access the in-memory canonical state from a provider.
 ///
@@ -665,9 +673,23 @@ where
         self.producer_job_sender.set(jobs).map_err(|_| {
             BlockProducerError::Unexpected("block producer task already started".into())
         })?;
-        task_executor.spawn_critical_blocking_task(
+        let producer = Arc::clone(self);
+        let blocking_executor = task_executor.clone();
+        task_executor.spawn_critical_with_graceful_shutdown_signal(
             "block producer",
-            Self::run_producer_jobs(Arc::clone(self), receiver),
+            move |shutdown| async move {
+                let runtime = Handle::current();
+                let jobs_finished = blocking_executor
+                    .spawn_blocking(move || {
+                        runtime.block_on(Self::run_producer_jobs(producer, receiver, shutdown))
+                    })
+                    .await;
+                if let Err(err) = jobs_finished
+                    && err.is_panic()
+                {
+                    std::panic::resume_unwind(err.into_panic());
+                }
+            },
         );
         Ok(())
     }
@@ -683,17 +705,39 @@ where
     async fn run_producer_jobs(
         producer: Arc<Self>,
         mut jobs: tokio::sync::mpsc::UnboundedReceiver<ProducerJob>,
+        mut shutdown: GracefulShutdown,
     ) {
         let mut prefetched = None;
         let mut last_job_finished: Option<Instant> = None;
-        while let Some(job) = jobs.recv().await {
+        let mut shutdown_guard = None;
+        let mut flush_request_deadline = pin!(sleep(Duration::MAX));
+        loop {
+            let job = tokio::select! {
+                biased;
+                job = jobs.recv() => match job {
+                    Some(job) => job,
+                    None => break,
+                },
+                guard = &mut shutdown, if shutdown_guard.is_none() => {
+                    shutdown_guard = Some(guard);
+                    flush_request_deadline
+                        .as_mut()
+                        .reset(TokioInstant::now() + SHUTDOWN_FLUSH_REQUEST_TIMEOUT);
+                    continue;
+                }
+                () = &mut flush_request_deadline => break,
+            };
             if let Some(finished) = last_job_finished {
                 producer
                     .metrics
                     .idle_duration_seconds
                     .record(finished.elapsed().as_secs_f64());
             }
+            let shutdown_flush = matches!(job, ProducerJob::FlushForShutdown { .. });
             prefetched = producer.run_job(job, prefetched.take()).await;
+            if shutdown_flush {
+                break;
+            }
             last_job_finished = Some(Instant::now());
         }
     }

@@ -2,7 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Seed of the classic replay entrypoint (replay.wasm design doc, P3).
 //!
-//! Reads the chain the host serves and derives the next block's header from it.
+//! Reads the chain the host serves, produces the next block from it, and reports
+//! that block back through the global state.
 //! A Stylus activation and request loop still run alongside, against mocked
 //! `programs` imports, until wasm-side execution lands (NIT-5603).
 
@@ -129,14 +130,14 @@ fn stylus_program_lifecycle() {
 /// The actual replay body. Currently, just a fraction of the final work.
 ///
 /// Opens the state of the block provided by the host, reads the next message,
-/// derives the block header, and executes the block — everything but the state
-/// root.
+/// derives the block header, executes the block, and reports the result back
+/// through the global state.
 #[cfg(target_family = "wasm")]
 fn replay_block() {
     arb_crypto::install();
 
     // 1. Open the state of the block the host pinned in register 0.
-    let wavmio_oracle = HostOracle::ready();
+    let mut wavmio_oracle = HostOracle::ready();
     let last_block_hash = wavmio_oracle.last_block_hash();
     let db = BlockStateDb::open(OracleResolver::new(wavmio_oracle), last_block_hash)
         .expect("the host must serve the block it pinned in register 0");
@@ -168,11 +169,23 @@ fn replay_block() {
         .expect("ArbOS state must carry a chain id");
     let executed = execute_block(db, &parent, header, &derived, &message, chain_id);
     println!(
-        "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {})",
+        "arb-replay executed: ok (txs {}, receipts {}, gas used {}, send root {}, receipts root {}, state root {})",
         executed.transactions.len(),
         executed.receipts.len(),
         executed.header.gas_used,
         executed.send_root,
         executed.header.receipts_root,
+        executed.header.state_root,
+    );
+
+    // 4. Report it. The host reads these two registers back; everything above exists to produce
+    //    them. The inbox position is not among them — the multiplexer already advanced it while
+    //    popping the message.
+    wavmio_oracle.set_last_block_hash(executed.header.hash());
+    wavmio_oracle.set_send_root(executed.send_root);
+    println!(
+        "arb-replay global state: ok (block hash {}, send root {})",
+        executed.header.hash(),
+        executed.send_root,
     );
 }
