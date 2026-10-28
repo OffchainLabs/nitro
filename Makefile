@@ -508,6 +508,7 @@ $(replay_wasm): $(DEP_PREDICATE) FORCE .make/solgen
 
 FORCE:
 
+# The rule always runs, because Cargo tracks arb-replay's dependencies and a hand-written list would miss some.
 $(mel_replay_wasm): $(DEP_PREDICATE) FORCE
 	mkdir -p `dirname $@`
 	cd nitro-reth && cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
