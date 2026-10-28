@@ -21,6 +21,8 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
+// melTargetBlock is a helper only: mel_standin_test.go uses it today, and the real MEL driver's
+// tests reuse it once the stand-in is gone (NIT-5968).
 func melTargetBlock(t *testing.T, config common.Address, batchCount uint64) (common.Hash, map[common.Hash][]byte) {
 	t.Helper()
 	preimages := map[common.Hash][]byte{}
