@@ -98,7 +98,7 @@ func testRunSequencerNonceTooHighQueueFull(env *systest.Env) {
 	}
 
 	overflowed := uint64(count - queueFullCacheSize)
-	seq := env.L2.ExecNode.Sequencer
+	seq := env.L2.Internals().Exec.Sequencer
 	env.WaitFor("overflow rejections and parked transactions", func() bool {
 		return rejected.Load() == overflowed && seq.NonceFailureCount() == queueFullCacheSize
 	})

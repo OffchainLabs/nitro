@@ -70,10 +70,10 @@ func postBigBatch(env *systest.Env, wantReceiverBalance *big.Int) {
 // waitForBatchExecuted waits until L2 has executed every message up to the end of batchNum.
 func waitForBatchExecuted(env *systest.Env, batchNum uint64) {
 	env.L2.WaitForBatchCount(batchNum + 1)
-	count, err := env.L2.Consensus.GetParentChainDataSource().GetBatchMessageCount(batchNum)
+	count, err := env.L2.Internals().Consensus.GetParentChainDataSource().GetBatchMessageCount(batchNum)
 	env.Require(err)
 	env.WaitFor("L2 to execute the posted batch", func() bool {
-		processed, err := env.L2.Consensus.TxStreamer.GetProcessedMessageCount(env.Ctx)
+		processed, err := env.L2.Internals().Consensus.TxStreamer.GetProcessedMessageCount(env.Ctx)
 		env.Require(err)
 		return processed >= count
 	})

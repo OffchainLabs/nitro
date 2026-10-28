@@ -40,7 +40,7 @@ func testRunStaticForwarder(env *systest.Env) {
 }
 
 func testRunSetForwardToWhilePaused(env *systest.Env) {
-	env.L2.ExecNode.Pause()
+	env.L2.Internals().Exec.Pause()
 	env.L2.Info.GenerateAccount("User2")
 	user2 := env.L2.Info.GetAddress("User2")
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
@@ -48,7 +48,7 @@ func testRunSetForwardToWhilePaused(env *systest.Env) {
 	env.ErrorContains(env.L2.Client.SendTransaction(env.Ctx, tx), context.DeadlineExceeded.Error(),
 		"a paused sequencer with no forwarder accepted the tx")
 
-	sequencer := env.L2.ExecNode.Sequencer
+	sequencer := env.L2.Internals().Exec.Sequencer
 	queuedBefore := sequencer.QueuedTxCount()
 	var sent atomic.Bool
 	var sendErr error
@@ -66,7 +66,7 @@ func testRunSetForwardToWhilePaused(env *systest.Env) {
 	if sent.Load() {
 		env.True(false, "the resent tx left the paused sequencer with result %v instead of staying in the queue", sendErr)
 	}
-	env.Require(env.L2.ExecNode.ForwardTo(env.Follower().HTTPEndpoint()), "ForwardTo")
+	env.Require(env.L2.Internals().Exec.ForwardTo(env.Follower().HTTPEndpoint()), "ForwardTo")
 	g.Wait()
 
 	env.L2.RequireNoReceipt(tx)

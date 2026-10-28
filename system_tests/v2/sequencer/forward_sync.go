@@ -82,8 +82,8 @@ func testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock(env *systest.
 }
 
 func testRunSendRawTransactionSyncForwardFromStandbySequencer(env *systest.Env) {
-	env.L2.ExecNode.Pause()
-	env.Require(env.L2.ExecNode.ForwardTo(env.Follower().HTTPEndpoint()), "ForwardTo")
+	env.L2.Internals().Exec.Pause()
+	env.Require(env.L2.Internals().Exec.ForwardTo(env.Follower().HTTPEndpoint()), "ForwardTo")
 
 	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
 	got, err := sendRawTransactionSync(env, env.L2.Client, tx, 5000)

@@ -150,15 +150,16 @@ func warpTime(env *systest.Env, current, advance uint64) uint64 {
 	gas := env.L2.EstimateGas(ethereum.CallMsg{From: env.L2.Info.GetAddress("Faucet"), To: &user2, Value: common.Big1})
 	tx := env.L2.Info.PrepareTx("Faucet", "User2", gas, common.Big1, nil)
 	hooks := gethexec.MakeZeroTxSizeSequencingHooksForTesting(types.Transactions{tx}, nil, nil)
-	env.L2.Consensus.TxStreamer.RunAsSequencingTurnForTest(nil, func() {
-		msg, _, err := env.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
+	in := env.L2.Internals()
+	in.Consensus.TxStreamer.RunAsSequencingTurnForTest(nil, func() {
+		msg, _, err := in.Exec.ExecEngine.SequenceTransactions(header, hooks)
 		env.Require(err, "SequenceTransactions")
 		for _, res := range hooks.SequencedTxes() {
 			env.Require(res.Err, "sequencing the time-warp tx")
 		}
 		env.NotNil(msg, "SequenceTransactions sequenced no message")
-		env.Require(env.L2.Consensus.TxStreamer.WriteSequencedMsg(msg), "WriteSequencedMsg")
-		env.Require(env.L2.ExecNode.AppendLastSequencedBlock(), "AppendLastSequencedBlock")
+		env.Require(in.Consensus.TxStreamer.WriteSequencedMsg(msg), "WriteSequencedMsg")
+		env.Require(in.Exec.AppendLastSequencedBlock(), "AppendLastSequencedBlock")
 	})
 	return timestamp
 }
@@ -261,7 +262,7 @@ func testRunSubmitRetryableProcessResultGasUsed(env *systest.Env) {
 	receipt := env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
 	env.True(receipt.GasUsed != 0, "the submit-retryable tx reported zero gas")
 
-	bc := env.L2.ExecNode.Backend.ArbInterface().BlockChain()
+	bc := env.L2.Internals().Exec.Backend.ArbInterface().BlockChain()
 	block := bc.GetBlockByHash(receipt.BlockHash)
 	env.NotNil(block, "block %s not found", receipt.BlockHash)
 	parent := bc.GetBlockByHash(block.ParentHash())
@@ -308,7 +309,7 @@ func testRunSubmitRetryableEmptyEscrow(env *systest.Env) {
 	env.L2.Succeeds(l2Tx, nil)
 	env.EqualBig(callValue, env.L2.BalanceAt(user2), "User2 balance")
 
-	state, err := env.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
+	state, err := env.L2.Internals().Exec.Backend.ArbInterface().BlockChain().State()
 	env.Require(err)
 	escrowExists := state.Exist(retryables.RetryableEscrowAddress(l2Tx.Hash()))
 	env.Equal(arbosVersion < params.ArbosVersion_30, escrowExists, "escrow account existence at ArbOS %d", arbosVersion)

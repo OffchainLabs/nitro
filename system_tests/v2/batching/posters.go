@@ -25,13 +25,14 @@ func newBatchPoster(env *systest.Env, cfg arbnode.BatchPosterConfig) *arbnode.Ba
 	if cfg.ParentChainEip7623 == "auto" && env.L1.HeaderByNumber(nil).BlockAccessListHash != nil {
 		cfg.ParentChainEip7623 = "yes"
 	}
-	node := env.L2.Consensus
+	in := env.L2.Internals()
+	node := in.Consensus
 	txOpts := env.L1.TransactOpts("Sequencer")
 	poster, err := arbnode.NewBatchPoster(env.Ctx, &arbnode.BatchPosterOpts{
 		L1Reader:             node.L1Reader,
 		BatchMetadataFetcher: node.GetParentChainDataSource(),
 		Streamer:             node.TxStreamer,
-		VersionGetter:        env.L2.ExecNode,
+		VersionGetter:        in.Exec,
 		SyncMonitor:          node.SyncMonitor,
 		Config:               func() *arbnode.BatchPosterConfig { return &cfg },
 		DeployInfo:           node.DeployInfo,

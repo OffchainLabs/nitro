@@ -52,7 +52,7 @@ func testRunBatchPosterDelayBufferDisabled(env *systest.Env) {
 // stopBatchPosterLoop stops the sequencer's posting loop, which would otherwise race the scenario's
 // own MaybePostSequencerBatch calls, and returns the poster.
 func stopBatchPosterLoop(env *systest.Env) *arbnode.BatchPoster {
-	poster := env.L2.Consensus.BatchPoster
+	poster := env.L2.Internals().Consensus.BatchPoster
 	poster.StopAndWait()
 	return poster
 }

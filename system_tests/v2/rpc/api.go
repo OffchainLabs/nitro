@@ -162,7 +162,7 @@ func testRunEthConfig(env *systest.Env) {
 
 func testRunEthSyncing(env *systest.Env) {
 	follower := env.Follower()
-	streamer := follower.Consensus.TxStreamer
+	streamer := follower.Internals().Consensus.TxStreamer
 	// Stopped so the follower stores the new messages without executing them.
 	streamer.StopAndWait()
 	countBefore, err := streamer.GetMessageCount()
@@ -216,14 +216,14 @@ func testRunLogSubscription(env *systest.Env) {
 }
 
 func testRunIpcRpc(env *systest.Env) {
-	client, err := ethclient.Dial(env.L2.Stack.IPCEndpoint())
+	client, err := ethclient.Dial(env.L2.Internals().Stack.IPCEndpoint())
 	env.Require(err)
 	client.Close()
 }
 
 func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 	// The arb_getL1Confirmations RPC reads parent chain headers, so the L1 reader needs one first.
-	headerCh, unsubscribe := env.L2.Consensus.L1Reader.Subscribe(true)
+	headerCh, unsubscribe := env.L2.Internals().Consensus.L1Reader.Subscribe(true)
 	defer unsubscribe()
 	select {
 	case <-headerCh:
@@ -259,7 +259,7 @@ func getL1Confirmations(env *systest.Env, nodeInterface *node_interfacegen.NodeI
 
 func testRunParentChainEthConfigPolling(env *systest.Env) {
 	testConfig := parent.Config{ConfigPollInterval: 100 * time.Millisecond}
-	pc := parent.NewParentChainWithConfig(env.Ctx, env.L1.ChainID(), env.L2.Consensus.L1Reader, func() *parent.Config { return &testConfig })
+	pc := parent.NewParentChainWithConfig(env.Ctx, env.L1.ChainID(), env.L2.Internals().Consensus.L1Reader, func() *parent.Config { return &testConfig })
 	pc.Start(env.Ctx)
 	defer pc.StopAndWait()
 
@@ -314,7 +314,7 @@ func testRunTimeboostedFieldInReceiptsObject(env *systest.Env) {
 	for transfer().BlockNumber.Uint64() < blockNum {
 	}
 
-	consensusDB := env.L2.Consensus.ConsensusDB
+	consensusDB := env.L2.Internals().Consensus.ConsensusDB
 	for i := uint64(1); i < blockNum; i++ {
 		// Clean BlockMetadata from consensusDB so that we can modify it at will
 		env.Require(consensusDB.Delete(read.Key(schema.BlockMetadataInputFeedPrefix, i)))

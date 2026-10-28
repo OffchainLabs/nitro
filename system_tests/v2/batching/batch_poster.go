@@ -63,7 +63,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 
 	batchNum := env.L2.WaitForBatchContaining(arbutil.MessageIndex(l2Block))
 
-	batchBlock, err := env.L2.Consensus.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
+	batchBlock, err := env.L2.Internals().Consensus.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
 	env.Require(err)
 	seqInbox := env.L1.SequencerInbox()
 	// One query is enough, because the node found the batch by reading this log.
@@ -109,7 +109,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 }
 
 func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.Env) {
-	poster := env.L2.Consensus.BatchPoster
+	poster := env.L2.Internals().Consensus.BatchPoster
 	// Stopping the posting loop keeps it from racing the manual posts below.
 	poster.StopAndWait()
 

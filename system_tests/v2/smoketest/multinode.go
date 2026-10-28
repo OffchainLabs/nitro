@@ -50,8 +50,8 @@ func testRunFollowerStartsLater(env *systest.Env) {
 func testRunFollowersWithOwnConfig(env *systest.Env) {
 	followers := env.Followers()
 	env.Len(followers, 2, "followers")
-	env.True(followers[0].Consensus.BroadcastClients == nil, "the first follower reads no feed")
-	env.NotNil(followers[1].Consensus.BroadcastClients, "the second follower reads the sequencer's feed")
+	env.True(followers[0].Internals().Consensus.BroadcastClients == nil, "the first follower reads no feed")
+	env.NotNil(followers[1].Internals().Consensus.BroadcastClients, "the second follower reads the sequencer's feed")
 
 	env.L2.Info.GenerateAccount("User2")
 	env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
