@@ -87,5 +87,5 @@ func bindSafe(env *systest.Env, rollup *rollupgen.RollupUserLogic) *contractsgen
 }
 
 func bindRollup(env *systest.Env) *rollupgen.RollupUserLogic {
-	return systest.Bind(env.L1, rollupgen.NewRollupUserLogic, env.L2.Consensus.DeployInfo.Rollup)
+	return systest.Bind(env.L1, rollupgen.NewRollupUserLogic, env.L2.RollupAddresses().Rollup)
 }

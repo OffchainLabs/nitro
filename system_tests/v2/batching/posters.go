@@ -57,7 +57,7 @@ var externalSigner = systest.NewPreBuild(func(s *systest.PreBuildEnv) *externals
 
 // authorizeBatchPoster lets addr post batches to the sequencer inbox and sends addr funds on L1.
 func authorizeBatchPoster(env *systest.Env, addr common.Address, funds *big.Int) {
-	deployInfo := env.L2.Consensus.DeployInfo
+	deployInfo := env.L2.RollupAddresses()
 	upgradeExecutor, err := upgrade_executorgen.NewUpgradeExecutor(deployInfo.UpgradeExecutor, env.L1.Client)
 	env.Require(err)
 	sequencerInboxABI, err := bridgegen.SequencerInboxMetaData.GetAbi()

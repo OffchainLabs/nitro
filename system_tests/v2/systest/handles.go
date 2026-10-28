@@ -421,6 +421,14 @@ type NodeInternals struct {
 	Consensus *arbnode.Node
 }
 
+// RollupAddresses returns a copy of the rollup contract addresses this node reads. It fails the
+// scenario on a node with no parent chain.
+func (h *L2Handle) RollupAddresses() chaininfo.RollupAddresses {
+	h.e.t.Helper()
+	h.e.NotNil(h.Consensus.DeployInfo, "%s has no parent chain, so it reads no rollup", h.name)
+	return *h.Consensus.DeployInfo
+}
+
 // FeedURL returns the URL of this node's sequencer feed. It fails the scenario
 // when the node's feed output is off.
 func (h *L2Handle) FeedURL() string {
