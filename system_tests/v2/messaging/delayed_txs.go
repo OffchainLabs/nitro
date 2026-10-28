@@ -16,7 +16,7 @@ import (
 )
 
 func init() {
-	systest.Test(testRunArbitrumContractTx, systest.WithL1(), systest.WithPostHook(checkBlocksByNumber))
+	systest.Test(testRunArbitrumContractTx, systest.WithL1(), systest.WithCheck(checkBlocksByNumber))
 	systest.Test(testRunL1FundedUnsignedTransaction, systest.WithL1())
 }
 

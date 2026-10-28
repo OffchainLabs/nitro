@@ -346,8 +346,10 @@ type L2Handle struct {
 	boot *nodeBoot
 
 	stopMu sync.Mutex
-	// stop is nil once the node is stopped.
+	// stop is nil while the node isn't running.
 	stop func()
+	// unstarted is true for a StartsLater follower until its Start.
+	unstarted bool
 
 	parentOfL3 bool
 }
