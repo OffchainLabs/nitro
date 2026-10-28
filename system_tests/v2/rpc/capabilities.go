@@ -10,16 +10,16 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var archiveNode = systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
-	cfg.Caching.Archive = true
-	cfg.Caching.StateHistory = gethexec.DefaultArchiveNodeStateHistory
+var archiveNode = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Caching.Archive = true
+	c.Exec.Caching.StateHistory = gethexec.DefaultArchiveNodeStateHistory
 })
 
 const inMemoryBlocks = 256
 
-var inMemoryWindow = systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
-	cfg.Caching.BlockCount = inMemoryBlocks
-	cfg.Caching.PathdbMaxDiffLayers = inMemoryBlocks
+var inMemoryWindow = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Caching.BlockCount = inMemoryBlocks
+	c.Exec.Caching.PathdbMaxDiffLayers = inMemoryBlocks
 })
 
 func init() {

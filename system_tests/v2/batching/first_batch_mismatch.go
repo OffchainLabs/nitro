@@ -16,10 +16,11 @@ import (
 // builds one after the bad batch lands. An in-process follower reads only L1, unlike an external one.
 func firstBatchMismatchOptions() []systest.TestOption {
 	return []systest.TestOption{
-		systest.WithMultiNode(),
+		systest.WithL1(),
+		systest.WithFollower(),
 		systest.WithoutExternalFollower(),
 		systest.WithoutChainOwner(),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.BatchPoster.Enable = false }),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }),
 	}
 }
 

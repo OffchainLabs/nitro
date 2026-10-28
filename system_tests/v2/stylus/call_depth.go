@@ -10,7 +10,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -19,10 +18,10 @@ const stylusCallDepthLimit = 3
 func init() {
 	systest.Test(testRunStylusCallDepthLimit,
 		systest.MinArbOS(params.ArbosVersion_Stylus),
-		systest.WithExecConfigOverride(func(c *gethexec.Config) {
-			c.StylusTarget.MaxStylusCallDepth = stylusCallDepthLimit
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Exec.StylusTarget.MaxStylusCallDepth = stylusCallDepthLimit
 			// Raised from the 5s default, which flaked the v1 program tests' eth_calls on CI.
-			c.RPC.RPCEVMTimeout = 30 * time.Second
+			c.Exec.RPC.RPCEVMTimeout = 30 * time.Second
 		}),
 	)
 }
