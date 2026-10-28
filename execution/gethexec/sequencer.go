@@ -790,7 +790,6 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		case arbitrum_types.FinalReceiptAtCompletion:
 			return s.finalReceipt(parentCtx, tx)
 		default:
-			// NoReceiptAtAdmission is served as NoReceiptAtCompletion: the submitter waited for the seal.
 			return nil, nil
 		}
 	case <-waitCtx.Done():
