@@ -1497,9 +1497,11 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		hooks: hooks,
 	}
 
-	if madeBlock || len(hooks.sequencedTxs) == 0 {
+	if madeBlock {
 		return sequencedMsg, orderer.BlockInterval()
 	}
+	// Items were present but no block was produced (e.g. all txs failed this
+	// round); retry promptly.
 	return sequencedMsg, 0
 }
 
