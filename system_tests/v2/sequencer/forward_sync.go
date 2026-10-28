@@ -6,7 +6,9 @@ package sequencer
 import (
 	"encoding/json"
 	"errors"
+	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -21,6 +23,7 @@ import (
 // has executed, with a provisional receipt; a follower forwards to the sequencer and gets
 // neither its feed nor its batches, so it can answer only by forwarding the call.
 func init() {
+	systest.Test(testRunPublishTransactionFinalReceiptAtCompletion, noBatchPoster, systest.WithRPCEndpoints())
 	systest.Test(testRunSendRawTransactionSyncForwardReturnsSequencerReceipt, noBatchPoster, systest.WithRPCEndpoints(),
 		txSyncForward, forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncForwardRelaysSequencerError, noBatchPoster, systest.WithRPCEndpoints(),
@@ -40,6 +43,27 @@ func forwardingFollower(txSyncForward bool) systest.TestOption {
 		// Leave rejections to the sequencer, so its errors are what the follower relays.
 		c.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
 	}))
+}
+
+// FinalReceiptAtCompletion answers with the final receipt the chain already holds.
+func testRunPublishTransactionFinalReceiptAtCompletion(env *systest.Env) {
+	prechecker, ok := env.L2.ExecNode.TxPublisher.(*gethexec.TxPreChecker)
+	env.True(ok, "tx publisher is %T, want the pre-checker", env.L2.ExecNode.TxPublisher)
+	sequencer, ok := prechecker.TransactionPublisher.(*gethexec.Sequencer)
+	env.True(ok, "pre-checked publisher is %T, want the sequencer", prechecker.TransactionPublisher)
+
+	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
+	got, err := sequencer.PublishTransaction(env.Ctx, tx, arbitrum_types.PublishTxnRequestParams{
+		Timeout:  5 * time.Second,
+		WaitMode: arbitrum_types.FinalReceiptAtCompletion,
+	})
+	env.Require(err, "PublishTransaction with FinalReceiptAtCompletion")
+	env.NotNil(got, "FinalReceiptAtCompletion returns a receipt")
+	_, provisional := got["provisional"]
+	env.True(!provisional, "final receipt marked provisional: %v", got["provisional"])
+	final := env.L2.Succeeds(tx, nil)
+	env.Equal(final.BlockHash, got["blockHash"], "block hash vs eth_getTransactionReceipt")
+	env.Equal(tx.Hash(), got["transactionHash"], "receipt tx hash")
 }
 
 // The follower relays the sequencer's provisional receipt: the same receipt the sequencer

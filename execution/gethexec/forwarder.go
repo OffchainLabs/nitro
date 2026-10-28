@@ -123,25 +123,38 @@ func (f *TxForwarder) ctxWithTimeout() (context.Context, context.CancelFunc) {
 }
 
 // PublishTransaction relays the submission to the forwarding target over the RPC method the
-// params select: eth_sendRawTransactionSync in WaitForExecution, which carries no conditional
-// options, and eth_sendRawTransaction or eth_sendRawTransactionConditional otherwise.
+// mode needs. The caller's context is ignored on purpose: once the target has the tx it may
+// sequence it.
 func (f *TxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if !f.enabled.Load() {
 		return nil, ErrNoSequencer
 	}
-	if params.WaitMode != arbitrum_types.WaitForExecution {
-		return nil, f.forwardCompletion(tx, params.Conditional)
+	switch params.WaitMode {
+	case arbitrum_types.ProvisionalReceiptAtExecution:
+		// eth_sendRawTransactionSync carries no conditional options.
+		if params.Conditional != nil {
+			return nil, errors.New("conditional options cannot be forwarded with eth_sendRawTransactionSync")
+		}
+		return f.forwardSync(tx, params.Timeout)
+	case arbitrum_types.FinalReceiptAtCompletion:
+		pos, err := f.forwardCompletion(tx, params.Conditional)
+		if err != nil {
+			return nil, err
+		}
+		return f.finalReceipt(pos, tx)
+	case arbitrum_types.NoReceiptAtCompletion, arbitrum_types.NoReceiptAtAdmission:
+		// No RPC method answers at admission: the target answers no earlier than the seal.
+		_, err := f.forwardCompletion(tx, params.Conditional)
+		return nil, err
+	default:
+		return nil, fmt.Errorf("unsupported wait mode %v", params.WaitMode)
 	}
-	if params.Conditional != nil {
-		return nil, errors.New("conditional options cannot be forwarded with eth_sendRawTransactionSync")
-	}
-	return f.forwardSync(tx, params.Timeout)
 }
 
-// forwardCompletion sends tx as a plain or conditional submission; the target answers once it
-// has accepted the tx. The caller's context is ignored on purpose: once the target has the tx
-// it may sequence it.
-func (f *TxForwarder) forwardCompletion(tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
+// forwardCompletion sends tx over eth_sendRawTransaction, or eth_sendRawTransactionConditional
+// when it carries options, trying the targets in order, and returns the position of the target
+// that accepted it; the target answers once the tx is sequenced.
+func (f *TxForwarder) forwardCompletion(tx *types.Transaction, options *arbitrum_types.ConditionalOptions) (int, error) {
 	ctx, cancelFunc := f.ctxWithTimeout()
 	defer cancelFunc()
 	for pos, rpcClient := range f.rpcClients {
@@ -152,16 +165,34 @@ func (f *TxForwarder) forwardCompletion(tx *types.Transaction, options *arbitrum
 			err = arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, options)
 		}
 		if err == nil {
-			return nil
+			return pos, nil
 		}
 		if returnErr := terminalError(ctx, err); returnErr != nil {
 			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
-			return returnErr
+			return pos, returnErr
 		}
 		log.Warn("error forwarding transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
 	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
-	return errors.New("failed to publish transaction to any of the forwarding targets")
+	return 0, errors.New("failed to publish transaction to any of the forwarding targets")
+}
+
+// finalReceipt reads the receipt of a tx the target at pos has sequenced.
+func (f *TxForwarder) finalReceipt(pos int, tx *types.Transaction) (map[string]interface{}, error) {
+	ctx, cancelFunc := f.ctxWithTimeout()
+	defer cancelFunc()
+	var reply map[string]json.RawMessage
+	if err := f.rpcClients[pos].CallContext(ctx, &reply, "eth_getTransactionReceipt", tx.Hash()); err != nil {
+		return nil, err
+	}
+	if reply == nil {
+		return nil, fmt.Errorf("forwarding target %s has no receipt for sequenced tx %s", f.targets[pos], tx.Hash())
+	}
+	receipt := make(map[string]interface{}, len(reply))
+	for k, v := range reply {
+		receipt[k] = v
+	}
+	return receipt, nil
 }
 
 // forwardSync sends eth_sendRawTransactionSync to the forwarding target and relays its reply,
