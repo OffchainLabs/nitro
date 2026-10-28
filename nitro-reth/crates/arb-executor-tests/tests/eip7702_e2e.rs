@@ -13,6 +13,7 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
+use arb_chainspec::arbos_version::{ARBOS_VERSION_40, ARBOS_VERSION_50};
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     ONE_ETH, ONE_GWEI, alice, alice_key, bob, bob_key, charlie_key, deploy_contract,
@@ -20,10 +21,7 @@ use arb_executor_tests::helpers::{
 };
 use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS};
 use arb_test_utils::ArbosHarness;
-use arbos::{
-    l1_pricing::BATCH_POSTER_ADDRESS,
-    programs::params::{ARBOS_VERSION_40, ARBOS_VERSION_50},
-};
+use arbos::l1_pricing::BATCH_POSTER_ADDRESS;
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::primitives::{eip7702::PER_EMPTY_ACCOUNT_COST, hardfork::SpecId};

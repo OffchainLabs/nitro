@@ -42,7 +42,8 @@ func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
 // Ctx canceled.
 type Env struct {
 	t testing.TB
-	// Ctx is canceled at the first failure or at the scenario's time limit.
+	// Ctx is canceled at the scenario's time limit, and at the first failure other than an
+	// assertion in a WithCheck function.
 	Ctx context.Context
 	// cancel aborts Ctx on the first recorded failure so sibling goroutines and WaitFor stop.
 	cancel context.CancelFunc
@@ -50,11 +51,12 @@ type Env struct {
 	// Faucet, both funded at genesis. Owner is a chain owner unless the test uses
 	// WithoutChainOwner.
 	L2 *L2Handle
-	// L2Followers are the follower handles. Empty unless
-	// TopologyMultiNode or TopologyStakingValidation.
+	// L2Followers are the follower handles. Empty unless TopologyMultiNode.
+	// Without a parent chain, each follower syncs from the sequencer's feed.
 	L2Followers []*L2Handle
-	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
-	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts.
+	// L1 is the parent chain handle. Nil without a parent chain. L1.Info
+	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts,
+	// plus Validator2 and on for further staking nodes and Safe owners.
 	L1 *L1Handle
 	// L3 is the L3 sequencer, whose parent chain is L2. Nil unless WithL3. L3.Info
 	// starts with Owner and Faucet, and Owner is not a chain owner.
@@ -92,11 +94,20 @@ type Env struct {
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
 
+	// checking makes a failed assertion leave Ctx live, so the checks after it still run.
+	checking bool
+
 	cleanups    []func()
 	cleanupsRan bool
 	// While building, Cleanup registers fn on afterNodes, which runs it after the nodes stop.
 	building   bool
 	afterNodes *preBuildT
+}
+
+func (e *Env) setChecking(c bool) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.checking = c
 }
 
 func (e *Env) setBuilding(b bool) {
@@ -300,7 +311,7 @@ func (e *Env) StateScheme() StateScheme {
 // fails the scenario when no node validates.
 func (e *Env) ValidatorKind() ValidatorKind {
 	e.t.Helper()
-	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; register it with systest.WithValidation() or systest.FollowerValidates()")
+	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates()")
 	return e.Spec.validator.Unwrap()
 }
 
@@ -320,7 +331,7 @@ func (e *Env) WaitForFollowersSync() {
 // requireFollower fails the scenario if it has no follower node.
 func (e *Env) requireFollower() {
 	e.t.Helper()
-	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithMultiNode() or systest.WithStakingValidation()")
+	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower()")
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
@@ -376,6 +387,10 @@ func (e *Env) waitFollowersSynced() error {
 			drive: func(ctx context.Context) error {
 				// Execution catches up on its own once the follower holds the messages.
 				if !behind {
+					return nil
+				}
+				if e.L1 == nil {
+					// The follower syncs from the sequencer's feed, which needs no nudge.
 					return nil
 				}
 				// The follower has no sequencer feed: it syncs from the L1 inbox,
@@ -629,6 +644,10 @@ func (e *Env) guarded(fn func()) {
 			log.Printf("systest: %q: dropped a test write after teardown (leaked goroutine)", e.Spec.Name)
 		}
 		runtime.Goexit()
+	}
+	if e.checking {
+		fn()
+		return
 	}
 	e.cancelIfAborted(fn)
 }
