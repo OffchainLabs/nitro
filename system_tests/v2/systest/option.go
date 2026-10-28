@@ -215,6 +215,51 @@ func MatrixValidatorKind(ks ...ValidatorKind) TestOption {
 // Deprecated: Use MatrixValidatorKind.
 func MatrixValidator(ks ...ValidatorKind) TestOption { return MatrixValidatorKind(ks...) }
 
+// WithDA declares where the batch poster stores batch data, and every node reads it from there.
+// It implies a parent chain. Panics if m is invalid, if applied twice, or if combined with MatrixDA.
+func WithDA(m DAMode) TestOption {
+	return func(b *builder) {
+		if !m.Valid() {
+			panic(fmt.Sprintf("systest: WithDA invalid mode %q", m))
+		}
+		if b.da.IsSome() {
+			panic(fmt.Sprintf("systest: WithDA applied twice (existing=%q, new=%q)", b.da.Unwrap(), m))
+		}
+		if _, ok := b.dims[axisDA]; ok {
+			panic(fmt.Sprintf("systest: WithDA(%q) conflicts with MatrixDA on same axis", m))
+		}
+		applyDA(b, m)
+	}
+}
+
+// MatrixDA declares a matrix axis over DA modes. It implies a parent chain. Panics if no values
+// are given, if combined with WithDA, or if applied twice.
+func MatrixDA(ms ...DAMode) TestOption {
+	if len(ms) == 0 {
+		panic("systest: MatrixDA requires at least one value")
+	}
+	seen := map[DAMode]bool{}
+	for _, m := range ms {
+		if !m.Valid() {
+			panic(fmt.Sprintf("systest: MatrixDA invalid mode %q", m))
+		}
+		if seen[m] {
+			panic(fmt.Sprintf("systest: MatrixDA has duplicate value %q", m))
+		}
+		seen[m] = true
+	}
+	variants := mkDAAxis(ms)
+	return func(b *builder) {
+		if b.da.IsSome() {
+			panic(fmt.Sprintf("systest: MatrixDA(...) conflicts with WithDA(%q) pin on same axis", b.da.Unwrap()))
+		}
+		if _, ok := b.dims[axisDA]; ok {
+			panic("systest: MatrixDA(...) applied twice")
+		}
+		b.dims[axisDA] = variants
+	}
+}
+
 // WithCategory tags this test with a named category; untagged tests are in the
 // default one. Tests run only when their category is enabled.
 // Panics if applied twice.
@@ -349,17 +394,30 @@ func WithRPCEndpoints() TestOption {
 	return func(b *builder) { b.exposeRPC = true }
 }
 
-// WithAddressFilter enables transaction filtering on the sequencer, starting
-// from an empty list that L2Handle.SetFilteredAddresses replaces.
+// WithAddressFilter gives the sequencer an address filter. It's the old form of
+// WithSequencer(AddressFilter()). Unlike that form, it may be given twice.
 func WithAddressFilter() TestOption {
-	return func(b *builder) { b.addressFilter = true }
+	return func(b *builder) { b.sequencer.addressFilter = true }
 }
 
-// WithPostHook appends a hook run after the scenario completes without a fatal
-// assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
-// A validating test runs validateToHead before every WithPostHook hook.
+// WithSetup runs f after the nodes start and before the scenario, in the scenario's
+// goroutine. Setups run in registration order, so a preset can carry the accounts or
+// contracts its tests share. A failed setup fails the test like a failed scenario,
+// and the scenario and its checks don't run.
+func WithSetup(f func(*Env)) TestOption {
+	return func(b *builder) { b.setups = append(b.setups, f) }
+}
+
+// WithCheck runs f after the scenario passes and after the harness's own checks. A
+// failed check fails the test. The checks after it still run.
+func WithCheck(f func(*Env)) TestOption {
+	return func(b *builder) { b.checks = append(b.checks, func(e *Env) error { f(e); return nil }) }
+}
+
+// WithPostHook is WithCheck for a hook that returns its failure as an error. Use
+// WithCheck, whose function fails through the Env as a scenario does.
 func WithPostHook(h Hook) TestOption {
-	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
+	return WithCheck(func(e *Env) { reportCheckErr(e.t, e, h(e)) })
 }
 
 // WithPreBuild runs p's start once per run, after the rollup deploys on the L1
@@ -386,9 +444,11 @@ func WithPreBuild[T any](p *PreBuild[T]) TestOption {
 // WithPrestateTracerChecks checks the L2's prestateTracer diffs against its
 // state at every block once the scenario completes.
 func WithPrestateTracerChecks() TestOption {
-	return WithPostHook(func(e *Env) error {
-		return arbtest.CheckPrestateTracer(e.Ctx, e.L2.ExecNode.Backend.BlockChain(), e.L2.Client.Client())
-	})
+	return func(b *builder) {
+		b.checks = append(b.checks, func(e *Env) error {
+			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.ExecNode.Backend.BlockChain(), e.L2.Client.Client())
+		})
+	}
 }
 
 // WithInitDataOverride registers a function that mutates the L2 genesis init data
@@ -486,6 +546,21 @@ func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 // safe or finalized block. Implies WithL1.
 func WithL1HTTP() TestOption {
 	return func(b *builder) { b.l1HTTP = true }
+}
+
+// WithModuleRoot deploys the rollup on the machine in target/machines/<machine>, which every
+// validating node then validates on. The machine has to be built before the test binary starts.
+// Panics if empty or applied twice. Implies WithL1.
+func WithModuleRoot(machine string) TestOption {
+	return func(b *builder) {
+		if machine == "" {
+			panic("systest: WithModuleRoot machine must be non-empty")
+		}
+		if b.moduleRoot != "" {
+			panic(fmt.Sprintf("systest: WithModuleRoot applied twice (existing=%q, new=%q)", b.moduleRoot, machine))
+		}
+		b.moduleRoot = machine
+	}
 }
 
 // RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.

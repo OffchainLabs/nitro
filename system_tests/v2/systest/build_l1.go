@@ -100,7 +100,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	closeL1Chain := l1.close
 	rb.stage(closeL1Chain)
 
-	wasmModuleRoot := latestWasmModuleRoot(t)
+	wasmModuleRoot := moduleRootFor(t, spec)
 	if wasmModuleRoot == (common.Hash{}) {
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
@@ -257,14 +257,16 @@ const (
 	fastConfirmPeriodBlocks = 45818
 )
 
-// rollupDeployParams are the two deploy fields fast confirmation sets.
+// rollupDeployParams are the deploy fields fast confirmation and ReferenceDA set.
 type rollupDeployParams struct {
 	ConfirmPeriodBlocks   uint64
 	AnyTrustFastConfirmer common.Address
+	CustomDAOsp           common.Address
 }
 
 // rollupDeployParamsFor returns the deploy params spec asks for, deploying the
-// Safe when SafeConfirms is the fast confirmer.
+// Safe when SafeConfirms is the fast confirmer and the ReferenceDA contracts under
+// DAReferenceDA.
 func rollupDeployParamsFor(
 	t *testing.T,
 	ctx context.Context,
@@ -274,18 +276,21 @@ func rollupDeployParamsFor(
 ) rollupDeployParams {
 	t.Helper()
 
-	if spec.fastConfirm.IsNone() {
-		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+	p := rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+	if spec.fastConfirm.IsSome() {
+		p = rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress(stakerAccount(0))}
+		if spec.fastConfirm.Unwrap().safe {
+			owners := make([]common.Address, stakerAccounts(spec))
+			for i := range owners {
+				owners[i] = parentInfo.GetAddress(stakerAccount(i))
+			}
+			p.AnyTrustFastConfirmer = deployFastConfirmSafe(t, ctx, parentInfo, parentClient, owners)
+		}
 	}
-	if !spec.fastConfirm.Unwrap().safe {
-		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress(stakerAccount(0))}
+	if spec.DA == DAReferenceDA {
+		p.CustomDAOsp = deployReferenceDAContracts(t, ctx, parentInfo, parentClient)
 	}
-	owners := make([]common.Address, stakerAccounts(spec))
-	for i := range owners {
-		owners[i] = parentInfo.GetAddress(stakerAccount(i))
-	}
-	safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient, owners)
-	return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
+	return p
 }
 
 // deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
@@ -369,7 +374,7 @@ func deployRollup(
 		&rollupOwnerOpts,
 		parentInfo.GetAddress("Sequencer"),
 		cfg,
-		setup.RollupStackConfig{UseBlobs: useBlobs, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64()},
+		setup.RollupStackConfig{UseBlobs: useBlobs, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64(), CustomDAOsp: deployParams.CustomDAOsp},
 	)
 	if err != nil {
 		t.Fatalf("DeployFullRollupStack: %v", err)

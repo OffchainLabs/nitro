@@ -22,16 +22,18 @@ const placeholderValnodeURL = "ws://shared"
 func configuredWithRoles(t *testing.T, spec Spec, follower *followerParams) (*NodeConfig, []pin) {
 	t.Helper()
 	if follower == nil {
-		c, _ := newSequencerConfig(t, spec, nodeSpec{}, arbnode.ConfigDefaultL1Test(), nil, placeholderValnodeURL)
+		c, _ := newSequencerConfig(t, spec, overrides{}, arbnode.ConfigDefaultL1Test(), nil, placeholderValnodeURL)
 		return c, sequencerPins(spec, nodeSpec{})
 	}
-	return newFollowerConfig(t, spec, *follower, nil, placeholderValnodeURL), followerPins(spec, *follower)
+	c, _ := newFollowerConfig(t, spec, *follower, nil, "", placeholderValnodeURL)
+	return c, followerPins(spec, *follower)
 }
 
 func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 	plain := &followerParams{name: "follower"}
 	sequencing := &followerParams{name: "follower", spec: nodeSpec{sequences: true}}
 	validating := &followerParams{name: "follower", spec: nodeSpec{validates: true}}
+	filtered := &followerParams{name: "follower", spec: nodeSpec{addressFilter: true}}
 	staking := &followerParams{name: "follower2", spec: nodeSpec{validates: true, stakes: true}}
 	type hook = func(*NodeConfig)
 	cases := []struct {
@@ -112,15 +114,15 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 			wantErr: "Exec.RecordingDatabase.Mode to off, which the test's block recorder pins to chain-tip",
 		},
 		{
-			name: "address filter off", spec: Spec{AddressFilter: true},
-			own: func(c *NodeConfig) { c.Exec.TransactionFiltering.Enable = false }, wantErr: "which WithAddressFilter() pins to true",
+			name: "address filter off", follower: filtered,
+			own: func(c *NodeConfig) { c.Exec.TransactionFiltering.Enable = false }, wantErr: "which AddressFilter() pins to true",
 		},
 		{
-			name: "address filter files replaced", spec: Spec{AddressFilter: true},
+			name: "address filter files replaced", follower: filtered,
 			own: func(c *NodeConfig) {
 				c.Exec.TransactionFiltering.AddressFilter.Files = []addressfilter.FileConfig{{}}
 			},
-			wantErr: "systest: l2: its own Config hook changed Exec.TransactionFiltering.AddressFilter.Files, which WithAddressFilter() pins.",
+			wantErr: "systest: follower: its own Config hook changed Exec.TransactionFiltering.AddressFilter.Files, which AddressFilter() pins.",
 		},
 		{
 			name: "feed off under follower-exec", spec: Spec{FollowerExec: "arb-reth"},

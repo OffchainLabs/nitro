@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/johannesboyne/gofakes3"
+
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -28,7 +30,16 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 	t.Helper()
 	spec := env.Spec
 
-	seqCleanup := buildL1L2Node(t, ctx, env, &overrides)
+	buildSequencer := buildL2Node
+	if spec.parentChain {
+		buildSequencer = buildL1L2Node
+	}
+	seqCleanup := buildSequencer(t, ctx, env, &overrides)
+	var parentInfo *arbtest.BlockchainTestInfo
+	var rollup *chaininfo.RollupAddresses
+	if env.L1 != nil {
+		parentInfo, rollup = env.L1.Info, env.L1.rollup
+	}
 	cleanup := func() {
 		for _, f := range slices.Backward(env.L2Followers) {
 			f.stopNode()
@@ -42,7 +53,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 
 	for _, fp := range followersFor(overrides) {
 		fp.external = spec.FollowerExec != ""
-		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, env.L1.Info, env.L2, env.L1.rollup, fp))
+		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, parentInfo, env.L2, rollup, fp))
 	}
 
 	rb.commit()
@@ -90,6 +101,7 @@ func followerName(prefix string, i int) string {
 
 // buildFollowerNode spins a follower of seq that reads seq's batches from its
 // parent chain, whose accounts are parentInfo and whose deployed rollup is rollup.
+// With a nil parentInfo, the follower reads seq's feed instead.
 func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, parentInfo *arbtest.BlockchainTestInfo, seq *L2Handle, rollup *chaininfo.RollupAddresses, fp followerParams) *L2Handle {
 	t.Helper()
 
@@ -101,7 +113,11 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	if fp.spec.validates {
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "follower validation requires wasm machines")
 	}
-	cfg := newFollowerConfig(t, spec, fp, rollup, valnodeURL)
+	var feedURL string
+	if parentInfo == nil {
+		feedURL = seq.FeedURL()
+	}
+	cfg, addressFilter := newFollowerConfig(t, spec, fp, rollup, feedURL, valnodeURL)
 	if err := applyHooks(cfg, env, fp.name, followerPins(spec, fp), overrides.NodeConfig, fp.spec.config); err != nil {
 		t.Fatal(err)
 	}
@@ -113,14 +129,14 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		validatorTxOpts = stakerTxOpts(ctx, parentInfo, fp.stakerIndex)
 	}
 
-	seqTxOpts, dataSigner := sequencerCredentials(ctx, parentInfo)
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: seq.Info, e: env, name: fp.name},
+		ChainHandle:   ChainHandle{Info: seq.Info, e: env, name: fp.name},
+		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
 			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: cfg.Rollup,
-			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner,
+			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
 	}
@@ -132,14 +148,22 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 }
 
 // newFollowerConfig returns a follower's config with the roles fp gives it, before any
-// hook runs. valnodeURL is unused unless the follower validates.
-func newFollowerConfig(t *testing.T, spec Spec, fp followerParams, rollup *chaininfo.RollupAddresses, valnodeURL string) *NodeConfig {
+// hook runs. A follower given a feedURL reads that feed instead of a parent chain.
+// valnodeURL is unused unless the follower validates.
+func newFollowerConfig(t *testing.T, spec Spec, fp followerParams, rollup *chaininfo.RollupAddresses, feedURL, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	base := arbnode.ConfigDefaultL1NonSequencerTest()
-	if fp.spec.sequences {
+	switch {
+	case feedURL != "":
+		base = arbnode.ConfigDefaultL2Test()
+	case fp.spec.sequences:
 		base = arbnode.ConfigDefaultL1Test()
 	}
 	c := newNodeConfig(t, spec, base, rollup)
+	var addressFilter gofakes3.Backend
+	if fp.spec.addressFilter {
+		addressFilter = newAddressFilter(t, c.Exec)
+	}
 	if fp.spec.sequences {
 		// The sequencer's batch poster already signs with the same L1 key.
 		c.Node.BatchPoster.Enable = false
@@ -147,6 +171,10 @@ func newFollowerConfig(t *testing.T, spec Spec, fp followerParams, rollup *chain
 		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
 		// silently forking the chain.
 		c.Exec.Sequencer.Enable = false
+	}
+	if feedURL != "" {
+		c.Node.Feed.Input = broadcastclient.DefaultTestConfig
+		c.Node.Feed.Input.URL = []string{feedURL}
 	}
 	if fp.spec.validates {
 		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder); err != nil {
@@ -156,7 +184,7 @@ func newFollowerConfig(t *testing.T, spec Spec, fp followerParams, rollup *chain
 	if fp.spec.stakes {
 		enableStaker(c, spec, fp.name, fp.stakerIndex)
 	}
-	return c
+	return c, addressFilter
 }
 
 // enableStaker turns on a node's staker with the harness's default strategy, which

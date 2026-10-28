@@ -20,11 +20,12 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, hex, keccak256};
-use arb_alloy_consensus::tx::ArbInternalTx;
+use arb_alloy_consensus::tx::{ArbInternalTx, ArbRetryTx};
+use arb_chainspec::arbos_version::{ARBOS_VERSION_60, ARBOS_VERSION_61};
 use arb_context::{ArbPrecompileCtx, BlockCtx};
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{deploy_contract, fund_account};
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS, signed_tx::ArbTypedTransaction};
 use arb_storage::{set_account_code, write_storage_at};
 use arb_stylus::{activate_program, decompress_wasm};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -43,7 +44,6 @@ use revm::{
 };
 
 const CHAIN_ID: u64 = 421614;
-const ARBOS_VERSION: u64 = 60;
 const BLOCK_NUMBER: u64 = 1_000;
 const BLOCK_TIMESTAMP: u64 = 1_781_272_123;
 const BASE_FEE: u128 = 100_000_000;
@@ -58,6 +58,9 @@ const FORWARDER: Address = address!("00000000000000000000000000000000f0f0f0f0");
 const PROGRAM: Address = address!("2dc1bad4e0a3af9acf003d65dea54dc568e787d2");
 const CALLER: Address = address!("00000000000000000000000000000000cafecafe");
 const STORAGE_CLEARER: Address = address!("00000000000000000000000000000000c1ea4e00");
+const REFUND_TO: Address = address!("0000000000000000000000000000000000000b0b");
+const TICKET_ID: B256 = B256::repeat_byte(0xab);
+const RETRY_GAS: u64 = 100_000;
 
 const PROGRAM_HEX: &str = include_str!(concat!(
     "../../arb-spec-tests/fixtures/regression/stylus_nested_oog/program.hex"
@@ -117,6 +120,9 @@ fn seed_pricing(state: &mut State<EmptyDb>, base_fee: u128) {
 }
 
 fn activate_and_seed_program(state: &mut State<EmptyDb>, code: &[u8], version: u16) {
+    let arbos_version = ArbosState::open(state, SystemBurner::new(None, false))
+        .expect("open arbos state")
+        .arbos_version();
     let code_hash = keccak256(code);
     let wasm = decompress_wasm(code).expect("decompress");
     let mut gas = u64::MAX;
@@ -124,7 +130,7 @@ fn activate_and_seed_program(state: &mut State<EmptyDb>, code: &[u8], version: u
         &wasm,
         code_hash.as_ref(),
         version,
-        ARBOS_VERSION,
+        arbos_version,
         u16::MAX,
         false,
         &mut gas,
@@ -216,14 +222,16 @@ fn seed_storage_clearer(state: &mut State<EmptyDb>) {
     state.merge_transitions(BundleRetention::Reverts);
 }
 
-fn run_user_tx(
+fn execute_in_block(
+    arbos_version: u64,
     seed: impl FnOnce(&mut State<EmptyDb>),
     base_fee: u128,
-    to: Address,
-    call_data: Vec<u8>,
-) -> (u64, U256) {
+    tx: ArbTransactionSigned,
+    sender: Address,
+    account: Address,
+) -> (u64, U256, U256) {
     let mut harness = ArbosHarness::new()
-        .with_arbos_version(ARBOS_VERSION)
+        .with_arbos_version(arbos_version)
         .with_chain_id(CHAIN_ID)
         .with_network_fee_account(NETWORK_FEE_ACCOUNT)
         .initialize();
@@ -234,7 +242,7 @@ fn run_user_tx(
         U256::from(10u128).pow(U256::from(18u64)),
     );
     seed_pricing(harness.state(), base_fee);
-    let sender_before = read_balance(harness.state(), SENDER);
+    let account_before = read_balance(harness.state(), account);
 
     let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
     let cfg = ArbEvmConfig::new(chain_spec);
@@ -257,7 +265,7 @@ fn run_user_tx(
 
     let evm_factory = cfg.block_executor_factory().evm_factory();
     let block_ctx = BlockCtx::new(
-        ARBOS_VERSION,
+        arbos_version,
         BLOCK_TIMESTAMP,
         BLOCK_NUMBER,
         L1_BLOCK_NUMBER,
@@ -296,6 +304,25 @@ fn run_user_tx(
         .expect("startblock");
     executor.try_commit_transaction(r).expect("commit sb");
 
+    let result = executor
+        .execute_transaction_without_commit(Recovered::new_unchecked(tx, sender))
+        .expect("tx");
+    assert!(result.result.result.is_success(), "tx must succeed");
+    let gas_used = result.result.result.tx_gas_used();
+    executor.try_commit_transaction(result).expect("commit tx");
+    let _ = executor.finish().expect("finish");
+
+    let account_after = read_balance(harness.state(), account);
+    (gas_used, account_before, account_after)
+}
+
+fn run_user_tx(
+    arbos_version: u64,
+    seed: impl FnOnce(&mut State<EmptyDb>),
+    base_fee: u128,
+    to: Address,
+    call_data: Vec<u8>,
+) -> (u64, U256) {
     let tx = ArbTransactionSigned::new_unhashed(
         ArbTypedTransaction::Legacy(TxLegacy {
             chain_id: Some(CHAIN_ID),
@@ -308,17 +335,65 @@ fn run_user_tx(
         }),
         Signature::new(U256::ZERO, U256::ZERO, false),
     );
-    let result = executor
-        .execute_transaction_without_commit(Recovered::new_unchecked(tx, SENDER))
-        .expect("user tx");
-    let gas_used = result.result.result.tx_gas_used();
-    executor
-        .try_commit_transaction(result)
-        .expect("commit user tx");
-    let _ = executor.finish().expect("finish");
-
-    let sender_after = read_balance(harness.state(), SENDER);
+    let (gas_used, sender_before, sender_after) =
+        execute_in_block(arbos_version, seed, base_fee, tx, SENDER, SENDER);
     (gas_used, sender_before - sender_after)
+}
+
+fn seed_retryable(state: &mut State<EmptyDb>) {
+    fund_account(
+        state,
+        NETWORK_FEE_ACCOUNT,
+        U256::from(10u128).pow(U256::from(18u64)),
+    );
+    {
+        let arb_state =
+            ArbosState::open(state, SystemBurner::new(None, false)).expect("open arbos state");
+        let mut backend = arb_state.backing_storage.clone();
+        arb_state
+            .retryable_state
+            .create_retryable(
+                &mut backend,
+                TICKET_ID,
+                BLOCK_TIMESTAMP + 604_800,
+                SENDER,
+                Some(FORWARDER),
+                U256::ZERO,
+                REFUND_TO,
+                &[],
+            )
+            .expect("create retryable");
+    }
+    state.merge_transitions(BundleRetention::Reverts);
+}
+
+fn run_retry_tx(arbos_version: u64, base_fee: u128) -> (u64, U256) {
+    let retry = ArbTransactionSigned::new_unhashed(
+        ArbTypedTransaction::Retry(ArbRetryTx {
+            chain_id: U256::from(CHAIN_ID),
+            nonce: 0,
+            from: SENDER,
+            gas_fee_cap: U256::from(base_fee),
+            gas: RETRY_GAS,
+            to: Some(FORWARDER),
+            value: U256::ZERO,
+            data: Bytes::new(),
+            ticket_id: TICKET_ID,
+            refund_to: REFUND_TO,
+            max_refund: U256::from(10u128).pow(U256::from(18u64)),
+            submission_fee_refund: U256::ZERO,
+        }),
+        Signature::new(U256::ZERO, U256::ZERO, false),
+    );
+    let (gas_used, refund_to_before, refund_to_after) = execute_in_block(
+        arbos_version,
+        seed_retryable,
+        base_fee,
+        retry,
+        SENDER,
+        REFUND_TO,
+    );
+    (gas_used, refund_to_after - refund_to_before)
 }
 
 #[test]
@@ -329,7 +404,13 @@ fn nested_upfront_oog_under_stylus_earns_no_refund() {
     call_data.extend_from_slice(FORWARDER.into_word().as_slice());
     call_data.extend_from_slice(&data_offset.to_be_bytes::<32>());
     call_data.extend_from_slice(&data_length.to_be_bytes::<32>());
-    let (gas_used, paid) = run_user_tx(seed_stylus_contracts, BASE_FEE, CALLER, call_data);
+    let (gas_used, paid) = run_user_tx(
+        ARBOS_VERSION_60,
+        seed_stylus_contracts,
+        BASE_FEE,
+        CALLER,
+        call_data,
+    );
     let expected = U256::from(gas_used) * U256::from(BASE_FEE);
     assert_eq!(
         paid,
@@ -341,7 +422,13 @@ fn nested_upfront_oog_under_stylus_earns_no_refund() {
 
 #[test]
 fn upfront_oog_without_stylus_ancestor_is_refunded() {
-    let (gas_used, paid) = run_user_tx(seed_stylus_contracts, BASE_FEE, FORWARDER, Vec::new());
+    let (gas_used, paid) = run_user_tx(
+        ARBOS_VERSION_60,
+        seed_stylus_contracts,
+        BASE_FEE,
+        FORWARDER,
+        Vec::new(),
+    );
     let expected = U256::from(gas_used - u64::from(GAS_CAP)) * U256::from(BASE_FEE);
     assert_eq!(
         paid, expected,
@@ -352,6 +439,7 @@ fn upfront_oog_without_stylus_ancestor_is_refunded() {
 #[test]
 fn floor_priced_tx_is_refunded_on_floor_plus_storage_refund() {
     let (gas_used, paid) = run_user_tx(
+        ARBOS_VERSION_60,
         seed_storage_clearer,
         2 * BASE_FEE,
         STORAGE_CLEARER,
@@ -362,5 +450,45 @@ fn floor_priced_tx_is_refunded_on_floor_plus_storage_refund() {
     assert_eq!(
         paid, expected,
         "sender must pay the floor plus the storage refund at the state base fee; paid={paid} expected={expected}",
+    );
+}
+
+#[test]
+fn upfront_oog_without_stylus_ancestor_is_not_refunded_at_arbos_61() {
+    let (gas_used, paid) = run_user_tx(
+        ARBOS_VERSION_61,
+        seed_stylus_contracts,
+        BASE_FEE,
+        FORWARDER,
+        Vec::new(),
+    );
+    assert_eq!(paid, U256::from(gas_used) * U256::from(BASE_FEE));
+}
+
+#[test]
+fn floor_priced_tx_is_not_refunded_at_arbos_61() {
+    let (gas_used, paid) = run_user_tx(
+        ARBOS_VERSION_61,
+        seed_storage_clearer,
+        2 * BASE_FEE,
+        STORAGE_CLEARER,
+        vec![0u8; CALLDATA_LEN as usize],
+    );
+    assert_eq!(gas_used, FLOOR_GAS);
+    assert_eq!(paid, U256::from(FLOOR_GAS) * U256::from(2 * BASE_FEE));
+}
+
+#[test]
+fn retry_is_refunded_at_arbos_60_and_not_at_arbos_61() {
+    let block_base_fee = 2 * BASE_FEE;
+    let (gas_used_at_60, refund_at_60) = run_retry_tx(ARBOS_VERSION_60, block_base_fee);
+    let (gas_used_at_61, refund_at_61) = run_retry_tx(ARBOS_VERSION_61, block_base_fee);
+    assert_eq!(gas_used_at_60, TX_MIN_GAS);
+    assert_eq!(gas_used_at_61, TX_MIN_GAS);
+    let unused_gas_refund = U256::from(RETRY_GAS - TX_MIN_GAS) * U256::from(block_base_fee);
+    assert_eq!(refund_at_61, unused_gas_refund);
+    assert_eq!(
+        refund_at_60,
+        unused_gas_refund + U256::from(TX_MIN_GAS) * U256::from(block_base_fee - BASE_FEE)
     );
 }
