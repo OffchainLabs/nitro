@@ -325,8 +325,8 @@ func (c *ChainHandle) SendWaitTestTransactions(txs []*types.Transaction) []*type
 	return c.SendAll(txs)
 }
 
-// L2Handle is the live L2 client plus low-level escape hatches for tests
-// needing raw stack or exec-node access.
+// L2Handle is the live L2 client. Internals reaches the node's geth objects
+// for a test that needs them.
 type L2Handle struct {
 	ChainHandle
 
@@ -335,14 +335,10 @@ type L2Handle struct {
 	HTTPClient *ethclient.Client
 	WSClient   *ethclient.Client
 
-	// Read-only escape hatches; geth-only. Prefer Client (eth JSON-RPC) for
-	// client-agnostic access.
-	Stack    *node.Node
-	ExecNode *gethexec.ExecutionNode
-
-	// Consensus is the L2 consensus node. Exposed so scenarios can reach the
-	// parent-chain data source (batch counts/metadata) on L1 topologies.
-	Consensus *arbnode.Node
+	// Scenarios reach these only through Internals. A geth-specific read is then searchable.
+	stack     *node.Node
+	execNode  *gethexec.ExecutionNode
+	consensus *arbnode.Node
 
 	addressFilter gofakes3.Backend
 
@@ -405,13 +401,13 @@ func (h *L2Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
 	h.e.True(h.e.Spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
 	h.e.NotNil(h.boot, "%s runs on an external execution client, whose HTTP endpoint the harness doesn't expose", h.name)
-	return h.Stack.HTTPEndpoint()
+	return h.stack.HTTPEndpoint()
 }
 
 // Internals returns the node's in-process objects, for what no method covers. A scenario that
 // calls it can only run on the in-process geth client.
 func (h *L2Handle) Internals() *NodeInternals {
-	return &NodeInternals{Stack: h.Stack, Exec: h.ExecNode, Consensus: h.Consensus}
+	return &NodeInternals{Stack: h.stack, Exec: h.execNode, Consensus: h.consensus}
 }
 
 // NodeInternals holds the geth-specific objects behind an L2 node.
@@ -425,16 +421,16 @@ type NodeInternals struct {
 // scenario on a node with no parent chain.
 func (h *L2Handle) RollupAddresses() chaininfo.RollupAddresses {
 	h.e.t.Helper()
-	h.e.NotNil(h.Consensus.DeployInfo, "%s has no parent chain, so it reads no rollup", h.name)
-	return *h.Consensus.DeployInfo
+	h.e.NotNil(h.consensus.DeployInfo, "%s has no parent chain, so it reads no rollup", h.name)
+	return *h.consensus.DeployInfo
 }
 
 // FeedURL returns the URL of this node's sequencer feed. It fails the scenario
 // when the node's feed output is off.
 func (h *L2Handle) FeedURL() string {
 	h.e.t.Helper()
-	h.e.NotNil(h.Consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
-	return fmt.Sprintf("ws://%s/feed", h.Consensus.BroadcastServer.ListenerAddr())
+	h.e.NotNil(h.consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
+	return fmt.Sprintf("ws://%s/feed", h.consensus.BroadcastServer.ListenerAddr())
 }
 
 // Config returns a copy of the configuration this node runs with, whose Stack

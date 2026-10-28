@@ -119,12 +119,12 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stack.Close() })
 
-	h := &L2Handle{ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{ExposeRPC: true}), name: "l2"}, Stack: stack, boot: &nodeBoot{}}
+	h := &L2Handle{ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{ExposeRPC: true}), name: "l2"}, stack: stack, boot: &nodeBoot{}}
 	if got := h.HTTPEndpoint(); got != stack.HTTPEndpoint() || !strings.HasPrefix(got, "http://127.0.0.1:") {
 		t.Fatalf("HTTPEndpoint = %q, want the stack's %q", got, stack.HTTPEndpoint())
 	}
 
-	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, Stack: stack}
+	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, stack: stack}
 	errs := recordFailures(func(e *Env) {
 		e.Spec.ExposeRPC = true
 		external.e = e
@@ -140,15 +140,15 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 }
 
 func TestL2HandleInternals(t *testing.T) {
-	h := &L2Handle{Stack: &node.Node{}, ExecNode: &gethexec.ExecutionNode{}, Consensus: &arbnode.Node{}}
-	if got := h.Internals(); got.Stack != h.Stack || got.Exec != h.ExecNode || got.Consensus != h.Consensus {
+	h := &L2Handle{stack: &node.Node{}, execNode: &gethexec.ExecutionNode{}, consensus: &arbnode.Node{}}
+	if got := h.Internals(); got.Stack != h.stack || got.Exec != h.execNode || got.Consensus != h.consensus {
 		t.Fatalf("Internals = %+v, want the handle's nodes", got)
 	}
 }
 
 func TestL2HandleRollupAddressesReturnsACopy(t *testing.T) {
 	addrs := &chaininfo.RollupAddresses{Bridge: common.HexToAddress("0xb1")}
-	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, Consensus: &arbnode.Node{DeployInfo: addrs}}
+	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, consensus: &arbnode.Node{DeployInfo: addrs}}
 	var got chaininfo.RollupAddresses
 	if errs := recordFailures(func(e *Env) { h.e = e; got = h.RollupAddresses() }); len(errs) != 0 || got != *addrs {
 		t.Fatalf("RollupAddresses = %+v with failures %q, want %+v", got, errs, *addrs)
@@ -160,14 +160,14 @@ func TestL2HandleRollupAddressesReturnsACopy(t *testing.T) {
 }
 
 func TestL2HandleRollupAddressesWithoutParentChainFails(t *testing.T) {
-	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, Consensus: &arbnode.Node{}}
+	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, consensus: &arbnode.Node{}}
 	if errs := recordFailures(func(e *Env) { h.e = e; h.RollupAddresses() }); len(errs) != 1 {
 		t.Fatalf("RollupAddresses without a parent chain recorded %q, want one failure", errs)
 	}
 }
 
 func TestL2HandleFeedURLWithoutFeedOutputFails(t *testing.T) {
-	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, Consensus: &arbnode.Node{}}
+	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, consensus: &arbnode.Node{}}
 	if errs := recordFailures(func(e *Env) { h.e = e; h.FeedURL() }); len(errs) != 1 {
 		t.Fatalf("FeedURL without feed output recorded %q, want one failure", errs)
 	}

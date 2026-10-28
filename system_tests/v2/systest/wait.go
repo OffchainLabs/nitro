@@ -276,7 +276,7 @@ func (h *L2Handle) parentDrive() func(ctx context.Context) error {
 func (h *L2Handle) WaitForBatchCount(n uint64) {
 	h.e.t.Helper()
 	h.e.requireL1()
-	source := h.Consensus.GetParentChainDataSource()
+	source := h.consensus.GetParentChainDataSource()
 	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
 	signal, unsubscribe := h.subscribeBatchCount()
 	defer unsubscribe()
@@ -300,7 +300,7 @@ func (h *L2Handle) WaitForBatchCount(n uint64) {
 func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 	h.e.t.Helper()
 	h.e.requireL1()
-	source := h.Consensus.GetParentChainDataSource()
+	source := h.consensus.GetParentChainDataSource()
 	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
 	signal, unsubscribe := h.subscribeBatchCount()
 	defer unsubscribe()
@@ -323,7 +323,7 @@ func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 // subscribeBatchCount signals each change to this node's batch count. With no
 // tracker under MEL, it returns a nil channel and the wait only polls.
 func (h *L2Handle) subscribeBatchCount() (<-chan struct{}, func()) {
-	if tracker := h.Consensus.InboxTracker; tracker != nil {
+	if tracker := h.consensus.InboxTracker; tracker != nil {
 		return tracker.SubscribeBatchCount()
 	}
 	return nil, func() {}
@@ -360,17 +360,17 @@ func (h *L2Handle) WaitForDelayedSequencerResume() {
 func (h *L2Handle) waitForFilteredTxState(desc string, accept func(hashes []common.Hash, waiting bool) bool) {
 	h.e.t.Helper()
 	h.e.requireL1()
-	h.e.NotNil(h.Consensus.DelayedSequencer, "%s runs no delayed sequencer", h.name)
+	h.e.NotNil(h.consensus.DelayedSequencer, "%s runs no delayed sequencer", h.name)
 	// Subscribe before the first read, so a change in between wakes the wait
 	// rather than being missed.
-	changed, unsubscribe := h.ExecNode.SubscribeWaitingForFilteredTx(nil)
+	changed, unsubscribe := h.execNode.SubscribeWaitingForFilteredTx(nil)
 	defer unsubscribe()
 	h.e.Require(h.e.await(waitSpec{
 		node:    h.name,
 		desc:    "delayed sequencer to " + desc,
 		signals: []<-chan struct{}{changed},
 		check: func() (bool, string, error) {
-			hashes, waiting := h.ExecNode.WaitingForFilteredTx(nil)
+			hashes, waiting := h.execNode.WaitingForFilteredTx(nil)
 			return accept(hashes, waiting), fmt.Sprintf("halted %v on %v", waiting, hashes), nil
 		},
 	}))

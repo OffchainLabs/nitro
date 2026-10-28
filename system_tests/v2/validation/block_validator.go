@@ -36,7 +36,7 @@ func testRunFollowerValidatesOnRequest(env *systest.Env) {
 }
 
 func testRunValidatesOnRequest(env *systest.Env) {
-	env.True(env.L2.Consensus.BlockValidator == nil, "sequencer runs a block validator")
+	env.True(env.L2.Internals().Consensus.BlockValidator == nil, "sequencer runs a block validator")
 	env.L2.Info.GenerateAccount("User2")
 	_, receipt := env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 	pos := arbutil.MessageIndex(receipt.BlockNumber.Uint64())
