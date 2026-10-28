@@ -408,6 +408,19 @@ func (h *L2Handle) HTTPEndpoint() string {
 	return h.Stack.HTTPEndpoint()
 }
 
+// Internals returns the node's in-process objects, for what no method covers. A scenario that
+// calls it can only run on the in-process geth client.
+func (h *L2Handle) Internals() *NodeInternals {
+	return &NodeInternals{Stack: h.Stack, Exec: h.ExecNode, Consensus: h.Consensus}
+}
+
+// NodeInternals holds the geth-specific objects behind an L2 node.
+type NodeInternals struct {
+	Stack     *node.Node
+	Exec      *gethexec.ExecutionNode // nil on the external execution client
+	Consensus *arbnode.Node
+}
+
 // FeedURL returns the URL of this node's sequencer feed. It fails the scenario
 // when the node's feed output is off.
 func (h *L2Handle) FeedURL() string {

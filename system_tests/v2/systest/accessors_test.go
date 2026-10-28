@@ -18,6 +18,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
@@ -134,6 +135,13 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 
 	if errs := recordFailures(func(e *Env) { h.e = e; h.HTTPEndpoint() }); len(errs) != 1 || !strings.Contains(errs[0], "systest.WithRPCEndpoints()") {
 		t.Fatalf("failures = %q, want one naming WithRPCEndpoints", errs)
+	}
+}
+
+func TestL2HandleInternals(t *testing.T) {
+	h := &L2Handle{Stack: &node.Node{}, ExecNode: &gethexec.ExecutionNode{}, Consensus: &arbnode.Node{}}
+	if got := h.Internals(); got.Stack != h.Stack || got.Exec != h.ExecNode || got.Consensus != h.Consensus {
+		t.Fatalf("Internals = %+v, want the handle's nodes", got)
 	}
 }
 
