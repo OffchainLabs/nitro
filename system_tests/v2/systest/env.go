@@ -110,6 +110,12 @@ func (e *Env) setChecking(c bool) {
 	e.checking = c
 }
 
+func (e *Env) isBuilding() bool {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	return e.building
+}
+
 func (e *Env) setBuilding(b bool) {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
@@ -299,11 +305,15 @@ func (e *Env) Followers() []*L2Handle {
 
 // InitialArbOSVersion returns the ArbOS version the chain started on, defaults included.
 func (e *Env) InitialArbOSVersion() uint64 {
+	e.t.Helper()
+	e.requireL2()
 	return e.L2.boot.chainCfg.ArbitrumChainParams.InitialArbOSVersion
 }
 
 // StateScheme returns the state scheme the sequencer runs on, defaults included.
 func (e *Env) StateScheme() StateScheme {
+	e.t.Helper()
+	e.requireL2()
 	return StateScheme(e.L2.boot.execCfg.Caching.StateScheme)
 }
 
@@ -317,6 +327,8 @@ func (e *Env) ValidatorKind() ValidatorKind {
 
 // ChainConfig returns a copy of the L2 chain config the run built.
 func (e *Env) ChainConfig() *params.ChainConfig {
+	e.t.Helper()
+	e.requireL2()
 	return cloneConfig(e.L2.boot.chainCfg)
 }
 
@@ -331,7 +343,11 @@ func (e *Env) WaitForFollowersSync() {
 // requireFollower fails the scenario if it has no follower node.
 func (e *Env) requireFollower() {
 	e.t.Helper()
-	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower()")
+	msg := "follower helper called on a scenario without followers; register it with systest.WithFollower()"
+	if e.isBuilding() && e.Spec.Topology == TopologyMultiNode {
+		msg = "follower isn't built yet. " + hookScope
+	}
+	e.NotEmpty(e.L2Followers, msg)
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
@@ -535,6 +551,14 @@ func (e *Env) LookupL2Tx(l1Receipt *types.Receipt) *types.Transaction {
 	}
 	e.Len(submissionTxs, 1, "LookupL2Tx: expected exactly 1 submission tx")
 	return submissionTxs[0]
+}
+
+const hookScope = "A node's Config and WithNodeConfig hooks run before it starts and see only the nodes built before it: env.L1, env.L2, each follower in WithFollower order, then env.L3 and its followers."
+
+// requireL2 fails the scenario in the sequencer's own hooks, which run before env.L2 is set.
+func (e *Env) requireL2() {
+	e.t.Helper()
+	e.NotNil(e.L2, "env.L2 isn't built yet. "+hookScope)
 }
 
 // requireL1 fails the scenario with a clear message if it lacks a parent chain.
