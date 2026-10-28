@@ -129,7 +129,6 @@ func TestNonceCheckerSequenceable(t *testing.T) {
 	}
 }
 
-// An oversized nonce-gap tx must neither end the block nor count as exhausted.
 func TestFIFOTxOrdererChecksNoncesBeforeSize(t *testing.T) {
 	f := newNonceCheckerFixture(t, 0, 16)
 	gap, _ := f.signedItem(t, 1, 0, 1000)
@@ -152,7 +151,6 @@ func TestFIFOTxOrdererChecksNoncesBeforeSize(t *testing.T) {
 	}
 }
 
-// An oversized nonce-gap tx at the top of the heap must not end the block.
 func TestPGATxOrdererChecksNoncesBeforeSize(t *testing.T) {
 	f := newNonceCheckerFixture(t, 0, 16)
 	gap, _ := f.signedItem(t, 1, 1000, 1000)

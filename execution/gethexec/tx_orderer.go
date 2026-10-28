@@ -104,7 +104,6 @@ func (f *fixedTxFetcher) NextQueueItem(statedb *state.StateDB, remainingBlockSiz
 			continue
 		}
 
-		// If the tx is too big for the remaining block size, we exhaust it and continue to the next one.
 		if item.txSize > remainingBlockSize {
 			f.exhausted = append(f.exhausted, item)
 			continue

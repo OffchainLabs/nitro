@@ -400,7 +400,7 @@ func TestCheckHealthChosenSequencerDeadline(t *testing.T) {
 // A block-creation turn that exits after the orderer is armed must leave the never-attempted
 // txs in txRetryQueue via the deferred sweep, not fail them back to their submitters.
 func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
-	engine := newTestRecorderEngine(t, 0) // genesis-only chain supplies the orderer's latest header
+	engine := newTestRecorderEngine(t, 0)
 	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
 	// A non-nil l1Reader with no known L1 block forces the early exit after StartBlock.
 	seq, err := NewSequencer(engine, &headerreader.HeaderReader{}, configFetcher, nil, nil, nil)

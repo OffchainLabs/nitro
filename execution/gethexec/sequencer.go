@@ -1498,11 +1498,9 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 	}
 
 	if madeBlock || len(hooks.sequencedTxs) == 0 {
-		// No sequenced txs means the nonce check resolved every candidate; nothing to retry promptly.
 		return sequencedMsg, orderer.BlockInterval()
 	}
-	// Items were present but no block was produced (e.g. all txs failed this
-	// round); retry promptly.
+	// Txs reached the block and every one of them failed; retry promptly.
 	return sequencedMsg, 0
 }
 
