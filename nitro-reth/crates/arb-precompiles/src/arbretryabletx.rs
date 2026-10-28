@@ -20,7 +20,7 @@ use arbos::{
         RetryableError, encode_retry_tx,
     },
 };
-use revm::{context_interface::block::Block, precompile::PrecompileOutput};
+use revm::precompile::PrecompileOutput;
 
 use crate::{
     ArbPrecompileError, ArbPrecompileResult, burn_all_revert, charge_precompile_gas,
