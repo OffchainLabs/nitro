@@ -6,6 +6,7 @@ package systest
 import (
 	"fmt"
 	"reflect"
+	"runtime/debug"
 	"slices"
 )
 
@@ -129,14 +130,27 @@ func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []fu
 		}
 		return nil
 	}
-	for _, f := range shared {
-		f(c, e)
+	// A hook that reads a node built after its own panics with only a nil dereference
+	// or an index out of range, so the error names the node.
+	run := func(scope string, hooks []func(*NodeConfig, *Env)) (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("systest: %s: %s panicked: %v. If the hook read a node that isn't built yet, that's the cause. %s\n%s", node, scope, p, hookScope, debug.Stack())
+			}
+		}()
+		for _, f := range hooks {
+			f(c, e)
+		}
+		return nil
+	}
+	if err := run("a WithNodeConfig hook", shared); err != nil {
+		return err
 	}
 	if err := check("a WithNodeConfig hook"); err != nil {
 		return err
 	}
-	for _, f := range own {
-		f(c, e)
+	if err := run("its own Config hook", own); err != nil {
+		return err
 	}
 	return check("its own Config hook")
 }

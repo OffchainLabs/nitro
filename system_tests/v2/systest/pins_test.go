@@ -5,6 +5,7 @@ package systest
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -161,5 +162,37 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 				t.Fatalf("error %q doesn't contain %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestApplyHooksNamesTheNodeWhoseHookPanics(t *testing.T) {
+	e := newEnv(t, context.Background(), Spec{})
+	e.L2Followers = []*L2Handle{{}}
+	readsALaterFollower := []func(*NodeConfig, *Env){func(_ *NodeConfig, e *Env) { _ = e.Followers()[1] }}
+	for _, tc := range []struct {
+		shared, own []func(*NodeConfig, *Env)
+		want        string
+	}{
+		{readsALaterFollower, nil, "follower2: a WithNodeConfig hook panicked"},
+		{nil, readsALaterFollower, "follower2: its own Config hook panicked"},
+	} {
+		c := newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1NonSequencerTest(), nil)
+		err := applyHooks(c, e, "follower2", nil, tc.shared, tc.own)
+		for _, want := range []string{tc.want, "index out of range", hookScope, "pins_test.go"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("applyHooks = %v, want an error containing %q", err, want)
+			}
+		}
+	}
+}
+
+func TestApplyHooksLetsAHookAssertionEndTheBuild(t *testing.T) {
+	c := newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1NonSequencerTest(), nil)
+	errs := recordFailures(func(e *Env) {
+		err := applyHooks(c, e, "l2", nil, nil, []func(*NodeConfig, *Env){func(_ *NodeConfig, e *Env) { e.Fail("the hook's assertion") }})
+		e.Fail(fmt.Sprintf("applyHooks returned %v", err))
+	})
+	if len(errs) != 1 || !strings.Contains(errs[0], "the hook's assertion") {
+		t.Fatalf("failures = %q, want only the hook's assertion", errs)
 	}
 }
