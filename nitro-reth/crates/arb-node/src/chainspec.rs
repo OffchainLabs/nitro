@@ -20,14 +20,11 @@ use reth_network_peers::NodeRecord;
 use reth_primitives_traits::SealedHeader;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use strum::{EnumString, IntoStaticStr, VariantNames};
 
 use crate::genesis::{self, NitroGenesis, build_genesis, chain_spec_from_nitro_genesis};
 
-const ARB1: &str = "arb1";
-const NOVA: &str = "nova";
-const SEPOLIA: &str = "sepolia";
 const SEPOLIA_CHAIN_INFO_NAME: &str = "sepolia-rollup";
-const ROBINHOOD: &str = "robinhood";
 const ARBITRUM_CHAIN_INFO: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../cmd/chaininfo/arbitrum_chain_info.json"
@@ -35,6 +32,10 @@ const ARBITRUM_CHAIN_INFO: &str = include_str!(concat!(
 const ROBINHOOD_MAINNET: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../genesis/robinhood-mainnet.json"
+));
+const ROBINHOOD_TESTNET: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../genesis/robinhood-testnet-chain-info.json"
 ));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -448,6 +449,16 @@ impl ArbitrumChainSpec for ArbChainSpec {
 #[non_exhaustive]
 pub struct ArbChainSpecParser;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, IntoStaticStr, VariantNames)]
+#[strum(serialize_all = "kebab-case")]
+enum BuiltinChain {
+    Arb1,
+    Nova,
+    Sepolia,
+    Robinhood,
+    RobinhoodTestnet,
+}
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ChainInfo {
@@ -493,7 +504,7 @@ pub struct RollupAddresses {
 impl ChainSpecParser for ArbChainSpecParser {
     type ChainSpec = ArbChainSpec;
 
-    const SUPPORTED_CHAINS: &'static [&'static str] = &[ARB1, NOVA, SEPOLIA, ROBINHOOD];
+    const SUPPORTED_CHAINS: &'static [&'static str] = BuiltinChain::VARIANTS;
 
     fn default_value() -> Option<&'static str> {
         None
@@ -504,14 +515,19 @@ impl ChainSpecParser for ArbChainSpecParser {
         if s == "dev" {
             bail!("--dev is not supported yet, pass an Arbitrum chain spec file with --chain");
         }
-        let raw = match s {
-            ARB1 | NOVA => return chain_spec_from_chain_info(builtin_chain_info(s)?),
-            SEPOLIA => {
+        let raw = match s.parse::<BuiltinChain>().ok() {
+            Some(BuiltinChain::Arb1 | BuiltinChain::Nova) => {
+                return chain_spec_from_chain_info(builtin_chain_info(s)?);
+            }
+            Some(BuiltinChain::Sepolia) => {
                 return chain_spec_from_chain_info(builtin_chain_info(SEPOLIA_CHAIN_INFO_NAME)?);
             }
-            ROBINHOOD => ROBINHOOD_MAINNET.to_owned(),
-            _ if matches!(s.trim_start().as_bytes().first(), Some(b'{' | b'[')) => s.to_owned(),
-            _ => std::fs::read_to_string(s).map_err(|err| eyre!("read chain spec {s}: {err}"))?,
+            Some(BuiltinChain::Robinhood) => ROBINHOOD_MAINNET.to_owned(),
+            Some(BuiltinChain::RobinhoodTestnet) => ROBINHOOD_TESTNET.to_owned(),
+            None if matches!(s.trim_start().as_bytes().first(), Some(b'{' | b'[')) => s.to_owned(),
+            None => {
+                std::fs::read_to_string(s).map_err(|err| eyre!("read chain spec {s}: {err}"))?
+            }
         };
 
         let value: Value = serde_json::from_str(&raw)
@@ -689,9 +705,9 @@ mod tests {
 
     #[test]
     fn builtin_chains_without_embedded_genesis_are_pending() {
-        for (name, chain_id, parent_chain_id, bridge, deployed_at, has_genesis_state) in [
+        for (chain, chain_id, parent_chain_id, bridge, deployed_at, has_genesis_state) in [
             (
-                ARB1,
+                BuiltinChain::Arb1,
                 42161,
                 1,
                 address!("0x8315177ab297ba92a06054ce80a67ed4dbd7ed3a"),
@@ -699,7 +715,7 @@ mod tests {
                 true,
             ),
             (
-                NOVA,
+                BuiltinChain::Nova,
                 42170,
                 1,
                 address!("0xc1ebd02f738644983b6c4b2d440b8e77dde276bd"),
@@ -707,14 +723,23 @@ mod tests {
                 false,
             ),
             (
-                SEPOLIA,
+                BuiltinChain::Sepolia,
                 421614,
                 11155111,
                 address!("0x38f918D0E9F1b721EDaA41302E399fa1B79333a9"),
                 4139226,
                 false,
             ),
+            (
+                BuiltinChain::RobinhoodTestnet,
+                46630,
+                11155111,
+                address!("0x96295BDad104eaD97cC08797b3dC68efF59CcF30"),
+                10204516,
+                false,
+            ),
         ] {
+            let name: &str = chain.into();
             let spec = ArbChainSpecParser::parse(name).expect("parse builtin chain");
             assert!(spec.is_pending(), "{name}");
             assert_eq!(spec.chain(), chain_id, "{name}");
@@ -728,7 +753,8 @@ mod tests {
 
     #[test]
     fn builtin_robinhood_resolves_embedded_genesis() {
-        let spec = ArbChainSpecParser::parse(ROBINHOOD).expect("parse builtin robinhood");
+        let spec = ArbChainSpecParser::parse(BuiltinChain::Robinhood.into())
+            .expect("parse builtin robinhood");
         assert!(!spec.is_pending());
         assert_eq!(spec.chain(), 4663);
         assert_eq!(
