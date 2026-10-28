@@ -1,11 +1,11 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use alloy_primitives::Address;
 use revm::{Database, database::State};
 use revm_database::{AccountStatus as CacheAccountStatus, TransitionAccount};
-use revm_state::AccountInfo;
+use revm_state::{AccountInfo, EvmStorage};
 
 #[derive(Clone, Debug)]
 struct Entry {
@@ -68,7 +68,10 @@ impl StateOverlay {
         }
         let entries: Vec<(Address, Entry)> = self.entries.drain().collect();
 
-        let mut existing_transitions: Vec<(Address, TransitionAccount)> = Vec::new();
+        let mut existing_transitions: Vec<(
+            Address,
+            TransitionAccount<Option<Cow<'_, EvmStorage>>>,
+        )> = Vec::new();
 
         for (addr, entry) in entries {
             let current_info = state

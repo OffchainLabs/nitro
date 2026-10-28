@@ -20,7 +20,7 @@ use alloy_consensus::{
 };
 use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
-    Evm, EvmFactory,
+    EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
 };
 use alloy_primitives::{Address, B256};
@@ -46,9 +46,7 @@ use arbos::{
 };
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use reth_chain_state::{
-    CanonicalInMemoryState, ComputedTrieData, ExecutedBlock, NewCanonicalChain,
-};
+use reth_chain_state::{CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain};
 use reth_engine_tree::tree::{EngineApiMetrics, TreeConfig};
 use reth_evm::ConfigureEvm;
 use reth_execution_cache::{CacheFillMode, CacheStats, CachedStateProvider};
@@ -66,11 +64,10 @@ use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
 use reth_tasks::shutdown::GracefulShutdown;
 use reth_trie_common::{
-    HashedPostState, HashedPostStateSorted, KeccakKeyHasher, TrieInputSorted,
+    ComputedTrieData, HashedPostState, HashedPostStateSorted, KeccakKeyHasher, TrieInputSorted,
     prefix_set::TriePrefixSets,
     updates::{TrieUpdates, TrieUpdatesSorted},
 };
-use reth_trie_parallel::state_root_task::StateRootComputeOutcome;
 use revm::{
     database::{BundleState, StateBuilder},
     inspector::NoOpInspector,
@@ -90,10 +87,7 @@ use crate::{
     genesis,
     persistence::{FlushResult, start_unwind},
     progress::ProgressCounters,
-    state_root::{
-        StateRootStrategy, StreamingStateRoot, StreamingStateRootMetrics,
-        compute_parallel_state_root, compute_serial_state_root,
-    },
+    state_root::compute_serial_state_root,
 };
 
 const SHUTDOWN_FLUSH_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
@@ -338,11 +332,8 @@ pub struct ArbBlockProducer<Provider> {
     caches: BlockCaches,
     progress_counters: Arc<ProgressCounters>,
     producer_job_sender: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ProducerJob>>,
-    state_root_strategy: StateRootStrategy,
-    always_compare_trie_updates: bool,
     metrics: ArbBlockProducerMetrics,
     cache_lookups_enabled: bool,
-    streaming_metrics: StreamingStateRootMetrics,
     engine_metrics: EngineApiMetrics,
 }
 
@@ -375,11 +366,8 @@ where
             caches: BlockCaches::new(cross_block_cache_size),
             progress_counters: Arc::clone(&progress_counters),
             producer_job_sender: std::sync::OnceLock::new(),
-            state_root_strategy: StateRootStrategy::from_config(tree_config),
-            always_compare_trie_updates: tree_config.always_compare_trie_updates(),
             metrics: ArbBlockProducerMetrics::default(),
             cache_lookups_enabled: !tree_config.disable_cache_metrics(),
-            streaming_metrics: StreamingStateRootMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
         };
         (producer, progress_counters)
@@ -911,17 +899,6 @@ where
 
         let head_block_number = self.head_block_number()?;
         let parent_header = self.parent_header(head_block_number)?;
-        let streaming_state_root = if self.state_root_strategy == StateRootStrategy::Streaming {
-            let streaming = StreamingStateRoot::spawn(
-                Arc::clone(&*self.trie_overlay.lock()),
-                parent_header.state_root(),
-                parsed_transactions.len(),
-            )
-            .map_err(|err| BlockProducerError::Execution(format!("streaming state root: {err}")))?;
-            Some(streaming)
-        } else {
-            None
-        };
         let cache_stats = self
             .cache_lookups_enabled
             .then(|| Arc::new(CacheStats::default()));
@@ -969,12 +946,6 @@ where
             .create_arb_executor(evm, execution_context, chain_id);
         executor.arb_ctx.l2_block_number = context.derived.number;
         executor.arb_ctx.l1_block_number = context.derived.l1_block_number;
-        if let Some(streaming) = streaming_state_root.as_ref() {
-            executor
-                .evm_mut()
-                .db_mut()
-                .set_state_hook(Some(streaming.state_hook(parsed_transactions.len())));
-        }
         let l2_hash_entries = self.l2_block_hash_entries(&context);
 
         self.metrics
@@ -1007,7 +978,6 @@ where
         let zombie_accounts = executor.zombie_accounts();
         let finalise_deleted = executor.finalise_deleted().clone();
 
-        executor.evm_mut().db_mut().set_state_hook(None);
         let post_execution_start = Instant::now();
         let finish_result = executor.finish();
         let cache_lookups = CacheLookups::from_stats(cache_stats.as_deref());
@@ -1027,26 +997,11 @@ where
 
         let state_hashing_start = Instant::now();
         let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
-        let mut final_state_update = None;
-        if let Some(streaming) = streaming_state_root.as_ref() {
-            final_state_update =
-                streaming.final_state_update(&hashed_state, state_provider.as_ref())?;
-        }
-        if streaming_state_root.is_some() && final_state_update.is_none() {
-            self.streaming_metrics
-                .streaming_state_root_fallbacks_total
-                .increment(1);
-        }
         self.metrics
             .state_hashing_duration_seconds
             .record(state_hashing_start.elapsed().as_secs_f64());
 
-        let (state_root, trie_updates) = self.compute_state_root(
-            &hashed_state,
-            streaming_state_root.zip(final_state_update),
-            context.derived.number,
-            gas_used,
-        )?;
+        let (state_root, trie_updates) = self.compute_state_root(&hashed_state, gas_used)?;
 
         let post_processing_start = Instant::now();
         let (sealed, send_root) = context.seal_block(
@@ -1252,51 +1207,12 @@ where
     fn compute_state_root(
         &self,
         hashed_state: &HashedPostState,
-        streaming: Option<(StreamingStateRoot, HashedPostState)>,
-        block_number: u64,
         gas_used: u64,
     ) -> Result<(B256, TrieUpdates), BlockProducerError> {
-        let streaming_outcome = streaming.map(|(streaming, final_state_update)| {
-            streaming.finish(final_state_update, &self.streaming_metrics)
-        });
         let state_root_start = Instant::now();
-        let state_root_task_failed = matches!(streaming_outcome, Some(Err(_)));
-        let attempt = match (self.state_root_strategy, streaming_outcome) {
-            (StateRootStrategy::Streaming, Some(outcome)) => Some(outcome.map(|outcome| {
-                self.checked_streaming_state_root(&outcome, hashed_state, block_number)
-            })),
-            (StateRootStrategy::Streaming | StateRootStrategy::ParallelAfterExecution, _) => {
-                let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
-                Some(
-                    compute_parallel_state_root(overlay, prefix_sets).map_err(|err| {
-                        BlockProducerError::Execution(format!("parallel state root: {err}"))
-                    }),
-                )
-            }
-            (StateRootStrategy::SerialAfterExecution, _) => None,
-        };
-        let (state_root, trie_updates) = match attempt {
-            Some(Ok(result)) => result,
-            attempt => {
-                if let Some(Err(err)) = attempt {
-                    warn!(target: "block_producer", %err, "Falling back to the serial state root");
-                    self.engine_metrics
-                        .block_validation
-                        .state_root_parallel_fallback_total
-                        .increment(1);
-                }
-                let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
-                let result = compute_serial_state_root(overlay, prefix_sets)
-                    .map_err(|err| BlockProducerError::Execution(format!("state root: {err}")))?;
-                if state_root_task_failed {
-                    self.engine_metrics
-                        .block_validation
-                        .state_root_task_fallback_success_total
-                        .increment(1);
-                }
-                result
-            }
-        };
+        let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
+        let (state_root, trie_updates) = compute_serial_state_root(overlay, prefix_sets)
+            .map_err(|err| BlockProducerError::Execution(format!("state root: {err}")))?;
         let state_root_duration = state_root_start.elapsed();
         self.engine_metrics
             .block_validation
@@ -1304,39 +1220,6 @@ where
         self.engine_metrics
             .record_state_root_gas_bucket(gas_used, state_root_duration.as_secs_f64());
         Ok((state_root, trie_updates))
-    }
-
-    fn checked_streaming_state_root(
-        &self,
-        outcome: &StateRootComputeOutcome,
-        hashed_state: &HashedPostState,
-        block_number: u64,
-    ) -> (B256, TrieUpdates) {
-        let task_result = (outcome.state_root, outcome.trie_updates.as_ref().clone());
-        if !self.always_compare_trie_updates {
-            return task_result;
-        }
-        let (overlay, prefix_sets) = self.legacy_state_root_input(hashed_state);
-        match compute_serial_state_root(overlay, prefix_sets) {
-            Ok((serial_root, _)) if serial_root == outcome.state_root => task_result,
-            Ok((serial_root, serial_trie_updates)) => {
-                self.streaming_metrics
-                    .streaming_state_root_mismatches_total
-                    .increment(1);
-                warn!(
-                    target: "block_producer",
-                    block_num = block_number,
-                    task_root = ?outcome.state_root,
-                    ?serial_root,
-                    "State root task disagrees with serial computation"
-                );
-                (serial_root, serial_trie_updates)
-            }
-            Err(err) => {
-                warn!(target: "block_producer", %err, "Error comparing trie updates");
-                task_result
-            }
-        }
     }
 
     fn commit_block(&self, pending: PendingBlock) -> Result<ProducedBlock, BlockProducerError> {
@@ -1394,10 +1277,7 @@ where
             let executed = ExecutedBlock::new(
                 recovered,
                 Arc::new(execution_output),
-                ComputedTrieData {
-                    hashed_state,
-                    trie_updates,
-                },
+                ComputedTrieData::new(hashed_state, trie_updates),
             );
 
             self.in_memory_state
