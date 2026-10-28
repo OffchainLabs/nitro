@@ -432,11 +432,11 @@ func moduleRootFor(t testing.TB, spec Spec) common.Hash {
 func namedModuleRoot(locator *server_common.MachineLocator, machine string) (common.Hash, error) {
 	dir := locator.RootPath()
 	if dir == "" {
-		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) found no machines; run `make build-replay-env` and build the machine", machine)
+		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) found no machines; run `make build-replay-env`, then build the machine (`make download-published-machine` for the published one)", machine)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, machine, "module-root.txt"))
 	if err != nil {
-		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) needs the machine built under %s: %w", machine, dir, err)
+		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) needs the machine under %s (`make download-published-machine` for the published one): %w", machine, dir, err)
 	}
 	root := common.HexToHash(strings.TrimSpace(string(data)))
 	if !slices.Contains(locator.ModuleRoots(), root) {
