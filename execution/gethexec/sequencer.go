@@ -1500,7 +1500,6 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 	if madeBlock || len(hooks.sequencedTxs) == 0 {
 		return sequencedMsg, orderer.BlockInterval()
 	}
-	// Txs reached the block and every one of them failed; retry promptly.
 	return sequencedMsg, 0
 }
 

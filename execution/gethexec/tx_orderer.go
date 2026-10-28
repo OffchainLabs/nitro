@@ -97,10 +97,11 @@ func (f *fixedTxFetcher) NextQueueItem(statedb *state.StateDB, remainingBlockSiz
 			return txQueueItem{}, blockGasLimitReached
 		}
 
+		// f.items must still hold the item while the check runs; a panic there would otherwise orphan it.
 		item := f.items[0]
+		sequenceable := f.nonces.sequenceable(statedb, item)
 		f.items = f.items[1:]
-
-		if !f.nonces.sequenceable(statedb, item) {
+		if !sequenceable {
 			continue
 		}
 
