@@ -55,6 +55,8 @@ Run the node:
   --authrpc.jwtsecret=/path/to/jwt.hex
 ```
 
+`--chain` takes a chain spec file or a built-in chain: `arb1`, `nova`, `sepolia`, `robinhood` or `robinhood-testnet`.
+
 | Port | Service |
 |------|---------|
 | 8545 | JSON-RPC (HTTP) |
