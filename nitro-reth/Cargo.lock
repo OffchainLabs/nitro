@@ -1045,6 +1045,8 @@ dependencies = [
  "alloy-eips",
  "alloy-evm",
  "alloy-primitives",
+ "alloy-rlp",
+ "arb-chainspec",
  "arb-evm",
  "arb-executor-tests",
  "arb-primitives",

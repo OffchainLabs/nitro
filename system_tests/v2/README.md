@@ -18,7 +18,8 @@ make test-go-deps
 ```
 
 `make test-go-deps` includes `make build-replay-env`, which block validation
-needs, and the Stylus test programs.
+needs, and the Stylus test programs. Tests on the published consensus machine
+also need `make download-published-machine`, which downloads it from GitHub.
 
 ## The parent chain
 

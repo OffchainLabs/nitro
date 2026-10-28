@@ -43,7 +43,8 @@ func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
 // Ctx canceled.
 type Env struct {
 	t testing.TB
-	// Ctx is canceled at the first failure or at the scenario's time limit.
+	// Ctx is canceled at the scenario's time limit, and at the first failure other than an
+	// assertion in a WithCheck function.
 	Ctx context.Context
 	// cancel aborts Ctx on the first recorded failure so sibling goroutines and WaitFor stop.
 	cancel context.CancelFunc
@@ -51,10 +52,10 @@ type Env struct {
 	// Faucet, both funded at genesis. Owner is a chain owner unless the test uses
 	// WithoutChainOwner.
 	L2 *L2Handle
-	// L2Followers are the follower handles. Empty unless
-	// TopologyMultiNode.
+	// L2Followers are the follower handles. Empty unless TopologyMultiNode.
+	// Without a parent chain, each follower syncs from the sequencer's feed.
 	L2Followers []*L2Handle
-	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
+	// L1 is the parent chain handle. Nil without a parent chain. L1.Info
 	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts,
 	// plus Validator2 and on for further staking nodes and Safe owners.
 	L1 *L1Handle
@@ -94,11 +95,20 @@ type Env struct {
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
 
+	// checking makes a failed assertion leave Ctx live, so the checks after it still run.
+	checking bool
+
 	cleanups    []func()
 	cleanupsRan bool
 	// While building, Cleanup registers fn on afterNodes, which runs it after the nodes stop.
 	building   bool
 	afterNodes *preBuildT
+}
+
+func (e *Env) setChecking(c bool) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.checking = c
 }
 
 func (e *Env) setBuilding(b bool) {
@@ -349,6 +359,10 @@ func (e *Env) waitFollowersSynced() error {
 			lastErr = err
 			if err != nil || ingestedCount >= target {
 				// Execution catches up on its own once the follower holds the messages.
+				return false
+			}
+			if e.L1 == nil {
+				// The follower syncs from the sequencer's feed, which needs no nudge.
 				return false
 			}
 			// The follower has no sequencer feed: it syncs from the L1 inbox,
@@ -602,6 +616,10 @@ func (e *Env) guarded(fn func()) {
 			log.Printf("systest: %q: dropped a test write after teardown (leaked goroutine)", e.Spec.Name)
 		}
 		runtime.Goexit()
+	}
+	if e.checking {
+		fn()
+		return
 	}
 	e.cancelIfAborted(fn)
 }
