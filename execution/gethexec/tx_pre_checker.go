@@ -278,7 +278,7 @@ func checkConditionalOptions(bc *core.BlockChain, header *types.Header, l1BlockN
 	return nil
 }
 
-func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transaction, submission arbitrum_types.TxSubmission) (map[string]interface{}, error) {
+func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transaction, submission arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if err := c.precheck(ctx, tx, submission.Conditional()); err != nil {
 		return nil, err
 	}
