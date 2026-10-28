@@ -124,6 +124,26 @@ func TestL1MineInOneBlockSealsOneBlock(t *testing.T) {
 	}
 }
 
+func TestL1CommitEmptyBlockSealsOneEmptyBlock(t *testing.T) {
+	h := newTestL1(t)
+	want := h.HeaderByNumber(nil).Number.Uint64() + 1
+
+	if err := h.commitEmptyBlock(h.e.Ctx); err != nil {
+		t.Fatalf("commitEmptyBlock: %v", err)
+	}
+
+	head, err := h.Client.BlockByNumber(h.e.Ctx, nil)
+	if err != nil {
+		t.Fatalf("reading the head: %v", err)
+	}
+	if head.NumberU64() != want {
+		t.Fatalf("head is block %d, want %d", head.NumberU64(), want)
+	}
+	if n := len(head.Transactions()); n != 0 {
+		t.Fatalf("block %d holds %d txs, want none", want, n)
+	}
+}
+
 func TestL1HTTPEndpointServesTheChain(t *testing.T) {
 	h := newTestL1(t, WithL1HTTP())
 	client := dialOptional(t, h.HTTPEndpoint())
