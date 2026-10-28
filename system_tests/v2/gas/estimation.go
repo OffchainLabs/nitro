@@ -14,7 +14,6 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
@@ -36,7 +35,7 @@ func init() {
 
 func rpcGasLimitTest(name string, gasCap uint64, wantErr bool) {
 	systest.Test(testEstimationWithRPCGasLimit(gasCap, wantErr), systest.Named(name),
-		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) { cfg.RPC.RPCGasCap = gasCap })))
+		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.RPC.RPCGasCap = gasCap })))
 }
 
 func testRunDeploy(env *systest.Env) {

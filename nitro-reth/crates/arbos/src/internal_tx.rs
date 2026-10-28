@@ -8,11 +8,13 @@ use arb_primitives::{
     tx_types::ArbInternalTx,
 };
 use arb_storage::{StorageBackend, StorageError};
+use arbos_types::L1IncomingMessageHeader;
 
 use crate::{
     arbos_state::{ArbosState, ArbosStateError},
     blockhash::BlockhashesError,
     burn::Burner,
+    header::BlockDerivation,
     parse_l2::BatchPostingReportTransaction,
     types::{BatchDataStats, L1IncomingMessage, legacy_cost_for_stats},
     util::BalanceError,
@@ -256,6 +258,23 @@ pub fn encode_batch_posting_report_v2(
 // ---------------------------------------------------------------------------
 // Transaction construction
 // ---------------------------------------------------------------------------
+
+/// The StartBlock internal transaction, which opens every block.
+pub fn start_block_tx(
+    chain_id: u64,
+    message: &L1IncomingMessageHeader,
+    derived: &BlockDerivation,
+) -> ArbTransactionSigned {
+    create_internal_tx(
+        chain_id,
+        &encode_start_block(
+            message.l1_base_fee.unwrap_or(U256::ZERO),
+            message.block_number,
+            derived.number,
+            derived.time_passed,
+        ),
+    )
+}
 
 /// Create an internal transaction (type 0x6A).
 pub fn create_internal_tx(chain_id: u64, data: &[u8]) -> ArbTransactionSigned {

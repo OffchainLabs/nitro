@@ -21,23 +21,23 @@ import (
 // answer eth_sendRawTransactionSync only by forwarding the call.
 func init() {
 	systest.Test(testRunSendRawTransactionSyncForwardReturnsSequencerReceipt, noBatchPoster, systest.WithRPCEndpoints(),
-		txSyncForward, forwardingFollower(true))
+		txSyncForward, systest.WithL1(), forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncForwardRelaysSequencerError, noBatchPoster, systest.WithRPCEndpoints(),
-		txSyncForward, forwardingFollower(true))
+		txSyncForward, systest.WithL1(), forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock, noBatchPoster, systest.WithRPCEndpoints(),
-		forwardingFollower(false))
+		systest.WithL1(), forwardingFollower(false))
 	systest.Test(testRunSendRawTransactionSyncForwardFromStandbySequencer, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
-		txSyncForward, systest.WithMultiNode(systest.FollowerSequences()))
+		txSyncForward, systest.WithL1(), systest.WithFollower(systest.Sequences()))
 }
 
-var txSyncForward = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.TxSyncForward = true })
+var txSyncForward = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.RPC.TxSyncForward = true })
 
 func forwardingFollower(txSyncForward bool) systest.TestOption {
-	return systest.WithMultiNode(systest.FollowerExecConfig(func(c *gethexec.Config, env *systest.Env) {
-		c.ForwardingTarget = env.L2.Stack.HTTPEndpoint()
-		c.RPC.TxSyncForward = txSyncForward
+	return systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
+		c.Exec.ForwardingTarget = env.L2.Stack.HTTPEndpoint()
+		c.Exec.RPC.TxSyncForward = txSyncForward
 		// Leave rejections to the sequencer, so its errors are what the follower relays.
-		c.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
+		c.Exec.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
 	}))
 }
 

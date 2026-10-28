@@ -17,14 +17,14 @@ import (
 )
 
 func init() {
-	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithValidation(), systest.MatrixValidatorKind(systest.ValidatorJIT, systest.ValidatorArbitrator))
+	systest.Test(testRunBlockValidatorSimple, systest.WithL1(), systest.WithSequencer(systest.Validates()), systest.MatrixValidatorKind(systest.ValidatorJIT, systest.ValidatorArbitrator))
 	systest.Test(testRunStakingValidation, systest.WithStakingValidation())
-	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates()))
+	systest.Test(testRunFollowerValidates, systest.WithL1(), systest.WithFollower(systest.Validates()))
 	systest.Test(testRunValidatesOnRequest, systest.WithSequencer(systest.ValidatesOnRequest()))
 	systest.Test(testRunFollowerValidatesOnRequest, systest.WithFollower(systest.ValidatesOnRequest()))
 	systest.Test(testRunBlockValidatorDA, systest.WithFollower(systest.Validates()),
 		systest.MatrixDA(systest.DAAnyTrust, systest.DAReferenceDA), systest.MatrixValidatorKind(systest.ValidatorJIT, systest.ValidatorArbitrator))
-	systest.Test(testRunBlockValidatorEthSend, systest.Named("BlockValidatorPublishedMachine"), systest.WithMultiNode(systest.FollowerValidates()),
+	systest.Test(testRunBlockValidatorEthSend, systest.Named("BlockValidatorPublishedMachine"), systest.WithL1(), systest.WithFollower(systest.Validates()),
 		systest.WithPublishedMachine(), systest.MatrixValidatorKind(systest.ValidatorJIT, systest.ValidatorArbitrator))
 }
 
