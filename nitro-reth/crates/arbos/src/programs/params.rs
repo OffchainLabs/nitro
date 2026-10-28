@@ -1,13 +1,11 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use arb_chainspec::arbos_version::{
+    ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_STYLUS_CONTRACT_LIMIT,
+};
 use arb_storage::{Storage, StorageBackend, SystemStateBackend};
 
 use super::ProgramsError;
-
-/// ArbOS version constants for feature gating.
-pub const ARBOS_VERSION_40: u64 = 40;
-pub const ARBOS_VERSION_50: u64 = 50;
-pub const ARBOS_VERSION_STYLUS_CONTRACT_LIMIT: u64 = 60;
 
 // Initial parameter values.
 const INITIAL_MAX_WASM_SIZE: u32 = 128 * 1024;

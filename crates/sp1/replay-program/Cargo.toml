@@ -12,7 +12,7 @@ rust-version.workspace = true
 
 [dependencies]
 bytes = { workspace = true }
-caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
+caller-env = { workspace = true, features = ["activation", "brotli", "wasmer_traits"] }
 corosensei = { workspace = true }
 hex = { workspace = true, features = ["alloc"] }
 once_cell = { workspace = true }

@@ -25,13 +25,16 @@ arb-chainspec = { workspace = true }
 arb-evm = { workspace = true }
 arb-inbox = { workspace = true }
 arb-primitives = { workspace = true }
+arb-state-root = { workspace = true }
 arb-storage = { workspace = true }
 arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
 reth-chainspec = { workspace = true }
+reth-primitives-traits = { workspace = true }
 reth-evm = { workspace = true }
+reth-trie-common = { workspace = true }
 revm = { workspace = true }
 nitro-arbutil = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

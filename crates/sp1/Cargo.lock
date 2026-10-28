@@ -505,6 +505,7 @@ dependencies = [
  "brotli",
  "hex",
  "k256",
+ "prover",
  "rand 0.10.2",
  "rand_pcg",
  "spin 0.10.1",

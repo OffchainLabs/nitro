@@ -29,6 +29,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithArbOS twice", []TestOption{WithArbOS(params.ArbosVersion_30), WithArbOS(params.ArbosVersion_40)}, "WithArbOS applied twice"},
 		{"WithStateScheme twice", []TestOption{WithStateScheme(StateSchemeHash), WithStateScheme(StateSchemePath)}, "WithStateScheme applied twice"},
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
+		{"WithDA twice", []TestOption{WithDA(DAOnchain), WithDA(DAAnyTrust)}, "WithDA applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
 		{"WithLogCapture twice", []TestOption{WithLogCapture(slog.LevelInfo), WithLogCapture(slog.LevelInfo)}, "WithLogCapture applied twice"},
@@ -161,8 +162,8 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true})(b)
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
-	WithAddressFilter()(b)
 	WithL1HTTP()(b)
+	WithModuleRoot("mel")(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
 		t.Fatalf("Spec.arbOSInit = %+v, want WithArbOSInit's value", spec.arbOSInit)
@@ -173,11 +174,11 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	if !spec.ExposeRPC {
 		t.Fatal("WithRPCEndpoints did not set Spec.ExposeRPC")
 	}
-	if !spec.AddressFilter {
-		t.Fatal("WithAddressFilter did not set Spec.AddressFilter")
-	}
 	if !spec.l1HTTP {
 		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")
+	}
+	if spec.moduleRoot != "mel" {
+		t.Fatalf("Spec.moduleRoot = %q, want mel", spec.moduleRoot)
 	}
 }
 
@@ -241,6 +242,7 @@ func TestOptionValueValidation(t *testing.T) {
 		{"WithStateScheme invalid", []TestOption{WithStateScheme("bogus")}, "WithStateScheme invalid"},
 		{"SkipOnStateSchemes invalid", []TestOption{SkipOnStateSchemes("bogus")}, "SkipOnStateSchemes invalid"},
 		{"WithDBEngine invalid", []TestOption{WithDBEngine("rocksdb")}, "WithDBEngine invalid"},
+		{"WithDA invalid", []TestOption{WithDA("bogus")}, "WithDA invalid"},
 		{"WithTimeout zero", []TestOption{WithTimeout(0)}, "must be positive"},
 		{"WithTimeout negative", []TestOption{WithTimeout(-time.Second)}, "must be positive"},
 		{"WithGenesisAccount empty", []TestOption{WithGenesisAccount("", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
@@ -248,6 +250,8 @@ func TestOptionValueValidation(t *testing.T) {
 		{"WithGenesisAccount Faucet", []TestOption{WithGenesisAccount("Faucet", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
 		{"WithGenesisAccount nil balance", []TestOption{WithGenesisAccount("A", nil)}, "balance must be non-negative"},
 		{"WithGenesisAccount negative balance", []TestOption{WithGenesisAccount("A", big.NewInt(-1))}, "balance must be non-negative"},
+		{"WithModuleRoot empty", []TestOption{WithModuleRoot("")}, "WithModuleRoot machine must be non-empty"},
+		{"WithModuleRoot twice", []TestOption{WithModuleRoot("a"), WithModuleRoot("b")}, "WithModuleRoot applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -316,6 +320,7 @@ func TestParentChainOptionsAddTheParentChain(t *testing.T) {
 		{"RequireL1Fork", RequireL1Fork(forks.Amsterdam)},
 		{"WithL1GenesisOverrides", WithL1GenesisOverrides(map[string]any{"amsterdamTime": uint64(1)})},
 		{"WithL1HTTP", WithL1HTTP()},
+		{"WithModuleRoot", WithModuleRoot("mel")},
 		{"WithRollupConfigOverride", WithRollupConfigOverride(func(*rollupgen.Config) {})},
 		{"WithValidation", WithValidation()},
 	}
@@ -468,5 +473,21 @@ func TestWithL3Panics(t *testing.T) {
 				b.validate()
 			})
 		})
+	}
+}
+
+func TestDAImpliesParentChain(t *testing.T) {
+	for name, opt := range map[string]TestOption{"WithDA": WithDA(DAAnyTrust), "MatrixDA": MatrixDA(DAOnchain, DAAnyTrust)} {
+		b := newBuilder()
+		b.name = "X"
+		opt(b)
+		for _, cell := range expandMatrix(b, scheduleParams{}) {
+			if cell.Spec.Topology != TopologyL1L2 {
+				t.Errorf("%s: %s topology = %v, want TopologyL1L2", name, cell.Spec.Name, cell.Spec.Topology)
+			}
+		}
+	}
+	if got := newBuilder().freeze("").DA; got != DAOnchain {
+		t.Errorf("unset DA: Spec.DA = %q, want %q", got, DAOnchain)
 	}
 }

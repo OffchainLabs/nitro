@@ -5,8 +5,10 @@
 pub mod capture;
 pub mod corpus;
 pub mod metrics;
+pub mod record;
 pub mod report;
 pub mod runner;
+pub mod stage;
 
 pub use corpus::manifest::{Manifest, MessageSource, RegressionSpec, ScaleTier, WorkloadCategory};
 pub use metrics::{BlockMetric, RunResult, SummaryMetrics, rolling::WindowMetric};

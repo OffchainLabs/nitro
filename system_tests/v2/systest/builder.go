@@ -37,6 +37,7 @@ type builder struct {
 	arbOS       containers.Option[uint64]
 	stateScheme containers.Option[StateScheme]
 	dbEngine    containers.Option[DBEngine]
+	da          containers.Option[DAMode]
 
 	category string
 
@@ -50,19 +51,20 @@ type builder struct {
 	exposeRPC        bool
 	exclusive        bool
 	logCapture       containers.Option[slog.Level]
-	addressFilter    bool
 
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
 	l1HTTP               bool
+	moduleRoot           string
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
 	fastConfirm          containers.Option[FastConfirmer]
 	followerExec         string
 	skipExternalFollower bool
 
-	postHooks []Hook
-	dims      map[axis][]axisVariant
+	setups []func(*Env)
+	checks []Hook
+	dims   map[axis][]axisVariant
 
 	nodeConfig            []func(*NodeConfig, *Env)
 	initDataOverrides     []func(*arbtest.BlockchainTestInfo)
@@ -85,8 +87,11 @@ func (b *builder) clone() *builder {
 	if len(b.skipStateSchemes) > 0 {
 		out.skipStateSchemes = append([]StateScheme{}, b.skipStateSchemes...)
 	}
-	if len(b.postHooks) > 0 {
-		out.postHooks = append([]Hook{}, b.postHooks...)
+	if len(b.setups) > 0 {
+		out.setups = append([]func(*Env){}, b.setups...)
+	}
+	if len(b.checks) > 0 {
+		out.checks = append([]Hook{}, b.checks...)
 	}
 	if len(b.nodeConfig) > 0 {
 		out.nodeConfig = append([]func(*NodeConfig, *Env){}, b.nodeConfig...)
@@ -128,9 +133,6 @@ func (b *builder) validate() {
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
-	if len(b.followers) > 0 && !b.hasParentChain() {
-		panic("systest: WithFollower requires a parent chain; add WithL1()")
-	}
 	for _, f := range b.followers {
 		if f.validates && f.execClientOnly {
 			role := "Validates"
@@ -143,9 +145,6 @@ func (b *builder) validate() {
 			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
 	}
-	if b.coordinator != nil && !b.hasParentChain() {
-		panic("systest: WithSeqCoordinator requires a parent chain")
-	}
 	if b.fastConfirm.IsSome() && b.stakers() == 0 {
 		panic("systest: fast confirmation requires a staking node; give a node systest.Stakes()")
 	}
@@ -156,7 +155,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly || f.stakes {
+		if f.validates || f.sequences || f.execClientOnly || f.addressFilter || f.stakes {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -165,8 +164,9 @@ func (b *builder) validate() {
 // hasParentChain reports whether the test asked for a parent chain, or for anything that
 // needs one.
 func (b *builder) hasParentChain() bool {
-	return b.l1 || b.validates() || len(b.rollupConfigOverrides) > 0 ||
-		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP
+	return b.l1 || b.validates() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
+		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != "" ||
+		b.da.IsSome() || len(b.dims[axisDA]) > 0
 }
 
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
@@ -180,10 +180,29 @@ func (b *builder) topology() Topology {
 	return TopologyL2Only
 }
 
+func (b *builder) injectsParentChainFaults() bool {
+	return b.sequencer.parentChainFaults || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.parentChainFaults })
+}
+
 // validates reports whether any node in this test runs block validation, staking
 // nodes included.
 func (b *builder) validates() bool {
 	return b.sequencer.validates || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.validates })
+}
+
+// harnessChecks returns the checks the test's nodes imply, in the order they run.
+func (b *builder) harnessChecks() []Hook {
+	var checks []Hook
+	if b.validates() {
+		checks = append(checks, validateToHead)
+	}
+	if b.stakers() > 0 {
+		checks = append(checks, verifyStaked)
+	}
+	if b.followerExec != "" {
+		checks = append(checks, (*Env).waitFollowersSynced)
+	}
+	return checks
 }
 
 // stakers counts the declared staking nodes.
@@ -333,6 +352,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		ArbOSVersion:       b.arbOS,
 		StateScheme:        b.stateScheme,
 		DBEngine:           b.dbEngine,
+		DA:                 b.da.UnwrapOr(DAOnchain),
 		Category:           b.category,
 		Topology:           b.topology(),
 		L3:                 b.l3,
@@ -341,10 +361,11 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		LogCapture:         b.logCapture,
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
-		AddressFilter:      b.addressFilter,
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
+		parentChain:        b.hasParentChain(),
+		moduleRoot:         b.moduleRoot,
 		Validate:           b.sequencer.validates,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),

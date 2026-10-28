@@ -61,6 +61,9 @@ func (h *L2Handle) restartable() error {
 	if h.e.Spec.FollowerExec != "" {
 		return errors.New("systest: Restart does not support a scenario with an external follower, whose feed URL would go stale; register the scenario with WithRestartableNode()")
 	}
+	if h.name == "l2" && !h.e.Spec.parentChain && len(h.e.L2Followers) > 0 {
+		return errors.New("systest: Restart does not support a sequencer whose followers read its feed, because their feed URL would go stale")
+	}
 	if h.boot.stackCfg.DBEngine == env.MemoryDB {
 		return fmt.Errorf("systest: Restart would lose %s's in-memory databases; register the scenario with WithRestartableNode()", h.name)
 	}
