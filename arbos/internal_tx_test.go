@@ -56,7 +56,7 @@ func TestGlamsterdamCostForStats(t *testing.T) {
 		{Length: 100_000, NonZeros: 99_000},
 	} {
 		diff := arbostypes.GlamsterdamCostForStats(stats) - arbostypes.LegacyCostForStats(stats)
-		if want := 2 * (arbostypes.GlamsterdamStorageSetGas - params.SstoreSetGasEIP2200); diff != want {
+		if want := arbostypes.GlamsterdamBatchPostingGasIncrease; diff != want {
 			Fail(t, "stats", stats, "diff", diff, "want", want)
 		}
 	}

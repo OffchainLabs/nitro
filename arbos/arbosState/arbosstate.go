@@ -548,6 +548,16 @@ func (state *ArbosState) UpgradeArbosVersion(
 			}
 			if firstTime {
 				ensure(state.l1PricingState.SetPerBatchGasCost(l1pricing.InitialPerBatchGasCostV70))
+			} else {
+				increase := int64(arbostypes.GlamsterdamBatchPostingGasIncrease)
+				perBatchGasCost, err := state.l1PricingState.PerBatchGasCost()
+				ensure(err)
+				if perBatchGasCost > increase {
+					perBatchGasCost -= increase
+				} else {
+					perBatchGasCost = 0
+				}
+				ensure(state.l1PricingState.SetPerBatchGasCost(perBatchGasCost))
 			}
 
 		default:

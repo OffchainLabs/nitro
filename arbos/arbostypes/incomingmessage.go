@@ -199,6 +199,8 @@ const (
 	glamsterdamStorageWriteGas     uint64 = 10000 // EIP-8038
 
 	GlamsterdamStorageSetGas = glamsterdamStorageCreationSize*glamsterdamCostPerStateByte + glamsterdamStorageWriteGas
+
+	GlamsterdamBatchPostingGasIncrease = 2 * (GlamsterdamStorageSetGas - params.SstoreSetGasEIP2200)
 )
 
 // LegacyCostForStats can't change since its result is stored in messages.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/l1pricing"
 )
 
@@ -19,12 +20,24 @@ func TestArbOS70PerBatchGasCost(t *testing.T) {
 		Fail(t, "new chain per-batch gas cost", got, "want", l1pricing.InitialPerBatchGasCostV70)
 	}
 
-	arbState, statedb, config := newArbosStateAtVersion(params.ArbosVersion_61)
-	Require(t, arbState.L1PricingState().SetPerBatchGasCost(480_000))
-	Require(t, arbState.UpgradeArbosVersion(params.ArbosVersion_70, false, statedb, config))
-	got, err = arbState.L1PricingState().PerBatchGasCost()
-	Require(t, err)
-	if got != 480_000 {
-		Fail(t, "upgraded chain per-batch gas cost", got, "want", 480_000)
+	for _, test := range []struct {
+		name   string
+		before int64
+		want   int64
+	}{
+		{"compensated chain", 480_000, l1pricing.InitialPerBatchGasCostV70},
+		{"default chain", l1pricing.InitialPerBatchGasCostV12, l1pricing.InitialPerBatchGasCostV12 - int64(arbostypes.GlamsterdamBatchPostingGasIncrease)},
+		{"below the increase", 100_000, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			arbState, statedb, config := newArbosStateAtVersion(params.ArbosVersion_61)
+			Require(t, arbState.L1PricingState().SetPerBatchGasCost(test.before))
+			Require(t, arbState.UpgradeArbosVersion(params.ArbosVersion_70, false, statedb, config))
+			got, err := arbState.L1PricingState().PerBatchGasCost()
+			Require(t, err)
+			if got != test.want {
+				Fail(t, "upgraded chain per-batch gas cost", got, "want", test.want)
+			}
+		})
 	}
 }

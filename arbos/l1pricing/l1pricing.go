@@ -18,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbcompress"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
@@ -77,7 +78,9 @@ const (
 	InitialPerUnitReward      = 10
 	InitialPerBatchGasCostV6  = 100_000
 	InitialPerBatchGasCostV12 = 210_000 // overridden as part of the upgrade
-	InitialPerBatchGasCostV70 = 304_160 // for chains created at ArbOS 70 or later
+	// for chains created at ArbOS 70 or later, the per batch charge set to cover Glamsterdam
+	// minus the storage cost that GlamsterdamCostForStats now charges
+	InitialPerBatchGasCostV70 = 480_000 - int64(arbostypes.GlamsterdamBatchPostingGasIncrease)
 )
 
 // one minute at 100000 bytes / sec
