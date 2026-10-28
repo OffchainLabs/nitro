@@ -437,9 +437,9 @@ func TestCICoverageFindings(t *testing.T) {
 		want  []string
 	}{
 		{
-			name:  "matrix cell excluded by MaxArbOS",
-			tests: []*builder{registered("Capped", MatrixArbOS(30, 40), MaxArbOS(30))},
-			jobs:  []ciJob{main},
+			name:  "matrix flag cell excluded by MaxArbOS",
+			tests: []*builder{registered("Capped", MaxArbOS(30))},
+			jobs:  []ciJob{job("main", false, "-systest.matrix.arbos=30,40")},
 			want:  []string{"Capped: no CI job runs it with arbos=40 (main: requires ArbOS<=30, got 40)"},
 		},
 		{

@@ -254,7 +254,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s; the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
 	}
 
-	chainConfig := chainConfigFor(spec, overrides)
+	chainConfig := chainConfigFor(t, spec, overrides)
 	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1NonSequencerTest(), env.L1.rollup)
 	if err := applyHooks(cfg, env, "follower", nil, overrides.NodeConfig, nil); err != nil {
 		t.Fatal(err)

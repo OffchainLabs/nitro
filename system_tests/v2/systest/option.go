@@ -44,13 +44,15 @@ func Named(name string) TestOption {
 }
 
 // WithArbOS declares the ArbOS version this test runs on. The test skips when
-// -systest.arbos names another version. Panics if applied twice or if combined
-// with MatrixArbOS.
+// -systest.arbos names another version. Panics if applied twice, if combined
+// with MatrixArbOS, or if v is outside the test's MinArbOS and MaxArbOS range
+// or above MaxDebugArbosVersionSupported.
 func WithArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
 			panic("systest: WithArbOS version must be positive")
 		}
+		panicAboveMaxDebugArbOS("WithArbOS", v)
 		if b.arbOS.IsSome() {
 			panic(fmt.Sprintf("systest: WithArbOS applied twice (existing=%d, new=%d)", b.arbOS.Unwrap(), v))
 		}
@@ -96,8 +98,9 @@ func WithDBEngine(e DBEngine) TestOption {
 }
 
 // MatrixArbOS declares a matrix axis over ArbOS versions, so the test runs once
-// per value. Panics if no values are given, if combined with WithArbOS, or if
-// applied twice.
+// per value. Panics if no values are given, if a value is outside the test's
+// MinArbOS and MaxArbOS range or above MaxDebugArbosVersionSupported, if combined
+// with WithArbOS, or if applied twice.
 func MatrixArbOS(vs ...uint64) TestOption {
 	if len(vs) == 0 {
 		panic("systest: MatrixArbOS requires at least one value")
@@ -107,6 +110,7 @@ func MatrixArbOS(vs ...uint64) TestOption {
 		if v == 0 {
 			panic("systest: MatrixArbOS versions must be positive")
 		}
+		panicAboveMaxDebugArbOS("MatrixArbOS", v)
 		if seen[v] {
 			panic(fmt.Sprintf("systest: MatrixArbOS has duplicate value %d", v))
 		}
@@ -275,35 +279,36 @@ func WithCategory(c string) TestOption {
 	}
 }
 
-// MinArbOS sets the minimum ArbOS version this test supports. The default
-// version counts, so a minimum above it skips the test unless the test or a flag
-// sets a version that meets it. Panics if zero, if applied twice, or if above
-// MaxArbOS.
+// MinArbOS sets the lowest ArbOS version this test supports. A run that -systest.arbos
+// or -systest.matrix.arbos pins below it skips. A second MinArbOS raises the floor.
+// Panics if zero, above MaxDebugArbosVersionSupported, or above MaxArbOS.
 func MinArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
 			panic("systest: MinArbOS version must be positive")
 		}
-		if b.minArbOS != 0 {
-			panic(fmt.Sprintf("systest: MinArbOS applied twice (existing=%d, new=%d)", b.minArbOS, v))
-		}
-		b.minArbOS = v
+		panicAboveMaxDebugArbOS("MinArbOS", v)
+		b.minArbOS = max(b.minArbOS, v)
 	}
 }
 
-// MaxArbOS sets the maximum ArbOS version this test supports. The default
-// version counts, so a maximum below it skips the test unless the test or a flag
-// sets a version that meets it. Panics if zero, if applied twice, or if below
-// MinArbOS.
+// MaxArbOS sets the highest ArbOS version this test supports. A run that nothing pins
+// moves down to it, and a run that a flag pins above it skips. A second MaxArbOS
+// lowers the ceiling. Panics if zero or below MinArbOS.
 func MaxArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
 			panic("systest: MaxArbOS version must be positive")
 		}
-		if b.maxArbOS != 0 {
-			panic(fmt.Sprintf("systest: MaxArbOS applied twice (existing=%d, new=%d)", b.maxArbOS, v))
+		if b.maxArbOS == 0 || v < b.maxArbOS {
+			b.maxArbOS = v
 		}
-		b.maxArbOS = v
+	}
+}
+
+func panicAboveMaxDebugArbOS(option string, v uint64) {
+	if v > params.MaxDebugArbosVersionSupported {
+		panic(fmt.Sprintf("systest: %s(%d) is above MaxDebugArbosVersionSupported (%d)", option, v, params.MaxDebugArbosVersionSupported))
 	}
 }
 

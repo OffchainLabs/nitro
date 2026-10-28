@@ -91,7 +91,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	t.Helper()
 	spec := e.Spec
 
-	chainConfig := chainConfigFor(spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, *overrides)
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()

@@ -256,6 +256,30 @@ func TestValidateRejectsMinAboveMax(t *testing.T) {
 	})
 }
 
+func TestValidateRejectsDeclaredArbOSOutsideRange(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		opts []TestOption
+		want string
+	}{
+		{"pin below floor", []TestOption{MinArbOS(params.ArbosVersion_40), WithArbOS(params.ArbosVersion_30)}, "ArbOS 30 is below MinArbOS(40)"},
+		{"pin above ceiling", []TestOption{WithArbOS(params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_40)}, "ArbOS 50 is above MaxArbOS(40)"},
+		{"matrix cell above ceiling", []TestOption{MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_40)}, "ArbOS 50 is above MaxArbOS(40)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mustPanic(t, c.want, func() { registered("X", c.opts...).validate() })
+		})
+	}
+}
+
+func TestSecondArbOSBoundNarrowsTheRange(t *testing.T) {
+	b := registered("X", MinArbOS(params.ArbosVersion_30), MinArbOS(params.ArbosVersion_40), MinArbOS(params.ArbosVersion_20),
+		MaxArbOS(params.ArbosVersion_60), MaxArbOS(params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_60))
+	if b.minArbOS != params.ArbosVersion_40 || b.maxArbOS != params.ArbosVersion_50 {
+		t.Fatalf("range [%d, %d], want [40, 50]", b.minArbOS, b.maxArbOS)
+	}
+}
+
 func TestValidateAllowsValidArbOSRange(t *testing.T) {
 	b := newBuilder()
 	MinArbOS(params.ArbosVersion_30)(b)

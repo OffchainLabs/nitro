@@ -124,6 +124,14 @@ func (b *builder) validate() {
 	if b.maxArbOS != 0 && b.minArbOS > b.maxArbOS {
 		panic(fmt.Sprintf("systest: MinArbOS(%d) > MaxArbOS(%d)", b.minArbOS, b.maxArbOS))
 	}
+	for _, v := range b.declaredArbOS() {
+		if v < b.minArbOS {
+			panic(fmt.Sprintf("systest: ArbOS %d is below MinArbOS(%d)", v, b.minArbOS))
+		}
+		if b.maxArbOS != 0 && v > b.maxArbOS {
+			panic(fmt.Sprintf("systest: ArbOS %d is above MaxArbOS(%d)", v, b.maxArbOS))
+		}
+	}
 	if b.validator.IsSome() && !b.validates() {
 		panic("systest: WithValidatorKind requires a validating node")
 	}
@@ -300,6 +308,20 @@ func (b *builder) resolvedStateScheme(sp scheduleParams) containers.Option[State
 
 func defaultArbOSVersion() uint64 {
 	return params.MaxDebugArbosVersionSupported
+}
+
+// declaredArbOS returns the versions the test's own WithArbOS or MatrixArbOS runs it at.
+func (b *builder) declaredArbOS() []uint64 {
+	if b.arbOS.IsSome() {
+		return []uint64{b.arbOS.Unwrap()}
+	}
+	var out []uint64
+	for _, variant := range b.dims[axisArbOS] {
+		var cell builder
+		variant.apply(&cell)
+		out = append(out, cell.arbOS.Unwrap())
+	}
+	return out
 }
 
 // ceilingBelowDefault reports whether MaxArbOS moves a run that nothing pins. A floor never moves
