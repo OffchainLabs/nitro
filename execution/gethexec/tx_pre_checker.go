@@ -171,6 +171,14 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	// carry Difficulty = 1, so a difficulty-based check would wrongly disable
 	// the timestamp-gated fork rules (Shanghai and later).
 	rules := chainConfig.Rules(header.Number, true, header.Time, extraInfo.ArbOSFormatVersion)
+	if arbos.ArbOSVersion() >= params.ArbosVersion_70 {
+		enabled, err := arbos.Features().IsCalldataPriceIncrease7976And7981Enabled()
+		if err != nil {
+			return err
+		}
+		rules.IsEIP7976 = enabled
+		rules.IsEIP7981 = enabled
+	}
 	value, overflow := uint256.FromBig(tx.Value())
 	if overflow {
 		return core.ErrInsufficientFunds
@@ -181,6 +189,21 @@ func PreCheckTx(bc *core.BlockChain, chainConfig *params.ChainConfig, header *ty
 	}
 	if tx.Gas() < intrinsic {
 		return core.ErrIntrinsicGas
+	}
+	if arbos.ArbOSVersion() >= params.ArbosVersion_40 {
+		floorEnabled, err := arbos.Features().IsIncreasedCalldataPriceEnabled()
+		if err != nil {
+			return err
+		}
+		if floorEnabled {
+			floor, err := core.FloorDataGas(rules, sender, tx.To(), value, tx.Data(), tx.AccessList())
+			if err != nil {
+				return err
+			}
+			if tx.Gas() < floor {
+				return core.ErrFloorDataGas
+			}
+		}
 	}
 	if config.Strictness < TxPreCheckerStrictnessLikelyCompatible {
 		return nil
@@ -249,6 +272,21 @@ func checkConditionalOptions(bc *core.BlockChain, header *types.Header, l1BlockN
 }
 
 func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
+	if err := c.precheck(ctx, tx, options); err != nil {
+		return err
+	}
+	return c.TransactionPublisher.PublishTransaction(ctx, tx, options)
+}
+
+// PublishTransactionWithReceipt prechecks the tx as PublishTransaction does and hands it on.
+func (c *TxPreChecker) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+	if err := c.precheck(ctx, tx, nil); err != nil {
+		return nil, err
+	}
+	return c.TransactionPublisher.PublishTransactionWithReceipt(ctx, tx, params)
+}
+
+func (c *TxPreChecker) precheck(ctx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	block := c.bc.CurrentBlock()
 	statedb, err := c.bc.StateAt(block.Root, block.Number, block.Time)
 	if err != nil {
@@ -262,10 +300,7 @@ func (c *TxPreChecker) PublishTransaction(ctx context.Context, tx *types.Transac
 	if err != nil {
 		return err
 	}
-	if err := c.checkFilteredAddresses(ctx, tx, block); err != nil {
-		return err
-	}
-	return c.TransactionPublisher.PublishTransaction(ctx, tx, options)
+	return c.checkFilteredAddresses(ctx, tx, block)
 }
 
 func (c *TxPreChecker) PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error {

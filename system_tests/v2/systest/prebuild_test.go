@@ -5,16 +5,21 @@ package systest
 
 import (
 	"context"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/core/types"
+
+	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
 func stubBuild(order *[]string, got *overrides) buildFunc {
-	return func(_ context.Context, _ *Env, ov overrides) func() {
+	return func(ctx context.Context, env *Env, ov overrides) func() {
+		ov = env.startPreBuilds(ctx, ov, nil)
 		*order = append(*order, "build")
 		*got = ov
 		return func() { *order = append(*order, "nodes") }
@@ -71,7 +76,7 @@ func TestPreBuildMutatorsStayPerRun(t *testing.T) {
 	// Spare capacity is what an unclipped append would write into.
 	base.NodeConfig = append(make([]func(*NodeConfig, *Env), 0, 4), base.NodeConfig...)
 	for _, name := range []string{"a", "b"} {
-		ov := runPreBuilds(&recordingT{}, context.Background(), Spec{Name: name}, base)
+		ov := runPreBuilds(PreBuildEnv{T: &recordingT{}, Ctx: context.Background(), Spec: Spec{Name: name}}, base)
 		var cfg gethexec.Config
 		ov.NodeConfig[1](&NodeConfig{Exec: &cfg}, nil)
 		if got := cfg.TransactionFiltering.FilteringReportRPCClient.URL; got != name {
@@ -338,4 +343,24 @@ func TestPreBuildContextEndsWithoutAnyCleanup(t *testing.T) {
 	if ctx.Err() == nil {
 		t.Fatal("a pre-build that registered no cleanup kept a live T.Context() after teardown")
 	}
+}
+
+func TestPreBuildSendsOnTheDeployedParentChain(t *testing.T) {
+	amount := big.NewInt(1e12)
+	posted := NewPreBuild(func(s *PreBuildEnv) *types.Transaction {
+		s.L2Info.GenerateAccount("Receiver")
+		tx := s.L2Info.PrepareTx("Faucet", "Receiver", s.L2Info.TransferGas, amount, nil)
+		data, err := tx.MarshalBinary()
+		if err != nil {
+			s.T.Fatal(err)
+		}
+		opts := s.L1.Info.GetDefaultTransactOpts("User", s.Ctx)
+		s.L1.Succeeds(s.L1.DelayedInbox().SendL2Message(&opts, append([]byte{arbos.L2MessageKind_SignedTx}, data...)))
+		return tx
+	})
+	runOne(t, preBuildItem(func(env *Env) {
+		env.L1.WaitForDelayBlocks()
+		env.L2.Succeeds(posted.Get(env), nil)
+		env.EqualBig(amount, env.L2.BalanceAt(env.L2.Info.GetAddress("Receiver")), "Receiver balance")
+	}, WithL1(), WithPreBuild(posted)))
 }

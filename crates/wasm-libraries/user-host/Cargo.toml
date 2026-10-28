@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 arbutil = { workspace = true }
-caller-env = { workspace = true, features = ["static_caller"] }
+caller-env = { workspace = true, features = ["activation", "static_caller"] }
 eyre = { workspace = true }
 fnv = { workspace = true }
 hex = { workspace = true }

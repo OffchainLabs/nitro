@@ -1,14 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use alloy_eips::eip4895::GWEI_TO_WEI;
 use alloy_primitives::{Address, U256, address};
 use arb_test_utils::ArbosHarness;
 use arbos::l1_pricing::BATCH_POSTER_ADDRESS;
 
-const ONE_GWEI: u64 = 1_000_000_000;
-
 #[test]
 fn l1_price_update_initial_state() {
-    let initial_price = U256::from(123u64) * U256::from(ONE_GWEI);
+    let initial_price = U256::from(123u64) * U256::from(GWEI_TO_WEI);
     let mut h = ArbosHarness::new()
         .with_l1_initial_base_fee(initial_price)
         .initialize();
