@@ -3,7 +3,8 @@
 use core::fmt::Debug;
 
 use alloy_evm::{
-    Database, Evm, EvmEnv, EvmFactory, eth::EthEvmContext, precompiles::PrecompilesMap,
+    Database, Evm, EvmEnv, EvmFactory, env::BlockEnvironment, eth::EthEvmContext,
+    precompiles::PrecompilesMap,
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
@@ -401,7 +402,7 @@ fn stylus_call_trampoline<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     parent_pages: (u16, u16),
 ) -> SubCallResult
 where
-    BlockEnv: alloy_evm::env::BlockEnvironment,
+    BlockEnv: BlockEnvironment,
     TxEnv: revm::context::Transaction,
     CfgEnv: revm::context::Cfg,
     DB: Database,
@@ -720,7 +721,7 @@ fn stylus_create_trampoline<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     parent_pages: (u16, u16),
 ) -> SubCreateResult
 where
-    BlockEnv: alloy_evm::env::BlockEnvironment,
+    BlockEnv: BlockEnvironment,
     TxEnv: revm::context::Transaction,
     CfgEnv: revm::context::Cfg,
     DB: Database,
@@ -946,7 +947,7 @@ fn run_evm_bytecode<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     pre_ctx: &arb_context::ArbPrecompileCtx,
 ) -> InterpreterResult
 where
-    BlockEnv: alloy_evm::env::BlockEnvironment,
+    BlockEnv: BlockEnvironment,
     TxEnv: revm::context::Transaction,
     CfgEnv: revm::context::Cfg,
     DB: Database,
@@ -1196,7 +1197,7 @@ fn execute_stylus_program<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     ctx: &std::sync::Arc<arb_context::ArbPrecompileCtx>,
 ) -> InterpreterResult
 where
-    BlockEnv: alloy_evm::env::BlockEnvironment,
+    BlockEnv: BlockEnvironment,
     TxEnv: revm::context::Transaction,
     CfgEnv: revm::context::Cfg,
     DB: Database,
@@ -1651,7 +1652,7 @@ fn build_evm_data<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     ctx: &arb_context::ArbPrecompileCtx,
 ) -> EvmData
 where
-    BlockEnv: alloy_evm::env::BlockEnvironment,
+    BlockEnv: BlockEnvironment,
     TxEnv: revm::context::Transaction,
     CfgEnv: revm::context::Cfg,
     DB: Database,
@@ -1766,7 +1767,7 @@ impl<BlockEnv, TxEnv, CfgEnv, DB, Chain>
     PrecompileProvider<revm::Context<BlockEnv, TxEnv, CfgEnv, DB, revm::Journal<DB>, Chain>>
     for ArbPrecompilesMap
 where
-    BlockEnv: alloy_evm::env::BlockEnvironment,
+    BlockEnv: BlockEnvironment,
     TxEnv: revm::context::Transaction,
     CfgEnv: revm::context::Cfg,
     DB: Database,
