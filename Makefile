@@ -252,6 +252,7 @@ build-node-deps: $(go_source) build-prover-header build-prover-lib build-jit .ma
 .PHONY: test-go-deps ## Build dependencies required by Go tests.
 test-go-deps: \
 	build-replay-env \
+	$(mel_replay_wasm) \
 	build-validation-server \
 	$(upstream_geth_binaries) \
 	$(stylus_test_wasms) \
