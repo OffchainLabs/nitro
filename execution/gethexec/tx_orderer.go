@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -33,38 +34,84 @@ type nextTxFetcher interface {
 	OnTxInclusion(queueItem txQueueItem)
 }
 
+type nonceChecker struct {
+	signer        types.Signer
+	parentHash    common.Hash
+	nonceCache    *nonceCache
+	nonceFailures *nonceFailureCache
+}
+
+func newNonceChecker(signer types.Signer, parentHash common.Hash, nonceCache *nonceCache, nonceFailures *nonceFailureCache) *nonceChecker {
+	return &nonceChecker{
+		signer:        signer,
+		parentHash:    parentHash,
+		nonceCache:    nonceCache,
+		nonceFailures: nonceFailures,
+	}
+}
+
+func (c *nonceChecker) sequenceable(statedb *state.StateDB, item txQueueItem) bool {
+	if c == nil {
+		return true
+	}
+	sender, err := types.Sender(c.signer, item.tx)
+	if err != nil {
+		item.returnResult(err)
+		return false
+	}
+	stateNonce := c.nonceCache.Get(c.parentHash, statedb, sender)
+	if item.tx.Nonce() == stateNonce {
+		return true
+	}
+	nonceCacheRejectedCounter.Inc(1)
+	nonceErr := NonceError{sender: sender, txNonce: item.tx.Nonce(), stateNonce: stateNonce}
+	if nonceErr.txNonce > nonceErr.stateNonce {
+		c.nonceFailures.Add(nonceErr, item)
+	} else {
+		item.returnResult(nonceErr)
+	}
+	return false
+}
+
 // fixedTxFetcher yields a pre-set candidate list.
 type fixedTxFetcher struct {
 	items     []txQueueItem
 	exhausted []txQueueItem
+	nonces    *nonceChecker
 }
 
 var _ nextTxFetcher = (*fixedTxFetcher)(nil)
 
 func (f *fixedTxFetcher) NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
-	if len(f.items) == 0 {
-		if len(f.exhausted) > 0 {
-			return txQueueItem{}, blockSizeLimitReached
+	for {
+		if len(f.items) == 0 {
+			if len(f.exhausted) > 0 {
+				return txQueueItem{}, blockSizeLimitReached
+			}
+			return txQueueItem{}, exhaustedQueue
 		}
-		return txQueueItem{}, exhaustedQueue
+
+		if blockGasLeft < params.TxGas {
+			f.exhausted = append(f.exhausted, f.items...)
+			f.items = nil
+			return txQueueItem{}, blockGasLimitReached
+		}
+
+		item := f.items[0]
+		f.items = f.items[1:]
+
+		if !f.nonces.sequenceable(statedb, item) {
+			continue
+		}
+
+		// If the tx is too big for the remaining block size, we exhaust it and continue to the next one.
+		if item.txSize > remainingBlockSize {
+			f.exhausted = append(f.exhausted, item)
+			continue
+		}
+
+		return item, fetchedTx
 	}
-
-	if blockGasLeft < params.TxGas {
-		f.exhausted = append(f.exhausted, f.items...)
-		f.items = nil
-		return txQueueItem{}, blockGasLimitReached
-	}
-
-	item := f.items[0]
-	f.items = f.items[1:]
-
-	// If the tx is too big for the remaining block size, we exhaust it and continue to the next one.
-	if item.txSize > remainingBlockSize {
-		f.exhausted = append(f.exhausted, item)
-		return f.NextQueueItem(statedb, remainingBlockSize, blockGasLeft)
-	}
-
-	return item, fetchedTx
 }
 
 // OnTxInclusion is a no-op: the fixed fetcher doesn't react to inclusions.
@@ -110,13 +157,13 @@ type txOrdererConfig struct {
 	maxBlockTxCandidates int
 	maxBlockSpeed        time.Duration
 	maxTxDataSize        int
+	nonces               *nonceChecker
 }
 
 // txOrdererSequencer is the sequencer functionality the tx orderers depend on.
 type txOrdererSequencer interface {
 	// drainValidatedTxs drains and validates the pending txs for the next block, in priority
-	// order. Nonces are not checked here; PreTxFilter rejects a nonce gap in-block and the hooks
-	// add the tx to the nonce failure cache until its predecessor lands.
+	// order.
 	drainValidatedTxs(latestHeader *types.Header, baseFee *big.Int, maxQueueItems int) []txQueueItem
 }
 
@@ -143,7 +190,7 @@ func newFIFOTxOrderer(seq txOrdererSequencer, config txOrdererConfig, fifoConfig
 // StartBlock drains the sequencer's pending txs as the block's candidates.
 func (o *fifoTxOrderer) StartBlock() bool {
 	items := o.seq.drainValidatedTxs(o.latestHeader, o.baseFee, o.maxBlockTxCandidates)
-	o.fetcher = fixedTxFetcher{items: items}
+	o.fetcher = fixedTxFetcher{items: items, nonces: o.nonces}
 	o.started = len(items) > 0
 	if o.started {
 		o.sampling.recordExponent()

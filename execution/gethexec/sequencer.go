@@ -438,24 +438,13 @@ func (i *txQueueItem) returnResult(err error) {
 type nonceCache struct {
 	cache *containers.LruCache[common.Address, uint64]
 	block common.Hash
-	dirty *types.Header
+	dirty bool
 }
 
 func newNonceCache(size int) *nonceCache {
 	return &nonceCache{
 		cache: containers.NewLruCache[common.Address, uint64](size),
-		block: common.Hash{},
-		dirty: nil,
 	}
-}
-
-func (c *nonceCache) matches(header *types.Header) bool {
-	if c.dirty != nil {
-		// Note, even though the of the header changes, c.dirty points to the
-		// same header, hence hashes will be the same and this check will pass.
-		return headerreader.HeadersEqual(c.dirty, header)
-	}
-	return c.block == header.ParentHash
 }
 
 func (c *nonceCache) Reset(block common.Hash) {
@@ -464,18 +453,21 @@ func (c *nonceCache) Reset(block common.Hash) {
 	}
 	c.cache.Clear()
 	c.block = block
-	c.dirty = nil
+	c.dirty = false
 }
 
 func (c *nonceCache) BeginNewBlock() {
-	if c.dirty != nil {
+	if c.dirty {
 		c.Reset(common.Hash{})
 	}
 }
 
-func (c *nonceCache) Get(header *types.Header, statedb *state.StateDB, addr common.Address) uint64 {
-	if !c.matches(header) {
-		c.Reset(header.ParentHash)
+func (c *nonceCache) Get(parentHash common.Hash, statedb *state.StateDB, addr common.Address) uint64 {
+	if !c.Caching() {
+		return statedb.GetNonce(addr)
+	}
+	if c.block != parentHash {
+		c.Reset(parentHash)
 	}
 	nonce, ok := c.cache.Get(addr)
 	if ok {
@@ -488,19 +480,18 @@ func (c *nonceCache) Get(header *types.Header, statedb *state.StateDB, addr comm
 	return nonce
 }
 
-func (c *nonceCache) Update(header *types.Header, addr common.Address, nonce uint64) {
-	if !c.matches(header) {
-		c.Reset(header.ParentHash)
+func (c *nonceCache) Update(parentHash common.Hash, addr common.Address, nonce uint64) {
+	if c.block != parentHash {
+		c.Reset(parentHash)
 	}
-	c.dirty = header
+	c.dirty = true
 	c.cache.Add(addr, nonce)
 }
 
 func (c *nonceCache) Finalize(block *types.Block) {
-	// Note: we don't use c.matches here because the header will have changed
 	if c.block == block.ParentHash() {
 		c.block = block.Hash()
-		c.dirty = nil
+		c.dirty = false
 	} else {
 		c.Reset(block.Hash())
 	}
@@ -845,6 +836,12 @@ func (s *Sequencer) currentSigner() types.Signer {
 	return types.MakeSigner(s.execEngine.bc.Config(), header.Number, header.Time, arbosVersion)
 }
 
+func (s *Sequencer) nextBlockSigner(latestHeader *types.Header) types.Signer {
+	nextHeaderNumber := arbmath.BigAdd(latestHeader.Number, common.Big1)
+	arbosVersion := types.DeserializeHeaderExtraInformation(latestHeader).ArbOSFormatVersion
+	return types.MakeSigner(s.execEngine.bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
+}
+
 func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, resultChan chan error, isExpressLaneController bool) error {
 	config := s.config()
 	// Only try to acquire Rlock and check for hard threshold if l1reader is not nil
@@ -904,17 +901,6 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 }
 
 func (s *Sequencer) PreTxFilter(_ *params.ChainConfig, header *types.Header, statedb *state.StateDB, _ *arbosState.ArbosState, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, sender common.Address, l1Info *arbos.L1Info, positionInBlock int) error {
-	var stateNonce uint64
-	if s.nonceCache.Caching() {
-		stateNonce = s.nonceCache.Get(header, statedb, sender)
-	} else {
-		stateNonce = statedb.GetNonce(sender)
-	}
-	// The hooks only add a NonceError to the nonce failure cache, so this check must run before geth's own.
-	if err := MakeNonceError(sender, tx.Nonce(), stateNonce); err != nil {
-		nonceCacheRejectedCounter.Inc(1)
-		return err
-	}
 	if options != nil {
 		err := options.Check(l1Info.L1BlockNumber(), header.Time, statedb)
 		if err != nil {
@@ -964,7 +950,7 @@ func (s *Sequencer) PostTxFilter(header *types.Header, statedb *state.StateDB, _
 		return arbitrum.NewRevertReason(result)
 	}
 	newNonce := statedb.GetNonce(sender)
-	s.nonceCache.Update(header, sender, newNonce)
+	s.nonceCache.Update(header.ParentHash, sender, newNonce)
 	newAddrAndNonce := addressAndNonce{sender, newNonce}
 	nonceFailure, haveNonceFailure := s.nonceFailures.Take(newAddrAndNonce)
 	if haveNonceFailure {
@@ -1324,6 +1310,7 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		maxBlockTxCandidates: config.MaxBlockTxCandidates,
 		maxBlockSpeed:        config.MaxBlockSpeed,
 		maxTxDataSize:        config.MaxTxDataSize,
+		nonces:               newNonceChecker(s.nextBlockSigner(latestHeader), latestHeader.Hash(), s.nonceCache, s.nonceFailures),
 	}
 	var (
 		strategy orderingStrategy
@@ -1420,7 +1407,6 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		orderer,
 		config.MaxTxDataSize,
 		s,
-		s.nonceFailures,
 		s.execEngine.transactionBroadcaster,
 	)
 
@@ -1511,7 +1497,8 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		hooks: hooks,
 	}
 
-	if madeBlock {
+	if madeBlock || len(hooks.sequencedTxs) == 0 {
+		// No sequenced txs means the nonce check resolved every candidate; nothing to retry promptly.
 		return sequencedMsg, orderer.BlockInterval()
 	}
 	// Items were present but no block was produced (e.g. all txs failed this

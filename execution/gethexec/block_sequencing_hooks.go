@@ -24,8 +24,7 @@ type TxResult struct {
 // BlockSequencingHooks is the per-block hooks view the execution engine uses to sequence transactions.
 type BlockSequencingHooks interface {
 	arbos.SequencingHooks
-	// SequencedTxes returns one entry per tx pulled from the fetcher, in order, minus the txs
-	// handed to the nonce failure cache.
+	// SequencedTxes returns one entry per tx pulled from the fetcher, in order.
 	SequencedTxes() []TxResult
 }
 

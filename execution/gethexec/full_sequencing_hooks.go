@@ -35,10 +35,7 @@ type sequencedTx struct {
 type FullSequencingHooks struct {
 	// fetcher is the block's candidate source.
 	fetcher nextTxFetcher
-	// nonceFailures receives nonce-too-high rejections; nil returns them as plain failures.
-	nonceFailures *nonceFailureCache
-	// sequencedTxs records the items pulled from the fetcher so far, in order, with their results,
-	// minus those handed to nonceFailures.
+	// sequencedTxs records the items pulled from the fetcher so far, in order, with their results.
 	sequencedTxs          []sequencedTx
 	sequencedTxsSizeSoFar int
 	maxSequencedTxsSize   int
@@ -54,12 +51,10 @@ func MakeSequencingHooks(
 	fetcher nextTxFetcher,
 	maxSequencedTxsSize int,
 	txFilter arbos.TxFilter,
-	nonceFailures *nonceFailureCache,
 	transactionFeedServer transactionBroadcaster,
 ) *FullSequencingHooks {
 	return &FullSequencingHooks{
 		fetcher:               fetcher,
-		nonceFailures:         nonceFailures,
 		maxSequencedTxsSize:   maxSequencedTxsSize,
 		txFilter:              txFilter,
 		transactionFeedServer: transactionFeedServer,
@@ -79,7 +74,7 @@ func makeZeroTxSizeSequencingHooks(
 	for _, tx := range txes {
 		items = append(items, newBaseTxQueueItem(tx))
 	}
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: items}, math.MaxInt, txFilter, nil, transactionFeedServer)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: items}, math.MaxInt, txFilter, transactionFeedServer)
 	hooks.blockFilter = blockFilter
 	return hooks
 }
@@ -121,19 +116,7 @@ func (s *FullSequencingHooks) TxSucceeded() {
 }
 
 func (s *FullSequencingHooks) TxFailed(err error) {
-	var nonceErr NonceError
-	if !s.setLastTxResult(err) {
-		return
-	}
-	if s.nonceFailures == nil || !errors.As(err, &nonceErr) || nonceErr.txNonce <= nonceErr.stateNonce {
-		return
-	}
-	// The cache owns the tx's result from here on, and it must hold the tx before PostTxFilter
-	// runs for its predecessor, which may land later in this block.
-	last := len(s.sequencedTxs) - 1
-	queueItem := s.sequencedTxs[last].queueItem
-	s.sequencedTxs = s.sequencedTxs[:last]
-	s.nonceFailures.Add(nonceErr, queueItem)
+	s.setLastTxResult(err)
 }
 
 // setLastTxResult records the result of the last pulled tx, reporting whether it was recorded.

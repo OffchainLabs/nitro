@@ -330,8 +330,6 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 	})
 }
 
-// Nonce-too-low rejections are final: EndSequencing returns them to the submitter instead of
-// requeueing.
 func TestEndSequencingReturnsNonceTooLow(t *testing.T) {
 	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
 	seq, err := NewSequencer(&ExecutionEngine{}, nil, configFetcher, nil, nil, nil)

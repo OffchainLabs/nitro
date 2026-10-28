@@ -99,6 +99,10 @@ func (p *pgaTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize 
 		if !ok {
 			continue
 		}
+		if !p.nonces.sequenceable(statedb, item) {
+			p.mempool.Pop()
+			continue
+		}
 
 		// If the next tx is too big to fit in the remaining block space, we leave it in the mempool and stop
 		// sequencing. The sequencer will finalize the block and start a new one, with a fresh mempool and schedule.

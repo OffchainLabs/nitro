@@ -33,7 +33,6 @@ func init() {
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.NonceFailureCacheExpiry = time.Minute }))
 	systest.Test(testRunSequencerNonceTooHigh, systest.WithoutChainOwner(),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.Sequencer.NonceFailureCacheExpiry = nonceFailureExpiry }))
-	// With the nonce cache disabled, PreTxFilter reads the nonce from the state directly.
 	systest.Test(testRunSequencerParallelNonces, systest.Named("SequencerParallelNoncesWithoutNonceCache"),
 		systest.WithoutChainOwner(), systest.WithDBEngine(systest.DBEnginePebble),
 		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
