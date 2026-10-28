@@ -119,7 +119,7 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 		if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 			exec.PGARound = s.currentPGARound()
 			exec.Timeboosted = queueItem.isTimeboosted
-			queueItem.publishResult(submissionResult{Value: exec.Snapshot()})
+			queueItem.publishExecution(submissionResult{Value: exec.Snapshot()})
 		}
 	}
 }
@@ -144,7 +144,7 @@ func (s *FullSequencingHooks) TxFailed(err error) {
 	}
 	queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
 	if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution && !isNonceTooHigh(err) {
-		queueItem.publishResult(submissionResult{Err: err})
+		queueItem.publishExecution(submissionResult{Err: err})
 	}
 }
 
