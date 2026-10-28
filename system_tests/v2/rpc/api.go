@@ -20,7 +20,6 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 
@@ -28,7 +27,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/db/read"
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbnode/parent"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -45,28 +43,30 @@ var hungListener = sync.OnceValues(testhelpers.FreeTCPPortListener)
 
 func init() {
 	systest.Test(testRunClassicRedirectURLNotLeaked, systest.WithStateScheme(systest.StateSchemeHash),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			listener, err := hungListener()
 			if err != nil {
 				panic(fmt.Sprintf("classic redirect listener: %v", err))
 			}
-			cfg.RPC.ClassicRedirect = "http://" + listener.Addr().String()
-			cfg.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
+			cfg.Exec.RPC.ClassicRedirect = "http://" + listener.Addr().String()
+			cfg.Exec.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
 		}))
 	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70))
 	systest.Test(testRunEthSyncing,
-		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
-			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
+		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Exec.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
 		})))
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath }))
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath }))
 	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
 	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,
-		systest.WithNodeConfigOverride(func(cfg *arbnode.Config) { cfg.TransactionStreamer.TrackBlockMetadataFrom = 1 }),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.BlockMetadataApiCacheSize = 0 }))
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Node.TransactionStreamer.TrackBlockMetadataFrom = 1
+			cfg.Exec.BlockMetadataApiCacheSize = 0
+		}))
 }
 
 func testRunClassicRedirectURLNotLeaked(env *systest.Env) {

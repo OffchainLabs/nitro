@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(params[0], format!("{:?}", Address::repeat_byte(0xb0)));
         assert_eq!(params[1][0], format!("{slot:?}"));
         assert_eq!(
-            params[2]["blockHash"],
+            params[2],
             format!("{block:?}"),
             "the block must be named by hash, never by height or a tag such as \"latest\""
         );
