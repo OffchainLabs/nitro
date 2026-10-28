@@ -34,27 +34,22 @@ import (
 func init() {
 	systest.Test(testRunRetryableNoExist)
 	systest.Test(testRunGetLifetime)
-	systest.Test(testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice, systest.WithPostHook(checkBlocksByNumber))
-	systest.Test(testRunSubmitRetryableImmediateSuccess, withSetup()...)
-	systest.Test(testRunSubmitRetryableProcessResultGasUsed, withSetup()...)
-	systest.Test(testRunSubmitRetryableEmptyEscrow, withSetup(
-		systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30),
-	)...)
-	systest.Test(testRunSubmitRetryableFailThenRetry, withSetup()...)
-	systest.Test(testRunRetryableExpiry, withSetup()...)
-	systest.Test(testRunKeepaliveAndRetryableExpiry, withSetup()...)
-	systest.Test(testRunKeepaliveAndCancelRetryable, withSetup()...)
+	systest.Test(testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice, systest.WithSetup(setup), systest.WithCheck(checkBlocksByNumber))
+	systest.Test(testRunSubmitRetryableImmediateSuccess, withRetryableAccounts)
+	systest.Test(testRunSubmitRetryableProcessResultGasUsed, withRetryableAccounts)
+	systest.Test(testRunSubmitRetryableEmptyEscrow, withRetryableAccounts,
+		systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30))
+	systest.Test(testRunSubmitRetryableFailThenRetry, withRetryableAccounts)
+	systest.Test(testRunRetryableExpiry, withRetryableAccounts)
+	systest.Test(testRunKeepaliveAndRetryableExpiry, withRetryableAccounts)
+	systest.Test(testRunKeepaliveAndCancelRetryable, withRetryableAccounts)
 	// Below ArbOS 11 the burn transaction fails with "gas limit reached" and never lands.
-	systest.Test(testRunRetryableRedeemBlockGasUsage, withSetup(systest.MinArbOS(params.ArbosVersion_11))...)
+	systest.Test(testRunRetryableRedeemBlockGasUsage, withRetryableAccounts, systest.MinArbOS(params.ArbosVersion_11))
 }
 
 const noTicketErr = "execution reverted: error NoTicketWithID(): NoTicketWithID()"
 
-// withSetup's options don't run setup, because a Spec has no pre-scenario
-// hook. Each scenario registered with them calls setup first.
-func withSetup(extra ...systest.TestOption) []systest.TestOption {
-	return append([]systest.TestOption{systest.WithL1(), systest.WithPostHook(checkBlocksByNumber)}, extra...)
-}
+var withRetryableAccounts = systest.Compose(systest.WithL1(), systest.WithSetup(setup), systest.WithCheck(checkBlocksByNumber))
 
 // setup creates the accounts the scenarios name. It moves 1e24 wei off the L2
 // Faucet, leaving room below the uint256 ceiling for a deposit of that size.
@@ -67,21 +62,13 @@ func setup(env *systest.Env) {
 
 // checkBlocksByNumber fails unless the RPC serves every block below the head
 // under its own number.
-func checkBlocksByNumber(env *systest.Env) error {
-	head, err := env.L2.Client.BlockNumber(env.Ctx)
-	if err != nil {
-		return fmt.Errorf("L2 block number: %w", err)
-	}
-	for number := uint64(0); number < head; number++ {
+func checkBlocksByNumber(env *systest.Env) {
+	head := env.L2.BlockNumber()
+	for number := range head {
 		block, err := env.L2.Client.BlockByNumber(env.Ctx, arbmath.UintToBig(number))
-		if err != nil {
-			return fmt.Errorf("L2 block %d of %d: %w", number, head, err)
-		}
-		if block.NumberU64() != number {
-			return fmt.Errorf("asked for L2 block %d, got %d", number, block.NumberU64())
-		}
+		env.Require(err, "L2 block %d of %d", number, head)
+		env.Equal(number, block.NumberU64(), "number of L2 block %d", number)
 	}
-	return nil
 }
 
 func deploySimple(env *systest.Env, auth bind.TransactOpts) (common.Address, *localgen.Simple) {
@@ -166,14 +153,16 @@ func warpTime(env *systest.Env, current, advance uint64) uint64 {
 	gas := env.L2.EstimateGas(ethereum.CallMsg{From: env.L2.Info.GetAddress("Faucet"), To: &user2, Value: common.Big1})
 	tx := env.L2.Info.PrepareTx("Faucet", "User2", gas, common.Big1, nil)
 	hooks := gethexec.MakeZeroTxSizeSequencingHooksForTesting(types.Transactions{tx}, nil, nil)
-	msg, _, err := env.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
-	env.Require(err, "SequenceTransactions")
-	for _, res := range hooks.SequencedTxes() {
-		env.Require(res.Err, "sequencing the time-warp tx")
-	}
-	env.NotNil(msg, "SequenceTransactions sequenced no message")
-	env.Require(env.L2.Consensus.TxStreamer.WriteSequencedMsg(msg), "WriteSequencedMsg")
-	env.Require(env.L2.ExecNode.AppendLastSequencedBlock(), "AppendLastSequencedBlock")
+	env.L2.Consensus.TxStreamer.RunAsSequencingTurnForTest(nil, func() {
+		msg, _, err := env.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
+		env.Require(err, "SequenceTransactions")
+		for _, res := range hooks.SequencedTxes() {
+			env.Require(res.Err, "sequencing the time-warp tx")
+		}
+		env.NotNil(msg, "SequenceTransactions sequenced no message")
+		env.Require(env.L2.Consensus.TxStreamer.WriteSequencedMsg(msg), "WriteSequencedMsg")
+		env.Require(env.L2.ExecNode.AppendLastSequencedBlock(), "AppendLastSequencedBlock")
+	})
 	return timestamp
 }
 
@@ -192,7 +181,6 @@ func testRunGetLifetime(env *systest.Env) {
 }
 
 func testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice(env *systest.Env) {
-	setup(env)
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
 	env.Require(err)
 
@@ -216,7 +204,6 @@ func testRunEstimateRetryableTicketWithNoFundsAndZeroGasPrice(env *systest.Env) 
 }
 
 func testRunSubmitRetryableImmediateSuccess(env *systest.Env) {
-	setup(env)
 	user2 := env.L2.Info.GetAddress("User2")
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	deposit := arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
@@ -258,7 +245,6 @@ func testRunSubmitRetryableImmediateSuccess(env *systest.Env) {
 // ArbitrumSubmitRetryableTx through geth's Process path and checks that its
 // gas used matches the header, as core.BlockValidator.ValidateState does.
 func testRunSubmitRetryableProcessResultGasUsed(env *systest.Env) {
-	setup(env)
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
 	l1Opts := env.L1.TransactOpts("Faucet")
 	l1Opts.Value = arbmath.BigMul(big.NewInt(1e12), big.NewInt(1e12))
@@ -291,7 +277,6 @@ func testRunSubmitRetryableProcessResultGasUsed(env *systest.Env) {
 }
 
 func testRunSubmitRetryableEmptyEscrow(env *systest.Env) {
-	setup(env)
 	arbosVersion := env.InitialArbOSVersion()
 	user2 := env.L2.Info.GetAddress("User2")
 	beneficiary := env.L2.Info.GetAddress("Beneficiary")
@@ -333,7 +318,6 @@ func testRunSubmitRetryableEmptyEscrow(env *systest.Env) {
 }
 
 func testRunSubmitRetryableFailThenRetry(env *systest.Env) {
-	setup(env)
 	ownerOpts := env.L2.TransactOpts("Owner")
 	simpleAddr, simple := deploySimple(env, ownerOpts)
 	ticketID := submitFailingRetryable(env, simpleAddr)
@@ -370,7 +354,6 @@ func testRunSubmitRetryableFailThenRetry(env *systest.Env) {
 }
 
 func testRunRetryableExpiry(env *systest.Env) {
-	setup(env)
 	simpleAddr, _ := deploySimple(env, env.L2.TransactOpts("Owner"))
 	ticketID := submitFailingRetryable(env, simpleAddr)
 
@@ -400,7 +383,6 @@ func keepAlive(env *systest.Env, arbRetryableTx *precompilesgen.ArbRetryableTx, 
 }
 
 func testRunKeepaliveAndRetryableExpiry(env *systest.Env) {
-	setup(env)
 	simpleAddr, _ := deploySimple(env, env.L2.TransactOpts("Owner"))
 	ticketID := submitFailingRetryable(env, simpleAddr)
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
@@ -416,7 +398,6 @@ func testRunKeepaliveAndRetryableExpiry(env *systest.Env) {
 }
 
 func testRunKeepaliveAndCancelRetryable(env *systest.Env) {
-	setup(env)
 	simpleAddr, _ := deploySimple(env, env.L2.TransactOpts("Owner"))
 	ticketID := submitFailingRetryable(env, simpleAddr)
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
@@ -431,7 +412,6 @@ func testRunKeepaliveAndCancelRetryable(env *systest.Env) {
 // testRunRetryableRedeemBlockGasUsage checks that a redeem given the whole
 // block gas limit still leaves room for another transaction in its block.
 func testRunRetryableRedeemBlockGasUsage(env *systest.Env) {
-	setup(env)
 	simpleAddr, _ := deploySimple(env, env.L2.TransactOpts("Owner"))
 	ticketID := submitFailingRetryable(env, simpleAddr)
 

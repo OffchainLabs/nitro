@@ -11,17 +11,15 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
 func init() {
 	systest.Test(testRunMaintenanceWithoutSeqCoordinator,
 		systest.WithLogCapture(slog.LevelInfo),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.Maintenance.Enable = true }),
-		systest.WithExecConfigOverride(func(c *gethexec.Config) {
-			c.Caching.TrieTimeLimitBeforeFlushMaintenance = time.Duration(math.MaxInt64) // effectively execution will always suggest to run maintenance
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Node.Maintenance.Enable = true
+			c.Exec.Caching.TrieTimeLimitBeforeFlushMaintenance = time.Duration(math.MaxInt64) // effectively execution will always suggest to run maintenance
 		}))
 }
 

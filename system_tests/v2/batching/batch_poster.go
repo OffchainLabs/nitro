@@ -14,7 +14,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -26,14 +25,14 @@ const maxEmptyBatchDelay = time.Second
 func init() {
 	systest.Test(testRunBatchPosterL1SurplusMatchesBatchGas, systest.WithL1(),
 		systest.MinArbOS(params.ArbosVersion_50),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 }))
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.DelayedSequencer.FinalizeDistance = 1 }))
 	systest.Test(testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay, systest.WithL1(),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) {
-			c.DelayedSequencer.FinalizeDistance = 1
-			c.BatchPoster.MaxEmptyBatchDelay = maxEmptyBatchDelay
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Node.DelayedSequencer.FinalizeDistance = 1
+			c.Node.BatchPoster.MaxEmptyBatchDelay = maxEmptyBatchDelay
 			// A short non-zero max delay posts the first batch at once.
-			c.BatchPoster.MaxDelay = time.Millisecond
-			c.BatchPoster.PollInterval = time.Hour
+			c.Node.BatchPoster.MaxDelay = time.Millisecond
+			c.Node.BatchPoster.PollInterval = time.Hour
 		}))
 }
 

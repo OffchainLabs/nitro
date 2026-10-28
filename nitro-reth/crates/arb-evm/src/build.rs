@@ -2254,17 +2254,12 @@ where
         // Scan execution logs for RedeemScheduled events (manual redeem path).
         // The ArbRetryableTx.Redeem precompile emits this event; we discover it
         // here and schedule the retry tx via the ScheduledTxes() mechanism.
-        //
-        // The precompile emits a placeholder retry-tx hash (keccak256(ticket_id||nonce)).
-        // Replace it with the real EIP-2718 encoded tx hash.
         let mut total_donated_gas = 0u64;
-        // Collect (log_index, correct_hash) for patching logs before commit.
-        let mut retry_tx_hash_fixes: Vec<(usize, B256)> = Vec::new();
         if let ExecutionResult::Success { ref logs, .. } = output.result.result {
             let redeem_topic = arb_precompiles::redeem_scheduled_topic();
             let precompile_addr = arb_precompiles::ARBRETRYABLETX_ADDRESS;
 
-            for (log_idx, log) in logs.iter().enumerate() {
+            for log in logs {
                 if log.address != precompile_addr {
                     continue;
                 }
@@ -2319,12 +2314,7 @@ where
                             submission_fee_refund,
                         )
                     {
-                        let mut encoded = Vec::new();
-                        encoded.push(ArbTxType::ArbitrumRetryTx.as_u8());
-                        alloy_rlp::Encodable::encode(&retry_tx, &mut encoded);
-                        let correct_hash = keccak256(&encoded);
-                        retry_tx_hash_fixes.push((log_idx, correct_hash));
-                        encoded_retry_tx = Some(encoded);
+                        encoded_retry_tx = Some(retryables::encode_retry_tx(&retry_tx));
                     }
 
                     encoded_retry_tx
@@ -2334,22 +2324,6 @@ where
                     && let Some(hooks) = self.arb_hooks.as_mut()
                 {
                     hooks.tx_proc.scheduled_txs.push(encoded);
-                }
-            }
-        }
-
-        // Patch RedeemScheduled event logs with the correct retry tx hash.
-        // The precompile emits a placeholder; we replace topic[2] with the
-        // actual EIP-2718 encoded tx hash computed from the constructed retry tx.
-        if !retry_tx_hash_fixes.is_empty()
-            && let ExecutionResult::Success { ref mut logs, .. } = output.result.result
-        {
-            for (log_idx, correct_hash) in &retry_tx_hash_fixes {
-                if let Some(log) = logs.get_mut(*log_idx)
-                    && log.data.topics().len() > 2
-                {
-                    let topics = log.data.topics_mut_unchecked();
-                    topics[2] = *correct_hash;
                 }
             }
         }
@@ -3379,6 +3353,28 @@ fn tx_floor_data_gas(tx: &impl Transaction) -> u64 {
         .saturating_mul(TX_TOKEN_PER_NONZERO_BYTE)
         .saturating_add(zero);
     TX_MIN_GAS.saturating_add(tokens.saturating_mul(TX_COST_FLOOR_PER_TOKEN))
+}
+
+/// The context a block executes in: where it sits in the chain, as opposed to what
+/// it contains.
+///
+/// `tx_count_hint` only sizes the receipts vector, so the two callers may count the
+/// internal transactions they add differently without affecting the block.
+pub fn block_execution_ctx(
+    parent_hash: B256,
+    parent_extra_data: &[u8],
+    delayed_messages_read: u64,
+    tx_count_hint: usize,
+) -> EthBlockExecutionCtx<'static> {
+    EthBlockExecutionCtx {
+        parent_hash,
+        parent_beacon_block_root: None,
+        ommers: &[],
+        withdrawals: None,
+        slot_number: None,
+        extra_data: encode_extra_fields(parent_extra_data, delayed_messages_read),
+        tx_count_hint: Some(tx_count_hint),
+    }
 }
 
 /// The `extra_data` an executing block carries: the parent's first 32 bytes, zero-padded
