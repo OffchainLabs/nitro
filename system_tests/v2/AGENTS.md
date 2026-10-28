@@ -27,7 +27,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
 | Tx never included | `RequireNoReceipt` |
 | L2 state | `env.WaitFor(desc, fn)` |
-| Needs L1 blocks (batches, confirmations) | `env.WaitForL1State(desc, fn)`. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
+| Needs L1 blocks (confirmations, one contract's storage) | `env.WaitForL1State(desc, fn)`. It wakes on each L1 head and mines five empty L1 blocks on every backoff tick after the first. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
 | A node has read n batches | `WaitForBatchCount(n)` |
 | A node has read the batch holding message i | `WaitForBatchContaining(i)` |
 | Followers caught up | `env.WaitForFollowersSync()` |
@@ -42,7 +42,7 @@ A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` 
 - Asserting that nothing happens over an interval.
 - A delay the test injects as its input, such as the jitter in `testRunSequencerParallelNonces` that interleaves concurrent senders. Never one that waits for something to happen.
 - In harness code and its unit tests, a bound or grace period, such as a deadline that fails a hung unit test.
-- In harness code, polling a condition that has no signal. Build harness waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
+- In harness code, polling a condition that has no signal. Build harness waits on `Env.await` in `wait.go`, or on `waitFor` and `defaultBackoff.until` where no `Env` exists.
 
 ## Conventions
 
