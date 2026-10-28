@@ -13,6 +13,7 @@ import (
 
 func init() {
 	systest.Test(testRunMultiNodeSync, systest.WithL1(), systest.WithFollower())
+	systest.Test(testRunFollowerStartsLater, systest.WithL1(), systest.WithFollower(systest.StartsLater()))
 	systest.Test(testRunFollowersWithOwnConfig,
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
 			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
@@ -35,6 +36,15 @@ func testRunMultiNodeSync(env *systest.Env) {
 
 	bal := env.Follower().BalanceAt(env.L2.Info.GetAddress("User2"))
 	env.EqualBig(big.NewInt(1e12), bal, "follower balance")
+}
+
+func testRunFollowerStartsLater(env *systest.Env) {
+	env.L2.Info.GenerateAccount("User2")
+	env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
+
+	env.Follower().Start()
+	env.WaitForFollowersSync()
+	env.EqualBig(big.NewInt(1e12), env.Follower().BalanceAt(env.L2.Info.GetAddress("User2")), "follower balance")
 }
 
 func testRunFollowersWithOwnConfig(env *systest.Env) {

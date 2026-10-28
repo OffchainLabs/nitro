@@ -20,7 +20,7 @@ func init() {
 	systest.Test(testRunDelayInboxBatch, systest.WithL1())
 	systest.Test(testRunDelayedMessagesSequencedInOrder, systest.WithL1(),
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.DelayedSequencer.FinalizeDistance = 1 }))
-	systest.Test(testRunDepositETH, systest.WithL1(), systest.WithPostHook(checkBlocksByNumber))
+	systest.Test(testRunDepositETH, systest.WithL1(), systest.WithCheck(checkBlocksByNumber))
 }
 
 func testRunDelayInboxSimple(env *systest.Env) {

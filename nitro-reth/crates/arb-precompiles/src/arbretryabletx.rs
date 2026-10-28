@@ -17,10 +17,10 @@ use arbos::{
     l2_pricing::MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST,
     retryables::{
         CancelOutcome, LookupOutcome, RETRYABLE_LIFETIME_SECONDS, RETRYABLE_REAP_PRICE,
-        RetryableError,
+        RetryableError, encode_retry_tx,
     },
 };
-use revm::precompile::PrecompileOutput;
+use revm::{context_interface::block::Block, precompile::PrecompileOutput};
 
 use crate::{
     ArbPrecompileError, ArbPrecompileResult, burn_all_revert, charge_precompile_gas,
@@ -306,27 +306,23 @@ fn handle_redeem(
     const PARAMS_SLOAD_GAS: u64 = 50;
     charge_precompile_gas(gas_used, PARAMS_SLOAD_GAS.saturating_mul(write_bytes));
 
-    let inc = retryable_state
-        .increment_num_tries_for(internals, ticket_id, now)
-        .map_err(|e| map_retryable_error(e, *gas_used))?;
-    charge_precompile_gas(gas_used, inc.extra_gas);
-    let nonce = match inc.outcome {
-        LookupOutcome::Found(n) => n,
-        LookupOutcome::NoTicket => {
-            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
-            return not_found_revert(ctx, gas_used, gas_limit);
-        }
+    let (retryable, reopen_extra) = retryable_state
+        .open_retryable_metered(internals, ticket_id, now)
+        .map_err(|err| map_retryable_error(err, *gas_used))?;
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, reopen_extra);
+    let Some(retryable) = retryable else {
+        return not_found_revert(ctx, gas_used, gas_limit);
     };
-    charge_precompile_gas(gas_used, 2 * STORAGE_READ_GAS);
+    let nonce = retryable
+        .increment_num_tries(internals)
+        .map_err(|err| map_retryable_error(err, *gas_used))?
+        - 1;
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
     charge_precompile_gas(gas_used, STORAGE_WRITE_GAS);
 
     let make_tx_reads = 5 + calldata_raw_size / 32;
     charge_precompile_gas(gas_used, make_tx_reads * STORAGE_READ_GAS);
-
-    let mut hash_input = [0u8; 64];
-    hash_input[..32].copy_from_slice(ticket_id.as_slice());
-    hash_input[32..].copy_from_slice(&U256::from(nonce).to_be_bytes::<32>());
-    let retry_tx_hash = keccak256(hash_input);
 
     let backlog_reservation = compute_backlog_update_cost(input, ctx, gas_used)?;
 
@@ -346,10 +342,26 @@ fn handle_redeem(
 
     let max_refund = U256::MAX;
     let submission_fee_refund = U256::ZERO;
+    let chain_id = U256::from(input.internals().chain_id());
+    let base_fee = U256::from(input.internals().block_env().basefee());
+    let retry_tx = retryable
+        .make_tx(
+            input.internals_mut(),
+            chain_id,
+            nonce,
+            base_fee,
+            gas_to_donate,
+            ticket_id,
+            caller,
+            max_refund,
+            submission_fee_refund,
+        )
+        .map_err(|err| map_retryable_error(err, *gas_used))?;
+    let retry_tx_hash = keccak256(encode_retry_tx(&retry_tx));
 
     let topic0 = redeem_scheduled_topic();
     let topic1 = ticket_id;
-    let topic2 = B256::from(retry_tx_hash);
+    let topic2 = retry_tx_hash;
     let mut seq_bytes = [0u8; 32];
     seq_bytes[24..32].copy_from_slice(&nonce.to_be_bytes());
     let topic3 = B256::from(seq_bytes);

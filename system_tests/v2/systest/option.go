@@ -414,8 +414,9 @@ func WithCheck(f func(*Env)) TestOption {
 	return func(b *builder) { b.checks = append(b.checks, func(e *Env) error { f(e); return nil }) }
 }
 
-// WithPostHook is WithCheck for a hook that returns its failure as an error. Use
-// WithCheck, whose function fails through the Env as a scenario does.
+// WithPostHook is WithCheck for a hook that returns its failure as an error.
+//
+// Deprecated: Use WithCheck, whose function fails through the Env as a scenario does.
 func WithPostHook(h Hook) TestOption {
 	return WithCheck(func(e *Env) { reportCheckErr(e.t, e, h(e)) })
 }
