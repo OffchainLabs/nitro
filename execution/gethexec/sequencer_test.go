@@ -324,77 +324,33 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 	})
 }
 
-// A tx added to the nonce failure cache in-block belongs to that cache: EndSequencing must
-// neither resolve nor requeue it on any path, while a nonce-too-low tx gets its error back.
-func TestEndSequencingSkipsNonceFailureCacheTxs(t *testing.T) {
-	newSeq := func(t *testing.T) (*Sequencer, chan error, chan error) {
-		configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
-		seq, err := NewSequencer(&ExecutionEngine{}, nil, configFetcher, nil, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cachedItem, cachedChan := makeTestQueueItem(t, 5, testBaseFee)
-		lowItem, lowChan := makeTestQueueItem(t, 1, testBaseFee)
-		tooLow := NonceError{sender: common.Address{1}, txNonce: 1, stateNonce: 3}
-		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
-			hooks: &FullSequencingHooks{
-				sequencedTxs: []sequencedTx{
-					{queueItem: cachedItem, err: txAddedToNonceFailureCache},
-					{queueItem: lowItem, err: tooLow},
-				},
-			},
-		}
-		return seq, cachedChan, lowChan
+// Nonce-too-low rejections are final: EndSequencing returns them to the submitter instead of
+// requeueing.
+func TestEndSequencingReturnsNonceTooLow(t *testing.T) {
+	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+	seq, err := NewSequencer(&ExecutionEngine{}, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	requireUnresolved := func(t *testing.T, cachedChan chan error) {
-		t.Helper()
-		select {
-		case res := <-cachedChan:
-			t.Errorf("cached tx was resolved with %v; the nonce failure cache owns it", res)
-		default:
-		}
+	item, resultChan := makeTestQueueItem(t, 1, testBaseFee)
+	tooLow := NonceError{sender: common.Address{1}, txNonce: 1, stateNonce: 3}
+	seq.pendingQueueItemsResults = &pendingQueueItemsResults{
+		hooks: &FullSequencingHooks{sequencedTxs: []sequencedTx{{queueItem: item, err: tooLow}}},
 	}
 
-	t.Run("block written", func(t *testing.T) {
-		seq, cachedChan, lowChan := newSeq(t)
-		seq.EndSequencing(context.Background(), nil)
-		requireUnresolved(t, cachedChan)
-		select {
-		case res := <-lowChan:
-			if !errors.Is(res, core.ErrNonceTooLow) {
-				t.Errorf("nonce-too-low tx got %v, want ErrNonceTooLow", res)
-			}
-		default:
-			t.Error("nonce-too-low tx was never resolved")
-		}
-		if n := seq.txRetryQueue.Len(); n != 0 {
-			t.Errorf("txRetryQueue.Len() = %d, want 0", n)
-		}
-	})
+	seq.EndSequencing(context.Background(), nil)
 
-	t.Run("retry", func(t *testing.T) {
-		seq, cachedChan, _ := newSeq(t)
-		seq.EndSequencing(context.Background(), execution.ErrRetrySequencer)
-		requireUnresolved(t, cachedChan)
-		if n := seq.txRetryQueue.Len(); n != 1 {
-			t.Errorf("txRetryQueue.Len() = %d, want 1 (only the tx outside the nonce failure cache)", n)
+	select {
+	case res := <-resultChan:
+		if !errors.Is(res, core.ErrNonceTooLow) {
+			t.Errorf("nonce-too-low tx got %v, want ErrNonceTooLow", res)
 		}
-	})
-
-	t.Run("block failed", func(t *testing.T) {
-		seq, cachedChan, lowChan := newSeq(t)
-		wantErr := errors.New("durable write failed")
-		seq.EndSequencing(context.Background(), wantErr)
-		requireUnresolved(t, cachedChan)
-		select {
-		case res := <-lowChan:
-			if !errors.Is(res, wantErr) {
-				t.Errorf("nonce-too-low tx got %v, want %v", res, wantErr)
-			}
-		default:
-			t.Error("nonce-too-low tx was never resolved")
-		}
-	})
+	default:
+		t.Error("nonce-too-low tx was never resolved")
+	}
+	if n := seq.txRetryQueue.Len(); n != 0 {
+		t.Errorf("txRetryQueue.Len() = %d, want 0", n)
+	}
 }
 
 func TestCheckHealthChosenSequencerDeadline(t *testing.T) {

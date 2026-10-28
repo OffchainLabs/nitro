@@ -264,8 +264,8 @@ func TestFullSequencingHooksFailsOnUnreportedResult(t *testing.T) {
 }
 
 // TestFullSequencingHooksTxFailedAddsToNonceFailureCache covers the in-block handoff: a
-// nonce-too-high rejection goes to the nonce failure cache and is recorded as such, while a
-// nonce-too-low rejection and any other error stay plain failures.
+// nonce-too-high rejection moves to the nonce failure cache and leaves the sequenced txs, while
+// a nonce-too-low rejection and any other error stay plain failures.
 func TestFullSequencingHooksTxFailedAddsToNonceFailureCache(t *testing.T) {
 	sender := common.Address{1}
 	tooHigh := NonceError{sender: sender, txNonce: 5, stateNonce: 3}
@@ -292,14 +292,14 @@ func TestFullSequencingHooksTxFailedAddsToNonceFailureCache(t *testing.T) {
 		t.Fatalf("nonce failure cache does not hold the nonce-too-high tx under its sender and nonce")
 	}
 	results := hooks.SequencedTxes()
-	if !errors.Is(results[0].Err, txAddedToNonceFailureCache) {
-		t.Errorf("nonce-too-high tx has err %v, want txAddedToNonceFailureCache", results[0].Err)
+	if len(results) != 2 {
+		t.Fatalf("got %d results, want 2 (the cached tx leaves the sequenced txs)", len(results))
 	}
-	if !errors.Is(results[1].Err, tooLow) {
-		t.Errorf("nonce-too-low tx has err %v, want %v", results[1].Err, tooLow)
+	if !errors.Is(results[0].Err, tooLow) {
+		t.Errorf("nonce-too-low tx has err %v, want %v", results[0].Err, tooLow)
 	}
-	if !errors.Is(results[2].Err, other) {
-		t.Errorf("failed tx has err %v, want %v", results[2].Err, other)
+	if !errors.Is(results[1].Err, other) {
+		t.Errorf("failed tx has err %v, want %v", results[1].Err, other)
 	}
 }
 

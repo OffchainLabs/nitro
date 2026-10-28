@@ -1366,9 +1366,7 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 			items := orderer.TakeRemaining()
 			if hooks != nil {
 				for _, st := range hooks.sequencedTxs {
-					if !st.inNonceFailureCache() {
-						items = append(items, st.queueItem)
-					}
+					items = append(items, st.queueItem)
 				}
 			}
 			for _, item := range items {
@@ -1547,18 +1545,14 @@ func (s *Sequencer) EndSequencing(ctx context.Context, errWhileSequencing error)
 		// Requeue for the next attempt; if we are no longer the active sequencer, the next
 		// backgroundForwarder tick forwards the retry queue, outside the createBlockMutex.
 		for _, st := range hooks.sequencedTxs {
-			if !st.inNonceFailureCache() {
-				s.txRetryQueue.Push(st.queueItem)
-			}
+			s.txRetryQueue.Push(st.queueItem)
 		}
 		return
 	}
 
 	if errWhileSequencing != nil {
 		for _, st := range hooks.sequencedTxs {
-			if !st.inNonceFailureCache() {
-				st.queueItem.returnResult(errWhileSequencing)
-			}
+			st.queueItem.returnResult(errWhileSequencing)
 		}
 	} else {
 		if s.pendingQueueItemsResults.block != nil {
@@ -1570,9 +1564,6 @@ func (s *Sequencer) EndSequencing(ctx context.Context, errWhileSequencing error)
 		var blockTxSize int64
 		blockOutOfGas := false
 		for _, st := range hooks.sequencedTxs {
-			if st.inNonceFailureCache() {
-				continue
-			}
 			queueItem := st.queueItem
 			err := st.err
 			if err == nil {
