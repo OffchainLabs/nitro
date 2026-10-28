@@ -17,11 +17,12 @@ func TestNodeOptionPanics(t *testing.T) {
 	}{
 		{"role twice on one node", []TestOption{WithL1(), WithFollower(Sequences(), Sequences())}, "Sequences given twice to one node"},
 		{"role twice across WithSequencer calls", []TestOption{WithSequencer(Validates()), WithSequencer(Validates())}, "Validates given twice to one node"},
+		{"AddressFilter twice", []TestOption{WithSequencer(AddressFilter()), WithSequencer(AddressFilter())}, "AddressFilter given twice to one node"},
+		{"AddressFilter on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(AddressFilter())}, "WithL3Follower takes only Config hooks"},
 		{"Sequences on the sequencer", []TestOption{WithSequencer(Sequences())}, "Sequences is for followers"},
 		{"ExecutionClientOnly on the sequencer", []TestOption{WithSequencer(ExecutionClientOnly())}, "ExecutionClientOnly is for followers"},
 		{"ExecutionClientOnly with Validates", []TestOption{WithFollower(Validates(), ExecutionClientOnly())}, "Validates conflicts with ExecutionClientOnly"},
 		{"ExecutionClientOnly with Sequences", []TestOption{WithL1(), WithFollower(Sequences(), ExecutionClientOnly())}, "Sequences conflicts with ExecutionClientOnly"},
-		{"follower without a parent chain", []TestOption{WithFollower()}, "WithFollower requires a parent chain"},
 		{"StartsLater on the sequencer", []TestOption{WithSequencer(StartsLater())}, "StartsLater is for followers"},
 		{"StartsLater on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(StartsLater())}, "WithL3Follower takes only Config hooks"},
 	}
@@ -85,9 +86,30 @@ func TestAStartsLaterFollowerGetsTheStartedCheck(t *testing.T) {
 	b.name = "X"
 	WithL1()(b)
 	WithFollower(StartsLater())(b)
-	hooks := expandMatrix(b, scheduleParams{})[0].PostHooks
-	if len(hooks) != 1 || reflect.ValueOf(hooks[0]).Pointer() != reflect.ValueOf(requireStarted).Pointer() {
-		t.Fatalf("post-hooks = %d, want only requireStarted", len(hooks))
+	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	if len(checks) != 1 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf(requireStarted).Pointer() {
+		t.Fatalf("checks = %d, want only requireStarted", len(checks))
+	}
+}
+
+func TestWithAddressFilterMayRepeat(t *testing.T) {
+	b := newBuilder()
+	WithAddressFilter()(b)
+	WithAddressFilter()(b)
+	if !b.sequencer.addressFilter {
+		t.Fatal("WithAddressFilter left the sequencer without a filter")
+	}
+}
+
+func TestFollowerWithoutAParentChain(t *testing.T) {
+	b := newBuilder()
+	WithFollower()(b)
+	b.validate()
+	if got := b.topology(); got != TopologyMultiNode {
+		t.Fatalf("topology = %v, want TopologyMultiNode", got)
+	}
+	if b.freeze("").parentChain {
+		t.Fatal("a follower added a parent chain")
 	}
 }
 

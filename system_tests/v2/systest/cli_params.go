@@ -199,7 +199,7 @@ func printDryRun(items []scheduledTest) {
 // "l1 seq(validates) follower(stakes) l3".
 func nodesColumn(it scheduledTest) string {
 	var nodes []string
-	if it.Spec.Topology != TopologyL2Only {
+	if it.Spec.parentChain {
 		nodes = append(nodes, "l1")
 	}
 	seqRoles := validationRoles(it.overrides.Sequencer)

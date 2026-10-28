@@ -1,32 +1,32 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use alloy_eips::eip4895::GWEI_TO_WEI;
 use alloy_primitives::{Address, B256, U256, address};
-use arbos::tx_processor::{
-    EndTxNormalParams, GasChargingError, GasChargingParams, RevertedTxAction, TxProcessor,
+use arb_chainspec::arbos_version::{ARBOS_VERSION_30, ARBOS_VERSION_50};
+use arbos::{
+    l1_pricing::BATCH_POSTER_ADDRESS,
+    tx_processor::{
+        EndTxNormalParams, GasChargingError, GasChargingParams, RevertedTxAction, TxProcessor,
+    },
 };
-
-const ARBOS_V30: u64 = 30;
-const ARBOS_V50: u64 = 50;
-const ONE_GWEI: u64 = 1_000_000_000;
-const BATCH_POSTER: Address = arbos::l1_pricing::BATCH_POSTER_ADDRESS;
 
 fn default_charging_params() -> GasChargingParams {
     GasChargingParams {
-        base_fee: U256::from(ONE_GWEI),
+        base_fee: U256::from(GWEI_TO_WEI),
         poster_cost: U256::ZERO,
         is_gas_estimation: false,
         is_eth_call: false,
         skip_l1_charging: false,
-        min_base_fee: U256::from(ONE_GWEI / 10),
+        min_base_fee: U256::from(GWEI_TO_WEI / 10),
         per_block_gas_limit: 32_000_000,
         per_tx_gas_limit: 32_000_000,
-        arbos_version: ARBOS_V30,
+        arbos_version: ARBOS_VERSION_30,
     }
 }
 
 #[test]
 fn new_tx_processor_with_batch_poster_coinbase_is_not_delayed_inbox() {
-    let p = TxProcessor::new(BATCH_POSTER);
+    let p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     assert!(!p.drop_tip(9));
 }
 
@@ -39,7 +39,7 @@ fn new_tx_processor_with_other_coinbase_is_delayed_inbox() {
 
 #[test]
 fn drop_tip_version_gating() {
-    let p = TxProcessor::new(BATCH_POSTER);
+    let p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     assert!(p.drop_tip(0));
     assert!(p.drop_tip(8));
     assert!(!p.drop_tip(9));
@@ -49,7 +49,7 @@ fn drop_tip_version_gating() {
 
 #[test]
 fn paid_gas_price_uses_base_fee_except_v9() {
-    let p = TxProcessor::new(BATCH_POSTER);
+    let p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let bf = U256::from(100u64);
     let gp = U256::from(150u64);
     assert_eq!(p.get_paid_gas_price(0, bf, gp), bf);
@@ -61,7 +61,7 @@ fn paid_gas_price_uses_base_fee_except_v9() {
 
 #[test]
 fn gas_price_op_pre_v3_returns_raw_price() {
-    let p = TxProcessor::new(BATCH_POSTER);
+    let p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let bf = U256::from(100u64);
     let gp = U256::from(150u64);
     assert_eq!(p.gas_price_op(0, bf, gp), gp);
@@ -71,7 +71,7 @@ fn gas_price_op_pre_v3_returns_raw_price() {
 
 #[test]
 fn push_pop_program_tracks_depth() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let addr = address!("AAAA000000000000000000000000000000000000");
     assert!(!p.is_reentrant(&addr));
 
@@ -92,7 +92,7 @@ fn push_pop_program_tracks_depth() {
 
 #[test]
 fn push_distinct_programs_dont_interfere() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let a = address!("AAAA000000000000000000000000000000000000");
     let b = address!("BBBB000000000000000000000000000000000000");
     p.push_program(a);
@@ -106,7 +106,7 @@ fn push_distinct_programs_dont_interfere() {
 
 #[test]
 fn reverted_tx_hook_no_hash_returns_none() {
-    let p = TxProcessor::new(BATCH_POSTER);
+    let p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     assert_eq!(
         p.reverted_tx_hook(None, Some(50_000), false),
         RevertedTxAction::None
@@ -116,7 +116,7 @@ fn reverted_tx_hook_no_hash_returns_none() {
 
 #[test]
 fn reverted_tx_hook_pre_recorded_returns_revert_with_adjusted_gas() {
-    let p = TxProcessor::new(BATCH_POSTER);
+    let p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let action = p.reverted_tx_hook(Some(B256::repeat_byte(0xAB)), Some(50_000), false);
     assert_eq!(
         action,
@@ -128,14 +128,14 @@ fn reverted_tx_hook_pre_recorded_returns_revert_with_adjusted_gas() {
 
 #[test]
 fn reverted_tx_hook_filtered_returns_filtered_action() {
-    let p = TxProcessor::new(BATCH_POSTER);
+    let p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let action = p.reverted_tx_hook(Some(B256::repeat_byte(0xCD)), None, true);
     assert_eq!(action, RevertedTxAction::FilteredTx);
 }
 
 #[test]
 fn gas_charging_zero_base_fee_skips_l1_cost() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let mut gas = 1_000_000u64;
     let mut params = default_charging_params();
     params.base_fee = U256::ZERO;
@@ -147,7 +147,7 @@ fn gas_charging_zero_base_fee_skips_l1_cost() {
 
 #[test]
 fn gas_charging_skip_l1_charging_skips_poster_cost() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let mut gas = 1_000_000u64;
     let mut params = default_charging_params();
     params.poster_cost = U256::from(1_000_000u64);
@@ -159,10 +159,10 @@ fn gas_charging_skip_l1_charging_skips_poster_cost() {
 
 #[test]
 fn gas_charging_charges_poster_gas_when_cost_present() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let mut gas = 1_000_000u64;
     let mut params = default_charging_params();
-    params.poster_cost = U256::from(100_000u64) * U256::from(ONE_GWEI);
+    params.poster_cost = U256::from(100_000u64) * U256::from(GWEI_TO_WEI);
 
     p.gas_charging_hook(&mut gas, 21_000, &params).unwrap();
     assert_eq!(p.nonrefundable_gas(), 100_000);
@@ -171,10 +171,10 @@ fn gas_charging_charges_poster_gas_when_cost_present() {
 
 #[test]
 fn gas_charging_intrinsic_too_low_returns_error() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let mut gas = 50u64;
     let mut params = default_charging_params();
-    params.poster_cost = U256::from(100_000u64) * U256::from(ONE_GWEI);
+    params.poster_cost = U256::from(100_000u64) * U256::from(GWEI_TO_WEI);
 
     let err = p.gas_charging_hook(&mut gas, 21_000, &params).unwrap_err();
     assert!(matches!(err, GasChargingError::IntrinsicGasTooLow));
@@ -182,7 +182,7 @@ fn gas_charging_intrinsic_too_low_returns_error() {
 
 #[test]
 fn gas_charging_holds_compute_gas_above_per_block_limit() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let mut gas = 100_000_000u64;
     let mut params = default_charging_params();
     params.per_block_gas_limit = 32_000_000;
@@ -194,10 +194,10 @@ fn gas_charging_holds_compute_gas_above_per_block_limit() {
 
 #[test]
 fn gas_charging_per_tx_limit_at_v50_uses_per_tx() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let mut gas = 100_000_000u64;
     let mut params = default_charging_params();
-    params.arbos_version = ARBOS_V50;
+    params.arbos_version = ARBOS_VERSION_50;
     params.per_block_gas_limit = u64::MAX;
     params.per_tx_gas_limit = 1_000_000;
     let intrinsic = 21_000u64;
@@ -208,7 +208,7 @@ fn gas_charging_per_tx_limit_at_v50_uses_per_tx() {
 
 #[test]
 fn gas_charging_eth_call_does_not_hold_gas() {
-    let mut p = TxProcessor::new(BATCH_POSTER);
+    let mut p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let mut gas = 100_000_000u64;
     let mut params = default_charging_params();
     params.is_eth_call = true;
@@ -221,21 +221,21 @@ fn gas_charging_eth_call_does_not_hold_gas() {
 
 #[test]
 fn end_tx_normal_distributes_total_to_network_when_no_infra() {
-    let p = TxProcessor::new(BATCH_POSTER);
+    let p = TxProcessor::new(BATCH_POSTER_ADDRESS);
     let params = EndTxNormalParams {
         gas_used: 100_000,
-        gas_price: U256::from(ONE_GWEI),
-        base_fee: U256::from(ONE_GWEI),
-        coinbase: BATCH_POSTER,
+        gas_price: U256::from(GWEI_TO_WEI),
+        base_fee: U256::from(GWEI_TO_WEI),
+        coinbase: BATCH_POSTER_ADDRESS,
         network_fee_account: address!("00000000000000000000000000000000000A4B05"),
         infra_fee_account: Address::ZERO,
-        min_base_fee: U256::from(ONE_GWEI / 2),
-        arbos_version: ARBOS_V30,
+        min_base_fee: U256::from(GWEI_TO_WEI / 2),
+        arbos_version: ARBOS_VERSION_30,
     };
     let dist = p.compute_end_tx_fee_distribution(&params);
     assert_eq!(
         dist.network_fee_amount,
-        U256::from(100_000u64) * U256::from(ONE_GWEI)
+        U256::from(100_000u64) * U256::from(GWEI_TO_WEI)
     );
     assert_eq!(dist.infra_fee_amount, U256::ZERO);
     assert_eq!(dist.poster_fee_amount, U256::ZERO);

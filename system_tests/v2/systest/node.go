@@ -23,9 +23,9 @@ func WithSequencer(opts ...NodeOption) TestOption {
 	}
 }
 
-// WithFollower adds a follower, an L2 node that syncs the sequencer's chain from the
-// parent chain's inbox, in env.Followers order. Panics unless the test passes WithL1
-// or an option that implies it.
+// WithFollower adds a follower, an L2 node that syncs the sequencer's chain, in
+// env.Followers order. The follower reads the parent chain's inbox, or the
+// sequencer's feed when the test has no parent chain. A Config hook can change the feed URL.
 func WithFollower(opts ...NodeOption) TestOption {
 	return func(b *builder) {
 		var f nodeSpec
@@ -49,11 +49,12 @@ type nodeSpec struct {
 	stakes            bool
 	sequences         bool
 	startsLater       bool
+	addressFilter     bool
 	parentChainFaults bool
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.startsLater || s.parentChainFaults
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.startsLater || s.addressFilter || s.parentChainFaults
 }
 
 // Validates runs a block validator on this node against the test binary's shared
@@ -104,6 +105,12 @@ func ExecutionClientOnly() NodeOption {
 // Config of a follower declared after it. Followers only.
 func StartsLater() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.startsLater, "StartsLater") }
+}
+
+// AddressFilter turns on transaction filtering on this node, starting from an
+// empty list that the node's SetFilteredAddresses replaces.
+func AddressFilter() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.addressFilter, "AddressFilter") }
 }
 
 // ParentChainFaults lets the scenario inject faults into this node's parent-chain
