@@ -34,6 +34,8 @@ pub fn run_with<O: WavmioOracle, R: PreimageResolver>(oracle: &mut O, resolver: 
     // word.
     let (target, end) = exit_early::read_recorded_end_state(oracle, target_parent_chain_block_hash);
     if target == GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH {
+        // Genesis holds no batches, so the run must start at (0, 0).
+        assert_batch_in_bounds(oracle.inbox_position(), oracle.position_within_message(), 0);
         println!("arb-replay mel halt: genesis, finished");
         return HaltStatus::Finished;
     }
@@ -178,11 +180,21 @@ mod tests {
         let mut oracle = MockOracle::serving(
             GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH,
             fixture().to_bytes().to_vec(),
-        )
-        .starting_at(1, 0);
+        );
 
         assert_eq!(oracle.run(&Preimages::new()), HaltStatus::Finished);
         assert!(oracle.wrote_nothing());
+    }
+
+    #[test]
+    #[should_panic(expected = "position (1, 0) is past the target batch count 0")]
+    fn run_with_traps_at_genesis_past_the_start() {
+        let mut oracle = MockOracle::serving(
+            GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH,
+            fixture().to_bytes().to_vec(),
+        )
+        .starting_at(1, 0);
+        oracle.run(&Preimages::new());
     }
 
     #[test]

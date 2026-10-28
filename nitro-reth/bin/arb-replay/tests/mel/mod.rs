@@ -340,8 +340,7 @@ fn replay_wasm_mel_finishes_without_jumping_when_started_at_the_batch_count() {
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_mel_finishes_at_genesis_without_reading_a_header() {
-    let mut served = serve(GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH, &end_at(1, 0));
-    served.start_batch = 1;
+    let served = serve(GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH, &end_at(1, 0));
     let run = run_mel(&served);
     run.assert_finished();
     run.assert_wrote_nothing();
@@ -350,6 +349,14 @@ fn replay_wasm_mel_finishes_at_genesis_without_reading_a_header() {
         6,
         "only the two stand-in hops: genesis names no block"
     );
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_mel_traps_at_genesis_past_the_start() {
+    let mut served = serve(GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH, &end_at(1, 0));
+    served.start_batch = 1;
+    assert_mel_traps(&served, "position (1, 0) is past the target batch count 0");
 }
 
 #[test]
