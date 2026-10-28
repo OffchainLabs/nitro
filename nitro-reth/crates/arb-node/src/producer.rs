@@ -22,14 +22,13 @@ use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
-    eth::EthBlockExecutionCtx,
 };
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
     block_producer::{BlockProducerError, ProducedBlock, execute_and_commit_tx, take_block_bundle},
-    build::{encode_extra_fields, is_block_gas_limit_reached},
+    build::{block_execution_ctx, is_block_gas_limit_reached},
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbPrimitives, ArbReceipt, signed_tx::ArbTransactionSigned};
@@ -38,12 +37,8 @@ use arb_rpc::{
     stylus_tracer::{cache_trace, with_trace_buffer},
 };
 use arbos::{
-    header::{
-        ArbHeaderInfo, BlockDerivation, ExecutionOutcome, ParentBlock, block_send_root,
-        derive_arb_header_info, derive_next_block, finalize_header, provisional_header,
-        read_l2_base_fee, slot_over_bundle,
-    },
-    internal_tx::{self, create_internal_tx},
+    header::{BlockDerivation, ExecutionOutcome, ParentBlock, derive_block, finalize_block},
+    internal_tx::{build_batch_posting_report_tx, start_block_tx},
     parse_l2::{
         ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
     },
@@ -247,25 +242,14 @@ impl BlockContext {
         parent_header: SealedHeader<Header>,
         state_provider: &(dyn StateProvider + Send),
     ) -> Result<Self, BlockProducerError> {
-        let parent = ParentBlock {
-            hash: parent_header.hash(),
-            number: parent_header.number(),
-            timestamp: parent_header.timestamp(),
-            mix_hash: parent_header.mix_hash().unwrap_or_default(),
-            gas_limit: parent_header.gas_limit(),
-            base_fee_per_gas: parent_header.base_fee_per_gas(),
-        };
-        let derived = derive_next_block(parent, &input.message.header);
-        let read_slot = |address: Address, slot: B256| state_provider.storage(address, slot);
-        let base_fee_from_state = read_l2_base_fee(&read_slot)
-            .map_err(|err| BlockProducerError::Storage(err.to_string()))?;
-        let provisional_header = provisional_header(
-            &parent,
-            &derived,
+        let parent = ParentBlock::with_hash(parent_header.hash(), &parent_header);
+        let (derived, provisional_header) = derive_block(
+            parent,
             &input.message.header,
             input.delayed_messages_read,
-            base_fee_from_state,
-        );
+            &|address: Address, slot: B256| state_provider.storage(address, slot),
+        )
+        .map_err(|err| BlockProducerError::Storage(err.to_string()))?;
         Ok(Self {
             parent_header,
             derived,
@@ -284,16 +268,15 @@ impl BlockContext {
         state_root: B256,
         gas_used: u64,
     ) -> Result<(SealedBlock<Block<ArbTransactionSigned>>, B256), BlockProducerError> {
-        let arb_info =
-            derive_header_info_from_state(state_provider, bundle, input.message.header.poster)?;
-        let parent_extra = self.parent_header.extra_data();
-        let send_root = block_send_root(arb_info.as_ref(), parent_extra);
-        let header = finalize_header(
+        let (header, send_root) = finalize_block(
             self.provisional_header.clone(),
-            arb_info.as_ref(),
-            parent_extra,
+            self.parent_header.extra_data(),
+            bundle,
+            |address: Address, slot: B256| state_provider.storage(address, slot),
+            input.message.header.poster,
             &ExecutionOutcome::new(&transactions, receipts, gas_used, state_root),
-        );
+        )
+        .map_err(|err| BlockProducerError::Storage(err.to_string()))?;
         let block = Block::<ArbTransactionSigned> {
             header,
             body: BlockBody {
@@ -945,18 +928,13 @@ where
             .map_err(|err| BlockProducerError::Execution(err.to_string()))?;
         }
 
-        let execution_context = EthBlockExecutionCtx {
-            tx_count_hint: Some(parsed_transactions.len() + 2), // +2 for internal txs
-            parent_hash: context.parent_header.hash(),
-            parent_beacon_block_root: None,
-            ommers: &[],
-            withdrawals: None,
-            slot_number: None,
-            extra_data: encode_extra_fields(
-                context.parent_header.extra_data(),
-                input.delayed_messages_read,
-            ),
-        };
+        let execution_context = block_execution_ctx(
+            context.parent_header.hash(),
+            context.parent_header.extra_data(),
+            input.delayed_messages_read,
+            // StartBlock and a possible batch posting report, then the message's own.
+            parsed_transactions.len() + 2,
+        );
         let evm = self
             .evm_config
             .block_executor_factory()
@@ -1130,20 +1108,12 @@ where
     ) -> Result<Vec<ArbTransactionSigned>, BlockProducerError> {
         let mut transactions: Vec<ArbTransactionSigned> = Vec::new();
 
-        let l1_base_fee = input.message.header.l1_base_fee.unwrap_or(U256::ZERO);
-        let start_block_data = internal_tx::encode_start_block(
-            l1_base_fee,
-            input.message.header.block_number,
-            context.derived.number,
-            context.derived.time_passed,
-        );
-
-        let start_block_tx = create_internal_tx(chain_id, &start_block_data);
+        let start_block = start_block_tx(chain_id, &input.message.header, &context.derived);
         let transaction_start = Instant::now();
-        execute_and_commit_tx(executor, &start_block_tx, "StartBlock")?;
+        execute_and_commit_tx(executor, &start_block, "StartBlock")?;
         self.engine_metrics
             .record_transaction_execution(transaction_start.elapsed());
-        transactions.push(start_block_tx);
+        transactions.push(start_block);
 
         // Warm sender caches in parallel.
         let sender_recovery_start = Instant::now();
@@ -1171,7 +1141,7 @@ where
                     continue;
                 }
                 ParsedTransaction::BatchPostingReport(report) => {
-                    let report_tx = internal_tx::build_batch_posting_report_tx(
+                    let report_tx = build_batch_posting_report_tx(
                         chain_id,
                         context.derived.arbos_version,
                         report,
@@ -1479,20 +1449,6 @@ where
 // ---------------------------------------------------------------------------
 // Helper functions
 // ---------------------------------------------------------------------------
-
-/// Derive ArbHeaderInfo from post-execution state.
-fn derive_header_info_from_state(
-    state_provider: &dyn StateProvider,
-    bundle_state: &BundleState,
-    coinbase: Address,
-) -> Result<Option<ArbHeaderInfo>, BlockProducerError> {
-    let read_slot = slot_over_bundle(bundle_state, |addr, slot| {
-        state_provider.storage(addr, slot)
-    });
-
-    derive_arb_header_info(&read_slot, coinbase)
-        .map_err(|err| BlockProducerError::Storage(err.to_string()))
-}
 
 /// Runs the retry transactions queued by the previous transaction in the same block. Retries
 /// queued by a retry run after the ones already waiting.
