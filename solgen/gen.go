@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,12 +38,10 @@ type FoundryArtifact struct {
 }
 
 type moduleInfo struct {
-	contractNames []string
-	abis          []string
-	bytecodes     []string
+	contracts []contract
 }
 
-// moduleSet is keyed by package directory under solgen/go.
+// moduleSet is keyed by package directory under solgen/go, such as "mel0/rollupgen".
 type moduleSet map[string]*moduleInfo
 
 func (m moduleSet) get(dir string) *moduleInfo {
@@ -52,19 +52,32 @@ func (m moduleSet) get(dir string) *moduleInfo {
 }
 
 func (m *moduleInfo) addArtifact(artifact HardHatArtifact) {
-	abi, err := json.Marshal(artifact.Abi)
-	if err != nil {
-		log.Fatal(err)
+	m.add(newContract(artifact))
+}
+
+func (m *moduleInfo) addContracts(cs contracts) {
+	for _, name := range slices.Sorted(maps.Keys(cs)) {
+		m.add(cs[name])
 	}
-	m.contractNames = append(m.contractNames, artifact.ContractName)
-	m.abis = append(m.abis, string(abi))
-	m.bytecodes = append(m.bytecodes, artifact.Bytecode)
+}
+
+func (m *moduleInfo) add(c contract) {
+	m.contracts = append(m.contracts, c)
+}
+
+func (m *moduleInfo) bindInputs() (names, abis, bytecodes []string) {
+	for _, c := range m.contracts {
+		names = append(names, c.ContractName)
+		abis = append(abis, c.abi)
+		bytecodes = append(bytecodes, c.Bytecode)
+	}
+	return names, abis, bytecodes
 }
 
 func (m *moduleInfo) exportABIs(dest string) {
-	for i, name := range m.contractNames {
-		path := filepath.Join(dest, name+".abi")
-		abi := m.abis[i] + "\n"
+	for _, c := range m.contracts {
+		path := filepath.Join(dest, c.ContractName+".abi")
+		abi := c.abi + "\n"
 
 		// #nosec G306
 		err := os.WriteFile(path, []byte(abi), 0o644)
@@ -92,16 +105,28 @@ func main() {
 	}
 	root := filepath.Dir(filename)
 	parent := filepath.Dir(root)
-	_, current := readManifest(filepath.Join(root, "generations.json"))
+	manifest, current := readManifest(filepath.Join(root, "generations.json"))
+	gens := make([]loadedGeneration, len(manifest.Generations))
+	for i, gen := range manifest.Generations {
+		var err error
+		if gens[i], err = loadGeneration(parent, gen); err != nil {
+			log.Fatal("could not load generation ", gen.Name, ": ", err)
+		}
+	}
 
-	hardHatPaths := slices.Concat(
-		glob(filepath.Join(parent, current.Checkout, "build", "contracts", "src", "*", "*.sol", "*.json")),
+	versioned := map[string]bool{}
+	for _, v := range compareGenerations(gens) {
+		fmt.Printf("versioning src/%s: %s\n", v.dir, v.reason)
+		versioned[v.dir] = true
+	}
+	modules := assignModules(gens, current.Name, versioned)
+
+	legacyPaths := slices.Concat(
 		glob(filepath.Join(parent, "contracts-legacy", "build", "contracts", "src", "*", "*.sol", "*.json")),
 		glob(filepath.Join(parent, "safe-smart-account", "build", "artifacts", "contracts", "*", "*.sol", "*.json")),
 		glob(filepath.Join(parent, "safe-smart-account", "build", "artifacts", "contracts", "*.sol", "*.json")),
 	)
-	modules := moduleSet{}
-	for _, path := range hardHatPaths {
+	for _, path := range legacyPaths {
 		if !skipArtifact(path) {
 			modules.get(artifactModule(path)).addArtifact(readHardHatArtifact(path))
 		}
@@ -122,21 +147,23 @@ func main() {
 		modules.get("upgrade_executorgen").addArtifact(readHardHatArtifact(upgExecutorPath))
 	}
 
-	for module, info := range modules {
+	for dir, info := range modules {
+		pkg := filepath.Base(dir)
+		names, abis, bytecodes := info.bindInputs()
 		code, err := abigen.Bind(
-			info.contractNames,
-			info.abis,
-			info.bytecodes,
+			names,
+			abis,
+			bytecodes,
 			nil,
-			module,
+			pkg,
 			nil,
 			nil,
 		)
 		if err != nil {
-			log.Fatal(err)
+			log.Fatal("binding solgen/go/", dir, ": ", err)
 		}
 
-		folder := filepath.Join(root, "go", module)
+		folder := filepath.Join(root, "go", dir)
 
 		err = os.MkdirAll(folder, 0o755)
 		if err != nil {
@@ -147,7 +174,7 @@ func main() {
 			#nosec G306
 			This file contains no private information so the permissions can be lenient
 		*/
-		err = os.WriteFile(filepath.Join(folder, module+".go"), []byte(code), 0o644)
+		err = os.WriteFile(filepath.Join(folder, pkg+".go"), []byte(code), 0o644)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -226,9 +253,141 @@ func (m generationManifest) validate() (generation, error) {
 	return m.Generations[i], nil
 }
 
+type contract struct {
+	HardHatArtifact
+	abi string // canonical JSON, see newContract
+}
+
+type contracts map[string]contract       // contract name -> contract
+type artifactsByDir map[string]contracts // source directory -> its contracts
+
+var errDuplicateContract = errors.New("duplicate contract name")
+
+// A name must be unique within dir: abigen keys a package's contracts by name.
+func (a artifactsByDir) add(dir string, c contract) error {
+	if a[dir] == nil {
+		a[dir] = contracts{}
+	}
+	if _, exists := a[dir][c.ContractName]; exists {
+		return fmt.Errorf("%w: %s in src/%s", errDuplicateContract, c.ContractName, dir)
+	}
+	a[dir][c.ContractName] = c
+	return nil
+}
+
+type loadedGeneration struct {
+	generation
+	artifacts artifactsByDir
+}
+
+type versionedDir struct {
+	dir    string
+	reason string
+}
+
+// Re-encoding sorts object keys and drops whitespace, so only content and array
+// order count as an ABI difference.
+func newContract(artifact HardHatArtifact) contract {
+	abi, err := json.Marshal(artifact.Abi)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return contract{HardHatArtifact: artifact, abi: string(abi)}
+}
+
+var errNoArtifacts = errors.New("no contract artifacts")
+
+func loadGeneration(parent string, gen generation) (loadedGeneration, error) {
+	src := filepath.Join(parent, gen.Checkout, "build", "contracts", "src")
+	artifacts := artifactsByDir{}
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".json") || !strings.HasSuffix(filepath.Dir(path), ".sol") || skipArtifact(path) {
+			return nil
+		}
+		dir, err := filepath.Rel(src, sourceDir(path))
+		if err != nil {
+			return err
+		}
+		return artifacts.add(filepath.ToSlash(dir), newContract(readHardHatArtifact(path)))
+	})
+	if err != nil {
+		return loadedGeneration{}, err
+	}
+	if len(artifacts) == 0 {
+		return loadedGeneration{}, fmt.Errorf("%w under %s", errNoArtifacts, src)
+	}
+	return loadedGeneration{generation: gen, artifacts: artifacts}, nil
+}
+
+func compareGenerations(gens []loadedGeneration) []versionedDir {
+	dirs := map[string]bool{}
+	for _, gen := range gens {
+		for dir := range gen.artifacts {
+			dirs[dir] = true
+		}
+	}
+	var versioned []versionedDir
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+		if reason, differs := dirDiffers(dir, gens); differs {
+			versioned = append(versioned, versionedDir{dir: dir, reason: reason})
+		}
+	}
+	return versioned
+}
+
+// Any two generations differ only if two adjacent ones do, so the manifest order
+// changes only the reason, not the result.
+func dirDiffers(dir string, gens []loadedGeneration) (string, bool) {
+	names := map[string]bool{}
+	for _, gen := range gens {
+		for name := range gen.artifacts[dir] {
+			names[name] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		for i := 1; i < len(gens); i++ {
+			prev, inPrev := gens[i-1].artifacts[dir][name]
+			cur, inCur := gens[i].artifacts[dir][name]
+			switch {
+			case inPrev && !inCur:
+				return fmt.Sprintf("%s exists in %s but not %s", name, gens[i-1].Name, gens[i].Name), true
+			case !inPrev && inCur:
+				return fmt.Sprintf("%s exists in %s but not %s", name, gens[i].Name, gens[i-1].Name), true
+			case prev.abi != cur.abi:
+				return fmt.Sprintf("%s ABI differs between %s and %s", name, gens[i-1].Name, gens[i].Name), true
+			}
+		}
+	}
+	return "", false
+}
+
+// Bytecode is not compared, so a shared package's deploy functions deploy the
+// current generation's contracts.
+func assignModules(gens []loadedGeneration, current string, versioned map[string]bool) moduleSet {
+	modules := moduleSet{}
+	for _, gen := range gens {
+		for _, dir := range slices.Sorted(maps.Keys(gen.artifacts)) {
+			if gen.Name == current {
+				modules.get(moduleName(dir)).addContracts(gen.artifacts[dir])
+			}
+			if versioned[dir] {
+				modules.get(filepath.Join(gen.Name, moduleName(dir))).addContracts(gen.artifacts[dir])
+			}
+		}
+	}
+	return modules
+}
+
 // Precompile bindings come from contracts-local.
 func skipArtifact(path string) bool {
-	return strings.Contains(path, ".dbg.json") || strings.Contains(path, "precompiles")
+	return strings.HasSuffix(path, ".dbg.json") || filepath.Base(sourceDir(path)) == "precompiles"
+}
+
+func moduleName(srcDir string) string {
+	return strings.NewReplacer("-", "_", "/", "_").Replace(srcDir) + "gen"
 }
 
 // HardHat writes artifacts to .../<dir>/<File>.sol/<Contract>.json.
