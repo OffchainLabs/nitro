@@ -586,6 +586,9 @@ type Sequencer struct {
 
 	pendingDelayedMsgCommit bool
 
+	// forwardingPass is set while backgroundForwarder runs, when txs it drained may sit in no queue.
+	forwardingPass atomic.Bool
+
 	eventFilter *eventfilter.EventFilter
 	// Set once at construction; atomic only so the test-only setter can swap
 	// it while background readers (e.g. the filter-set reporting loop) run.
@@ -1854,6 +1857,10 @@ func (s *Sequencer) backgroundForwarder(_ context.Context) time.Duration {
 	sequencerQueueGauge.Update(txQueueLen)
 	sequencerQueueHistogram.Update(txQueueLen)
 
+	// Set before reading the forwarder, because an Activate between that read and the drain still
+	// leaves the drained txs outside every queue until the disabled forwarder hands them back.
+	s.forwardingPass.Store(true)
+	defer s.forwardingPass.Store(false)
 	forwarder := s.getForwarder()
 	if forwarder != nil {
 		queueItems := s.drainQueueItems(math.MaxInt)
@@ -1984,12 +1991,14 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
-// QuiescentForTesting reports whether no regular tx is queued and no sequencing turn is running or
-// waiting for EndSequencing. Parked nonce failures wait for their predecessor and don't count.
+// QuiescentForTesting reports whether no regular tx is queued or being forwarded, and no sequencing
+// turn is running or waiting for EndSequencing. Parked nonce failures wait for their predecessor
+// and don't count.
 func (s *Sequencer) QuiescentForTesting() bool {
 	s.createBlockMutex.Lock()
 	defer s.createBlockMutex.Unlock()
-	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs()
+	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs() &&
+		!s.forwardingPass.Load()
 }
 
 // PendingRegularTxCountForTesting returns how many regular txs wait in the incoming, retry, and

@@ -1035,6 +1035,7 @@ func TestQuiescentForTesting(t *testing.T) {
 		"retry queue":           {func(s *Sequencer, item txQueueItem) { s.txRetryQueue.Push(item) }, false, 1},
 		"auction resolution tx": {func(s *Sequencer, item txQueueItem) { s.timeboostAuctionResolutionTxQueue <- item }, false, 1},
 		"staged delayed commit": {func(s *Sequencer, _ txQueueItem) { s.pendingDelayedMsgCommit = true }, false, 0},
+		"forwarding pass":       {func(s *Sequencer, _ txQueueItem) { s.forwardingPass.Store(true) }, false, 0},
 		"parked nonce failure": {func(s *Sequencer, item txQueueItem) {
 			s.nonceFailures.Add(NonceError{txNonce: 1}, item)
 		}, true, 0},

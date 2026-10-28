@@ -359,7 +359,7 @@ func (h *L2Handle) WaitForSequencerQuiescent() {
 		node: h.name,
 		desc: "the sequencer to go quiescent",
 		check: func() (bool, string, error) {
-			// QuiescentForTesting can't see txs a forwarding sequencer has drained but not yet forwarded.
+			// A forwarding sequencer's txs are sequenced on its forward target, which this wait doesn't watch.
 			if !seq.IsActive() && seq.ForwardTarget() != "" {
 				return false, "", errors.New("the sequencer is paused and forwarding")
 			}
@@ -371,7 +371,7 @@ func (h *L2Handle) WaitForSequencerQuiescent() {
 				return false, "", fmt.Errorf("%d txs are queued on a paused sequencer with no forwarder", pending)
 			}
 			if pending == 0 {
-				return false, "a sequencing turn still open", nil
+				return false, "a sequencing turn or forwarding pass still open", nil
 			}
 			return false, fmt.Sprintf("%d regular txs queued", pending), nil
 		},
