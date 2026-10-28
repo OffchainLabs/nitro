@@ -21,14 +21,13 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbos/util"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/transactionfeed"
 	"github.com/offchainlabs/nitro/util/changefeed"
 )
 
 func withTransactionFeed(mutate ...func(*transactionfeed.ServerConfig)) systest.TestOption {
-	return systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
+	return systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 		feed := transactionfeed.DefaultServerConfig
 		feed.Enable = true
 		feed.Addr = "127.0.0.1"
@@ -38,7 +37,7 @@ func withTransactionFeed(mutate ...func(*transactionfeed.ServerConfig)) systest.
 		for _, m := range mutate {
 			m(&feed)
 		}
-		cfg.TransactionFeed = feed
+		cfg.Exec.TransactionFeed = feed
 	})
 }
 

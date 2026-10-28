@@ -20,15 +20,15 @@ use arb_storage::{
         L1_PRICING_SUBSPACE, L2_PRICING_SUBSPACE, root_slot, subspace_slot,
     },
 };
-use reth_primitives_traits::{Recovered, WithEncoded};
+use reth_primitives_traits::WithEncoded;
 use reth_rpc::eth::core::EthApiInner;
 use reth_rpc_convert::{RpcConvert, RpcTxReq};
 use reth_rpc_eth_api::{
     EthApiTypes, FromEvmError, RpcNodeCore, RpcNodeCoreExt,
     helpers::{
-        Call, EthApiSpec, EthBlocks, EthCall, EthFees, EthSigner, EthState, EthTransactions,
-        GetBlockAccessList, LoadBlock, LoadFee, LoadPendingBlock, LoadReceipt, LoadState,
-        LoadTransaction, SpawnBlocking, Trace, estimate::EstimateCall,
+        Call, EthApiSpec, EthBlocks, EthCall, EthFees, EthSigner, EthState, EthSubscriptions,
+        EthTransactions, GetBlockAccessList, LoadBlock, LoadFee, LoadPendingBlock, LoadReceipt,
+        LoadState, LoadTransaction, SpawnBlocking, Trace, estimate::EstimateCall,
         pending_block::PendingEnvBuilder,
     },
 };
@@ -41,9 +41,7 @@ use reth_tasks::{
     Runtime,
     pool::{BlockingTaskGuard, BlockingTaskPool},
 };
-use reth_transaction_pool::{
-    AddedTransactionOutcome, PoolPooledTx, PoolTransaction, TransactionOrigin, TransactionPool,
-};
+use reth_transaction_pool::{AddedTransactionOutcome, PoolTx, TransactionOrigin};
 use tracing::trace;
 
 /// Type alias matching reth's `SignersForRpc`.
@@ -1033,6 +1031,13 @@ where
 {
 }
 
+impl<N, Rpc> EthSubscriptions for ArbEthApi<N, Rpc>
+where
+    N: RpcNodeCore,
+    Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError>,
+{
+}
+
 impl<N, Rpc> EthTransactions for ArbEthApi<N, Rpc>
 where
     N: RpcNodeCore,
@@ -1047,13 +1052,12 @@ where
         self.inner.send_raw_transaction_sync_timeout()
     }
 
-    async fn send_transaction(
+    async fn send_pool_transaction(
         &self,
         origin: TransactionOrigin,
-        tx: WithEncoded<Recovered<PoolPooledTx<Self::Pool>>>,
+        tx: WithEncoded<PoolTx<Self::Pool>>,
     ) -> Result<B256, Self::Error> {
-        let (_tx_bytes, recovered) = tx.split();
-        let pool_transaction = <Self::Pool as TransactionPool>::Transaction::from_pooled(recovered);
+        let (_tx_bytes, pool_transaction) = tx.split();
 
         let AddedTransactionOutcome { hash, .. } = self
             .inner
