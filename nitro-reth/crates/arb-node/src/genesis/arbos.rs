@@ -68,6 +68,7 @@ pub const DEFAULT_CHAIN_OWNER: Address = address!("00000000000000000000000000000
 pub struct ArbOSInit {
     pub native_token_supply_management_enabled: bool,
     pub transaction_filtering_enabled: bool,
+    pub additional_chain_owner: Option<Address>,
 }
 
 pub fn initialize_arbos_state<D: Database>(
@@ -79,7 +80,7 @@ pub fn initialize_arbos_state<D: Database>(
     chain_owner: Address,
     arbos_init: ArbOSInit,
 ) -> Result<(), GenesisError> {
-    let backing = Storage::new(state, B256::ZERO);
+    let mut backing = Storage::new(state, B256::ZERO);
     if backing.get_uint64_by_uint64(0).unwrap_or(0) != 0 {
         return Err(GenesisError::AlreadyInitialized);
     }
@@ -267,6 +268,16 @@ pub fn initialize_arbos_state<D: Database>(
             .map_err(|source| GenesisError::Upgrade {
                 target: target_arbos_version,
                 source,
+            })?;
+    }
+
+    if let Some(additional_chain_owner) = arbos_init.additional_chain_owner {
+        arb_state
+            .chain_owners
+            .add(&mut backing, additional_chain_owner)
+            .map_err(|err| GenesisError::InitSubsystem {
+                subsystem: "additional chain owner",
+                source: err.into(),
             })?;
     }
 

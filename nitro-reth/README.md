@@ -55,7 +55,7 @@ Run the node:
   --authrpc.jwtsecret=/path/to/jwt.hex
 ```
 
-`--chain` takes a chain spec file or a built-in chain: `arb1`, `nova`, `sepolia`, `robinhood` or `robinhood-testnet`.
+`--chain` takes a chain spec file or a built-in chain: `arb1`, `nova`, `sepolia`, `robinhood`, `robinhood-testnet` or `dev`. `--dev` is short for `--chain dev`, the same L2-only dev chain as nitro-geth's `--dev`.
 
 | Port | Service |
 |------|---------|
