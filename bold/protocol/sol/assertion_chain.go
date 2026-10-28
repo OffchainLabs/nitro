@@ -44,20 +44,6 @@ var (
 	ErrTooLate          = errors.New("too late to create assertion sibling")
 )
 
-var assertionCreatedId common.Hash
-
-func init() {
-	rollupAbi, err := rollupgen.RollupCoreMetaData.GetAbi()
-	if err != nil {
-		panic(err)
-	}
-	assertionCreatedEvent, ok := rollupAbi.Events["AssertionCreated"]
-	if !ok {
-		panic("RollupCore ABI missing AssertionCreated event")
-	}
-	assertionCreatedId = assertionCreatedEvent.ID
-}
-
 // ReceiptFetcher defines the ability to retrieve transactions receipts from the chain.
 type ReceiptFetcher interface {
 	TransactionReceipt(ctx context.Context, txHash common.Hash) (*types.Receipt, error)
@@ -695,20 +681,18 @@ func (a *AssertionChain) createAndStakeOnAssertion(
 	if len(receipt.Logs) == 0 {
 		return nil, errors.New("no logs observed from assertion creation")
 	}
-	var assertionCreated *rollupgen.RollupCoreAssertionCreated
-	var found bool
-	for _, log := range receipt.Logs {
-		creationEvent, err := a.rollup.ParseAssertionCreated(*log)
-		if err == nil {
-			assertionCreated = creationEvent
-			found = true
+	// The node creates through its parent's generation, so the log's shape is not fixed.
+	var created *protocol.AssertionCreatedInfo
+	for _, ethLog := range receipt.Logs {
+		if info, err := DecodeAssertionCreated(*ethLog); err == nil {
+			created = info
 			break
 		}
 	}
-	if !found {
+	if created == nil {
 		return nil, errors.New("could not find assertion created event in logs")
 	}
-	return a.GetAssertion(ctx, opts, protocol.AssertionHash{Hash: assertionCreated.AssertionHash})
+	return a.GetAssertion(ctx, opts, created.AssertionHash)
 }
 
 func (a *AssertionChain) GenesisAssertionHash(ctx context.Context) (common.Hash, error) {
@@ -1053,7 +1037,7 @@ func (a *AssertionChain) readAssertionCreationInfo(
 			return nil, errors.New("rollup deployment block was not a uint64")
 		}
 		assertionCreationBlock = rollupDeploymentBlock.Uint64()
-		topics = [][]common.Hash{{assertionCreatedId}}
+		topics = [][]common.Hash{AssertionCreatedTopics()}
 	} else {
 		var b [32]byte
 		copy(b[:], id.Bytes())
@@ -1065,7 +1049,7 @@ func (a *AssertionChain) readAssertionCreationInfo(
 			return nil, fmt.Errorf("for assertion hash %#x, createdAtBlock was not a uint64", b)
 		}
 		assertionCreationBlock = createdAtBlock.Uint64()
-		topics = [][]common.Hash{{assertionCreatedId}, {id.Hash}}
+		topics = [][]common.Hash{AssertionCreatedTopics(), {id.Hash}}
 	}
 	var query = ethereum.FilterQuery{
 		FromBlock: new(big.Int).SetUint64(assertionCreationBlock),
@@ -1084,31 +1068,16 @@ func (a *AssertionChain) readAssertionCreationInfo(
 		return nil, errors.New("found multiple instances of requested node")
 	}
 	ethLog := logs[0]
-	parsedLog, err := a.rollup.ParseAssertionCreated(ethLog)
+	info, err := DecodeAssertionCreated(ethLog)
 	if err != nil {
 		return nil, err
 	}
-	afterState := parsedLog.Assertion.AfterState
-	res, err := a.rollup.GetAssertion(callOpts, parsedLog.AssertionHash)
+	res, err := a.rollup.GetAssertion(callOpts, info.AssertionHash.Hash)
 	if err != nil {
 		return nil, err
 	}
-	creationL1Block := res.CreatedAtBlock
-	return &protocol.AssertionCreatedInfo{
-		ConfirmPeriodBlocks: parsedLog.ConfirmPeriodBlocks,
-		RequiredStake:       parsedLog.RequiredStake,
-		ParentAssertionHash: protocol.AssertionHash{Hash: parsedLog.ParentAssertionHash},
-		BeforeState:         parsedLog.Assertion.BeforeState,
-		AfterState:          afterState,
-		InboxMaxCount:       parsedLog.InboxMaxCount,
-		AfterInboxBatchAcc:  parsedLog.AfterInboxBatchAcc,
-		AssertionHash:       protocol.AssertionHash{Hash: parsedLog.AssertionHash},
-		WasmModuleRoot:      parsedLog.WasmModuleRoot,
-		ChallengeManager:    parsedLog.ChallengeManager,
-		TransactionHash:     ethLog.TxHash,
-		CreationParentBlock: ethLog.BlockNumber,
-		CreationL1Block:     creationL1Block,
-	}, nil
+	info.CreationL1Block = res.CreatedAtBlock
+	return info, nil
 }
 
 func handleCreateAssertionError(err error, blockHash common.Hash) error {
