@@ -438,13 +438,24 @@ func (i *txQueueItem) returnResult(err error) {
 type nonceCache struct {
 	cache *containers.LruCache[common.Address, uint64]
 	block common.Hash
-	dirty bool
+	dirty *types.Header
 }
 
 func newNonceCache(size int) *nonceCache {
 	return &nonceCache{
 		cache: containers.NewLruCache[common.Address, uint64](size),
+		block: common.Hash{},
+		dirty: nil,
 	}
+}
+
+func (c *nonceCache) matches(header *types.Header) bool {
+	if c.dirty != nil {
+		// Note, even though the of the header changes, c.dirty points to the
+		// same header, hence hashes will be the same and this check will pass.
+		return headerreader.HeadersEqual(c.dirty, header)
+	}
+	return c.block == header.ParentHash
 }
 
 func (c *nonceCache) Reset(block common.Hash) {
@@ -453,21 +464,18 @@ func (c *nonceCache) Reset(block common.Hash) {
 	}
 	c.cache.Clear()
 	c.block = block
-	c.dirty = false
+	c.dirty = nil
 }
 
 func (c *nonceCache) BeginNewBlock() {
-	if c.dirty {
+	if c.dirty != nil {
 		c.Reset(common.Hash{})
 	}
 }
 
-func (c *nonceCache) Get(parentHash common.Hash, statedb *state.StateDB, addr common.Address) uint64 {
-	if !c.Caching() {
-		return statedb.GetNonce(addr)
-	}
-	if c.block != parentHash {
-		c.Reset(parentHash)
+func (c *nonceCache) Get(header *types.Header, statedb *state.StateDB, addr common.Address) uint64 {
+	if !c.matches(header) {
+		c.Reset(header.ParentHash)
 	}
 	nonce, ok := c.cache.Get(addr)
 	if ok {
@@ -480,18 +488,19 @@ func (c *nonceCache) Get(parentHash common.Hash, statedb *state.StateDB, addr co
 	return nonce
 }
 
-func (c *nonceCache) Update(parentHash common.Hash, addr common.Address, nonce uint64) {
-	if c.block != parentHash {
-		c.Reset(parentHash)
+func (c *nonceCache) Update(header *types.Header, addr common.Address, nonce uint64) {
+	if !c.matches(header) {
+		c.Reset(header.ParentHash)
 	}
-	c.dirty = true
+	c.dirty = header
 	c.cache.Add(addr, nonce)
 }
 
 func (c *nonceCache) Finalize(block *types.Block) {
+	// Note: we don't use c.matches here because the header will have changed
 	if c.block == block.ParentHash() {
 		c.block = block.Hash()
-		c.dirty = false
+		c.dirty = nil
 	} else {
 		c.Reset(block.Hash())
 	}
@@ -950,7 +959,7 @@ func (s *Sequencer) PostTxFilter(header *types.Header, statedb *state.StateDB, _
 		return arbitrum.NewRevertReason(result)
 	}
 	newNonce := statedb.GetNonce(sender)
-	s.nonceCache.Update(header.ParentHash, sender, newNonce)
+	s.nonceCache.Update(header, sender, newNonce)
 	newAddrAndNonce := addressAndNonce{sender, newNonce}
 	nonceFailure, haveNonceFailure := s.nonceFailures.Take(newAddrAndNonce)
 	if haveNonceFailure {
@@ -1310,7 +1319,7 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		maxBlockTxCandidates: config.MaxBlockTxCandidates,
 		maxBlockSpeed:        config.MaxBlockSpeed,
 		maxTxDataSize:        config.MaxTxDataSize,
-		nonces:               newNonceChecker(s.nextBlockSigner(latestHeader), latestHeader.Hash(), s.nonceCache, s.nonceFailures),
+		nonces:               newNonceChecker(s.nextBlockSigner(latestHeader), s.nonceCache, s.nonceFailures),
 	}
 	var (
 		strategy orderingStrategy

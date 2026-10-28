@@ -75,7 +75,7 @@ func TestFIFOTxOrdererStartBlockEmpty(t *testing.T) {
 	if o.StartBlock() {
 		t.Fatal("StartBlock on empty = true, want false")
 	}
-	if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason == fetchedTx {
+	if _, reason := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64); reason == fetchedTx {
 		t.Fatal("NextQueueItem yielded from an empty block")
 	}
 	if remaining := o.TakeRemaining(); len(remaining) != 0 {
@@ -97,11 +97,11 @@ func TestFIFOTxOrdererBlockLifecycle(t *testing.T) {
 	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
-	first, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
+	first, reason := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64)
 	if reason != fetchedTx || first.tx.Nonce() != 0 {
 		t.Fatalf("first yield = (nonce %d, %v), want nonce 0", first.tx.Nonce(), reason)
 	}
-	second, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
+	second, reason := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64)
 	if reason != fetchedTx || second.tx.Nonce() != 1 {
 		t.Fatalf("second yield = (nonce %d, %v), want nonce 1", second.tx.Nonce(), reason)
 	}
@@ -110,7 +110,7 @@ func TestFIFOTxOrdererBlockLifecycle(t *testing.T) {
 	if got := queueItemNonces(remaining); !slices.Equal(got, []uint64{2, 3}) {
 		t.Fatalf("TakeRemaining nonces = %v, want [2 3] (the never-yielded tail)", got)
 	}
-	if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason == fetchedTx {
+	if _, reason := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64); reason == fetchedTx {
 		t.Fatal("NextQueueItem yielded after TakeRemaining")
 	}
 	if leftover := o.TakeRemaining(); len(leftover) != 0 {
@@ -136,7 +136,7 @@ func TestFIFOTxOrdererSkipsOversizedTxs(t *testing.T) {
 	}
 	// Nonce 0 fills the space exactly; nonces 1 and 2 are skipped as oversized.
 	for _, wantNonce := range []uint64{0, 3} {
-		item, reason := o.NextQueueItem(nil, 10, math.MaxUint64)
+		item, reason := o.NextQueueItem(nil, nil, 10, math.MaxUint64)
 		if reason != fetchedTx || item.tx.Nonce() != wantNonce {
 			t.Fatalf("yield = (nonce %d, %v), want nonce %d", item.tx.Nonce(), reason, wantNonce)
 		}
@@ -161,7 +161,7 @@ func TestFIFOTxOrdererAllOversizedExhausts(t *testing.T) {
 	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
-	if _, reason := o.NextQueueItem(nil, 99, math.MaxUint64); reason != blockSizeLimitReached {
+	if _, reason := o.NextQueueItem(nil, nil, 99, math.MaxUint64); reason != blockSizeLimitReached {
 		t.Fatalf("finish reason = %d, want blockSizeLimitReached (skips are not exhaustion)", reason)
 	}
 	if got := queueItemNonces(o.TakeRemaining()); !slices.Equal(got, []uint64{0, 1}) {
@@ -185,7 +185,7 @@ func TestFIFOTxOrdererGasLimitEndsBlock(t *testing.T) {
 	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
-	if _, reason := o.NextQueueItem(nil, math.MaxInt, params.TxGas-1); reason != blockGasLimitReached {
+	if _, reason := o.NextQueueItem(nil, nil, math.MaxInt, params.TxGas-1); reason != blockGasLimitReached {
 		t.Fatalf("finish reason = %d, want blockGasLimitReached with no gas left", reason)
 	}
 	if got := queueItemNonces(o.TakeRemaining()); !slices.Equal(got, []uint64{0, 1}) {
@@ -245,7 +245,7 @@ func TestFIFOTxOrdererNonceGapResolvedJoinsCandidates(t *testing.T) {
 	o.OnNonceGapResolved(trailing)
 
 	for _, wantNonce := range []uint64{0, 1} {
-		if item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != wantNonce {
+		if item, reason := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != wantNonce {
 			t.Fatalf("yield = (nonce %d, %v), want nonce %d", item.tx.Nonce(), reason, wantNonce)
 		}
 	}
@@ -253,7 +253,7 @@ func TestFIFOTxOrdererNonceGapResolvedJoinsCandidates(t *testing.T) {
 	if got := queueItemNonces(o.TakeRemaining()); !slices.Equal(got, []uint64{2}) {
 		t.Fatalf("TakeRemaining nonces = %v, want [2]", got)
 	}
-	if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason == fetchedTx {
+	if _, reason := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64); reason == fetchedTx {
 		t.Fatal("NextQueueItem yielded after TakeRemaining")
 	}
 }
@@ -282,7 +282,7 @@ func newTestSampledFIFOTxOrderer(t *testing.T, nonceCount uint64, admit []uint64
 func yieldNonces(o *fifoTxOrderer) ([]uint64, ordererStatus) {
 	var nonces []uint64
 	for {
-		item, status := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
+		item, status := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64)
 		if status != fetchedTx {
 			return nonces, status
 		}
@@ -294,7 +294,7 @@ func TestFIFOTxOrdererSamplesCandidates(t *testing.T) {
 	o := newTestSampledFIFOTxOrderer(t, 6, []uint64{1, 3, 4})
 
 	for _, wantNonce := range []uint64{1, 3} {
-		item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
+		item, reason := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64)
 		if reason != fetchedTx || item.tx.Nonce() != wantNonce {
 			t.Fatalf("yield = (nonce %d, %v), want nonce %d", item.tx.Nonce(), reason, wantNonce)
 		}
@@ -334,18 +334,18 @@ func TestFIFOTxOrdererSamplingKeepsExhaustedTxs(t *testing.T) {
 func TestFIFOTxOrdererSamplingFallsBackOnBudgetLimit(t *testing.T) {
 	o := newTestSampledFIFOTxOrderer(t, 3, []uint64{1})
 
-	item, reason := o.NextQueueItem(nil, testSamplingMaxTxDataSize, math.MaxUint64)
+	item, reason := o.NextQueueItem(nil, nil, testSamplingMaxTxDataSize, math.MaxUint64)
 	if reason != fetchedTx || item.tx.Nonce() != 1 {
 		t.Fatalf("yield = (nonce %d, %v), want nonce 1", item.tx.Nonce(), reason)
 	}
 	o.OnTxInclusion(item)
 	o.fetcher.items[0].txSize = testSamplingMaxTxDataSize
-	item, reason = o.NextQueueItem(nil, testSamplingBigTxSize+50, math.MaxUint64)
+	item, reason = o.NextQueueItem(nil, nil, testSamplingBigTxSize+50, math.MaxUint64)
 	if reason != fetchedTx || item.tx.Nonce() != 0 {
 		t.Fatalf("yield = (nonce %d, %v), want the skipped nonce 0 once the oversized tx is set aside", item.tx.Nonce(), reason)
 	}
 	o.OnTxInclusion(item)
-	if _, reason := o.NextQueueItem(nil, testSamplingBigTxSize+50, math.MaxUint64); reason != blockSizeLimitReached {
+	if _, reason := o.NextQueueItem(nil, nil, testSamplingBigTxSize+50, math.MaxUint64); reason != blockSizeLimitReached {
 		t.Fatalf("status = %v, want blockSizeLimitReached", reason)
 	}
 	if got := queueItemNonces(o.TakeRemaining()); !slices.Equal(got, []uint64{2}) {
@@ -356,7 +356,7 @@ func TestFIFOTxOrdererSamplingFallsBackOnBudgetLimit(t *testing.T) {
 func TestFIFOTxOrdererSamplesNonceGapResolvedTxs(t *testing.T) {
 	o := newTestSampledFIFOTxOrderer(t, 1, []uint64{0})
 
-	item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
+	item, reason := o.NextQueueItem(nil, nil, math.MaxInt, math.MaxUint64)
 	if reason != fetchedTx || item.tx.Nonce() != 0 {
 		t.Fatalf("yield = (nonce %d, %v), want nonce 0", item.tx.Nonce(), reason)
 	}

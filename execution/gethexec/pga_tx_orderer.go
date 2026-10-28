@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/params"
@@ -67,7 +68,7 @@ func (p *pgaTxOrderer) CurrentRound() uint64 {
 	return p.schedule.Round()
 }
 
-func (p *pgaTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+func (p *pgaTxOrderer) NextQueueItem(header *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
 	if blockGasLeft < params.TxGas {
 		p.endRound(pgaRoundsBlockFilledCounter)
 		return txQueueItem{}, blockGasLimitReached
@@ -99,7 +100,7 @@ func (p *pgaTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize 
 		if !ok {
 			continue
 		}
-		if !p.nonces.sequenceable(statedb, item) {
+		if !p.nonces.sequenceable(header, statedb, item) {
 			p.mempool.Pop()
 			continue
 		}

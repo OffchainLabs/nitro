@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -28,7 +27,7 @@ const (
 // nextTxFetcher supplies a block's tx candidates to the sequencing hooks one at a time.
 type nextTxFetcher interface {
 	// NextQueueItem yields the next block candidate, reporting the finishBlockReason otherwise.
-	NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus)
+	NextQueueItem(header *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus)
 
 	// OnTxInclusion notifies the orderer that the last yielded tx made it into the block.
 	OnTxInclusion(queueItem txQueueItem)
@@ -36,21 +35,19 @@ type nextTxFetcher interface {
 
 type nonceChecker struct {
 	signer        types.Signer
-	parentHash    common.Hash
 	nonceCache    *nonceCache
 	nonceFailures *nonceFailureCache
 }
 
-func newNonceChecker(signer types.Signer, parentHash common.Hash, nonceCache *nonceCache, nonceFailures *nonceFailureCache) *nonceChecker {
+func newNonceChecker(signer types.Signer, nonceCache *nonceCache, nonceFailures *nonceFailureCache) *nonceChecker {
 	return &nonceChecker{
 		signer:        signer,
-		parentHash:    parentHash,
 		nonceCache:    nonceCache,
 		nonceFailures: nonceFailures,
 	}
 }
 
-func (c *nonceChecker) sequenceable(statedb *state.StateDB, item txQueueItem) bool {
+func (c *nonceChecker) sequenceable(header *types.Header, statedb *state.StateDB, item txQueueItem) bool {
 	if c == nil {
 		return true
 	}
@@ -59,7 +56,12 @@ func (c *nonceChecker) sequenceable(statedb *state.StateDB, item txQueueItem) bo
 		item.returnResult(err)
 		return false
 	}
-	stateNonce := c.nonceCache.Get(c.parentHash, statedb, sender)
+	var stateNonce uint64
+	if c.nonceCache.Caching() {
+		stateNonce = c.nonceCache.Get(header, statedb, sender)
+	} else {
+		stateNonce = statedb.GetNonce(sender)
+	}
 	if item.tx.Nonce() == stateNonce {
 		return true
 	}
@@ -82,7 +84,7 @@ type fixedTxFetcher struct {
 
 var _ nextTxFetcher = (*fixedTxFetcher)(nil)
 
-func (f *fixedTxFetcher) NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+func (f *fixedTxFetcher) NextQueueItem(header *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
 	for {
 		if len(f.items) == 0 {
 			if len(f.exhausted) > 0 {
@@ -99,7 +101,7 @@ func (f *fixedTxFetcher) NextQueueItem(statedb *state.StateDB, remainingBlockSiz
 
 		// f.items must still hold the item while the check runs; a panic there would otherwise orphan it.
 		item := f.items[0]
-		sequenceable := f.nonces.sequenceable(statedb, item)
+		sequenceable := f.nonces.sequenceable(header, statedb, item)
 		f.items = f.items[1:]
 		if !sequenceable {
 			continue
@@ -198,9 +200,9 @@ func (o *fifoTxOrderer) StartBlock() bool {
 	return o.started
 }
 
-func (o *fifoTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+func (o *fifoTxOrderer) NextQueueItem(header *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
 	for {
-		item, status := o.fetcher.NextQueueItem(statedb, remainingBlockSize, blockGasLeft)
+		item, status := o.fetcher.NextQueueItem(header, statedb, remainingBlockSize, blockGasLeft)
 		switch status {
 		case fetchedTx:
 			if o.sampling.skip(item) {
