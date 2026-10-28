@@ -481,6 +481,8 @@ func WithGenesisAccount(name string, balance *big.Int) TestOption {
 
 // WithExecConfigOverride mutates the execution config of every L2 node. It's
 // shorthand for a WithNodeConfig hook that changes c.Exec.
+//
+// Deprecated: Use WithNodeConfig.
 func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
 	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Exec) })
 }
@@ -499,18 +501,23 @@ func WithRestartableNode() TestOption {
 
 // WithNodeConfigOverride mutates the consensus config of every L2 node. It's
 // shorthand for a WithNodeConfig hook that changes c.Node.
+//
+// Deprecated: Use WithNodeConfig.
 func WithNodeConfigOverride(f func(*arbnode.Config)) TestOption {
 	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Node) })
 }
 
 // WithStackConfigOverride mutates the geth stack config of every L2 node. It's
 // shorthand for a WithNodeConfig hook that changes c.Stack.
+//
+// Deprecated: Use WithNodeConfig.
 func WithStackConfigOverride(f func(*node.Config)) TestOption {
 	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Stack) })
 }
 
 // WithChainConfigOverride mutates the L2 chain config (ArbOS chain params,
-// code-size limits, …) before the chain is built. Same contract as WithExecConfigOverride.
+// code-size limits, …) before the chain is built. f runs once per L2 node per matrix cell,
+// concurrently across cells — keep it stateless.
 func WithChainConfigOverride(f func(*params.ChainConfig)) TestOption {
 	return func(b *builder) { b.chainConfigOverrides = append(b.chainConfigOverrides, f) }
 }
@@ -573,6 +580,8 @@ func RequireL1Fork(fork forks.Fork) TestOption {
 
 // WithMultiNode adds a follower configured by opts, the same as WithL1() plus
 // WithFollower(opts...).
+//
+// Deprecated: Use WithL1 and WithFollower.
 func WithMultiNode(opts ...FollowerOption) TestOption {
 	return Compose(WithL1(), WithFollower(opts...))
 }
@@ -604,34 +613,50 @@ func WithL3Follower(opts ...NodeOption) TestOption {
 }
 
 // FollowerOption is NodeOption under its older name.
+//
+// Deprecated: Use NodeOption.
 type FollowerOption = NodeOption
 
 // FollowerNodeConfig is shorthand for a Config hook that changes c.Node.
+//
+// Deprecated: Use Config.
 func FollowerNodeConfig(f func(*arbnode.Config, *Env)) FollowerOption {
 	return Config(func(c *NodeConfig, e *Env) { f(c.Node, e) })
 }
 
 // FollowerExecConfig is shorthand for a Config hook that changes c.Exec.
+//
+// Deprecated: Use Config.
 func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
 	return Config(func(c *NodeConfig, e *Env) { f(c.Exec, e) })
 }
 
 // FollowerStackConfig is shorthand for a Config hook that changes c.Stack.
+//
+// Deprecated: Use Config.
 func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
 	return Config(func(c *NodeConfig, e *Env) { f(c.Stack, e) })
 }
 
 // FollowerExecutionClientOnly is ExecutionClientOnly under its older name.
+//
+// Deprecated: Use ExecutionClientOnly.
 func FollowerExecutionClientOnly() FollowerOption { return ExecutionClientOnly() }
 
 // FollowerSequences is Sequences under its older name.
+//
+// Deprecated: Use Sequences.
 func FollowerSequences() FollowerOption { return Sequences() }
 
 // FollowerValidates is Validates under its older name.
+//
+// Deprecated: Use Validates.
 func FollowerValidates() FollowerOption { return Validates() }
 
 // WithValidation runs a block validator on the sequencer, the same as
 // WithSequencer(Validates()).
+//
+// Deprecated: Use WithSequencer(Validates()).
 func WithValidation() TestOption { return WithSequencer(Validates()) }
 
 // WithValidatorKind declares the validator every validating node in this test runs. Panics

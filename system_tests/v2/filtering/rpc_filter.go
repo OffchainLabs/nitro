@@ -12,7 +12,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -20,7 +19,7 @@ import (
 
 var withETHCallFilter = systest.Compose(
 	systest.WithAddressFilter(),
-	systest.WithExecConfigOverride(func(c *gethexec.Config) { c.TransactionFiltering.EnableETHCallFilter = true }),
+	systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.TransactionFiltering.EnableETHCallFilter = true }),
 )
 
 func init() {
@@ -31,8 +30,8 @@ func init() {
 	systest.Test(testRunRPCFilterEthCallPreservesResultWithScheduledTxes,
 		withETHCallFilter,
 		// The follower is the unfiltered baseline. A node's filtering can't change after it's built.
-		systest.WithMultiNode(systest.FollowerExecConfig(func(c *gethexec.Config, _ *systest.Env) {
-			c.TransactionFiltering.EnableETHCallFilter = false
+		systest.WithL1(), systest.WithFollower(systest.Config(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Exec.TransactionFiltering.EnableETHCallFilter = false
 		})),
 	)
 }

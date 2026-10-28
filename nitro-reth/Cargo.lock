@@ -1335,6 +1335,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "strum",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

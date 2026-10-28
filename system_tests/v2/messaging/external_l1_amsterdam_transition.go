@@ -12,7 +12,6 @@ import (
 	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
@@ -29,8 +28,8 @@ func init() {
 		// The time jump puts the L1 head ~8h ahead of the wall clock; the
 		// sequencer refuses to sequence when the L1 timestamp is more than
 		// max-acceptable-timestamp-delta ahead of local time.
-		systest.WithExecConfigOverride(func(c *gethexec.Config) {
-			c.Sequencer.MaxAcceptableTimestampDelta = 12 * time.Hour
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Exec.Sequencer.MaxAcceptableTimestampDelta = 12 * time.Hour
 		}),
 	)
 }
