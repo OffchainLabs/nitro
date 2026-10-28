@@ -83,14 +83,15 @@ func (e DBEngine) Valid() bool {
 type DAMode string
 
 const (
-	DAOnchain  DAMode = "onchain"  // the parent chain, as calldata or blobs
-	DAAnyTrust DAMode = "anytrust" // a one-member AnyTrust committee storing local files
+	DAOnchain     DAMode = "onchain"     // the parent chain, as calldata or blobs
+	DAAnyTrust    DAMode = "anytrust"    // a one-member AnyTrust committee storing local files
+	DAReferenceDA DAMode = "referenceda" // a ReferenceDA provider signing with the Sequencer account's key
 )
 
 // Valid reports whether m is a known DA mode.
 func (m DAMode) Valid() bool {
 	switch m {
-	case DAOnchain, DAAnyTrust:
+	case DAOnchain, DAAnyTrust, DAReferenceDA:
 		return true
 	}
 	return false
