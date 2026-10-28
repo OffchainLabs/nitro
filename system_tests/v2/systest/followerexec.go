@@ -453,6 +453,8 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 		return "init data override changes the genesis"
 	case len(b.chainConfigOverrides) > 0:
 		return "chain config override changes the genesis"
+	case len(b.dims[axisDA]) > 0:
+		return "DA matrix can change the genesis"
 	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, nodeSpec.customized):
 		return "configured or extra followers run in-process"
 	case b.skipExternalFollower:

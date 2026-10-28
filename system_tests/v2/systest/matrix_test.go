@@ -31,6 +31,9 @@ func TestPinMatrixConflictPanics(t *testing.T) {
 		{"WithValidatorKind then MatrixValidatorKind", []TestOption{WithValidatorKind(ValidatorArbitrator), MatrixValidatorKind(ValidatorJIT)}, "MatrixValidatorKind(...) conflicts with WithValidatorKind"},
 		{"MatrixValidatorKind then WithValidatorKind", []TestOption{MatrixValidatorKind(ValidatorJIT), WithValidatorKind(ValidatorArbitrator)}, `WithValidatorKind("arbitrator") conflicts with MatrixValidatorKind`},
 		{"MatrixValidatorKind twice", []TestOption{MatrixValidatorKind(ValidatorJIT), MatrixValidatorKind(ValidatorArbitrator)}, "MatrixValidatorKind(...) applied twice"},
+		{"WithDA then MatrixDA", []TestOption{WithDA(DAAnyTrust), MatrixDA(DAOnchain)}, "MatrixDA(...) conflicts with WithDA"},
+		{"MatrixDA then WithDA", []TestOption{MatrixDA(DAOnchain), WithDA(DAAnyTrust)}, `WithDA("anytrust") conflicts with MatrixDA`},
+		{"MatrixDA twice", []TestOption{MatrixDA(DAOnchain), MatrixDA(DAAnyTrust)}, "MatrixDA(...) applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -57,6 +60,8 @@ func TestMatrixOptionsRejectInvalidValues(t *testing.T) {
 		{"MatrixStateScheme duplicate", func() { _ = MatrixStateScheme(StateSchemeHash, StateSchemeHash) }, "MatrixStateScheme has duplicate"},
 		{"MatrixDBEngine duplicate", func() { _ = MatrixDBEngine(DBEnginePebble, DBEnginePebble) }, "MatrixDBEngine has duplicate"},
 		{"MatrixValidatorKind duplicate", func() { _ = MatrixValidatorKind(ValidatorJIT, ValidatorJIT) }, "MatrixValidatorKind has duplicate"},
+		{"MatrixDA invalid", func() { _ = MatrixDA("bogus") }, "MatrixDA invalid"},
+		{"MatrixDA duplicate", func() { _ = MatrixDA(DAAnyTrust, DAAnyTrust) }, "MatrixDA has duplicate"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -75,6 +80,7 @@ func TestMatrixOptionsPanicOnEmpty(t *testing.T) {
 		{"MatrixStateScheme()", func() { _ = MatrixStateScheme() }, "MatrixStateScheme requires"},
 		{"MatrixDBEngine()", func() { _ = MatrixDBEngine() }, "MatrixDBEngine requires"},
 		{"MatrixValidatorKind()", func() { _ = MatrixValidatorKind() }, "MatrixValidatorKind requires"},
+		{"MatrixDA()", func() { _ = MatrixDA() }, "MatrixDA requires"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -117,6 +123,16 @@ func TestAxisVariantApply(t *testing.T) {
 			v.apply(b)
 			if b.dbEngine.IsNone() || b.dbEngine.Unwrap() != want[i] {
 				t.Errorf("variant %d: dbEngine=%v, want %q", i, b.dbEngine, want[i])
+			}
+		}
+	})
+	t.Run("MatrixDA", func(t *testing.T) {
+		want := []DAMode{DAOnchain, DAAnyTrust}
+		for i, v := range mkDAAxis(want) {
+			b := newBuilder()
+			v.apply(b)
+			if b.da.IsNone() || b.da.Unwrap() != want[i] {
+				t.Errorf("variant %d: da=%v, want %q", i, b.da, want[i])
 			}
 		}
 	})
@@ -207,6 +223,16 @@ func TestExpandMatrix(t *testing.T) {
 			},
 			sp:        scheduleParams{},
 			wantNames: []string{"X/jit", "X/arbitrator"},
+		},
+		{
+			name: "DA dim goes before the validator dim",
+			setup: func(b *builder) {
+				b.sequencer.validates = true
+				MatrixValidatorKind(ValidatorJIT, ValidatorArbitrator)(b)
+				MatrixDA(DAOnchain, DAAnyTrust)(b)
+			},
+			sp:        scheduleParams{},
+			wantNames: []string{"X/onchain/jit", "X/onchain/arbitrator", "X/anytrust/jit", "X/anytrust/arbitrator"},
 		},
 		{
 			name: "three dims",
