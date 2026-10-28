@@ -16,10 +16,13 @@ use std::{
 
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::Address;
+use arb_chainspec::arbos_version::MAX_ARBOS_VERSION_SUPPORTED;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+use eyre::eyre;
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
 
 use super::{BlockInput, RunnerConfig, Workload};
 use crate::metrics::{
@@ -60,6 +63,7 @@ pub struct SubprocessConfig {
     /// Stream the node's stderr to our stderr.
     pub stream_node_logs: bool,
     pub metrics_port: Option<u16>,
+    pub arbos_version: u64,
 }
 
 impl SubprocessConfig {
@@ -80,7 +84,69 @@ impl SubprocessConfig {
             flush_interval: 128,
             stream_node_logs: stream,
             metrics_port: None,
+            arbos_version: MAX_ARBOS_VERSION_SUPPORTED,
         }
+    }
+
+    /// Paths replaced by placeholders so records from different machines compare equal.
+    pub fn command_line(&self) -> String {
+        let data_dir = self.data_dir.to_str().expect("datadir utf8");
+        let genesis = self.genesis.to_str().expect("genesis path utf8");
+        self.env()
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .chain(std::iter::once("arb-reth".to_string()))
+            .chain(self.args().into_iter().map(|arg| {
+                arg.replace(data_dir, "<datadir>")
+                    .replace(genesis, "<datadir>/genesis.json")
+            }))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn args(&self) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "node",
+            "--chain",
+            self.genesis.to_str().expect("genesis path utf8"),
+            "--datadir",
+            self.data_dir.to_str().expect("datadir utf8"),
+            "--http",
+            "--http.addr",
+            "127.0.0.1",
+            "--http.port",
+            &self.http_port.to_string(),
+            "--http.api",
+            "eth,web3,net",
+            "--authrpc.addr",
+            "127.0.0.1",
+            "--authrpc.port",
+            &self.authrpc_port.to_string(),
+            "--authrpc.jwtsecret",
+            self.jwt_secret_path.to_str().expect("jwt path utf8"),
+            "--disable-discovery",
+            "--db.exclusive=true",
+            "--db.sync-mode=safe-no-sync",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        if let Some(port) = self.metrics_port {
+            args.push(format!("--metrics=127.0.0.1:{port}"));
+            args.push(format!(
+                "--metrics-summary-window={METRICS_SUMMARY_WINDOW_SECS}"
+            ));
+        }
+        let log_filter = std::env::var("ARBRETH_BENCH_NODE_LOG").unwrap_or_else(|_| "warn".into());
+        args.push(format!("--log.stdout.filter={log_filter}"));
+        args
+    }
+
+    fn env(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("ARB_FLUSH_INTERVAL", self.flush_interval.to_string()),
+            ("ARB_INITIAL_ARBOS_VERSION", self.arbos_version.to_string()),
+        ]
     }
 }
 
@@ -98,7 +164,7 @@ struct NodeProbes {
 impl NodeProbes {
     fn for_pid(pid: u32) -> Self {
         let cpu = CpuClock::for_pid(pid).unwrap_or_else(|| {
-            tracing::warn!(
+            warn!(
                 node_pid = pid,
                 "node CPU clock unavailable; cpu_ns will be reported as 0"
             );
@@ -106,7 +172,7 @@ impl NodeProbes {
         });
         let mut rss = RssMonitor::for_pid(pid);
         if rss.current_rss() == 0 {
-            tracing::warn!(
+            warn!(
                 node_pid = pid,
                 "node RSS unreadable; rss_bytes will be reported as 0"
             );
@@ -130,8 +196,9 @@ impl SubprocessRunner {
         build_custom_genesis(&self.sub.genesis, &custom_genesis, &workload)?;
         let mut sub = self.sub.clone();
         sub.genesis = custom_genesis;
+        sub.arbos_version = workload.arbos_version;
 
-        tracing::info!(
+        info!(
             data_dir = %sub.data_dir.display(),
             http_port = sub.http_port,
             "spawning arb-reth subprocess"
@@ -212,7 +279,7 @@ impl SubprocessRunner {
         let (wall, cpu) = sw.elapsed_ns();
 
         if let Some(err) = json.get("error") {
-            return Err(eyre::eyre!("digestMessage error: {err}"));
+            return Err(eyre!("digestMessage error: {err}"));
         }
         let rss = probes.rss.current_rss();
         *msg_idx += 1;
@@ -250,7 +317,7 @@ fn fetch_block_stats(
         .json()?;
     let result = resp
         .get("result")
-        .ok_or_else(|| eyre::eyre!("rpc error: {:?}", resp.get("error")))?;
+        .ok_or_else(|| eyre!("rpc error: {:?}", resp.get("error")))?;
     let gas_str = result
         .get("gasUsed")
         .and_then(|v| v.as_str())
@@ -266,12 +333,12 @@ fn fetch_block_stats(
 
 fn build_custom_genesis(base_genesis: &Path, dest: &Path, workload: &Workload) -> eyre::Result<()> {
     let bytes = std::fs::read(base_genesis)
-        .map_err(|e| eyre::eyre!("read base genesis {}: {e}", base_genesis.display()))?;
+        .map_err(|e| eyre!("read base genesis {}: {e}", base_genesis.display()))?;
     let mut json: serde_json::Value = serde_json::from_slice(&bytes)?;
 
     let config = json
         .get_mut("chain-config")
-        .ok_or_else(|| eyre::eyre!("base chain info has no chain-config"))?;
+        .ok_or_else(|| eyre!("base chain info has no chain-config"))?;
     config["chainId"] = serde_json::Value::Number(workload.chain_id.into());
     let serialized_config = serde_json::to_string(config)?;
 
@@ -279,7 +346,7 @@ fn build_custom_genesis(base_genesis: &Path, dest: &Path, workload: &Workload) -
         .get_mut("genesis")
         .and_then(|genesis| genesis.get_mut("alloc"))
         .and_then(|v| v.as_object_mut())
-        .ok_or_else(|| eyre::eyre!("base genesis has no alloc object"))?;
+        .ok_or_else(|| eyre!("base genesis has no alloc object"))?;
 
     for (addr, balance) in &workload.funded_accounts {
         let key = format!("{:x}", addr);
@@ -315,7 +382,7 @@ fn build_custom_genesis(base_genesis: &Path, dest: &Path, workload: &Workload) -
             entry.insert("balance".into(), serde_json::Value::String(bal.clone()));
             alloc.insert(key, serde_json::Value::Object(entry));
         }
-        tracing::info!(
+        info!(
             count = prewarm.count,
             "injected prewarm alloc into custom genesis"
         );
@@ -419,7 +486,7 @@ fn wait_for_ready(
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err(eyre::eyre!(
+    Err(eyre!(
         "node did not become ready at {url} within {:?}",
         timeout
     ))
@@ -434,46 +501,12 @@ struct NodeProcess {
 impl NodeProcess {
     fn spawn(cfg: &SubprocessConfig) -> eyre::Result<Self> {
         let mut cmd = Command::new(&cfg.binary);
-        cmd.args([
-            "node",
-            "--chain",
-            cfg.genesis.to_str().expect("genesis path utf8"),
-            "--datadir",
-            cfg.data_dir.to_str().expect("datadir utf8"),
-            "--http",
-            "--http.addr",
-            "127.0.0.1",
-            "--http.port",
-            &cfg.http_port.to_string(),
-            "--http.api",
-            "eth,web3,net",
-            "--authrpc.addr",
-            "127.0.0.1",
-            "--authrpc.port",
-            &cfg.authrpc_port.to_string(),
-            "--authrpc.jwtsecret",
-            cfg.jwt_secret_path.to_str().expect("jwt path utf8"),
-            "--disable-discovery",
-            "--db.exclusive=true",
-            "--db.sync-mode=safe-no-sync",
-        ]);
-        if let Some(port) = cfg.metrics_port {
-            cmd.arg(format!("--metrics=127.0.0.1:{port}"));
-            cmd.arg(format!(
-                "--metrics-summary-window={METRICS_SUMMARY_WINDOW_SECS}"
-            ));
-        }
-        let log_filter = std::env::var("ARBRETH_BENCH_NODE_LOG").unwrap_or_else(|_| "warn".into());
-        cmd.arg(format!("--log.stdout.filter={log_filter}"));
-        cmd.env("ARB_FLUSH_INTERVAL", cfg.flush_interval.to_string());
-        if std::env::var("ARB_INITIAL_ARBOS_VERSION").is_err() {
-            cmd.env("ARB_INITIAL_ARBOS_VERSION", "60");
-        }
+        cmd.args(cfg.args()).envs(cfg.env());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
-            .map_err(|e| eyre::eyre!("spawn arb-reth ({}): {e}", cfg.binary.display()))?;
+            .map_err(|e| eyre!("spawn arb-reth ({}): {e}", cfg.binary.display()))?;
         let stop = Arc::new(AtomicBool::new(false));
         let echo = cfg.stream_node_logs;
         let stdout = child.stdout.take().expect("piped stdout");

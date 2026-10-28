@@ -1,0 +1,142 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+package systest
+
+import (
+	"fmt"
+	"reflect"
+	"slices"
+)
+
+// pin is a config field a node's roles decide. The field's value after the roles is
+// the value every hook must leave it at.
+type pin struct {
+	field string // as a hook writes it
+	role  string // as the test declared it, for the error
+	fix   string
+	get   func(*NodeConfig) any
+}
+
+func sequencerPins(spec Spec, ns nodeSpec) []pin {
+	pins := []pin{{
+		field: "Exec.Sequencer.Enable", role: "env.L2, which always sequences",
+		fix: "Use a follower for a node that doesn't sequence.",
+		get: func(c *NodeConfig) any { return c.Exec.Sequencer.Enable },
+	}, stakerPin(ns.stakes)}
+	pins = append(pins, validationPins(spec, spec.Validate)...)
+	pins = append(pins, addressFilterPins(ns)...)
+	if spec.FollowerExec != "" {
+		pins = append(pins, pin{
+			field: "Node.Feed.Output.Enable", role: "-systest.follower-exec",
+			fix: "The external follower checks block hashes against this feed. Register the test with WithoutExternalFollower() to run it without one.",
+			get: func(c *NodeConfig) any { return c.Node.Feed.Output.Enable },
+		})
+	}
+	return pins
+}
+
+func addressFilterPins(ns nodeSpec) []pin {
+	if !ns.addressFilter {
+		return nil
+	}
+	return []pin{{
+		field: "Exec.TransactionFiltering.Enable", role: "AddressFilter()",
+		fix: "Remove AddressFilter() to run the node without the filter.",
+		get: func(c *NodeConfig) any { return c.Exec.TransactionFiltering.Enable },
+	}, {
+		field: "Exec.TransactionFiltering.AddressFilter.Files", role: "AddressFilter()",
+		fix: "Change the filtered set with SetFilteredAddresses.",
+		get: func(c *NodeConfig) any { return slices.Clone(c.Exec.TransactionFiltering.AddressFilter.Files) },
+	}}
+}
+
+func followerPins(spec Spec, fp followerParams) []pin {
+	sequencing := pin{
+		field: "Exec.Sequencer.Enable", role: "a follower without Sequences()",
+		fix: "Declare the follower with Sequences() to make it a second sequencer.",
+		get: func(c *NodeConfig) any { return c.Exec.Sequencer.Enable },
+	}
+	if fp.spec.sequences {
+		sequencing.role = "Sequences()"
+		sequencing.fix = "Declare the follower without Sequences() for one that doesn't sequence."
+	}
+	pins := []pin{sequencing, {
+		field: "Node.BatchPoster.Enable", role: "a follower",
+		fix: "Only env.L2 posts batches, because a follower signs with the same parent-chain key.",
+		get: func(c *NodeConfig) any { return c.Node.BatchPoster.Enable },
+	}, stakerPin(fp.spec.stakes)}
+	pins = append(pins, addressFilterPins(fp.spec)...)
+	return append(pins, validationPins(spec, fp.spec.validates)...)
+}
+
+func stakerPin(stakes bool) pin {
+	p := pin{
+		field: "Node.Staker.Enable", role: "a node without Stakes()",
+		fix: "Give the node Stakes() to run a staker.",
+		get: func(c *NodeConfig) any { return c.Node.Staker.Enable },
+	}
+	if stakes {
+		p.role = "Stakes()"
+		p.fix = "Remove Stakes() from the node for one that doesn't stake."
+	}
+	return p
+}
+
+func validationPins(spec Spec, validates bool) []pin {
+	enable := pin{
+		field: "Node.BlockValidator.Enable", role: "a node without Validates()",
+		fix: "Give the node Validates() to run a block validator.",
+		get: func(c *NodeConfig) any { return c.Node.BlockValidator.Enable },
+	}
+	if !validates {
+		return []pin{enable}
+	}
+	enable.role = "Validates()"
+	enable.fix = "Remove Validates() from the node, or set only the BlockValidator fields the hook means to change."
+	pins := []pin{enable, {
+		field: "Exec.RecordingDatabase.Mode", role: "the test's block recorder",
+		fix: "The harness picks the block recorder from the state scheme, chain-tip on path and legacy on hash.",
+		get: func(c *NodeConfig) any { return c.Exec.RecordingDatabase.Mode },
+	}}
+	if !spec.ChainTipRecorder {
+		pins = append(pins, pin{
+			field: "Exec.Caching.StateScheme", role: "the legacy block recorder",
+			fix: "Pick the state scheme with WithStateScheme() to validate on the chain-tip recorder.",
+			get: func(c *NodeConfig) any { return c.Exec.Caching.StateScheme },
+		})
+	}
+	return pins
+}
+
+// applyHooks runs every WithNodeConfig hook, then the node's own Config hooks. It
+// errors after the first of those two groups that changes a pinned field.
+func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []func(*NodeConfig, *Env)) error {
+	want := make([]any, len(pins))
+	for i, p := range pins {
+		want[i] = p.get(c)
+	}
+	check := func(scope string) error {
+		for i, p := range pins {
+			got := p.get(c)
+			if reflect.DeepEqual(got, want[i]) {
+				continue
+			}
+			if reflect.TypeOf(got).Kind() == reflect.Slice {
+				return fmt.Errorf("systest: %s: %s changed %s, which %s pins. %s", node, scope, p.field, p.role, p.fix)
+			}
+			return fmt.Errorf("systest: %s: %s set %s to %v, which %s pins to %v. %s", node, scope, p.field, got, p.role, want[i], p.fix)
+		}
+		return nil
+	}
+	for _, f := range shared {
+		f(c, e)
+	}
+	if err := check("a WithNodeConfig hook"); err != nil {
+		return err
+	}
+	for _, f := range own {
+		f(c, e)
+	}
+	return check("its own Config hook")
+}

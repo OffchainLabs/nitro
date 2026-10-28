@@ -27,12 +27,21 @@ func TestWithSeqCoordinatorPanics(t *testing.T) {
 			WithSeqCoordinator(r, CoordinatorSwitchTo(other))(b)
 			WithPreBuild(other)(b)
 		}, "WithPreBuild applied twice"},
-		{"no parent chain", func(b *builder) { WithSeqCoordinator(r)(b); b.validate() }, "requires a parent chain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			mustPanic(t, c.want, func() { c.fn(newBuilder()) })
 		})
+	}
+}
+
+func TestWithSeqCoordinatorWithoutAParentChain(t *testing.T) {
+	b := newBuilder()
+	WithFollower(Sequences())(b)
+	WithSeqCoordinator(NewRedis())(b)
+	b.validate()
+	if b.freeze("").parentChain {
+		t.Fatal("WithSeqCoordinator added a parent chain")
 	}
 }
 
@@ -60,7 +69,7 @@ func TestCoordinatorMembersAreSequencingFollowers(t *testing.T) {
 	WithMultiNode(FollowerSequences())(b)
 	WithMultiNode()(b)
 	WithMultiNode(FollowerSequences())(b)
-	got := coordinatorMembers(Spec{}, overrides{Followers: b.followers})
+	got := coordinatorMembers(overrides{Followers: b.followers})
 	if want := []string{"l2", "follower", "follower3"}; !slices.Equal(got, want) {
 		t.Fatalf("members = %v, want %v", got, want)
 	}
