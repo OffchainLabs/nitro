@@ -335,7 +335,7 @@ func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 			batchNum, found, err = source.FindInboxBatchContainingMessage(msgIdx)
 			if err != nil || !found {
 				count, countErr := source.GetBatchCount()
-				return false, fmt.Sprintf("batch count %d", count), errors.Join(err, countErr)
+				return false, fmt.Sprintf("batch count %d", count), errors.Join(ignoreReorgedEntry(err), countErr)
 			}
 			matches, err := h.batchMatchesParent(source, batchNum)
 			if !matches {
@@ -364,7 +364,7 @@ func (h *L2Handle) batchMatchesParent(source arbnode.ParentChainDataSource, seqN
 	}
 	have, err := source.GetBatchAcc(seqNum)
 	if err != nil {
-		return false, err
+		return false, ignoreReorgedEntry(err)
 	}
 	want, err := inbox.GetAccumulator(h.e.Ctx, seqNum, at)
 	return err == nil && have == want, err
@@ -438,10 +438,19 @@ func (h *L2Handle) delayedMatchesParent(source arbnode.ParentChainDataSource, se
 	}
 	have, err := source.GetDelayedAcc(seqNum)
 	if err != nil {
-		return false, err
+		return false, ignoreReorgedEntry(err)
 	}
 	want, err := bridge.GetAccumulator(h.e.Ctx, seqNum, at, common.Hash{})
 	return err == nil && have == want, err
+}
+
+// ignoreReorgedEntry drops the error for an inbox entry that a parent-chain
+// reorg deleted between a check's reads. The wait then polls again.
+func ignoreReorgedEntry(err error) error {
+	if errors.Is(err, arbnode.AccumulatorNotFoundErr) {
+		return nil
+	}
+	return err
 }
 
 // subscribeInbox signals each change trackerSub reports on this node's inbox
