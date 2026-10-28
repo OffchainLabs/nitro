@@ -72,6 +72,9 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	env.True(it.Next(), "no SequencerBatchDelivered log for batch %d in L1 block %d (filter error: %v)", batchNum, batchBlock, it.Error())
 	batchTxHash := it.Event.Raw.TxHash
 	env.Require(it.Close())
+	batchTx, _, err := env.L1.Client.TransactionByHash(env.Ctx, batchTxHash)
+	env.Require(err)
+	env.NotEmpty(batchTx.AccessList(), "batch tx %v posted to an L1 parent has no access list", batchTxHash)
 	batchReceipt, err := env.L1.Client.TransactionReceipt(env.Ctx, batchTxHash)
 	env.Require(err)
 	batchL1Block := env.L1.HeaderByNumber(batchReceipt.BlockNumber)
