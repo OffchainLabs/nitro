@@ -320,6 +320,31 @@ func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 	return batchNum
 }
 
+// WaitForParentHead blocks until this node's parent-chain reader has read block
+// n or later. Node-side reads such as L1 confirmations lag the parent until then.
+func (h *L2Handle) WaitForParentHead(n uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	reader := h.Consensus.L1Reader
+	h.e.NotNil(reader, "%s reads no parent chain headers", h.name)
+	h.e.Require(h.e.await(waitSpec{
+		node: h.name,
+		desc: fmt.Sprintf("parent-chain head at least %d", n),
+		check: func() (bool, string, error) {
+			header, err := reader.LastHeaderWithError()
+			// A failed poll leaves no header. The reader retries it on its own.
+			if header == nil {
+				last := "no header yet"
+				if err != nil {
+					last = err.Error()
+				}
+				return false, last, nil
+			}
+			return header.Number.Uint64() >= n, header.Number.String(), nil
+		},
+	}))
+}
+
 // subscribeBatchCount signals each change to this node's batch count. With no
 // tracker under MEL, it returns a nil channel and the wait only polls.
 func (h *L2Handle) subscribeBatchCount() (<-chan struct{}, func()) {

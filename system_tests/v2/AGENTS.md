@@ -30,6 +30,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Needs L1 blocks (confirmations, one contract's storage) | `env.WaitForL1State(desc, fn)`. It wakes on each L1 head and mines five empty L1 blocks on every backoff tick after the first. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
 | A node has read n batches | `WaitForBatchCount(n)` |
 | A node has read the batch holding message i | `WaitForBatchContaining(i)` |
+| A node has read parent-chain block n, before reading its parent-chain state | `WaitForParentHead(n)` |
 | Followers caught up | `env.WaitForFollowersSync()` |
 | A sequencer holds the coordinator's lockout | `env.WaitForChosenSequencer(h)` |
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
