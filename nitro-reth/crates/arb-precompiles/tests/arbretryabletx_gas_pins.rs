@@ -6,17 +6,18 @@ mod common;
 
 use alloy_evm::precompiles::DynPrecompile;
 use alloy_primitives::B256;
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_precompiles::create_arbretryabletx_precompile;
 use common::{PrecompileTest, calldata, word_u256};
-
-const ARBOS_V30: u64 = 30;
 
 fn arbretryabletx(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
     create_arbretryabletx_precompile(ctx)
 }
 
 fn fixture() -> PrecompileTest {
-    PrecompileTest::new().arbos_version(ARBOS_V30).arbos_state()
+    PrecompileTest::new()
+        .arbos_version(ARBOS_VERSION_30)
+        .arbos_state()
 }
 
 #[test]

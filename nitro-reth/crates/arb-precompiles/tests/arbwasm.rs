@@ -4,6 +4,7 @@ mod common;
 
 use alloy_evm::precompiles::DynPrecompile;
 use alloy_primitives::{B256, U256, address};
+use arb_chainspec::arbos_version::{ARBOS_VERSION_30, ARBOS_VERSION_32};
 use arb_precompiles::create_arbwasm_precompile;
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
@@ -14,9 +15,6 @@ use arb_storage::{
 };
 use common::{PrecompileTest, calldata, decode_u256, decode_word, word_address};
 use revm::state::AccountInfo;
-
-const ARBOS_V30: u64 = 30;
-const ARBOS_V32: u64 = 32; // StylusChargingFixes
 
 fn arbwasm(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
     create_arbwasm_precompile(ctx)
@@ -105,7 +103,7 @@ fn test_with(params: StylusParamsWord, arbos_version: u64) -> PrecompileTest {
 fn stylus_version_returns_packed_field() {
     let mut p = default_params();
     p.version = 7;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("stylusVersion()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("stylusVersion()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(7));
 }
 
@@ -113,7 +111,7 @@ fn stylus_version_returns_packed_field() {
 fn ink_price_returns_packed_uint24() {
     let mut p = default_params();
     p.ink_price = 0x123_456; // requires the full 24 bits
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("inkPrice()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("inkPrice()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(0x123_456_u64));
 }
 
@@ -121,7 +119,7 @@ fn ink_price_returns_packed_uint24() {
 fn max_stack_depth_returns_packed_field() {
     let mut p = default_params();
     p.max_stack_depth = 0x1234_5678;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("maxStackDepth()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("maxStackDepth()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(0x1234_5678_u64));
 }
 
@@ -129,7 +127,7 @@ fn max_stack_depth_returns_packed_field() {
 fn free_pages_returns_packed_field() {
     let mut p = default_params();
     p.free_pages = 17;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("freePages()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("freePages()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(17));
 }
 
@@ -137,13 +135,14 @@ fn free_pages_returns_packed_field() {
 fn page_gas_returns_packed_field() {
     let mut p = default_params();
     p.page_gas = 4242;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("pageGas()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("pageGas()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(4242));
 }
 
 #[test]
 fn page_ramp_returns_initial_constant() {
-    let run = test_with(default_params(), ARBOS_V30).call(arbwasm, &calldata("pageRamp()", &[]));
+    let run =
+        test_with(default_params(), ARBOS_VERSION_30).call(arbwasm, &calldata("pageRamp()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(620_674_314_u64));
 }
 
@@ -151,7 +150,7 @@ fn page_ramp_returns_initial_constant() {
 fn page_limit_returns_packed_field() {
     let mut p = default_params();
     p.page_limit = 256;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("pageLimit()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("pageLimit()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(256));
 }
 
@@ -160,7 +159,7 @@ fn min_init_gas_returns_units_multiplied() {
     let mut p = default_params();
     p.min_init_gas = 7;
     p.min_cached_init_gas = 9;
-    let run = test_with(p, ARBOS_V32).call(arbwasm, &calldata("minInitGas()", &[]));
+    let run = test_with(p, ARBOS_VERSION_32).call(arbwasm, &calldata("minInitGas()", &[]));
     let out = run.output();
     assert_eq!(decode_word(out, 0), common::word_u64(7 * 128));
     assert_eq!(decode_word(out, 1), common::word_u64(9 * 32));
@@ -183,7 +182,7 @@ fn min_init_gas_reverts_pre_charging_fixes() {
 fn init_cost_scalar_returns_field_times_percent() {
     let mut p = default_params();
     p.init_cost_scalar = 50;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("initCostScalar()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("initCostScalar()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(50 * 2));
 }
 
@@ -191,7 +190,7 @@ fn init_cost_scalar_returns_field_times_percent() {
 fn expiry_days_returns_packed_field() {
     let mut p = default_params();
     p.expiry_days = 365;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("expiryDays()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("expiryDays()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(365));
 }
 
@@ -199,7 +198,7 @@ fn expiry_days_returns_packed_field() {
 fn keepalive_days_returns_packed_field() {
     let mut p = default_params();
     p.keepalive_days = 31;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("keepaliveDays()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("keepaliveDays()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(31));
 }
 
@@ -207,7 +206,7 @@ fn keepalive_days_returns_packed_field() {
 fn block_cache_size_returns_packed_field() {
     let mut p = default_params();
     p.block_cache_size = 32;
-    let run = test_with(p, ARBOS_V30).call(arbwasm, &calldata("blockCacheSize()", &[]));
+    let run = test_with(p, ARBOS_VERSION_30).call(arbwasm, &calldata("blockCacheSize()", &[]));
     assert_eq!(decode_u256(run.output()), U256::from(32));
 }
 
@@ -231,7 +230,7 @@ fn full_round_trip_packs_and_unpacks_all_fields() {
 
     macro_rules! check {
         ($sig:expr_2021, $expected:expr_2021) => {{
-            let run = test_with(p, ARBOS_V32).call(arbwasm, &calldata($sig, &[]));
+            let run = test_with(p, ARBOS_VERSION_32).call(arbwasm, &calldata($sig, &[]));
             assert_eq!(
                 decode_u256(run.output()),
                 U256::from($expected),
@@ -251,7 +250,7 @@ fn full_round_trip_packs_and_unpacks_all_fields() {
     check!("blockCacheSize()", 0xc1c2_u64);
     check!("initCostScalar()", 0x81_u64 * 2);
 
-    let run = test_with(p, ARBOS_V32).call(arbwasm, &calldata("minInitGas()", &[]));
+    let run = test_with(p, ARBOS_VERSION_32).call(arbwasm, &calldata("minInitGas()", &[]));
     let out = run.output();
     assert_eq!(decode_word(out, 0), common::word_u64(0x61_u64 * 128));
     assert_eq!(decode_word(out, 1), common::word_u64(0x71_u64 * 32));
@@ -292,7 +291,7 @@ fn program_data_slot(codehash: B256) -> U256 {
 #[test]
 fn codehash_version_reverts_program_not_activated_for_unset_program() {
     let codehash = B256::from_slice(&[0x42u8; 32]);
-    let run = test_with(default_params(), ARBOS_V32)
+    let run = test_with(default_params(), ARBOS_VERSION_32)
         .call(arbwasm, &calldata("codehashVersion(bytes32)", &[codehash]));
     let out = run.assert_ok();
     assert!(out.is_revert());
@@ -308,7 +307,7 @@ fn codehash_version_reverts_program_needs_upgrade_for_stale_version() {
     let codehash = B256::from_slice(&[0x33u8; 32]);
     let now = 1_700_000_000;
     let prog_word = pack_program(1, 3, hours_since_start(now));
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .storage(ARBOS_STATE_ADDRESS, program_data_slot(codehash), prog_word);
     let run = test.call(arbwasm, &calldata("codehashVersion(bytes32)", &[codehash]));
@@ -331,7 +330,7 @@ fn codehash_version_reverts_program_expired_after_expiry() {
     let codehash = B256::from_slice(&[0x77u8; 32]);
     let now = ARBITRUM_START_TIME + 366 * 86_400;
     let prog_word = pack_program(default_params().version, 3, 0);
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .storage(ARBOS_STATE_ADDRESS, program_data_slot(codehash), prog_word);
     let run = test.call(arbwasm, &calldata("codehashVersion(bytes32)", &[codehash]));
@@ -355,7 +354,7 @@ fn codehash_keepalive_reverts_needs_upgrade_before_expired() {
     // program is simultaneously version-stale (1 vs params 2) and expired.
     let now = ARBITRUM_START_TIME + 366 * 86_400;
     let prog_word = pack_program(1, 3, 0);
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .storage(ARBOS_STATE_ADDRESS, program_data_slot(codehash), prog_word);
     let run = test.call(
@@ -384,7 +383,7 @@ fn codehash_keepalive_reverts_needs_upgrade_for_stale_version() {
     let codehash = B256::from_slice(&[0x56u8; 32]);
     let now = 1_700_000_000;
     let prog_word = pack_program(1, 3, hours_since_start(now));
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .storage(ARBOS_STATE_ADDRESS, program_data_slot(codehash), prog_word);
     let run = test.call(
@@ -403,7 +402,7 @@ fn codehash_keepalive_reverts_expired_for_current_version() {
     let codehash = B256::from_slice(&[0x57u8; 32]);
     let now = ARBITRUM_START_TIME + 366 * 86_400;
     let prog_word = pack_program(default_params().version, 3, 0);
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .storage(ARBOS_STATE_ADDRESS, program_data_slot(codehash), prog_word);
     let run = test.call(
@@ -423,7 +422,7 @@ fn codehash_version_returns_active_version_for_fresh_program() {
     let codehash = B256::from_slice(&[0xa1u8; 32]);
     let now = 1_700_000_000;
     let prog_word = pack_program(default_params().version, 5, hours_since_start(now - 86_400));
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .storage(ARBOS_STATE_ADDRESS, program_data_slot(codehash), prog_word);
     let run = test.call(arbwasm, &calldata("codehashVersion(bytes32)", &[codehash]));
@@ -439,7 +438,7 @@ fn program_memory_footprint_returns_packed_value() {
     let now = 1_700_000_000;
     let prog_word = pack_program(default_params().version, 7, hours_since_start(now));
     let prog_addr = address!("00000000000000000000000000000000000000aa");
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .account(
             prog_addr,
@@ -503,7 +502,7 @@ fn program_init_gas_returns_init_and_cached_costs() {
         0,
     );
     let prog_addr = address!("00000000000000000000000000000000000000bc");
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .account(
             prog_addr,
@@ -548,7 +547,7 @@ fn codehash_asm_size_returns_kb_times_1024() {
         hours_since_start(now),
         7, // asm_estimate_kb
     );
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .storage(ARBOS_STATE_ADDRESS, program_data_slot(codehash), prog_word);
     let run = test.call(arbwasm, &calldata("codehashAsmSize(bytes32)", &[codehash]));
@@ -565,7 +564,7 @@ fn program_time_left_returns_expiry_seconds_minus_age() {
     let now = activated_unix + 24 * 3600; // exactly 1 day later
     let prog_word = pack_program(default_params().version, 3, activated_hours);
     let prog_addr = address!("00000000000000000000000000000000000000c3");
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .account(
             prog_addr,
@@ -590,7 +589,7 @@ fn codehash_asm_size_revert_charges_canonical_gas() {
     // Pin against the canonical receipt for tx 0x08b6a928 at Sepolia block
     // 109,336,195: revert must cost SLOAD + WARM + SLOAD + 2*COPY = 1706.
     let codehash = B256::from_slice(&[0xeeu8; 32]);
-    let run = test_with(default_params(), ARBOS_V32)
+    let run = test_with(default_params(), ARBOS_VERSION_32)
         .call(arbwasm, &calldata("codehashAsmSize(bytes32)", &[codehash]));
     let out = run.assert_ok();
     assert!(out.is_revert());
@@ -603,7 +602,7 @@ fn codehash_asm_size_revert_charges_canonical_gas() {
 fn program_version_revert_charges_canonical_gas() {
     let codehash = B256::from_slice(&[0xefu8; 32]);
     let prog_addr = address!("00000000000000000000000000000000000000ef");
-    let run = test_with(default_params(), ARBOS_V32)
+    let run = test_with(default_params(), ARBOS_VERSION_32)
         .account(
             prog_addr,
             AccountInfo {
@@ -629,7 +628,7 @@ fn program_version_returns_program_version_for_fresh_program() {
     let now = 1_700_000_000;
     let prog_word = pack_program(default_params().version, 1, hours_since_start(now));
     let prog_addr = address!("00000000000000000000000000000000000000c4");
-    let test = test_with(default_params(), ARBOS_V32)
+    let test = test_with(default_params(), ARBOS_VERSION_32)
         .block_timestamp(now)
         .account(
             prog_addr,
@@ -699,7 +698,7 @@ fn keepalive_test_setup_at(codehash: B256, now: u64, arbos_version: u64) -> Prec
 }
 
 fn keepalive_test_setup(codehash: B256, now: u64) -> PrecompileTest {
-    keepalive_test_setup_at(codehash, now, ARBOS_V32)
+    keepalive_test_setup_at(codehash, now, ARBOS_VERSION_32)
 }
 
 #[test]

@@ -10,11 +10,9 @@
 mod common;
 
 use alloy_primitives::{Address, B256, U256, address};
+use arb_chainspec::arbos_version::{ARBOS_VERSION_11, ARBOS_VERSION_30};
 use arb_precompiles::create_arbsys_precompile;
 use common::{PrecompileTest, calldata, word_address, word_u256};
-
-const ARBOS_V30: u64 = 30;
-const ARBOS_V11: u64 = 11;
 
 const SLOAD: u64 = 800;
 const COPY: u64 = 3;
@@ -33,7 +31,7 @@ fn fixture(v: u64) -> PrecompileTest {
 
 #[test]
 fn arb_block_number_v30_gas_pin() {
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .block_number(98_765)
         .call(arbsys, &calldata("arbBlockNumber()", &[]));
     // STORAGE_READ_COST(800) + argsCost(0 words) + resultCost(1 word) = 803
@@ -42,7 +40,7 @@ fn arb_block_number_v30_gas_pin() {
 
 #[test]
 fn arb_chain_id_v30_gas_pin() {
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .chain_id(421_614)
         .call(arbsys, &calldata("arbChainID()", &[]));
     assert_eq!(run.gas_used(), SLOAD + COPY);
@@ -50,19 +48,19 @@ fn arb_chain_id_v30_gas_pin() {
 
 #[test]
 fn arbos_version_v30_gas_pin() {
-    let run = fixture(ARBOS_V30).call(arbsys, &calldata("arbOSVersion()", &[]));
+    let run = fixture(ARBOS_VERSION_30).call(arbsys, &calldata("arbOSVersion()", &[]));
     assert_eq!(run.gas_used(), SLOAD + COPY);
 }
 
 #[test]
 fn get_storage_gas_available_v30_gas_pin() {
-    let run = fixture(ARBOS_V30).call(arbsys, &calldata("getStorageGasAvailable()", &[]));
+    let run = fixture(ARBOS_VERSION_30).call(arbsys, &calldata("getStorageGasAvailable()", &[]));
     assert_eq!(run.gas_used(), SLOAD + COPY);
 }
 
 #[test]
 fn is_top_level_call_v30_gas_pin() {
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .evm_depth(1)
         .call(arbsys, &calldata("isTopLevelCall()", &[]));
     assert_eq!(run.gas_used(), SLOAD + COPY);
@@ -70,7 +68,7 @@ fn is_top_level_call_v30_gas_pin() {
 
 #[test]
 fn was_my_callers_address_aliased_v30_gas_pin() {
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .evm_depth(2)
         .call(arbsys, &calldata("wasMyCallersAddressAliased()", &[]));
     assert_eq!(run.gas_used(), SLOAD + COPY);
@@ -78,7 +76,7 @@ fn was_my_callers_address_aliased_v30_gas_pin() {
 
 #[test]
 fn my_callers_address_without_aliasing_v30_gas_pin() {
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .evm_depth(1)
         .call(arbsys, &calldata("myCallersAddressWithoutAliasing()", &[]));
     assert_eq!(run.gas_used(), SLOAD + COPY);
@@ -88,7 +86,7 @@ fn my_callers_address_without_aliasing_v30_gas_pin() {
 fn map_l1_sender_v30_gas_pin() {
     // Pure function: charges only argsCost + resultCost, no SLOAD.
     let l1: Address = address!("0123456789abcdef0123456789abcdef01234567");
-    let run = fixture(ARBOS_V30).call(
+    let run = fixture(ARBOS_VERSION_30).call(
         arbsys,
         &calldata(
             "mapL1SenderContractAddressToL2Alias(address,address)",
@@ -105,7 +103,7 @@ fn map_l1_sender_v30_gas_pin() {
 #[test]
 fn arb_block_hash_recent_v30_gas_pin() {
     let target_hash = B256::from_slice(&[0x42; 32]);
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .block_number(100)
         .cache_l2_block_hash(99, target_hash)
         .call(
@@ -120,7 +118,7 @@ fn arb_block_hash_recent_v30_gas_pin() {
 fn arb_block_hash_future_block_revert_arbos11_gas_pin() {
     // ArbOS >= 11 emits an `InvalidBlockNumber(uint256,uint256)` sol-error
     // revert. Encoded payload is 4 (selector) + 2 * 32 = 68 bytes → 3 words.
-    let run = fixture(ARBOS_V11).block_number(100).call(
+    let run = fixture(ARBOS_VERSION_11).block_number(100).call(
         arbsys,
         &calldata("arbBlockHash(uint256)", &[word_u256(U256::from(100))]),
     );
@@ -137,7 +135,7 @@ fn send_merkle_tree_state_empty_v30_gas_pin() {
     // Caller must be Address::ZERO. Accumulator is empty → only 1 size SLOAD
     // and no partial reads. Output is 4 head words (size + root + offset +
     // count), so resultCost = 4 * COPY.
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .caller(Address::ZERO)
         .call(arbsys, &calldata("sendMerkleTreeState()", &[]));
     // OpenArbosState(800) + STORAGE_READ_COST(800 body size read) + argsCost(0)
@@ -152,7 +150,7 @@ fn send_merkle_tree_state_empty_v30_gas_pin() {
 #[test]
 fn withdraw_eth_to_l1_v30_gas_pin() {
     let dest: Address = address!("000000000000000000000000000000000000bbbb");
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .caller(address!("00000000000000000000000000000000000000aa"))
         .block_number(1_000)
         .block_timestamp(1_700_000_000)
@@ -188,7 +186,7 @@ fn send_tx_to_l1_with_calldata_v30_gas_pin() {
     buf.extend_from_slice(word_u256(U256::from(64u64)).as_slice());
     buf.extend_from_slice(word_u256(U256::from(payload.len() as u64)).as_slice());
     buf.extend_from_slice(&payload);
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .caller(address!("00000000000000000000000000000000000000aa"))
         .block_number(1_000)
         .block_timestamp(1_700_000_000)
@@ -210,7 +208,7 @@ fn send_tx_to_l1_with_calldata_v30_gas_pin() {
 fn handler_charging_past_gas_limit_returns_out_of_gas() {
     use common::PrecompileFailure;
     use revm::precompile::PrecompileHalt;
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .gas(100)
         .call(arbsys, &calldata("arbBlockNumber()", &[]));
     assert!(matches!(
@@ -229,7 +227,7 @@ fn send_tx_to_l1_with_insufficient_gas_returns_out_of_gas() {
     buf.extend_from_slice(word_address(dest).as_slice());
     buf.extend_from_slice(word_u256(U256::from(64u64)).as_slice());
     buf.extend_from_slice(word_u256(U256::ZERO).as_slice());
-    let run = fixture(ARBOS_V30)
+    let run = fixture(ARBOS_VERSION_30)
         .caller(address!("00000000000000000000000000000000000000aa"))
         .block_number(1_000)
         .block_timestamp(1_700_000_000)
