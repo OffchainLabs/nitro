@@ -362,16 +362,11 @@ type submissionResult struct {
 var errExecutionNotObserved = errors.New("transaction completed without a local execution result")
 
 type txQueueItem struct {
-	tx     *types.Transaction
-	txSize int // size in bytes of the marshalled transaction
-	// params is the submission's request: its conditional options, read by the block builder,
-	// and its wait mode, which says whether the block builder answers on executionChan.
-	params arbitrum_types.PublishTxnRequestParams
-	// resultChan receives the terminal result: the tx is in a committed block, or was dropped.
-	resultChan     chan<- error
-	returnedResult *atomic.Bool
-	// executionChan receives the execution answer of a ProvisionalReceiptAtExecution
-	// submission, before its block is done; nil for other submissions. See publishExecution.
+	tx                  *types.Transaction
+	txSize              int // size in bytes of the marshalled transaction
+	params              arbitrum_types.PublishTxnRequestParams
+	resultChan          chan<- error
+	returnedResult      *atomic.Bool
 	executionChan       chan<- submissionResult
 	returnedExecution   *atomic.Bool
 	ctx                 context.Context
@@ -759,10 +754,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	defer cancelFunc()
 
 	resultChan := make(chan error, 1)
-	var executionChan chan submissionResult
-	if params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
-		executionChan = make(chan submissionResult, 1)
-	}
+	executionChan := make(chan submissionResult, 1)
 	err := s.publishTransactionToQueue(queueCtx, tx, params, resultChan, executionChan, false /* delay tx if express lane is active */)
 	if err != nil {
 		return nil, err
@@ -777,7 +769,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	defer cancelWait()
 
 	select {
-	case res := <-executionChan: // nil without ProvisionalReceiptAtExecution, so never chosen
+	case res := <-executionChan:
 		if res.Err != nil {
 			return nil, res.Err
 		}
@@ -926,10 +918,6 @@ func (s *Sequencer) currentSigner() types.Signer {
 	return types.MakeSigner(s.execEngine.bc.Config(), header.Number, header.Time, arbosVersion)
 }
 
-// publishTransactionToQueue is the single queueing path behind every submission variant.
-// queueCtx is the queued tx's life, checked by the drain and by the enqueue. resultChan and
-// executionChan (nil unless the submitter waits for execution) are stored on the item, see
-// txQueueItem.
 func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- error, executionChan chan<- submissionResult, isExpressLaneController bool) error {
 	config := s.config()
 	// Only try to acquire Rlock and check for hard threshold if l1reader is not nil
