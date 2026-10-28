@@ -64,7 +64,8 @@ type Env struct {
 	// L3Followers are the WithL3Follower handles.
 	L3Followers []*L2Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
-	// unless the test, a flag, or a matrix cell sets them, and None means the default.
+	// unless the test, a flag, a matrix cell, or a MaxArbOS below the default sets them,
+	// and None means the default.
 	//
 	// Deprecated: Use InitialArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
 	Spec Spec

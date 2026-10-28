@@ -302,6 +302,12 @@ func defaultArbOSVersion() uint64 {
 	return params.MaxDebugArbosVersionSupported
 }
 
+// ceilingBelowDefault reports whether MaxArbOS moves a run that nothing pins. A floor never moves
+// one, because the default is the highest version MinArbOS accepts.
+func (b *builder) ceilingBelowDefault() bool {
+	return b.maxArbOS != 0 && b.maxArbOS < defaultArbOSVersion()
+}
+
 // raceEnabled reports whether the binary was built with the race detector.
 // Read once from build settings, so no build-tagged files are needed.
 var raceEnabled = func() bool {
@@ -321,6 +327,9 @@ var raceEnabled = func() bool {
 func (b *builder) mergeParams(sp scheduleParams) {
 	if b.arbOS.IsNone() {
 		b.arbOS = sp.ArbOS
+	}
+	if b.arbOS.IsNone() && b.ceilingBelowDefault() {
+		b.arbOS = containers.Some(b.maxArbOS)
 	}
 	if b.stateScheme.IsNone() {
 		b.stateScheme = sp.resolvedScheme()

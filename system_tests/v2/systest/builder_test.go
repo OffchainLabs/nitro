@@ -188,6 +188,47 @@ func TestShouldSkip(t *testing.T) {
 	}
 }
 
+func TestUnpinnedRunMovesIntoArbOSRange(t *testing.T) {
+	type cell struct {
+		arbOS      containers.Option[uint64]
+		skipReason string
+	}
+	none := containers.None[uint64]()
+	tests := []struct {
+		name  string
+		setup TestOption
+		sp    scheduleParams
+		want  []cell
+	}{
+		{"floor below the default", MinArbOS(params.ArbosVersion_40), scheduleParams{}, []cell{{none, ""}}},
+		{"ceiling below the default", MaxArbOS(params.ArbosVersion_40), scheduleParams{}, []cell{{containers.Some(uint64(params.ArbosVersion_40)), ""}}},
+		{
+			"flag pin above the ceiling", MaxArbOS(params.ArbosVersion_40),
+			scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_50))},
+			[]cell{{containers.Some(uint64(params.ArbosVersion_50)), "requires ArbOS<=40, got 50"}},
+		},
+		{
+			"flag matrix across the ceiling", MaxArbOS(params.ArbosVersion_40),
+			scheduleParams{MatrixArbOS: []uint64{params.ArbosVersion_30, params.ArbosVersion_50}},
+			[]cell{{containers.Some(uint64(params.ArbosVersion_30)), ""}, {containers.Some(uint64(params.ArbosVersion_50)), "requires ArbOS<=40, got 50"}},
+		},
+	}
+	for _, c := range tests {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			c.setup(b)
+			var got []cell
+			for _, run := range expandMatrix(b, c.sp) {
+				got = append(got, cell{run.Spec.ArbOSVersion, run.SkipReason})
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestOverridesRegisterOnBuilder(t *testing.T) {
 	b := newBuilder()
 	WithExecConfigOverride(func(*gethexec.Config) {})(b)
