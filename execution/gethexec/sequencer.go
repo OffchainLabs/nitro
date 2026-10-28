@@ -787,8 +787,6 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		switch params.WaitMode {
 		case arbitrum_types.ProvisionalReceiptAtExecution:
 			return nil, errExecutionNotObserved
-		case arbitrum_types.FinalReceiptAtCompletion:
-			return s.finalReceipt(parentCtx, tx)
 		default:
 			return nil, nil
 		}
@@ -804,31 +802,6 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		}
 		return nil, err
 	}
-}
-
-// finalReceipt renders the receipt of a sequenced tx as eth_getTransactionReceipt would.
-func (s *Sequencer) finalReceipt(ctx context.Context, tx *types.Transaction) (map[string]interface{}, error) {
-	bc := s.execEngine.bc
-	lookup, _ := bc.GetCanonicalTransaction(tx.Hash())
-	if lookup == nil {
-		return nil, fmt.Errorf("sequenced tx %s is not in the canonical chain", tx.Hash())
-	}
-	receipt, err := bc.GetCanonicalReceipt(tx, lookup.BlockHash, lookup.BlockIndex, lookup.Index)
-	if err != nil {
-		return nil, err
-	}
-	header := bc.GetHeaderByHash(lookup.BlockHash)
-	if header == nil {
-		return nil, fmt.Errorf("header of block %s is missing", lookup.BlockHash)
-	}
-	var blockMetadata common.BlockMetadata
-	if msgIdx, err := s.execEngine.BlockNumberToMessageIndex(lookup.BlockIndex); err == nil {
-		// Missing metadata only drops the timeboosted field, as eth_getTransactionReceipt does.
-		blockMetadata, _ = s.execEngine.BlockMetadataAtMessageIndex(ctx, msgIdx)
-	}
-	arbosVersion := types.DeserializeHeaderExtraInformation(header).ArbOSFormatVersion
-	signer := types.MakeSigner(bc.Config(), header.Number, header.Time, arbosVersion)
-	return arbitrum.MarshalReceipt(receipt, lookup.BlockHash, lookup.BlockIndex, signer, tx, int(lookup.Index), bc.Config(), header, blockMetadata), nil // #nosec G115
 }
 
 func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {

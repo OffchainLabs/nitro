@@ -147,7 +147,7 @@ func (f *TxForwarder) forwardAs(attempt func(context.Context, *ethclient.Client,
 // sequence it.
 func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	switch params.WaitMode {
-	case arbitrum_types.ProvisionalReceiptAtExecution, arbitrum_types.FinalReceiptAtCompletion:
+	case arbitrum_types.ProvisionalReceiptAtExecution:
 		if params.Conditional != nil {
 			return nil, errors.New("conditional options cannot be forwarded with eth_sendRawTransactionSync")
 		}
