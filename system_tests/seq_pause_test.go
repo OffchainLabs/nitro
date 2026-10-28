@@ -61,7 +61,7 @@ func TestSequencerPause(t *testing.T) {
 
 	for _, tx := range txs {
 		go func(ptx *types.Transaction) {
-			_, err := sequencer.PublishTransaction(ctx, ptx, arbitrum_types.WaitSealed{})
+			_, err := sequencer.PublishTransaction(ctx, ptx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.WaitForCompletion})
 			Require(t, err)
 		}(tx)
 	}

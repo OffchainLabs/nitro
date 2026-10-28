@@ -552,7 +552,7 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 
 	pendingChan := make(chan submissionResult, 1)
 	tx := types.NewTx(&types.DynamicFeeTx{Gas: 21000})
-	seq.txQueue <- newRegularTxQueueItem(context.Background(), tx, arbitrum_types.WaitSealed{}, pendingChan, false, 0)
+	seq.txQueue <- newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.WaitForCompletion}, pendingChan, false, 0)
 
 	parkedChan := make(chan submissionResult, 1)
 	seq.nonceFailures.cache.Add(
@@ -764,9 +764,9 @@ func awaitResult(t *testing.T, resultChan chan error, label string) error {
 	}
 }
 
-// publishSealed submits tx as eth_sendRawTransaction does and returns its outcome.
-func publishSealed(seq *Sequencer, ctx context.Context, tx *types.Transaction) error {
-	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.WaitSealed{})
+// publishForCompletion submits tx as eth_sendRawTransaction does and returns its outcome.
+func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transaction) error {
+	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.WaitForCompletion})
 	return err
 }
 
@@ -796,26 +796,26 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 
 	first := sign(10, 100)
 	firstResult := make(chan error, 1)
-	go func() { firstResult <- publishSealed(seq, ctx, first) }()
+	go func() { firstResult <- publishForCompletion(seq, ctx, first) }()
 	waitForQueuedTxCount(t, seq, 1)
 
-	if err := publishSealed(seq, ctx, first); !errors.Is(err, txpool.ErrAlreadyKnown) {
+	if err := publishForCompletion(seq, ctx, first); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the same tx = %v, want ErrAlreadyKnown", err)
 	}
 	bumped := sign(11, 110)
 	seq.orderingStrategy.Store(orderingStrategyFIFO)
-	if err := publishSealed(seq, ctx, bumped); !errors.Is(err, core.ErrNonceTooLow) {
+	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, core.ErrNonceTooLow) {
 		t.Errorf("same nonce under FIFO = %v, want ErrNonceTooLow", err)
 	}
 
 	seq.orderingStrategy.Store(orderingStrategyPGA)
-	if err := publishSealed(seq, ctx, sign(10, 109)); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
+	if err := publishForCompletion(seq, ctx, sign(10, 109)); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
 		t.Errorf("same nonce without fee bump under PGA = %v, want ErrReplaceUnderpriced", err)
 	}
 	bumpedResult := make(chan error, 1)
-	go func() { bumpedResult <- publishSealed(seq, ctx, bumped) }()
+	go func() { bumpedResult <- publishForCompletion(seq, ctx, bumped) }()
 	waitForQueuedTxCount(t, seq, 2)
-	if err := publishSealed(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
+	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the replacement = %v, want ErrAlreadyKnown", err)
 	}
 	if n := seq.pendingTxs.len(); n != 1 {
@@ -837,7 +837,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	if n := seq.pendingTxs.len(); n != 1 {
 		t.Errorf("pendingTxs.len() = %d, want 1 while the replacement is pending", n)
 	}
-	if err := publishSealed(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
+	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the replacement after the replaced tx returned = %v, want ErrAlreadyKnown", err)
 	}
 	drain(bumped)
@@ -871,7 +871,7 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	firstResult := make(chan error, 1)
-	go func() { firstResult <- publishSealed(seq, ctx, tx) }()
+	go func() { firstResult <- publishForCompletion(seq, ctx, tx) }()
 	waitForQueuedTxCount(t, seq, 1)
 	cancel()
 	if res := awaitResult(t, firstResult, "canceled submission"); !errors.Is(res, context.Canceled) {
@@ -886,7 +886,7 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	}
 
 	secondResult := make(chan error, 1)
-	go func() { secondResult <- publishSealed(seq, context.Background(), tx) }()
+	go func() { secondResult <- publishForCompletion(seq, context.Background(), tx) }()
 	waitForQueuedTxCount(t, seq, 1)
 	item := <-seq.txQueue
 	item.returnResult(nil)
@@ -919,7 +919,7 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { results <- publishSealed(seq, ctx, tx) }()
+		go func() { results <- publishForCompletion(seq, ctx, tx) }()
 	}
 	waitForQueuedTxCount(t, seq, 2)
 	if n := seq.pendingTxs.len(); n != 0 {
