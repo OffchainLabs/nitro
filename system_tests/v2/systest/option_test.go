@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -28,6 +29,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithArbOS twice", []TestOption{WithArbOS(params.ArbosVersion_30), WithArbOS(params.ArbosVersion_40)}, "WithArbOS applied twice"},
 		{"WithStateScheme twice", []TestOption{WithStateScheme(StateSchemeHash), WithStateScheme(StateSchemePath)}, "WithStateScheme applied twice"},
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
+		{"WithDA twice", []TestOption{WithDA(DAOnchain), WithDA(DAAnyTrust)}, "WithDA applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
 		{"WithLogCapture twice", []TestOption{WithLogCapture(slog.LevelInfo), WithLogCapture(slog.LevelInfo)}, "WithLogCapture applied twice"},
@@ -53,7 +55,6 @@ func TestSpecWeightDerivation(t *testing.T) {
 		{"L2-only", TopologyL2Only, weightLight},
 		{"L1L2", TopologyL1L2, weightMedium},
 		{"multi-node", TopologyMultiNode, weightHeavy},
-		{"staking-validation", TopologyStakingValidation, weightMax},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,8 +162,8 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true})(b)
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
-	WithAddressFilter()(b)
 	WithL1HTTP()(b)
+	WithModuleRoot("mel")(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
 		t.Fatalf("Spec.arbOSInit = %+v, want WithArbOSInit's value", spec.arbOSInit)
@@ -173,11 +174,11 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	if !spec.ExposeRPC {
 		t.Fatal("WithRPCEndpoints did not set Spec.ExposeRPC")
 	}
-	if !spec.AddressFilter {
-		t.Fatal("WithAddressFilter did not set Spec.AddressFilter")
-	}
 	if !spec.l1HTTP {
 		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")
+	}
+	if spec.moduleRoot != "mel" {
+		t.Fatalf("Spec.moduleRoot = %q, want mel", spec.moduleRoot)
 	}
 }
 
@@ -197,8 +198,8 @@ func TestComposeAppliesAllOptions(t *testing.T) {
 	if b.category != "challenge" {
 		t.Fatalf("category = %q, want challenge", b.category)
 	}
-	if b.topology != TopologyL1L2 {
-		t.Fatalf("topology = %v, want TopologyL1L2", b.topology)
+	if b.topology() != TopologyL1L2 {
+		t.Fatalf("topology = %v, want TopologyL1L2", b.topology())
 	}
 }
 
@@ -241,6 +242,7 @@ func TestOptionValueValidation(t *testing.T) {
 		{"WithStateScheme invalid", []TestOption{WithStateScheme("bogus")}, "WithStateScheme invalid"},
 		{"SkipOnStateSchemes invalid", []TestOption{SkipOnStateSchemes("bogus")}, "SkipOnStateSchemes invalid"},
 		{"WithDBEngine invalid", []TestOption{WithDBEngine("rocksdb")}, "WithDBEngine invalid"},
+		{"WithDA invalid", []TestOption{WithDA("bogus")}, "WithDA invalid"},
 		{"WithTimeout zero", []TestOption{WithTimeout(0)}, "must be positive"},
 		{"WithTimeout negative", []TestOption{WithTimeout(-time.Second)}, "must be positive"},
 		{"WithGenesisAccount empty", []TestOption{WithGenesisAccount("", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
@@ -248,6 +250,8 @@ func TestOptionValueValidation(t *testing.T) {
 		{"WithGenesisAccount Faucet", []TestOption{WithGenesisAccount("Faucet", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
 		{"WithGenesisAccount nil balance", []TestOption{WithGenesisAccount("A", nil)}, "balance must be non-negative"},
 		{"WithGenesisAccount negative balance", []TestOption{WithGenesisAccount("A", big.NewInt(-1))}, "balance must be non-negative"},
+		{"WithModuleRoot empty", []TestOption{WithModuleRoot("")}, "WithModuleRoot machine must be non-empty"},
+		{"WithModuleRoot twice", []TestOption{WithModuleRoot("a"), WithModuleRoot("b")}, "WithModuleRoot applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -264,16 +268,16 @@ func TestOptionValueValidation(t *testing.T) {
 func TestWithL1(t *testing.T) {
 	// Default builder is L2-only and freezes to TopologyL2Only.
 	base := newBuilder()
-	if base.topology != TopologyL2Only {
-		t.Fatalf("default topology = %v, want TopologyL2Only", base.topology)
+	if base.topology() != TopologyL2Only {
+		t.Fatalf("default topology = %v, want TopologyL2Only", base.topology())
 	}
 
 	b := newBuilder()
 	WithL1()(b)
-	if b.topology != TopologyL1L2 {
-		t.Fatalf("topology = %v, want TopologyL1L2", b.topology)
+	if b.topology() != TopologyL1L2 {
+		t.Fatalf("topology = %v, want TopologyL1L2", b.topology())
 	}
-	if w := specWeight(b.topology); w != weightMedium {
+	if w := specWeight(b.topology()); w != weightMedium {
 		t.Fatalf("weight = %d, want weightMedium (%d)", w, weightMedium)
 	}
 	if spec := b.freeze(""); spec.Topology != TopologyL1L2 {
@@ -281,24 +285,53 @@ func TestWithL1(t *testing.T) {
 	}
 }
 
-func TestTopologyConflictPanics(t *testing.T) {
+func TestTopologyOptionsCombine(t *testing.T) {
 	cases := []struct {
 		name string
 		opts []TestOption
-		want string
+		want Topology
 	}{
-		{"WithL1 twice", []TestOption{WithL1(), WithL1()}, "WithL1 applied twice"},
-		{"WithL1 then WithMultiNode", []TestOption{WithL1(), WithMultiNode()}, "conflicts with another topology"},
-		{"WithMultiNode then WithL1", []TestOption{WithMultiNode(), WithL1()}, "conflicts with another topology"},
+		{"WithL1 twice", []TestOption{WithL1(), WithL1()}, TopologyL1L2},
+		{"WithL1 then WithMultiNode", []TestOption{WithL1(), WithMultiNode()}, TopologyMultiNode},
+		{"WithMultiNode then WithL1", []TestOption{WithMultiNode(), WithL1()}, TopologyMultiNode},
+		{"WithStakingValidation then WithL1", []TestOption{WithStakingValidation(), WithL1()}, TopologyMultiNode},
+		{"WithL1 then WithStakingValidation", []TestOption{WithL1(), WithStakingValidation()}, TopologyMultiNode},
+		{"a staking sequencer", []TestOption{WithSequencer(Stakes())}, TopologyL1L2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			mustPanic(t, c.want, func() {
-				b := newBuilder()
-				for _, o := range c.opts {
-					o(b)
-				}
-			})
+			b := newBuilder()
+			for _, o := range c.opts {
+				o(b)
+			}
+			b.validate()
+			if got := b.topology(); got != c.want {
+				t.Fatalf("topology = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestParentChainOptionsAddTheParentChain(t *testing.T) {
+	cases := []struct {
+		name string
+		opt  TestOption
+	}{
+		{"RequireL1Fork", RequireL1Fork(forks.Amsterdam)},
+		{"WithL1GenesisOverrides", WithL1GenesisOverrides(map[string]any{"amsterdamTime": uint64(1)})},
+		{"WithL1HTTP", WithL1HTTP()},
+		{"WithModuleRoot", WithModuleRoot("mel")},
+		{"WithRollupConfigOverride", WithRollupConfigOverride(func(*rollupgen.Config) {})},
+		{"WithValidation", WithValidation()},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			c.opt(b)
+			b.validate()
+			if got := b.topology(); got != TopologyL1L2 {
+				t.Fatalf("topology = %v, want TopologyL1L2", got)
+			}
 		})
 	}
 }
@@ -310,7 +343,7 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 	}{
 		{WithL1(), TopologyL1L2},
 		{WithMultiNode(), TopologyMultiNode},
-		{WithStakingValidation(), TopologyStakingValidation},
+		{WithStakingValidation(), TopologyMultiNode},
 	} {
 		b := newBuilder()
 		b.name = "X"
@@ -344,40 +377,8 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 		t.Fatalf("got %d cells, want 1", len(out))
 	}
 	fs := out[0].overrides.Followers
-	if len(fs) != 2 || len(fs[0].node) != 1 || len(fs[0].stack) != 0 || len(fs[1].stack) != 1 {
+	if len(fs) != 2 || len(fs[0].config) != 1 || len(fs[1].config) != 1 {
 		t.Fatalf("followers not carried in declaration order: %+v", fs)
-	}
-}
-
-func TestFollowerSequencesRejectsExecutionClientOnly(t *testing.T) {
-	mustPanic(t, "FollowerSequences conflicts with FollowerExecutionClientOnly", func() {
-		b := newBuilder()
-		WithMultiNode(FollowerSequences(), FollowerExecutionClientOnly())(b)
-		b.validate()
-	})
-}
-
-func TestParentChainOptionsPanicWithoutOne(t *testing.T) {
-	overrides := WithL1GenesisOverrides(map[string]any{"amsterdamTime": uint64(1)})
-	cases := []struct {
-		name string
-		opts []TestOption
-		want string
-	}{
-		{"RequireL1Fork on L2-only", []TestOption{RequireL1Fork(forks.Amsterdam)}, "RequireL1Fork requires a parent chain"},
-		{"WithL1GenesisOverrides on L2-only", []TestOption{overrides}, "WithL1GenesisOverrides requires a parent chain"},
-		{"WithL1HTTP on L2-only", []TestOption{WithL1HTTP()}, "WithL1HTTP requires a parent chain"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			mustPanic(t, c.want, func() {
-				b := newBuilder()
-				for _, o := range c.opts {
-					o(b)
-				}
-				b.validate()
-			})
-		})
 	}
 }
 
@@ -441,7 +442,7 @@ func TestWithL3FollowerReachesOverrides(t *testing.T) {
 	if !out[0].Spec.L3 {
 		t.Fatal("WithL3 must reach Spec.L3")
 	}
-	if fs := out[0].overrides.L3Followers; len(fs) != 1 || len(fs[0].node) != 1 {
+	if fs := out[0].overrides.L3Followers; len(fs) != 1 || len(fs[0].config) != 1 {
 		t.Fatalf("L3 followers not carried: %+v", fs)
 	}
 	if len(out[0].overrides.Followers) != 0 {
@@ -472,5 +473,21 @@ func TestWithL3Panics(t *testing.T) {
 				b.validate()
 			})
 		})
+	}
+}
+
+func TestDAImpliesParentChain(t *testing.T) {
+	for name, opt := range map[string]TestOption{"WithDA": WithDA(DAAnyTrust), "MatrixDA": MatrixDA(DAOnchain, DAAnyTrust)} {
+		b := newBuilder()
+		b.name = "X"
+		opt(b)
+		for _, cell := range expandMatrix(b, scheduleParams{}) {
+			if cell.Spec.Topology != TopologyL1L2 {
+				t.Errorf("%s: %s topology = %v, want TopologyL1L2", name, cell.Spec.Name, cell.Spec.Topology)
+			}
+		}
+	}
+	if got := newBuilder().freeze("").DA; got != DAOnchain {
+		t.Errorf("unset DA: Spec.DA = %q, want %q", got, DAOnchain)
 	}
 }

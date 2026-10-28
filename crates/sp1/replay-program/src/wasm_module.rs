@@ -2,29 +2,53 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 use caller_env::{
-    arbcrypto::host as arbcrypto, brotli::host as arbcompress, wasip1_stub::host as wasi,
-    wavmio::host as wavmio,
+    arbcrypto::host as arbcrypto, brotli::host as arbcompress,
+    stylus_activation::host as activation, wasip1_stub::host as wasi, wavmio::host as wavmio,
 };
+use corosensei::{Coroutine, CoroutineResult, Yielder, stack::DefaultStack};
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
-    RuntimeError, Store, imports, sys::NativeEngineExt,
+    RuntimeError, Store, Value, imports, sys::NativeEngineExt,
 };
 
-use crate::{host_env::HostEnv, platform};
+use crate::{STACK_SIZE, host_env::HostEnv, platform, programs, yielder::YieldRequest};
+
+/// Runs replay.wasm to completion and halts. The module runs inside a coroutine, so the event
+/// loop below can multiplex it with stylus programs (their cothreads arrive with NIT-6138 —
+/// today nothing yields).
+pub fn run(wasmu: &'static [u8]) -> ! {
+    let mut coro = Coroutine::with_stack(
+        DefaultStack::new(STACK_SIZE).expect("create default stack"),
+        move |yielder: &Yielder<(), YieldRequest>, ()| {
+            WasmModule::instantiate(wasmu, yielder).run()
+        },
+    );
+
+    match coro.resume(()) {
+        CoroutineResult::Yield(YieldRequest::RunLastCothread) => {
+            unreachable!("nothing launches cothreads yet (NIT-6138)")
+        }
+        // The guest always halts inside a hostio (`proc_exit`, or the bootload sentinel read),
+        // and a trap aborts without returning — replay.wasm never comes back here.
+        CoroutineResult::Return(result) => {
+            unreachable!("replay.wasm returned instead of halting: {result:?}")
+        }
+    }
+}
 
 /// The instantiated replay.wasm, ready to run against the host API.
-pub struct WasmModule {
+struct WasmModule {
     store: Store,
     instance: Instance,
 }
 
 impl WasmModule {
     /// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
-    pub fn instantiate(wasmu: &'static [u8]) -> Self {
+    fn instantiate(wasmu: &'static [u8], yielder: &Yielder<(), YieldRequest>) -> Self {
         let mut store = Store::new(Engine::headless());
         let wasmu = bytes::Bytes::from_static(wasmu);
         let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
-        let (imports, func_env) = build_imports(&mut store, &module);
+        let (imports, func_env) = build_imports(&mut store, &module, yielder);
         let instance = Instance::new(&mut store, &module, &imports).expect("instantiate wasmu");
 
         // Imports are built before the memory exists; backfill it from the instance's exports.
@@ -37,20 +61,24 @@ impl WasmModule {
         Self { store, instance }
     }
 
-    pub fn run(&mut self) {
+    fn run(&mut self) -> Result<Box<[Value]>, RuntimeError> {
         let start = self
             .instance
             .exports
             .get_function("_start")
             .expect("_start export");
-        start.call(&mut self.store, &[]).expect("run replay.wasm");
+        start.call(&mut self.store, &[])
     }
 }
 
 /// Builds the host API for replay.wasm. Not-yet-implemented imports get stubs that trap when
 /// called, so instantiation succeeds and a run fails lazily, naming the first missing hostio.
-fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<HostEnv>) {
-    let func_env = FunctionEnv::new(store, HostEnv::default());
+fn build_imports(
+    store: &mut Store,
+    module: &Module,
+    yielder: &Yielder<(), YieldRequest>,
+) -> (Imports, FunctionEnv<HostEnv>) {
+    let func_env = FunctionEnv::new(store, HostEnv::new(yielder));
     macro_rules! func {
         ($func:expr) => {
             Function::new_typed_with_env(store, &func_env, $func)
@@ -65,6 +93,12 @@ fn build_imports(store: &mut Store, module: &Module) -> (Imports, FunctionEnv<Ho
         "arbcrypto" => {
             "ecrecovery" => func!(arbcrypto::ecrecovery::<HostEnv>),
             "keccak256" => func!(arbcrypto::keccak256::<HostEnv>),
+        },
+        "programs" => {
+            "activate" => func!(activation::activate::<HostEnv>),
+            "activate_v2" => func!(activation::activate_v2::<HostEnv>),
+            "program_requires_prepare" => func!(programs::program_requires_prepare),
+            "program_prepare" => func!(programs::program_prepare),
         },
         "hooks" => {
             "beforeFirstIO" => func!(dump_elf),

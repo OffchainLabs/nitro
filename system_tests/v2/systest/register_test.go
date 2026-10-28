@@ -37,7 +37,7 @@ func TestScheduleDoesNotMutateRegistry(t *testing.T) {
 	if len(out) != 1 || out[0].Spec.FollowerExec != "arb-reth" || out[0].Spec.Topology != TopologyMultiNode {
 		t.Fatalf("scheduled copy not upgraded: %+v", out)
 	}
-	if b.validation || b.followerExec != "" || len(b.postHooks) != 0 || b.topology != TopologyL1L2 {
+	if b.sequencer.validates || b.followerExec != "" || len(b.checks) != 0 || b.topology() != TopologyL1L2 {
 		t.Fatalf("schedule mutated the shared registry builder: %+v", b)
 	}
 }

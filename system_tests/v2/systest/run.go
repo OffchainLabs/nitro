@@ -138,14 +138,18 @@ func runPackage(t *testing.T, pkgPath string, items []scheduledTest, run func(*t
 
 // RunScenario runs every registration of scenario — each Named/matrix variant
 // the func was registered under, with its own options.
+//
+// Deprecated: register from init and use RunPackage.
 func RunScenario(t *testing.T, scenario Scenario) {
 	RunScenarios(t, []Scenario{scenario})
 }
 
-// RunScenarios is the IDE entry point: it schedules the registered tests through
-// the same schedule the runner uses, then runs those matching the given
-// scenario funcs. Filters, pins, and category gating are ignored; registered
-// options (matrix, WithValidation, …) are honored; dedupes by func.
+// RunScenarios schedules the registered tests through the same schedule the
+// runner uses, then runs those matching the given scenario funcs. Filters,
+// pins, and category gating are ignored; registered options (matrix,
+// WithValidation, …) are honored; dedupes by func.
+//
+// Deprecated: register from init and use RunPackage.
 func RunScenarios(t *testing.T, scenarios []Scenario) {
 	if os.Getenv("CI") != "" {
 		t.Skip("IDE wrapper: covered by TestRunner on CI")
@@ -199,7 +203,8 @@ func poolCapacity(base int, items []scheduledTest) int {
 
 // buildFunc constructs the node layout for env.Spec into env and returns the
 // node cleanup. buildNode in production; a stub in unit tests so runOneWith's
-// teardown/recover logic is exercisable without spinning a real node.
+// teardown/recover logic is exercisable without spinning a real node. A buildFunc
+// calls env.startPreBuilds before configuring the first L2 node.
 type buildFunc func(context.Context, *Env, overrides) func()
 
 func runOne(t *testing.T, item scheduledTest) {
@@ -349,10 +354,12 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		abandoned = !stopNodes(time.Until(stageEnd(deadline, cleanupStage)), env.runCleanups)
 	}()
 	defer func() {
-		defer recoverAndReport(t, "post-hooks for %q", item.Spec.Name)
+		defer recoverAndReport(t, "checks for %q", item.Spec.Name)
 		if scenarioOk {
-			for _, h := range item.PostHooks {
-				runPostHook(t, env, h)
+			env.setChecking(true)
+			defer env.setChecking(false)
+			for _, h := range item.Checks {
+				runCheck(t, env, h)
 			}
 		}
 	}()
@@ -362,11 +369,12 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 	func() {
 		env.setBuilding(true)
 		defer env.setBuilding(false)
-		ov := runPreBuilds(env.afterNodes, ctx, item.Spec, item.overrides)
-		env.preBuilt = ov.preBuilt
-		cleanup = build(ctx, env, ov)
+		cleanup = build(ctx, env, item.overrides)
 		built = true
 	}()
+	for _, setup := range item.Setups {
+		setup(env)
+	}
 	item.Scenario(env)
 
 	// A scenario that ignores ctx can return "passing" after its deadline; fail
@@ -375,7 +383,8 @@ func runOneWith(t testing.TB, item scheduledTest, build buildFunc) {
 		t.Errorf("scenario %q: %v", item.Spec.Name, context.Cause(ctx))
 		return
 	}
-	scenarioOk = true
+	// A canceled Ctx means one of the scenario's goroutines already failed the test.
+	scenarioOk = env.Ctx.Err() == nil
 }
 
 // abandonTeardown marks env and the external exec client as left to a hung
@@ -475,15 +484,26 @@ func goroutineStack(stacks []byte, id uint64) string {
 	return fmt.Sprintf("goroutine %d is not in the dump", id)
 }
 
-func runPostHook(t testing.TB, env *Env, h Hook) {
-	defer recoverAndReport(t, "post-hook")
-	if err := h(env); err != nil {
-		if errors.Is(err, context.Canceled) && errors.Is(env.Ctx.Err(), context.Canceled) {
-			t.Logf("post-hook suppressed (env.Ctx cancelled by an earlier failure): %v", err)
-			return
-		}
-		t.Errorf("post-hook: %v", err)
+// runCheck runs h in its own goroutine, so a failed assertion's Goexit ends only h.
+func runCheck(t testing.TB, env *Env, h Hook) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer recoverAndReport(t, "check")
+		reportCheckErr(t, env, h(env))
+	}()
+	<-done
+}
+
+func reportCheckErr(t testing.TB, env *Env, err error) {
+	if err == nil {
+		return
 	}
+	if errors.Is(err, context.Canceled) && errors.Is(env.Ctx.Err(), context.Canceled) {
+		t.Logf("check suppressed (env.Ctx cancelled by an earlier failure): %v", err)
+		return
+	}
+	t.Errorf("check: %v", err)
 }
 
 func recoverAndReport(t testing.TB, subject string, subjectArgs ...any) {

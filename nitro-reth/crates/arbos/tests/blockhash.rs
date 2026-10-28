@@ -1,10 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{B256, keccak256};
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_test_utils::ArbosHarness;
 use arbos::blockhash::open_blockhashes;
-
-const ARBOS_V30: u64 = 30;
 
 fn fresh(
     h: &mut ArbosHarness,
@@ -37,7 +36,8 @@ fn record_advances_l1_block_number() {
     let state_ptr = h.state_ptr();
     let bh = fresh(&mut h, 0xC1);
     let b = unsafe { &mut *state_ptr };
-    bh.record_new_l1_block(b, 5, hash_n(5), ARBOS_V30).unwrap();
+    bh.record_new_l1_block(b, 5, hash_n(5), ARBOS_VERSION_30)
+        .unwrap();
     assert_eq!(bh.l1_block_number(b).unwrap(), 6);
 }
 
@@ -47,7 +47,7 @@ fn block_hash_returns_recorded_hash_for_recent_block() {
     let state_ptr = h.state_ptr();
     let bh = fresh(&mut h, 0xC2);
     let b = unsafe { &mut *state_ptr };
-    bh.record_new_l1_block(b, 10, hash_n(10), ARBOS_V30)
+    bh.record_new_l1_block(b, 10, hash_n(10), ARBOS_VERSION_30)
         .unwrap();
     assert_eq!(bh.block_hash(b, 10).unwrap(), Some(hash_n(10)));
     assert!(bh.block_hash(b, 11).unwrap().is_none());
@@ -59,7 +59,7 @@ fn block_hash_outside_256_window_returns_none() {
     let state_ptr = h.state_ptr();
     let bh = fresh(&mut h, 0xC3);
     let b = unsafe { &mut *state_ptr };
-    bh.record_new_l1_block(b, 500, hash_n(500), ARBOS_V30)
+    bh.record_new_l1_block(b, 500, hash_n(500), ARBOS_VERSION_30)
         .unwrap();
     assert!(bh.block_hash(b, 0).unwrap().is_none());
     assert!(bh.block_hash(b, 243).unwrap().is_none());
@@ -72,8 +72,10 @@ fn record_new_block_fills_gaps_with_derived_hashes() {
     let state_ptr = h.state_ptr();
     let bh = fresh(&mut h, 0xC4);
     let b = unsafe { &mut *state_ptr };
-    bh.record_new_l1_block(b, 0, hash_n(0), ARBOS_V30).unwrap();
-    bh.record_new_l1_block(b, 5, hash_n(5), ARBOS_V30).unwrap();
+    bh.record_new_l1_block(b, 0, hash_n(0), ARBOS_VERSION_30)
+        .unwrap();
+    bh.record_new_l1_block(b, 5, hash_n(5), ARBOS_VERSION_30)
+        .unwrap();
 
     assert_eq!(bh.block_hash(b, 5).unwrap(), Some(hash_n(5)));
     let derived = bh
@@ -93,9 +95,9 @@ fn record_with_lower_number_is_noop() {
     let state_ptr = h.state_ptr();
     let bh = fresh(&mut h, 0xC5);
     let b = unsafe { &mut *state_ptr };
-    bh.record_new_l1_block(b, 100, hash_n(100), ARBOS_V30)
+    bh.record_new_l1_block(b, 100, hash_n(100), ARBOS_VERSION_30)
         .unwrap();
-    bh.record_new_l1_block(b, 50, hash_n(50), ARBOS_V30)
+    bh.record_new_l1_block(b, 50, hash_n(50), ARBOS_VERSION_30)
         .unwrap();
     assert_eq!(bh.l1_block_number(b).unwrap(), 101);
 }

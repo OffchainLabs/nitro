@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use alloy_evm::precompiles::DynPrecompile;
-use alloy_primitives::{Address, U256, address};
+use alloy_primitives::{Address, B256, U256, address};
 use arb_context::ArbPrecompileCtx;
 use arb_precompiles::create_arbgasinfo_precompile;
 use arb_storage::{
@@ -24,8 +24,8 @@ use arbos::{
         TOTAL_FUNDS_DUE_OFFSET, UNITS_SINCE_OFFSET as L1_UNITS_SINCE,
     },
     l2_pricing::{
-        BACKLOG_TOLERANCE_OFFSET as L2_BACKLOG_TOLERANCE, GAS_BACKLOG_OFFSET as L2_GAS_BACKLOG,
-        MIN_BASE_FEE_WEI_OFFSET as L2_MIN_BASE_FEE,
+        BACKLOG_TOLERANCE_OFFSET as L2_BACKLOG_TOLERANCE, BASE_FEE_WEI_OFFSET as L2_BASE_FEE,
+        GAS_BACKLOG_OFFSET as L2_GAS_BACKLOG, MIN_BASE_FEE_WEI_OFFSET as L2_MIN_BASE_FEE,
         PER_BLOCK_GAS_LIMIT_OFFSET as L2_PER_BLOCK_GAS_LIMIT,
         PER_TX_GAS_LIMIT_OFFSET as L2_PER_TX_GAS_LIMIT,
         PRICING_INERTIA_OFFSET as L2_PRICING_INERTIA,
@@ -797,4 +797,47 @@ fn get_multi_gas_base_fee_charges_eleven_sloads_and_eleven_copy_words_at_v60() {
     // Output: 2 head words + 9 fee words = 11 words.
     let run = fixture(60).call(arbgasinfo, &calldata("getMultiGasBaseFee()", &[]));
     assert_eq!(run.gas_used(), 11 * SLOAD_GAS + 11 * COPY_GAS);
+}
+
+#[test]
+fn get_multi_gas_base_fee_charges_ten_sloads_and_eleven_copy_words_at_v61() {
+    let run = fixture(61).call(arbgasinfo, &calldata("getMultiGasBaseFee()", &[]));
+    assert_eq!(run.gas_used(), 10 * SLOAD_GAS + 11 * COPY_GAS);
+}
+
+fn multi_gas_base_fees(arbos_version: u64, state_base_fee: u64, block_basefee: u64) -> Vec<B256> {
+    let run = put_l2(
+        fixture(arbos_version),
+        L2_BASE_FEE,
+        U256::from(state_base_fee),
+    )
+    .block_basefee(block_basefee)
+    .call(arbgasinfo, &calldata("getMultiGasBaseFee()", &[]));
+    (2..11)
+        .map(|index| decode_word(run.output(), index))
+        .collect()
+}
+
+#[test]
+fn get_multi_gas_base_fee_returns_state_base_fee_before_v61() {
+    assert_eq!(
+        multi_gas_base_fees(60, 999_999_999, 200_000_000),
+        vec![common::word_u64(999_999_999); 9]
+    );
+}
+
+#[test]
+fn get_multi_gas_base_fee_returns_block_base_fee_from_v61() {
+    assert_eq!(
+        multi_gas_base_fees(61, 999_999_999, 200_000_000),
+        vec![common::word_u64(200_000_000); 9]
+    );
+}
+
+#[test]
+fn get_multi_gas_base_fee_returns_a_zero_header_base_fee_from_v61() {
+    assert_eq!(
+        multi_gas_base_fees(61, 999_999_999, 0),
+        vec![common::word_u64(0); 9]
+    );
 }
