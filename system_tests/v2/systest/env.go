@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -43,7 +42,8 @@ func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
 // Ctx canceled.
 type Env struct {
 	t testing.TB
-	// Ctx is canceled at the first failure or at the scenario's time limit.
+	// Ctx is canceled at the scenario's time limit, and at the first failure other than an
+	// assertion in a WithCheck function.
 	Ctx context.Context
 	// cancel aborts Ctx on the first recorded failure so sibling goroutines and WaitFor stop.
 	cancel context.CancelFunc
@@ -51,10 +51,10 @@ type Env struct {
 	// Faucet, both funded at genesis. Owner is a chain owner unless the test uses
 	// WithoutChainOwner.
 	L2 *L2Handle
-	// L2Followers are the follower handles. Empty unless
-	// TopologyMultiNode.
+	// L2Followers are the follower handles. Empty unless TopologyMultiNode.
+	// Without a parent chain, each follower syncs from the sequencer's feed.
 	L2Followers []*L2Handle
-	// L1 is the parent chain handle. Nil for TopologyL2Only scenarios. L1.Info
+	// L1 is the parent chain handle. Nil without a parent chain. L1.Info
 	// has funded Faucet, RollupOwner, Sequencer, Validator, and User accounts,
 	// plus Validator2 and on for further staking nodes and Safe owners.
 	L1 *L1Handle
@@ -94,11 +94,20 @@ type Env struct {
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
 
+	// checking makes a failed assertion leave Ctx live, so the checks after it still run.
+	checking bool
+
 	cleanups    []func()
 	cleanupsRan bool
 	// While building, Cleanup registers fn on afterNodes, which runs it after the nodes stop.
 	building   bool
 	afterNodes *preBuildT
+}
+
+func (e *Env) setChecking(c bool) {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	e.checking = c
 }
 
 func (e *Env) setBuilding(b bool) {
@@ -211,7 +220,11 @@ func (e *Env) Logf(format string, args ...any) {
 // new L1 blocks, because the dev L1 mines only on demand and WaitFor times out.
 func (e *Env) WaitFor(desc string, fn func() bool) {
 	e.t.Helper()
-	e.Require(waitFor(e.Ctx, desc, fn))
+	e.Require(e.await(waitSpec{
+		desc:   desc,
+		check:  func() (bool, string, error) { return fn(), "", nil },
+		hintL1: true,
+	}))
 }
 
 // Never fails the scenario if cond turns true within d, checking it as WaitFor does
@@ -243,24 +256,31 @@ func (e *Env) TempDir() string {
 const l1BlocksPerPoll = 5
 
 // WaitForL1State polls fn until it reports true, mining parent-chain blocks
-// each iteration so the condition can be reached at all. Fails the test on
-// timeout, or if the scenario has no parent chain.
+// each iteration so the condition can be reached at all. It re-checks on each
+// new parent-chain head. Fails the test at Ctx's end, or if the scenario has no
+// parent chain.
 func (e *Env) WaitForL1State(desc string, fn func() bool) {
 	e.t.Helper()
 	e.requireL1()
-	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
-	defer cancel()
-	e.Require(defaultBackoff.until(ctx, func() (bool, error) {
-		if fn() {
-			return true, nil
-		}
-		for range l1BlocksPerPoll {
-			if err := e.advanceL1ForPoll(ctx); err != nil {
-				return false, err
+	// A condition that already holds needs no head subscription.
+	if fn() {
+		return
+	}
+	heads, unsubscribe := e.L1.subscribeHeads(e.Ctx)
+	defer unsubscribe()
+	e.Require(e.await(waitSpec{
+		desc:    desc,
+		signals: []<-chan struct{}{heads},
+		check:   func() (bool, string, error) { return fn(), "", nil },
+		drive: func(ctx context.Context) error {
+			for range l1BlocksPerPoll {
+				if err := e.L1.commitEmptyBlock(ctx); err != nil {
+					return err
+				}
 			}
-		}
-		return false, nil
-	}), "waiting for %s", desc)
+			return nil
+		},
+	}))
 }
 
 // Follower returns the first follower handle.
@@ -330,53 +350,75 @@ func (e *Env) waitFollowersSynced() error {
 		return err
 	}
 	for _, f := range e.L2Followers {
-		var lastErr, sendErr error
-		var lastGot uint64
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
 		ingested, unsubscribe := f.Consensus.TxStreamer.SubscribeMessageCount()
-		werr := waitForNotified(e.Ctx, "follower to execute sequencer message count", ingested, func() bool {
-			got, err := f.Consensus.TxStreamer.GetProcessedMessageCount(e.Ctx)
-			lastErr = err
-			lastGot = uint64(got)
-			if err != nil {
-				return false
-			}
-			if got >= target {
-				return true
-			}
-			ingestedCount, err := f.Consensus.TxStreamer.GetMessageCount()
-			lastErr = err
-			if err != nil || ingestedCount >= target {
+		behind := false
+		// An external follower reads its head over RPC, so a failed read is
+		// reported at the deadline rather than failing the wait.
+		var readErr error
+		// A failed read repeats the last good reading, so it isn't counted as
+		// progress and the failure still shows where the follower stopped.
+		var reading string
+		err := e.await(waitSpec{
+			node:    f.name,
+			desc:    fmt.Sprintf("to execute %d sequencer messages", target),
+			signals: []<-chan struct{}{ingested},
+			check: func() (bool, string, error) {
+				behind = false
+				var ingestedCount, processed arbutil.MessageIndex
+				ingestedCount, processed, readErr = readFollowerCounts(e.Ctx, f)
+				if readErr != nil {
+					return false, reading, nil //nolint:nilerr // reported at the deadline
+				}
+				if processed >= target {
+					return true, "", nil
+				}
+				// While messages are missing, only ingestion counts as progress,
+				// so execution catching up doesn't hold off the drive.
+				behind = ingestedCount < target
+				if behind {
+					reading = fmt.Sprintf("ingested %d", ingestedCount)
+				} else {
+					reading = fmt.Sprintf("ingested %d, processed %d", ingestedCount, processed)
+				}
+				return false, reading, nil
+			},
+			drive: func(ctx context.Context) error {
 				// Execution catches up on its own once the follower holds the messages.
-				return false
-			}
-			// The follower has no sequencer feed: it syncs from the L1 inbox,
-			// and the simulated L1 only mines on demand.
-			tx := e.L1.Info.PrepareTx("Faucet", "Faucet", e.L1.Info.TransferGas, common.Big1, nil)
-			if err := e.L1.Client.SendTransaction(e.Ctx, tx); err != nil {
-				sendErr = err
-				return true
-			}
-			_, _ = ensureTxSucceeded(e.Ctx, e.L1.Client, tx)
-			return false
+				if !behind {
+					return nil
+				}
+				if e.L1 == nil {
+					// The follower syncs from the sequencer's feed, which needs no nudge.
+					return nil
+				}
+				// The follower has no sequencer feed: it syncs from the L1 inbox,
+				// and the simulated L1 only mines on demand.
+				return e.L1.commitEmptyBlock(ctx)
+			},
 		})
 		unsubscribe()
-		if sendErr != nil {
-			return fmt.Errorf("%s: advance L1: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
+		if err != nil && readErr != nil {
+			return fmt.Errorf("%w (last read error: %w)", err, readErr)
 		}
-		if werr == nil {
-			if err := e.checkHeaderAtTarget(f, target); err != nil {
-				return err
-			}
-			continue
+		if err != nil {
+			return err
 		}
-		if lastErr != nil {
-			return fmt.Errorf("%s: %w (last poll error: %w)", f.name, werr, lastErr)
+		if err := e.checkHeaderAtTarget(f, target); err != nil {
+			return err
 		}
-		return fmt.Errorf("%s: %w (at %d, want %d)", f.name, werr, lastGot, uint64(target))
 	}
 	return nil
+}
+
+func readFollowerCounts(ctx context.Context, f *L2Handle) (ingested, processed arbutil.MessageIndex, err error) {
+	ingested, err = f.Consensus.TxStreamer.GetMessageCount()
+	if err != nil {
+		return 0, 0, err
+	}
+	processed, err = f.Consensus.TxStreamer.GetProcessedMessageCount(ctx)
+	return ingested, processed, err
 }
 
 // checkHeaderAtTarget returns an error unless the follower's header at the
@@ -602,6 +644,10 @@ func (e *Env) guarded(fn func()) {
 			log.Printf("systest: %q: dropped a test write after teardown (leaked goroutine)", e.Spec.Name)
 		}
 		runtime.Goexit()
+	}
+	if e.checking {
+		fn()
+		return
 	}
 	e.cancelIfAborted(fn)
 }

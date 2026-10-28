@@ -101,16 +101,6 @@ fn recent_wasms_zero_capacity_disables_eviction_cap() {
     assert!(wasms.insert(B256::from(bytes)));
 }
 
-// ── BlockCtx: gas backlog atomic ────────────────────────────────────
-
-#[test]
-fn current_gas_backlog_reads_and_writes() {
-    let block = BlockCtx::default();
-    assert_eq!(block.current_gas_backlog(), 0);
-    block.set_current_gas_backlog(7_777);
-    assert_eq!(block.current_gas_backlog(), 7_777);
-}
-
 // ── BlockCtx::new ───────────────────────────────────────────────────
 
 #[test]
@@ -121,7 +111,6 @@ fn block_ctx_new_populates_fields() {
     assert_eq!(block.l1_block_number_for_evm, 19_000_000);
     assert_eq!(block.l2_block_number, 250_000);
     assert!(block.allow_debug_precompiles);
-    assert_eq!(block.current_gas_backlog(), 0);
 }
 
 // ── ArbPrecompileCtx: caller stack ──────────────────────────────────
@@ -348,9 +337,7 @@ fn arb_precompile_ctx_with_block_shares_arc() {
     let ctx_a = ArbPrecompileCtx::with_block(Arc::clone(&block));
     let ctx_b = ArbPrecompileCtx::with_block(Arc::clone(&block));
 
-    // A write through ctx_a is observable through ctx_b.
-    ctx_a.block.set_current_gas_backlog(4_242);
-    assert_eq!(ctx_b.block.current_gas_backlog(), 4_242);
+    assert!(Arc::ptr_eq(&ctx_a.block, &ctx_b.block));
 }
 
 // ── Compile-time guarantees for cross-thread plumbing ───────────────

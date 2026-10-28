@@ -79,13 +79,31 @@ func (e DBEngine) Valid() bool {
 	return false
 }
 
+// DAMode is where the batch poster stores batch data.
+type DAMode string
+
+const (
+	DAOnchain     DAMode = "onchain"     // the parent chain, as calldata or blobs
+	DAAnyTrust    DAMode = "anytrust"    // a one-member AnyTrust committee storing local files
+	DAReferenceDA DAMode = "referenceda" // a ReferenceDA provider signing with the Sequencer account's key
+)
+
+// Valid reports whether m is a known DA mode.
+func (m DAMode) Valid() bool {
+	switch m {
+	case DAOnchain, DAAnyTrust, DAReferenceDA:
+		return true
+	}
+	return false
+}
+
 // Topology selects which node layout buildNode constructs.
 type Topology int
 
 const (
 	TopologyL2Only    Topology = iota // L2-only sequencer, no parent chain
 	TopologyL1L2                      // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                 // L1 + sequencer L2 + follower L2
+	TopologyMultiNode                 // sequencer L2 + follower L2, plus L1 when the test has a parent chain
 )
 
 // Spec is the resolved per-variant config. Scenarios receive it by value on
@@ -96,6 +114,7 @@ type Spec struct {
 	ArbOSVersion containers.Option[uint64]
 	StateScheme  containers.Option[StateScheme]
 	DBEngine     containers.Option[DBEngine]
+	DA           DAMode
 	Category     string
 	Topology     Topology
 	// L3 builds an L3 sequencer on the L2 (WithL3).
@@ -112,13 +131,12 @@ type Spec struct {
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
 	// (Off by default — tests use the in-process Client).
 	ExposeRPC bool
-	// AddressFilter enables transaction filtering on the sequencer, backed by a fake S3 list.
-	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
 	l1HTTP             bool
+	parentChain        bool
 	// moduleRoot names the target/machines directory the rollup deploys on. Empty means the
 	// `latest` machine.
 	moduleRoot string

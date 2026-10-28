@@ -84,9 +84,9 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	t.Helper()
 	switch e.Spec.Topology {
 	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, overrides)
+		return buildL2Node(t, ctx, e, &overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, overrides)
+		return buildL1L2Node(t, ctx, e, &overrides)
 	case TopologyMultiNode:
 		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
@@ -95,17 +95,22 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	}
 }
 
-// buildL2Node spins up an L2-only node, with no parent chain (TopologyL2Only).
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+// buildL2Node spins up the sequencer of a test with no parent chain. overrides gains
+// the pre-builds' config mutators, which the followers apply too.
+func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	chainConfig := chainConfigFor(spec, overrides)
-	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test())
+	chainConfig := chainConfigFor(spec, *overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
+	if overrides.coordinator != nil {
+		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+	}
+	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
@@ -117,6 +122,9 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 	}
 	bootNode(h)
 	rb.stage(h.stopNode)
+	if overrides.coordinator != nil {
+		e.WaitForChosenSequencer(h)
+	}
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
@@ -150,6 +158,8 @@ type nodeBoot struct {
 	blobReader      containers.Option[daprovider.BlobReader]
 	wasmRoot        common.Hash
 	execClientOnly  bool
+	// faults is nil unless the node declared ParentChainFaults.
+	faults *ParentChainFaultInjector
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
@@ -161,6 +171,7 @@ func bootNode(h *L2Handle) {
 	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
+	matchAnyTrustWriter(h.e.Spec, b.nodeCfg)
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
 	// watcher suppress shutdown's context errors as it does at teardown.
@@ -227,29 +238,48 @@ func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
 	return chainConfig
 }
 
-// newNodeConfig returns a node's harness defaults, with base as its consensus config.
-func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config) *NodeConfig {
+// newNodeConfig returns a node's harness defaults, with base as its consensus config
+// and rollup as the contracts it reads.
+func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaininfo.RollupAddresses) *NodeConfig {
 	t.Helper()
-	return &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec)}
+	return &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec), Rollup: cloneRollup(rollup)}
 }
 
-// configureSequencer builds env.L2's config with the roles spec gives it.
-func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config) (*NodeConfig, gofakes3.Backend) {
+// newSequencerConfig returns env.L2's config with the roles spec and o give it, before
+// any hook runs. valnodeURL is unused unless spec.Validate is set.
+func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
-	c := newNodeConfig(t, spec, base)
-	addressFilter := newAddressFilter(t, spec, c.Exec)
+	c := newNodeConfig(t, spec, base, rollup)
+	var addressFilter gofakes3.Backend
+	if o.Sequencer.addressFilter {
+		addressFilter = newAddressFilter(t, c.Exec)
+	}
 	if spec.Validate {
-		mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if o.Sequencer.stakes {
 		enableStaker(c, spec, "l2", 0)
 	}
-	if spec.FollowerExec != "" {
-		// The external follower verifies block hashes against this feed.
+	if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
+		// The external follower verifies block hashes against this feed, and
+		// a follower without a parent chain has no other source.
 		c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
 		c.Node.Feed.Output.Enable = true
 		c.Node.Feed.Output.Port = "0"
 	}
+	return c, addressFilter
+}
+
+// configureSequencer builds env.L2's config with the roles spec gives it.
+func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses) (*NodeConfig, gofakes3.Backend) {
+	t.Helper()
+	var valnodeURL string
+	if spec.Validate {
+		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "validation requested but no wasm machines found")
+	}
+	c, addressFilter := newSequencerConfig(t, spec, o, base, rollup, valnodeURL)
 	if err := applyHooks(c, e, "l2", sequencerPins(spec, o.Sequencer), o.NodeConfig, o.Sequencer.config); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +426,7 @@ func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *nod
 
 // moduleRootFor returns the root the rollup deploys on: WithModuleRoot's machine, or else the
 // `latest` machine's, which is the zero hash when none is built.
-func moduleRootFor(t *testing.T, spec Spec) common.Hash {
+func moduleRootFor(t testing.TB, spec Spec) common.Hash {
 	t.Helper()
 	locator, err := server_common.NewMachineLocator("")
 	if err != nil {

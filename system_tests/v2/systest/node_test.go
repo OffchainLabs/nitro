@@ -5,6 +5,7 @@ package systest
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -16,11 +17,14 @@ func TestNodeOptionPanics(t *testing.T) {
 	}{
 		{"role twice on one node", []TestOption{WithL1(), WithFollower(Sequences(), Sequences())}, "Sequences given twice to one node"},
 		{"role twice across WithSequencer calls", []TestOption{WithSequencer(Validates()), WithSequencer(Validates())}, "Validates given twice to one node"},
+		{"AddressFilter twice", []TestOption{WithSequencer(AddressFilter()), WithSequencer(AddressFilter())}, "AddressFilter given twice to one node"},
+		{"AddressFilter on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(AddressFilter())}, "WithL3Follower takes only Config hooks"},
 		{"Sequences on the sequencer", []TestOption{WithSequencer(Sequences())}, "Sequences is for followers"},
 		{"ExecutionClientOnly on the sequencer", []TestOption{WithSequencer(ExecutionClientOnly())}, "ExecutionClientOnly is for followers"},
 		{"ExecutionClientOnly with Validates", []TestOption{WithFollower(Validates(), ExecutionClientOnly())}, "Validates conflicts with ExecutionClientOnly"},
 		{"ExecutionClientOnly with Sequences", []TestOption{WithL1(), WithFollower(Sequences(), ExecutionClientOnly())}, "Sequences conflicts with ExecutionClientOnly"},
-		{"follower without a parent chain", []TestOption{WithFollower()}, "WithFollower requires a parent chain"},
+		{"StartsLater on the sequencer", []TestOption{WithSequencer(StartsLater())}, "StartsLater is for followers"},
+		{"StartsLater on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(StartsLater())}, "WithL3Follower takes only Config hooks"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -57,6 +61,58 @@ func TestValidatingFollowerAddsTheParentChain(t *testing.T) {
 	}
 }
 
+func TestAnUnstartedFollowerFailsTheChecksAndRestart(t *testing.T) {
+	unstarted := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, unstarted: true}
+	e := &Env{L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{unstarted}}
+	if err := e.requireRunning(); err == nil || !strings.Contains(err.Error(), "never started follower; call Start") {
+		t.Errorf("requireRunning = %v, want the never-started error", err)
+	}
+	if err := unstarted.restartable(); err == nil || !strings.Contains(err.Error(), "call Start") {
+		t.Errorf("restartable = %v, want the call-Start error", err)
+	}
+}
+
+func TestStartRejectsAFollowerNotWaitingToStart(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}}).Start()
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower isn't waiting to start") {
+		t.Fatalf("failures = %q, want one saying the follower isn't waiting to start", failures)
+	}
+}
+
+func TestAStartsLaterFollowerGetsTheStartedCheck(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithL1()(b)
+	WithFollower(StartsLater())(b)
+	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	if len(checks) != 1 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf(requireStarted).Pointer() {
+		t.Fatalf("checks = %d, want only requireStarted", len(checks))
+	}
+}
+
+func TestWithAddressFilterMayRepeat(t *testing.T) {
+	b := newBuilder()
+	WithAddressFilter()(b)
+	WithAddressFilter()(b)
+	if !b.sequencer.addressFilter {
+		t.Fatal("WithAddressFilter left the sequencer without a filter")
+	}
+}
+
+func TestFollowerWithoutAParentChain(t *testing.T) {
+	b := newBuilder()
+	WithFollower()(b)
+	b.validate()
+	if got := b.topology(); got != TopologyMultiNode {
+		t.Fatalf("topology = %v, want TopologyMultiNode", got)
+	}
+	if b.freeze("").parentChain {
+		t.Fatal("a follower added a parent chain")
+	}
+}
+
 func TestOldNodeOptionsMatchTheirReplacements(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -77,5 +133,23 @@ func TestOldNodeOptionsMatchTheirReplacements(t *testing.T) {
 				t.Fatalf("%s builds %+v with followers %+v, want %+v with %+v", c.name, old.freeze(""), old.followers, repl.freeze(""), repl.followers)
 			}
 		})
+	}
+}
+
+func TestParentChainFaultsAddsTheParentChain(t *testing.T) {
+	cases := []struct {
+		opt  TestOption
+		want Topology
+	}{
+		{WithSequencer(ParentChainFaults()), TopologyL1L2},
+		{WithFollower(ParentChainFaults()), TopologyMultiNode},
+	}
+	for _, c := range cases {
+		b := newBuilder()
+		c.opt(b)
+		b.validate()
+		if got := b.topology(); got != c.want {
+			t.Fatalf("topology = %v, want %v", got, c.want)
+		}
 	}
 }

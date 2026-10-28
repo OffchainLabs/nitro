@@ -3,14 +3,12 @@
 mod common;
 
 use alloy_primitives::{Address, B256, U256, address};
+use arb_chainspec::arbos_version::{ARBOS_VERSION_11, ARBOS_VERSION_30};
 use arb_precompiles::create_arbsys_precompile;
 use common::{
     PrecompileFailure, PrecompileTest, calldata, decode_address, decode_u256, word_address,
     word_u256,
 };
-
-const ARBOS_V11: u64 = 11;
-const ARBOS_V30: u64 = 30;
 
 fn arbsys(
     ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>,
@@ -21,7 +19,7 @@ fn arbsys(
 #[test]
 fn arb_block_number_returns_l2_block() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .block_number(98_765)
         .arbos_state()
         .call(arbsys, &calldata("arbBlockNumber()", &[]));
@@ -31,7 +29,7 @@ fn arb_block_number_returns_l2_block() {
 #[test]
 fn arb_chain_id_returns_configured_chain_id() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .chain_id(421_614)
         .arbos_state()
         .call(arbsys, &calldata("arbChainID()", &[]));
@@ -41,16 +39,16 @@ fn arb_chain_id_returns_configured_chain_id() {
 #[test]
 fn arbos_version_returns_55_plus_raw() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .arbos_state()
         .call(arbsys, &calldata("arbOSVersion()", &[]));
-    assert_eq!(decode_u256(run.output()), U256::from(55 + ARBOS_V30));
+    assert_eq!(decode_u256(run.output()), U256::from(55 + ARBOS_VERSION_30));
 }
 
 #[test]
 fn get_storage_gas_available_returns_zero() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .arbos_state()
         .call(arbsys, &calldata("getStorageGasAvailable()", &[]));
     assert_eq!(decode_u256(run.output()), U256::ZERO);
@@ -59,7 +57,7 @@ fn get_storage_gas_available_returns_zero() {
 #[test]
 fn is_top_level_call_at_depth_one() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .evm_depth(1)
         .arbos_state()
         .call(arbsys, &calldata("isTopLevelCall()", &[]));
@@ -69,7 +67,7 @@ fn is_top_level_call_at_depth_one() {
 #[test]
 fn is_top_level_call_at_depth_three() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .evm_depth(3)
         .arbos_state()
         .call(arbsys, &calldata("isTopLevelCall()", &[]));
@@ -81,7 +79,7 @@ fn map_l1_sender_low_byte_carry() {
     let l1: Address = address!("0123456789abcdef0123456789abcdef01234567");
     let expected: Address = address!("1234456789abcdef0123456789abcdef01235678");
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .arbos_state()
         .call(
             arbsys,
@@ -98,7 +96,7 @@ fn map_l1_sender_with_carry_propagation() {
     let l1: Address = address!("00ef000000000000000000000000000000000000");
     let expected: Address = address!("1200000000000000000000000000000000001111");
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .arbos_state()
         .call(
             arbsys,
@@ -113,7 +111,7 @@ fn map_l1_sender_with_carry_propagation() {
 #[test]
 fn was_aliased_returns_false_when_tx_not_aliased() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .evm_depth(2)
         .tx_is_aliased(false)
         .arbos_state()
@@ -124,7 +122,7 @@ fn was_aliased_returns_false_when_tx_not_aliased() {
 #[test]
 fn was_aliased_returns_true_when_top_level_aliased() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .evm_depth(2)
         .tx_is_aliased(true)
         .caller(address!("00000000000000000000000000000000000000aa"))
@@ -137,7 +135,7 @@ fn was_aliased_returns_true_when_top_level_aliased() {
 fn arb_block_hash_returns_cached_hash_for_recent_block() {
     let target_hash = B256::from_slice(&[0x42; 32]);
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .block_number(100)
         .arbos_state()
         .cache_l2_block_hash(99, target_hash)
@@ -152,7 +150,7 @@ fn arb_block_hash_returns_cached_hash_for_recent_block() {
 #[test]
 fn arb_block_hash_reverts_for_future_block_arbos11() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V11)
+        .arbos_version(ARBOS_VERSION_11)
         .block_number(100)
         .arbos_state()
         .call(
@@ -167,7 +165,7 @@ fn arb_block_hash_reverts_for_future_block_arbos11() {
 #[test]
 fn arb_block_hash_reverts_for_too_old_block_arbos11() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V11)
+        .arbos_version(ARBOS_VERSION_11)
         .block_number(1000)
         .arbos_state()
         .call(
@@ -181,7 +179,7 @@ fn arb_block_hash_reverts_for_too_old_block_arbos11() {
 #[test]
 fn arb_block_hash_fatal_for_uncached_in_range_block() {
     let run = PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .block_number(100)
         .arbos_state()
         .call(

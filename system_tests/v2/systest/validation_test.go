@@ -7,15 +7,23 @@ import (
 	"context"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/trie"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/pubsub"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/redisutil"
+	"github.com/offchainlabs/nitro/validator/server_api"
+	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
 
 func TestWithValidationStampsBuilder(t *testing.T) {
@@ -33,7 +41,7 @@ func TestWithValidationStampsBuilder(t *testing.T) {
 		t.Errorf("weight = %d, want weightMax (%d)", w, weightMax)
 	}
 	if hooks := expandedHooks(t, b); len(hooks) != 1 {
-		t.Errorf("postHooks = %d, want 1 (validateToHead)", len(hooks))
+		t.Errorf("checks = %d, want 1 (validateToHead)", len(hooks))
 	}
 }
 
@@ -68,7 +76,7 @@ func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
 // validateToHead runs first.
 func expandedHooks(t *testing.T, b *builder) []Hook {
 	t.Helper()
-	hooks := expandMatrix(b, scheduleParams{})[0].PostHooks
+	hooks := expandMatrix(b, scheduleParams{})[0].Checks
 	if len(hooks) == 0 || reflect.ValueOf(hooks[0]).Pointer() != reflect.ValueOf(validateToHead).Pointer() {
 		t.Fatal("validateToHead is not the first post-hook")
 	}
@@ -96,7 +104,7 @@ func TestFollowerValidatesAddsOneHook(t *testing.T) {
 			}
 			b.validate()
 			if hooks := expandedHooks(t, b); len(hooks) != 1 {
-				t.Fatalf("postHooks = %d, want 1 (validateToHead)", len(hooks))
+				t.Fatalf("checks = %d, want 1 (validateToHead)", len(hooks))
 			}
 			if b.weight() != weightMax {
 				t.Fatalf("weight = %d, want weightMax (%d)", b.weight(), weightMax)
@@ -125,6 +133,12 @@ func TestHasUsefulTx(t *testing.T) {
 
 func TestConfigureValidationRejectsEmptyValidationServerConfigs(t *testing.T) {
 	if err := configureValidation(&NodeConfig{Node: &arbnode.Config{}, Exec: &gethexec.Config{}}, "ws://unused", false); err == nil {
+		t.Fatal("want error, got nil")
+	}
+}
+
+func TestConfigureValidationRejectsEmptyValnodeURL(t *testing.T) {
+	if err := configureValidation(newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1Test(), nil), "", false); err == nil {
 		t.Fatal("want error, got nil")
 	}
 }
@@ -357,7 +371,7 @@ func TestStakingNodeChecks(t *testing.T) {
 			}
 			hooks := expandedHooks(t, b)
 			if len(hooks) != 2 || reflect.ValueOf(hooks[1]).Pointer() != reflect.ValueOf(verifyStaked).Pointer() {
-				t.Fatalf("postHooks = %d, want validateToHead then verifyStaked", len(hooks))
+				t.Fatalf("checks = %d, want validateToHead then verifyStaked", len(hooks))
 			}
 		})
 	}
@@ -379,6 +393,30 @@ func TestStakingBesideDeclaredFollowers(t *testing.T) {
 				t.Fatalf("followers = %d, want 2", len(b.followers))
 			}
 		})
+	}
+}
+
+func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
+	own := func(*Env) error { return nil }
+	b := newBuilder()
+	WithPostHook(own)(b)
+	WithStakingValidation()(b)
+	var got []uintptr
+	for _, h := range expandMatrix(b, scheduleParams{})[0].Checks {
+		got = append(got, reflect.ValueOf(h).Pointer())
+	}
+	want := []uintptr{reflect.ValueOf(validateToHead).Pointer(), reflect.ValueOf(verifyStaked).Pointer()}
+	if len(got) != 3 || !slices.Equal(got[:2], want) {
+		t.Fatalf("checks = %v, want validateToHead, verifyStaked %v, then the test's own", got, want)
+	}
+
+	b = newBuilder()
+	WithL1()(b)
+	WithPostHook(own)(b)
+	applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
+	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	if len(checks) != 2 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf((*Env).waitFollowersSynced).Pointer() {
+		t.Fatalf("checks = %d, want waitFollowersSynced, then the test's own", len(checks))
 	}
 }
 
@@ -419,6 +457,27 @@ func TestValidationHooksRejectAStoppedNode(t *testing.T) {
 	for name, hook := range map[string]Hook{"validateToHead": validateToHead, "verifyStaked": verifyStaked} {
 		if err := hook(e); err == nil || !strings.Contains(err.Error(), "left follower stopped") {
 			t.Errorf("%s = %v, want the stopped-node error", name, err)
+		}
+	}
+}
+
+func TestCreateValidationStreams(t *testing.T) {
+	srv := miniredis.RunT(t)
+	root := common.HexToHash("0x01")
+	cfg := valnoderedis.TestValidationServerConfig
+	cfg.RedisURL = "redis://" + srv.Addr()
+	cfg.ModuleRoots = []string{root.Hex()}
+	if err := createValidationStreams(t.Context(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	client, err := redisutil.RedisClientFromURL(cfg.RedisURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, stream := range []string{server_api.RedisStreamForRoot(cfg.StreamPrefix, root), server_api.RedisBoldStreamForRoot(cfg.StreamPrefix, root)} {
+		if !pubsub.StreamExists(t.Context(), stream, client) {
+			t.Errorf("stream %s missing", stream)
 		}
 	}
 }

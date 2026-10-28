@@ -36,8 +36,8 @@ func CoordinatorSwitchTo(r *PreBuild[*Redis]) CoordinatorOption {
 //
 // The option registers r and any CoordinatorSwitchTo instance as pre-builds.
 // -systest.follower-exec never adds an external follower to the test. Panics if
-// r is nil, if it's applied twice, if the switch target is r, if the test also
-// passes WithPreBuild for either instance, or if the test has no parent chain.
+// r is nil, if it's applied twice, if the switch target is r, or if the test
+// also passes WithPreBuild for either instance.
 func WithSeqCoordinator(r *PreBuild[*Redis], opts ...CoordinatorOption) TestOption {
 	if r == nil {
 		panic("systest: WithSeqCoordinator requires a non-nil Redis")
@@ -68,7 +68,13 @@ func (e *Env) WaitForChosenSequencer(h *L2Handle) {
 	e.t.Helper()
 	e.NotNil(h.Consensus, "%s has no consensus node", h.name)
 	e.NotNil(h.Consensus.SeqCoordinator, "%s has no sequencer coordinator; register the test with WithSeqCoordinator", h.name)
-	e.WaitFor(h.name+" to become the chosen sequencer", h.Consensus.SeqCoordinator.CurrentlyChosen)
+	e.Require(e.await(waitSpec{
+		node: h.name,
+		desc: "to become the chosen sequencer",
+		check: func() (bool, string, error) {
+			return h.Consensus.SeqCoordinator.CurrentlyChosen(), "", nil
+		},
+	}))
 }
 
 // coordinatorURL is the MyUrl of the node named name. A standby creates its

@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloc::sync::Arc;
-use core::{convert::Infallible, fmt::Debug};
+use core::{convert::Infallible, fmt::Debug, sync::atomic::AtomicUsize};
 
 use alloy_consensus::{BlockHeader, Header};
 use alloy_eips::Decodable2718;
@@ -9,8 +9,10 @@ use alloy_evm::eth::{EthBlockExecutionCtx, spec::EthExecutorSpec};
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_rpc_types_engine::ExecutionData;
 use arb_chainspec::ArbitrumChainSpec;
+use arb_context::{ArbPrecompileCtx, BlockCtx, TxCtx};
 use arb_primitives::ArbPrimitives;
 use arbos::header::{extract_arbos_version_from_mix_hash, extract_l1_block_number_from_mix_hash};
+use parking_lot::Mutex;
 use reth_chainspec::{EthChainSpec, Hardforks};
 use reth_evm::{
     BlockExecutorForEvm, ConfigureEngineEvm, ConfigureEvm, Database, EvmEnv, EvmEnvFor, EvmFor,
@@ -135,6 +137,7 @@ where
             header.number(),
             self.executor_factory.allow_debug_precompiles(),
             self.code_size_limit,
+            header.base_fee_per_gas().unwrap_or_default(),
         );
 
         let cfg_env = arb_cfg_env(
@@ -186,6 +189,7 @@ where
             parent.number().saturating_add(1),
             self.executor_factory.allow_debug_precompiles(),
             self.code_size_limit,
+            parent.base_fee_per_gas().unwrap_or_default(),
         );
 
         let cfg_env = arb_cfg_env(
@@ -276,6 +280,7 @@ where
             payload.payload.block_number(),
             self.executor_factory.allow_debug_precompiles(),
             self.code_size_limit,
+            payload.payload.saturated_base_fee_per_gas(),
         );
 
         let cfg_env = arb_cfg_env(
@@ -418,8 +423,9 @@ fn stage_rpc_block_ctx(
     l2_block_number: u64,
     allow_debug: bool,
     code_size_limit: usize,
+    header_base_fee: u64,
 ) {
-    let block_ctx = arb_context::BlockCtx::new_with_caches(
+    let block_ctx = BlockCtx::new_with_caches(
         arbos_version,
         block_timestamp,
         l1_block_number,
@@ -427,13 +433,14 @@ fn stage_rpc_block_ctx(
         allow_debug,
         code_size_limit,
         factory.chain_caches().clone(),
-    );
-    let ctx = std::sync::Arc::new(arb_context::ArbPrecompileCtx {
-        block: std::sync::Arc::new(block_ctx),
-        tx: std::sync::Arc::new(parking_lot::Mutex::new(arb_context::TxCtx::default())),
-        caller_stack: std::sync::Arc::new(parking_lot::Mutex::new(Vec::new())),
-        evm_depth: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        stylus_frame_depth: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    )
+    .with_header_base_fee(header_base_fee);
+    let ctx = Arc::new(ArbPrecompileCtx {
+        block: Arc::new(block_ctx),
+        tx: Arc::new(Mutex::new(TxCtx::default())),
+        caller_stack: Arc::new(Mutex::new(Vec::new())),
+        evm_depth: Arc::new(AtomicUsize::new(0)),
+        stylus_frame_depth: Arc::new(AtomicUsize::new(0)),
     });
     factory.stage_ctx(ctx);
 }
