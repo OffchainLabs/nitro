@@ -14,9 +14,12 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256, U256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
-    block_producer::execute_and_commit_tx, build::encode_extra_fields, config::ArbEvmConfig,
+    block_producer::{execute_and_commit_tx, take_block_bundle},
+    build::encode_extra_fields,
+    config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
+use arb_state_root::state_root;
 use arbos::{
     header::{
         ArbHeaderInfo, BlockDerivation, ExecutionOutcome, SlotReader, block_send_root,
@@ -28,11 +31,13 @@ use arbos::{
 };
 use reth_chainspec::{Chain, ChainSpec};
 use reth_evm::ConfigureEvm;
-use revm::database::{BundleState, State, StateBuilder, states::bundle_state::BundleRetention};
+use reth_primitives_traits::SealedHeader;
+use reth_trie_common::{HashedPostState, KeccakKeyHasher};
+use revm::database::{BundleState, State, StateBuilder};
 
-/// What executing the block produced, short of a state root.
+/// What executing the block produced: the sealed header and everything under it.
 pub struct ExecutedBlock {
-    pub header: Header,
+    pub header: SealedHeader<Header>,
     pub transactions: Vec<ArbTransactionSigned>,
     pub receipts: Vec<ArbReceipt>,
     pub bundle: BundleState,
@@ -151,28 +156,38 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         "this block schedules retry transactions, which replay does not drain"
     );
 
+    let zombie_accounts = executor.zombie_accounts();
+    let finalise_deleted = executor.finalise_deleted().clone();
+
     let (_, execution_result) = executor.finish().expect("finish");
     let gas_used = execution_result.gas_used;
     let receipts = execution_result.receipts;
 
-    state.merge_transitions(BundleRetention::PlainState);
-    let bundle = state.take_bundle();
+    let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
+        .expect("the bundle the block produced must finalize");
 
     // The ArbOS header info, read off the post-execution state.
     let arb_info = arb_header_info(&state.database, &bundle, message.message.header.poster);
     let parent_extra = parent_header.extra_data.as_ref();
     let send_root = block_send_root(arb_info.as_ref(), parent_extra);
 
+    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+    let post_state_root = state_root(
+        state.database.resolver(),
+        parent_header.state_root,
+        &hashed_state,
+    )
+    .expect("the host must serve the trie nodes the new root needs");
+
     let header = finalize_header(
         provisional,
         arb_info.as_ref(),
         parent_extra,
-        // The state root is NIT-5898's.
-        &ExecutionOutcome::new(&transactions, &receipts, gas_used, B256::ZERO),
+        &ExecutionOutcome::new(&transactions, &receipts, gas_used, post_state_root),
     );
 
     ExecutedBlock {
-        header,
+        header: SealedHeader::seal_slow(header),
         transactions,
         receipts,
         bundle,

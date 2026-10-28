@@ -9,6 +9,7 @@ use alloy_primitives::{B256, map::B256Map};
 use alloy_rlp::Decodable;
 use alloy_trie::{EMPTY_ROOT_HASH, Nibbles};
 use arb_chain_state::{PreimageResolver, TrieWalkError, read_proof_nodes};
+use reth_primitives_traits::Account;
 use reth_trie_common::{
     HashedPostState, HashedStorage, MultiProof, StorageMultiProof, TrieAccount,
 };
@@ -66,9 +67,10 @@ pub fn state_root<R: PreimageResolver>(
         }
 
         let kept = match post_state.accounts.get(&account) {
-            Some(Some(info)) => with_reveal(&mut trie, resolver, &state, |trie| {
-                trie.update_account(account, *info)
-            })?,
+            Some(Some(info)) => {
+                keep_account(&mut trie, resolver, &state, account, info)?;
+                true
+            }
             Some(None) => false,
             None => with_reveal(&mut trie, resolver, &state, |trie| {
                 trie.update_account_storage_root(account)
@@ -80,6 +82,26 @@ pub fn state_root<R: PreimageResolver>(
     }
 
     Ok(trie.root()?)
+}
+
+/// Writes `info`'s leaf, keeping it even when the account is empty.
+fn keep_account<R: PreimageResolver>(
+    trie: &mut SparseStateTrie,
+    resolver: &R,
+    state: &TrieRoot,
+    account: B256,
+    info: &Account,
+) -> Result<(), StateRootError> {
+    let written = with_reveal(trie, resolver, state, |trie| {
+        trie.update_account(account, *info)
+    })?;
+    if !written {
+        let leaf = alloy_rlp::encode(info.into_trie_account(EMPTY_ROOT_HASH));
+        with_reveal(trie, resolver, state, |trie| {
+            trie.update_account_leaf(Nibbles::unpack(account), leaf.clone())
+        })?;
+    }
+    Ok(())
 }
 
 /// Every account the change set names, whether its info moved, its storage
@@ -288,6 +310,33 @@ mod tests {
                 },
             )]),
         }
+    }
+
+    #[test]
+    fn an_empty_account_the_change_set_still_carries_keeps_its_leaf() {
+        let zombie = addr(0xaa);
+        let other = addr(0xbb);
+
+        let before = StateFixture::build([
+            AccountFixture::with_storage(zombie, []),
+            AccountFixture::with_storage(other, []),
+        ]);
+
+        let mut emptied = AccountFixture::with_storage(zombie, []);
+        emptied.nonce = 0;
+        emptied.balance = U256::ZERO;
+        let after = StateFixture::build([emptied, AccountFixture::with_storage(other, [])]);
+
+        assert_root(
+            before,
+            HashedPostState {
+                accounts: [(keccak256(zombie), Some(Account::default()))]
+                    .into_iter()
+                    .collect(),
+                storages: Default::default(),
+            },
+            after,
+        );
     }
 
     /// Applies `post` to `before` through the oracle, against a fixture built
