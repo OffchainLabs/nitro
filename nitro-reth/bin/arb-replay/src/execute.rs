@@ -211,7 +211,7 @@ mod tests {
     use arb_inbox::DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE;
     use arb_primitives::signed_tx::ArbTypedTransaction;
     use arb_test_utils::{
-        ChainFixture,
+        ChainFixture, ChainFixtureBuilder,
         chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
@@ -222,12 +222,12 @@ mod tests {
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock, u64) {
-        execute_fixture(ChainFixture::build([]))
+        execute_fixture(ChainFixtureBuilder::transfer().build())
     }
 
     /// The fixture whose block is one ETH deposit.
     fn execute_deposit_block() -> (ChainFixture, ExecutedBlock, u64) {
-        execute_fixture(ChainFixture::build_with_deposit([]))
+        execute_fixture(ChainFixtureBuilder::deposit().build())
     }
 
     /// Runs the whole pipeline over `chain`, natively: open the parent's state
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn an_unset_slot_reads_as_absent_not_as_zero() {
-        let chain = ChainFixture::build([]);
+        let chain = ChainFixtureBuilder::transfer().build();
         let oracle = chain.oracle();
         let db = BlockStateDb::open(
             OracleResolver::new(oracle.clone()),

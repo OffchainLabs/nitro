@@ -90,7 +90,7 @@ impl<R: PreimageResolver> SystemStateBackend for ParentStateBackend<'_, R> {
 mod tests {
     use arb_chain_state::OracleResolver;
     use arb_chainspec::ArbitrumChainSpec;
-    use arb_test_utils::{ChainFixture, chain::CHAIN_ID};
+    use arb_test_utils::{ChainFixture, ChainFixtureBuilder, chain::CHAIN_ID};
     use arb_wavmio::WavmioOracle;
     use serde_json::json;
 
@@ -123,16 +123,18 @@ mod tests {
 
     #[test]
     fn reads_stored_config() {
-        let spec = read(&ChainFixture::build_with_chain_config(stored_config(
-            CHAIN_ID, 0,
-        )));
+        let spec = read(
+            &ChainFixtureBuilder::transfer()
+                .chain_config(stored_config(CHAIN_ID, 0))
+                .build(),
+        );
         assert!(!spec.arbitrum.allow_debug_precompiles);
         assert_eq!(spec.spec.code_size_limit(), 98_304);
     }
 
     #[test]
     fn falls_back_to_built_in_config() {
-        let spec = read(&ChainFixture::build([]));
+        let spec = read(&ChainFixtureBuilder::transfer().build());
         assert_eq!(spec.spec.chain.id(), CHAIN_ID);
         assert!(spec.arbitrum.allow_debug_precompiles);
     }
@@ -140,17 +142,20 @@ mod tests {
     #[test]
     #[should_panic(expected = "chain id mismatch")]
     fn chain_id_mismatch_panics() {
-        read(&ChainFixture::build_with_chain_config(stored_config(
-            CHAIN_ID + 1,
-            0,
-        )));
+        read(
+            &ChainFixtureBuilder::transfer()
+                .chain_config(stored_config(CHAIN_ID + 1, 0))
+                .build(),
+        );
     }
 
     #[test]
     #[should_panic(expected = "genesis block number mismatch")]
     fn genesis_block_num_mismatch_panics() {
-        read(&ChainFixture::build_with_chain_config(stored_config(
-            CHAIN_ID, 1,
-        )));
+        read(
+            &ChainFixtureBuilder::transfer()
+                .chain_config(stored_config(CHAIN_ID, 1))
+                .build(),
+        );
     }
 }
