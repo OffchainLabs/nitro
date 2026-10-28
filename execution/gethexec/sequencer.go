@@ -734,9 +734,9 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 // PublishTransaction forwards while this sequencer is on standby. Locally it answers at the
 // point the submission kind names: Sync once the tx has executed, with its provisional
 // receipt; WaitSealed once the tx is in a committed block or finally rejected, with no
-// receipt; Admit is served as WaitSealed until admission answering exists. A Sync timeout
-// bounds the wait and withdraws a tx that has not been answered; zero means no request bound,
-// but the queue timeout and the abort deadline of submitLocally still apply.
+// receipt; Admit is served as WaitSealed until admission answering exists. The submission's
+// timeout bounds the wait and withdraws a tx that has not been answered; zero means no request
+// bound, but the queue timeout and the abort deadline of submitLocally still apply.
 func (s *Sequencer) PublishTransaction(ctx context.Context, tx *types.Transaction, submission arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(ctx, tx, submission)
@@ -746,28 +746,27 @@ func (s *Sequencer) PublishTransaction(ctx context.Context, tx *types.Transactio
 		}
 	}
 
-	switch sub := submission.(type) {
-	case arbitrum_types.Sync:
-		res, err := s.submitLocally(ctx, tx, sub, sub.Timeout)
-		if err != nil {
-			return nil, err
-		}
-		if res.Err != nil {
-			return nil, res.Err
-		}
+	if submission == nil {
+		return nil, errors.New("transaction submission kind is required")
+	}
+	res, err := s.submitLocally(ctx, tx, submission, submission.RequestTimeout())
+	if err != nil {
+		return nil, err
+	}
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	switch submission.AnswerAt() {
+	case arbitrum_types.AnswerAtExecution:
 		if res.Value == nil {
 			return nil, errors.New("execution result carried no details")
 		}
 		return marshalProvisionalReceipt(res.Value, s.execEngine.bc.Config()), nil
-	case arbitrum_types.WaitSealed, arbitrum_types.Admit:
-		// Admit: answering at admission is not implemented; the submitter waits for the seal.
-		res, err := s.submitLocally(ctx, tx, sub, 0)
-		if err != nil {
-			return nil, err
-		}
-		return nil, res.Err
+	case arbitrum_types.AnswerAtSealed, arbitrum_types.AnswerAtAdmission:
+		// Admission answering is not implemented: the submitter has waited for the seal.
+		return nil, nil
 	default:
-		return nil, fmt.Errorf("unsupported transaction submission %T", submission)
+		return nil, fmt.Errorf("unsupported answer point %v", submission.AnswerAt())
 	}
 }
 

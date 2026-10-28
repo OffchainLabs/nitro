@@ -122,42 +122,39 @@ func (f *TxForwarder) ctxWithTimeout() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(f.ctx, f.timeout)
 }
 
-// PublishTransaction relays the submission to the forwarding target over the RPC method its
-// kind names. The caller's context is ignored on purpose: once the target has the tx it may
-// sequence it.
+// PublishTransaction relays the submission to the forwarding target over the RPC method the
+// submission asks for. The caller's context is ignored on purpose: once the target has the tx
+// it may sequence it.
 func (f *TxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, submission arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if !f.enabled.Load() {
 		return nil, ErrNoSequencer
 	}
-	switch sub := submission.(type) {
-	case arbitrum_types.Sync:
-		// eth_sendRawTransactionSync: the target answers with the provisional receipt.
-		return f.forwardSync(tx, sub.Timeout)
-	case arbitrum_types.WaitSealed:
-		// eth_sendRawTransaction, or eth_sendRawTransactionConditional for a conditional tx:
-		// the target answers once the tx is sealed.
-		return nil, f.forwardSealed(tx, sub.Options)
-	case arbitrum_types.Admit:
-		// Same wire methods as WaitSealed: no method answers at admission, so the target
-		// answers no earlier than the seal.
-		return nil, f.forwardSealed(tx, sub.Options)
+	if submission == nil {
+		return nil, errors.New("transaction submission kind is required")
+	}
+	switch method := submission.ForwardAs(); method {
+	case arbitrum_types.ForwardPlain:
+		return nil, f.forwardToTargets(func(ctx context.Context, pos int) error {
+			return f.ethClients[pos].SendTransaction(ctx, tx)
+		})
+	case arbitrum_types.ForwardConditional:
+		return nil, f.forwardToTargets(func(ctx context.Context, pos int) error {
+			return arbitrum.SendConditionalTransactionRPC(ctx, f.rpcClients[pos], tx, submission.Conditional())
+		})
+	case arbitrum_types.ForwardSync:
+		return f.forwardSync(tx, submission.RequestTimeout())
 	default:
-		return nil, fmt.Errorf("unsupported transaction submission %T", submission)
+		return nil, fmt.Errorf("unsupported forward method %v", method)
 	}
 }
 
-// forwardSealed sends tx over eth_sendRawTransaction, or eth_sendRawTransactionConditional
-// when it carries options, trying the targets in order.
-func (f *TxForwarder) forwardSealed(tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
+// forwardToTargets runs send against the targets in order, within the connection timeout, and
+// stops at the first acceptance or terminal rejection.
+func (f *TxForwarder) forwardToTargets(send func(ctx context.Context, pos int) error) error {
 	ctx, cancelFunc := f.ctxWithTimeout()
 	defer cancelFunc()
-	for pos, rpcClient := range f.rpcClients {
-		var err error
-		if options == nil {
-			err = f.ethClients[pos].SendTransaction(ctx, tx)
-		} else {
-			err = arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, options)
-		}
+	for pos := range f.rpcClients {
+		err := send(ctx, pos)
 		if err == nil {
 			return nil
 		}
@@ -178,7 +175,7 @@ func (f *TxForwarder) forwardSync(tx *types.Transaction, timeout time.Duration) 
 	if err != nil {
 		return nil, err
 	}
-	// Like forwardSealed, ignore the caller's context. The target starts its timeout wait
+	// Like forwardToTargets, ignore the caller's context. The target starts its timeout wait
 	// only after it has submitted the tx, which the connection timeout already bounds for a
 	// plain send, so allow both; otherwise a sequenced tx could end in a bare deadline error
 	// instead of the target's receipt or timeout.
