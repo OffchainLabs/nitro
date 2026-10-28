@@ -93,7 +93,7 @@ func (p *pgaTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize 
 				return txQueueItem{}, blockInterrupted
 			}
 			mempoolCapacity := max(p.maxBlockTxCandidates-p.mempool.PriorityQueueLen(), 0)
-			p.promote(p.seq.drainValidatedTxs(p.latestHeader, statedb, p.baseFee, mempoolCapacity))
+			p.promote(p.seq.drainValidatedTxs(p.latestHeader, p.baseFee, mempoolCapacity))
 		}
 		item, ok := p.mempool.ValidateAndPeek()
 		if !ok {
@@ -167,11 +167,11 @@ func recordIncludedPGATx(item txQueueItem) {
 	pgaTxStarvationSLAHistogram.Update(arbmath.SaturatingCast[int64](item.GetRoundsWaited()))
 }
 
-func (p *pgaTxOrderer) StartBlock(statedb *state.StateDB) (hasWork bool) {
+func (p *pgaTxOrderer) StartBlock() (hasWork bool) {
 	roundLength := pgaRoundLength(p.maxBlockSpeed, p.roundsPerBlock)
 	p.schedule = pga.NewSchedule(uint64(p.roundsPerBlock), roundLength)
 	p.mempool = pga.NewMempool[txQueueItem](p.roundsPerBlock, p.baseFee, p.maxTxDataSize, p.sizePenaltyExponent)
-	p.promote(p.seq.drainValidatedTxs(p.latestHeader, statedb, p.baseFee, p.maxBlockTxCandidates))
+	p.promote(p.seq.drainValidatedTxs(p.latestHeader, p.baseFee, p.maxBlockTxCandidates))
 	return p.mempool.PriorityQueueLen() > 0
 }
 

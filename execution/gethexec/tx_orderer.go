@@ -88,7 +88,7 @@ type txOrderer interface {
 
 	// StartBlock collects and orders the block's candidate txs, reporting whether there is
 	// any work.
-	StartBlock(statedb *state.StateDB) (hasWork bool)
+	StartBlock() (hasWork bool)
 
 	// TakeRemaining removes and returns the never-yielded candidates for the caller to
 	// dispose of.
@@ -114,9 +114,10 @@ type txOrdererConfig struct {
 
 // txOrdererSequencer is the sequencer functionality the tx orderers depend on.
 type txOrdererSequencer interface {
-	// drainValidatedTxs drains, validates, and nonce-prechecks the pending txs for the next
-	// block, in priority order.
-	drainValidatedTxs(latestHeader *types.Header, statedb *state.StateDB, baseFee *big.Int, maxQueueItems int) []txQueueItem
+	// drainValidatedTxs drains and validates the pending txs for the next block, in priority
+	// order. Nonces are not checked here; PreTxFilter rejects a nonce gap in-block and the hooks
+	// add the tx to the nonce failure cache until its predecessor lands.
+	drainValidatedTxs(latestHeader *types.Header, baseFee *big.Int, maxQueueItems int) []txQueueItem
 }
 
 type fifoTxOrderer struct {
@@ -140,8 +141,8 @@ func newFIFOTxOrderer(seq txOrdererSequencer, config txOrdererConfig, fifoConfig
 }
 
 // StartBlock drains the sequencer's pending txs as the block's candidates.
-func (o *fifoTxOrderer) StartBlock(statedb *state.StateDB) bool {
-	items := o.seq.drainValidatedTxs(o.latestHeader, statedb, o.baseFee, o.maxBlockTxCandidates)
+func (o *fifoTxOrderer) StartBlock() bool {
+	items := o.seq.drainValidatedTxs(o.latestHeader, o.baseFee, o.maxBlockTxCandidates)
 	o.fetcher = fixedTxFetcher{items: items}
 	o.started = len(items) > 0
 	if o.started {

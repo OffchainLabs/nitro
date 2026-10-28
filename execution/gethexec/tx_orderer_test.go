@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 )
@@ -37,7 +36,7 @@ func newStubOrdererSequencerWithBatches(batches ...[]txQueueItem) *stubOrdererSe
 	}
 }
 
-func (s *stubOrdererSequencer) drainValidatedTxs(latestHeader *types.Header, statedb *state.StateDB, baseFee *big.Int, maxQueueItems int) []txQueueItem {
+func (s *stubOrdererSequencer) drainValidatedTxs(latestHeader *types.Header, baseFee *big.Int, maxQueueItems int) []txQueueItem {
 	s.drainLimits = append(s.drainLimits, maxQueueItems)
 	if maxQueueItems <= 0 || len(s.batches) == 0 {
 		return nil
@@ -73,7 +72,7 @@ func queueItemNonces(items []txQueueItem) []uint64 {
 
 func TestFIFOTxOrdererStartBlockEmpty(t *testing.T) {
 	o := newTestFIFOTxOrderer(t)
-	if o.StartBlock(nil) {
+	if o.StartBlock() {
 		t.Fatal("StartBlock on empty = true, want false")
 	}
 	if _, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason == fetchedTx {
@@ -95,7 +94,7 @@ func TestFIFOTxOrdererBlockLifecycle(t *testing.T) {
 	}
 	o := newTestFIFOTxOrderer(t, items...)
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	first, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
@@ -132,7 +131,7 @@ func TestFIFOTxOrdererSkipsOversizedTxs(t *testing.T) {
 	items[2].txSize = 11
 	o := newTestFIFOTxOrderer(t, items...)
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	// Nonce 0 fills the space exactly; nonces 1 and 2 are skipped as oversized.
@@ -159,7 +158,7 @@ func TestFIFOTxOrdererAllOversizedExhausts(t *testing.T) {
 	}
 	o := newTestFIFOTxOrderer(t, items...)
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	if _, reason := o.NextQueueItem(nil, 99, math.MaxUint64); reason != blockSizeLimitReached {
@@ -183,7 +182,7 @@ func TestFIFOTxOrdererGasLimitEndsBlock(t *testing.T) {
 	}
 	o := newTestFIFOTxOrderer(t, items...)
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	if _, reason := o.NextQueueItem(nil, math.MaxInt, params.TxGas-1); reason != blockGasLimitReached {
@@ -203,7 +202,7 @@ func TestFIFOTxOrdererPassesDrainBound(t *testing.T) {
 	seq := newStubOrdererSequencer(items...)
 	o := newFIFOTxOrderer(seq, txOrdererConfig{maxBlockTxCandidates: 7}, DefaultFIFOConfig, 0, 0)
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	if !slices.Equal(seq.drainLimits, []int{7}) {
@@ -223,7 +222,7 @@ func TestFIFOTxOrdererBlockInterval(t *testing.T) {
 	if got := o.BlockInterval(); got != pollInterval {
 		t.Fatalf("BlockInterval = %v, want %v", got, pollInterval)
 	}
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	if got := o.BlockInterval(); got != blockInterval {
@@ -237,7 +236,7 @@ func TestFIFOTxOrdererNonceGapResolvedJoinsCandidates(t *testing.T) {
 	drained, _ := makeTestQueueItem(t, 0, testBaseFee)
 	o := newTestFIFOTxOrderer(t, drained)
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	revived, _ := makeTestQueueItem(t, 1, testBaseFee)
@@ -274,7 +273,7 @@ func newTestSampledFIFOTxOrderer(t *testing.T, nonceCount uint64, admit []uint64
 	fifoConfig := FIFOConfig{SizeSamplingMaxExponent: 1, SizeSamplingGraceBlocks: 0, SizeSamplingMinTxSize: 0}
 	o := newFIFOTxOrderer(newStubOrdererSequencer(items...), config, fifoConfig, 0, 1)
 	o.sampling.randomBips = fixedBips(5000)
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	return o

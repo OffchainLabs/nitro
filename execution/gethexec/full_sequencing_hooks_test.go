@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/transactionfeed"
@@ -50,11 +51,11 @@ func TestFullSequencingHooksTxAcceptedReportsPGARound(t *testing.T) {
 			makePGAQueueItem(t, 1, 0),
 		}
 		orderer := newTestPGATxOrderer(newStubOrdererSequencer(items...))
-		if !orderer.StartBlock(nil) {
+		if !orderer.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		feed := &recordingBroadcaster{}
-		hooks := MakeSequencingHooks(orderer, math.MaxInt, nil, feed)
+		hooks := MakeSequencingHooks(orderer, math.MaxInt, nil, nil, feed)
 
 		header := &types.Header{Number: big.NewInt(testBlockNumber), BaseFee: big.NewInt(testBaseFee)}
 		receipt := &types.Receipt{Status: types.ReceiptStatusSuccessful, EffectiveGasPrice: big.NewInt(testBaseFee)}
@@ -94,7 +95,7 @@ func TestFullSequencingHooksTxAcceptedReportsPGARound(t *testing.T) {
 func TestFullSequencingHooksTxAcceptedNonPGARoundIsZero(t *testing.T) {
 	item, _ := makeTestQueueItem(t, 0, testBaseFee)
 	feed := &recordingBroadcaster{}
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item}}, math.MaxInt, nil, feed)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item}}, math.MaxInt, nil, nil, feed)
 
 	header := &types.Header{Number: big.NewInt(testBlockNumber), BaseFee: big.NewInt(testBaseFee)}
 	receipt := &types.Receipt{Status: types.ReceiptStatusSuccessful, EffectiveGasPrice: big.NewInt(testBaseFee)}
@@ -130,7 +131,7 @@ func TestFullSequencingHooksNotifyFetcherOnSuccessOnly(t *testing.T) {
 	item0, _ := makeTestQueueItem(t, 0, testBaseFee)
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
 	fetcher := &spyTxFetcher{fixedTxFetcher: fixedTxFetcher{items: []txQueueItem{item0, item1}}}
-	hooks := MakeSequencingHooks(fetcher, math.MaxInt, nil, nil)
+	hooks := MakeSequencingHooks(fetcher, math.MaxInt, nil, nil, nil)
 
 	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
 		t.Fatalf("first NextTxToSequence = (%v, %v), want a tx", tx, err)
@@ -156,7 +157,7 @@ func TestFullSequencingHooksTxResultLifecycle(t *testing.T) {
 	item0, _ := makeTestQueueItem(t, 0, testBaseFee)
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
 	item2, _ := makeTestQueueItem(t, 2, testBaseFee)
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1, item2}}, math.MaxInt, nil, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1, item2}}, math.MaxInt, nil, nil, nil)
 
 	pull := func() {
 		t.Helper()
@@ -194,7 +195,7 @@ func TestFullSequencingHooksTxResultLifecycle(t *testing.T) {
 func TestFullSequencingHooksLateFailureOverridesSuccess(t *testing.T) {
 	item0, _ := makeTestQueueItem(t, 0, testBaseFee)
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil, nil)
 
 	rollback := errors.New("group rolled back")
 	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
@@ -229,7 +230,7 @@ func TestFullSequencingHooksFailedTxDoesNotConsumeBudget(t *testing.T) {
 	failed.txSize = 20
 	fits, _ := makeTestQueueItem(t, 1, testBaseFee)
 	fits.txSize = 20
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{failed, fits}}, 25, nil, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{failed, fits}}, 25, nil, nil, nil)
 
 	tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
 	if err != nil || tx.Nonce() != 0 {
@@ -249,7 +250,7 @@ func TestFullSequencingHooksFailedTxDoesNotConsumeBudget(t *testing.T) {
 func TestFullSequencingHooksFailsOnUnreportedResult(t *testing.T) {
 	item0, _ := makeTestQueueItem(t, 0, testBaseFee)
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil, nil)
 
 	tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
 	if err != nil || tx == nil {
@@ -259,5 +260,62 @@ func TestFullSequencingHooksFailsOnUnreportedResult(t *testing.T) {
 	tx, _, err = hooks.NextTxToSequence(nil, math.MaxUint64)
 	if err == nil {
 		t.Fatalf("second NextTxToSequence = (%v, nil), want an error", tx)
+	}
+}
+
+// TestFullSequencingHooksTxFailedAddsToNonceFailureCache covers the in-block handoff: a
+// nonce-too-high rejection goes to the nonce failure cache and is recorded as such, while a
+// nonce-too-low rejection and any other error stay plain failures.
+func TestFullSequencingHooksTxFailedAddsToNonceFailureCache(t *testing.T) {
+	sender := common.Address{1}
+	tooHigh := NonceError{sender: sender, txNonce: 5, stateNonce: 3}
+	tooLow := NonceError{sender: sender, txNonce: 1, stateNonce: 3}
+	other := errors.New("intrinsic gas too low")
+
+	gapItem, _ := makeTestQueueItem(t, 5, testBaseFee)
+	lowItem, _ := makeTestQueueItem(t, 1, testBaseFee)
+	otherItem, _ := makeTestQueueItem(t, 3, testBaseFee)
+	cache := newNonceFailureCache(16, func() time.Duration { return time.Hour })
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{gapItem, lowItem, otherItem}}, math.MaxInt, nil, cache, nil)
+
+	for _, failure := range []error{tooHigh, tooLow, other} {
+		if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
+			t.Fatalf("NextTxToSequence = (%v, %v), want a tx", tx, err)
+		}
+		hooks.TxFailed(failure)
+	}
+
+	if n := cache.Len(); n != 1 {
+		t.Fatalf("nonce failure cache holds %d items, want only the nonce-too-high tx", n)
+	}
+	if failure, ok := cache.Take(addressAndNonce{sender, tooHigh.txNonce}); !ok || failure.queueItem.tx.Hash() != gapItem.tx.Hash() {
+		t.Fatalf("nonce failure cache does not hold the nonce-too-high tx under its sender and nonce")
+	}
+	results := hooks.SequencedTxes()
+	if !errors.Is(results[0].Err, txAddedToNonceFailureCache) {
+		t.Errorf("nonce-too-high tx has err %v, want txAddedToNonceFailureCache", results[0].Err)
+	}
+	if !errors.Is(results[1].Err, tooLow) {
+		t.Errorf("nonce-too-low tx has err %v, want %v", results[1].Err, tooLow)
+	}
+	if !errors.Is(results[2].Err, other) {
+		t.Errorf("failed tx has err %v, want %v", results[2].Err, other)
+	}
+}
+
+// TestFullSequencingHooksTxFailedWithoutNonceFailureCache covers the hooks without a nonce
+// failure cache (resequencing and tests): a nonce-too-high rejection is recorded as a plain failure.
+func TestFullSequencingHooksTxFailedWithoutNonceFailureCache(t *testing.T) {
+	tooHigh := NonceError{sender: common.Address{1}, txNonce: 5, stateNonce: 3}
+	item, _ := makeTestQueueItem(t, 5, testBaseFee)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item}}, math.MaxInt, nil, nil, nil)
+
+	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
+		t.Fatalf("NextTxToSequence = (%v, %v), want a tx", tx, err)
+	}
+	hooks.TxFailed(tooHigh)
+
+	if got := hooks.SequencedTxes()[0].Err; !errors.Is(got, tooHigh) {
+		t.Errorf("nonce-too-high tx has err %v, want %v", got, tooHigh)
 	}
 }

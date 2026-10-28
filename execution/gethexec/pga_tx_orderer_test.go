@@ -94,7 +94,7 @@ func TestPGATxOrdererBroadcastsPGARoundEnd(t *testing.T) {
 			makePGAQueueItem(t, 0, 100),
 			makePGAQueueItem(t, 1, 0),
 		), config, testPGAConfig(2), broadcaster)
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 
@@ -128,7 +128,7 @@ func TestPGATxOrdererTakeRemainingBeforeStartBlock(t *testing.T) {
 
 func TestPGATxOrdererStartBlockEmpty(t *testing.T) {
 	o := newTestPGATxOrderer(newStubOrdererSequencer())
-	if o.StartBlock(nil) {
+	if o.StartBlock() {
 		t.Fatal("StartBlock on empty = true, want false")
 	}
 }
@@ -141,7 +141,7 @@ func TestPGATxOrdererYieldsByPriority(t *testing.T) {
 	}
 	o := newTestPGATxOrderer(newStubOrdererSequencer(items...))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	for _, wantNonce := range []uint64{1, 2, 0} { // by tip: 20, 10, 5
@@ -160,7 +160,7 @@ func TestPGATxOrdererStartBlockRestoresBoost(t *testing.T) {
 	plain := makePGAQueueItem(t, 1, 20)
 	o := newTestPGATxOrderer(newStubOrdererSequencer(boosted, plain))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	// boosted outranks plain: tip 10 + boost 25 > tip 20.
@@ -182,7 +182,7 @@ func TestPGATxOrdererOversizedTxEndsBlock(t *testing.T) {
 	fits.txSize = 10
 	o := newTestPGATxOrderer(newStubOrdererSequencer(oversized, fits))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	if _, reason := o.NextQueueItem(nil, 10, math.MaxUint64); reason != blockSizeLimitReached {
@@ -201,7 +201,7 @@ func TestPGATxOrdererOversizedTxKeepsBoost(t *testing.T) {
 	oversized.txSize = 11
 	o := newTestPGATxOrderer(newStubOrdererSequencer(oversized))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	if _, reason := o.NextQueueItem(nil, 10, math.MaxUint64); reason != blockSizeLimitReached {
@@ -230,7 +230,7 @@ func TestPGATxOrdererSizeSealedBlockBoostsBySize(t *testing.T) {
 	config.maxTxDataSize = maxTxDataSize
 	o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, big, small), config, testPGAConfig(2), nil)
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	item, reason := o.NextQueueItem(nil, maxTxDataSize, math.MaxUint64)
@@ -275,7 +275,7 @@ func TestPGATxOrdererSizePenaltyExponentFromConfig(t *testing.T) {
 			pgaConfig.SizePenaltyExponent = tt.exponent
 			o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, half), config, pgaConfig, nil)
 
-			if !o.StartBlock(nil) {
+			if !o.StartBlock() {
 				t.Fatal("StartBlock = false, want true")
 			}
 			item, reason := o.NextQueueItem(nil, maxTxDataSize, math.MaxUint64)
@@ -303,7 +303,7 @@ func TestPGATxOrdererGasSealedBlockBoostsFlat(t *testing.T) {
 	config.maxTxDataSize = maxTxDataSize
 	o := NewPGATxOrderer(context.Background(), newStubOrdererSequencer(included, big), config, testPGAConfig(2), nil)
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
@@ -328,7 +328,7 @@ func TestPGATxOrdererExactFitTxYielded(t *testing.T) {
 	item.txSize = 10
 	o := newTestPGATxOrderer(newStubOrdererSequencer(item))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	if got, reason := o.NextQueueItem(nil, 10, math.MaxUint64); reason != fetchedTx || got.tx.Nonce() != 0 {
@@ -341,7 +341,7 @@ func TestPGATxOrdererExactFitTxYielded(t *testing.T) {
 func TestPGATxOrdererGasLimitEndsBlock(t *testing.T) {
 	o := newTestPGATxOrderer(newStubOrdererSequencer(makePGAQueueItem(t, 0, 10)))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	if _, reason := o.NextQueueItem(nil, math.MaxInt, params.TxGas-1); reason != blockGasLimitReached {
@@ -360,7 +360,7 @@ func TestPGATxOrdererRoundExpiryAdvancesAndBoosts(t *testing.T) {
 		leftover := makePGAQueueItem(t, 1, 0)
 		o := newTestPGATxOrderer(newStubOrdererSequencer(included, leftover))
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
@@ -392,7 +392,7 @@ func TestPGATxOrdererDrainBoundSubtractsMempool(t *testing.T) {
 		config.maxBlockTxCandidates = 5
 		o := NewPGATxOrderer(context.Background(), seq, config, testPGAConfig(2), nil)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		// Round 1 expires with both txs still queued: the round-2 refill only asks for the
@@ -417,7 +417,7 @@ func TestPGATxOrdererCurrentRoundTracksYields(t *testing.T) {
 		}
 		o := newTestPGATxOrderer(newStubOrdererSequencer(items...))
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxInt)
@@ -449,7 +449,7 @@ func TestPGATxOrdererLastRoundExpiryEndsBlock(t *testing.T) {
 		mid := makePGAQueueItem(t, 2, 5)
 		o := newTestPGATxOrderer(newStubOrdererSequencer(included, low, mid))
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
@@ -486,7 +486,7 @@ func TestPGATxOrdererAdvancesRoundWhenQueueEmpties(t *testing.T) {
 		seq := newStubOrdererSequencer(makePGAQueueItem(t, 0, 10))
 		o := newTestPGATxOrderer(seq)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		if item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != 0 {
@@ -523,7 +523,7 @@ func TestPGATxOrdererCtxCancelEndsBlock(t *testing.T) {
 		seq := newStubOrdererSequencer(makePGAQueueItem(t, 0, 10))
 		o := NewPGATxOrderer(ctx, seq, testPGAOrdererConfig(), testPGAConfig(2), nil)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		if item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != 0 {
@@ -554,7 +554,7 @@ func TestPGATxOrdererWaitsThroughIdleRounds(t *testing.T) {
 		)
 		o := newTestPGATxOrdererWithRounds(seq, 3)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		if item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != 0 {
@@ -581,7 +581,7 @@ func TestPGATxOrdererEndsBlockAfterIdleRounds(t *testing.T) {
 		seq := newStubOrdererSequencer(makePGAQueueItem(t, 0, 10))
 		o := newTestPGATxOrdererWithRounds(seq, 3)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		if item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != 0 {
@@ -607,7 +607,7 @@ func TestPGATxOrdererNoBoostWithoutInclusion(t *testing.T) {
 		}
 		o := newTestPGATxOrderer(newStubOrdererSequencer(items...))
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		// The high-tip tx is yielded but OnTxInclusion is never called (as if the hooks failed it).
@@ -633,7 +633,7 @@ func TestPGATxOrdererStartBlockAllFeeCapRejected(t *testing.T) {
 	second, secondResult := makeTestQueueItem(t, 1, testBaseFee-1)
 	o := newTestPGATxOrderer(newStubOrdererSequencer(first, second))
 
-	if o.StartBlock(nil) {
+	if o.StartBlock() {
 		t.Fatal("StartBlock = true with only rejected txs, want false")
 	}
 	for i, resultChan := range []chan error{firstResult, secondResult} {
@@ -659,7 +659,7 @@ func TestPGATxOrdererLastRoundInclusionBoostsLeftovers(t *testing.T) {
 		}
 		o := newTestPGATxOrderer(newStubOrdererSequencer(items...))
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
@@ -705,7 +705,7 @@ func TestPGATxOrdererSingleRoundPerBlock(t *testing.T) {
 		seq := newStubOrdererSequencer(items...)
 		o := newTestPGATxOrdererWithRounds(seq, 1)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
@@ -746,7 +746,7 @@ func TestPGATxOrdererExpiredEntriesDontEndBlock(t *testing.T) {
 		o := newTestPGATxOrderer(seq)
 
 		// The expired entry still counts as work: it is only dropped lazily at Pop.
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 
@@ -776,7 +776,7 @@ func TestPGATxOrdererNonceGapResolvedJoinsCurrentRound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newTestPGATxOrderer(newStubOrdererSequencer(makePGAQueueItem(t, 0, 100)))
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64)
@@ -809,7 +809,7 @@ func TestPGATxOrdererNonceGapResolvedCompetesByFee(t *testing.T) {
 	}
 	o := newTestPGATxOrderer(newStubOrdererSequencer(items...))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	o.OnNonceGapResolved(makePGAQueueItem(t, 2, 10))
@@ -827,7 +827,7 @@ func TestPGATxOrdererNonceGapResolvedCompetesByFee(t *testing.T) {
 func TestPGATxOrdererNonceGapResolvedLeftoverInTakeRemaining(t *testing.T) {
 	o := newTestPGATxOrderer(newStubOrdererSequencer(makePGAQueueItem(t, 0, 10)))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	o.OnNonceGapResolved(makePGAQueueItem(t, 1, 5))
@@ -843,7 +843,7 @@ func TestPGATxOrdererNonceGapResolvedLeftoverInTakeRemaining(t *testing.T) {
 func TestPGATxOrdererNonceGapResolvedFeeCapRejected(t *testing.T) {
 	o := newTestPGATxOrderer(newStubOrdererSequencer(makePGAQueueItem(t, 0, 10)))
 
-	if !o.StartBlock(nil) {
+	if !o.StartBlock() {
 		t.Fatal("StartBlock = false, want true")
 	}
 	revived, revivedResult := makeTestQueueItem(t, 1, testBaseFee-1)
@@ -872,7 +872,7 @@ func TestPGATxOrdererMidBlockRejectedDrainKeepsWaiting(t *testing.T) {
 		)
 		o := newTestPGATxOrdererWithRounds(seq, 3)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		if item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != 0 {
@@ -903,7 +903,7 @@ func TestPGATxOrdererMidBlockRejectedDrainKeepsWaiting(t *testing.T) {
 func TestPGATxOrdererBlockIntervalNoWork(t *testing.T) {
 	o := newTestPGATxOrderer(newStubOrdererSequencer())
 
-	if o.StartBlock(nil) {
+	if o.StartBlock() {
 		t.Fatal("StartBlock on empty = true, want false")
 	}
 	if got := o.BlockInterval(); got != testPGARoundLength {
@@ -916,7 +916,7 @@ func TestPGATxOrdererBlockIntervalAllRounds(t *testing.T) {
 		seq := newStubOrdererSequencer(makePGAQueueItem(t, 0, 10))
 		o := newTestPGATxOrdererWithRounds(seq, 3)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		if item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != 0 {
@@ -943,7 +943,7 @@ func TestPGATxOrdererBlockIntervalPartialBlock(t *testing.T) {
 		)
 		o := newTestPGATxOrdererWithRounds(seq, 5)
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		// Rounds 1 and 2 each yield their drained tx; round 3's arrival doesn't fit and ends the block.
@@ -967,7 +967,7 @@ func TestPGATxOrdererBlockIntervalPartialFirstRound(t *testing.T) {
 		oversized.txSize = 11
 		o := newTestPGATxOrderer(newStubOrdererSequencer(oversized))
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		if _, reason := o.NextQueueItem(nil, 10, math.MaxUint64); reason != blockSizeLimitReached {
@@ -983,7 +983,7 @@ func TestPGATxOrdererBlockIntervalOverrun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newTestPGATxOrderer(newStubOrdererSequencer(makePGAQueueItem(t, 0, 10)))
 
-		if !o.StartBlock(nil) {
+		if !o.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		if item, reason := o.NextQueueItem(nil, math.MaxInt, math.MaxUint64); reason != fetchedTx || item.tx.Nonce() != 0 {

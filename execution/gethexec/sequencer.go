@@ -901,13 +901,16 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 }
 
 func (s *Sequencer) PreTxFilter(_ *params.ChainConfig, header *types.Header, statedb *state.StateDB, _ *arbosState.ArbosState, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, sender common.Address, l1Info *arbos.L1Info, positionInBlock int) error {
+	var stateNonce uint64
 	if s.nonceCache.Caching() {
-		stateNonce := s.nonceCache.Get(header, statedb, sender)
-		err := MakeNonceError(sender, tx.Nonce(), stateNonce)
-		if err != nil {
-			nonceCacheRejectedCounter.Inc(1)
-			return err
-		}
+		stateNonce = s.nonceCache.Get(header, statedb, sender)
+	} else {
+		stateNonce = statedb.GetNonce(sender)
+	}
+	// The hooks only add a NonceError to the nonce failure cache, so this check must run before geth's own.
+	if err := MakeNonceError(sender, tx.Nonce(), stateNonce); err != nil {
+		nonceCacheRejectedCounter.Inc(1)
+		return err
 	}
 	if options != nil {
 		err := options.Check(l1Info.L1BlockNumber(), header.Time, statedb)
@@ -1177,66 +1180,6 @@ func (s *Sequencer) expireNonceFailures() {
 	}
 }
 
-// There's no guarantee that returned tx nonces will be correct
-func (s *Sequencer) precheckNonces(queueItems []txQueueItem, latestHeader *types.Header, latestState *state.StateDB) []txQueueItem {
-	bc := s.execEngine.bc
-	nextHeaderNumber := arbmath.BigAdd(latestHeader.Number, common.Big1)
-	arbosVersion := types.DeserializeHeaderExtraInformation(latestHeader).ArbOSFormatVersion
-	signer := types.MakeSigner(bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
-	outputQueueItems := make([]txQueueItem, 0, len(queueItems))
-	pendingNonces := make(map[common.Address]uint64)
-	for _, queueItem := range queueItems {
-		tx := queueItem.tx
-		sender, err := types.Sender(signer, tx)
-		if err != nil {
-			queueItem.returnResult(err)
-			continue
-		}
-		stateNonce := latestState.GetNonce(sender)
-		pendingNonce, pending := pendingNonces[sender]
-		if !pending {
-			pendingNonce = stateNonce
-		}
-		txNonce := tx.Nonce()
-		if txNonce == pendingNonce {
-			pendingNonces[sender] = txNonce + 1
-			if txNonce > stateNonce {
-				// The predecessor is in this batch, park the successor so PostTxFilter can revive it
-				// the moment the predecessor lands
-				s.nonceFailures.Add(NonceError{sender, txNonce, stateNonce}, queueItem)
-				continue
-			}
-		} else if txNonce < stateNonce || txNonce > pendingNonce {
-			// It's impossible for this tx to succeed so far,
-			// because its nonce is lower than the state nonce
-			// or higher than the highest tx nonce we've seen.
-			err := MakeNonceError(sender, txNonce, stateNonce)
-			if errors.Is(err, core.ErrNonceTooHigh) {
-				var nonceError NonceError
-				if !errors.As(err, &nonceError) {
-					log.Warn("unreachable nonce error is not nonceError")
-					continue
-				}
-				// Retry this transaction if its predecessor appears
-				s.nonceFailures.Add(nonceError, queueItem)
-				continue
-			} else if err != nil {
-				nonceCacheRejectedCounter.Inc(1)
-				queueItem.returnResult(err)
-				continue
-			} else {
-				log.Warn("unreachable nonce err == nil condition hit in precheckNonces")
-			}
-		}
-		// If neither if condition was hit, then txNonce >= stateNonce && txNonce < pendingNonce
-		// This tx might still go through if previous txs fail.
-		// We'll include it in the output queue in case that happens.
-		outputQueueItems = append(outputQueueItems, queueItem)
-	}
-	nonceFailureCacheSizeGauge.Update(int64(s.nonceFailures.Len()))
-	return outputQueueItems
-}
-
 // drainQueueItems drains the queues in priority order (auction resolution, then retry, then
 // submitted). The first two queues always drain fully; the submitted-tx queue only fills the
 // room left under maxQueueItems. Safe for concurrent consumers: items taken by another consumer
@@ -1329,14 +1272,10 @@ func (s *Sequencer) drainAndValidateQueueItems(config *SequencerConfig, currentH
 	return queueItems
 }
 
-func (s *Sequencer) drainValidatedTxs(latestHeader *types.Header, statedb *state.StateDB, baseFee *big.Int, maxQueueItems int) []txQueueItem {
+func (s *Sequencer) drainValidatedTxs(latestHeader *types.Header, baseFee *big.Int, maxQueueItems int) []txQueueItem {
 	// This config snapshot can lag the block creator's if a hot reload lands in between, so the
 	// drain may validate with different limits than the rest of the block; that's acceptable.
-	queueItems := s.drainAndValidateQueueItems(s.config(), latestHeader, baseFee, maxQueueItems)
-	if len(queueItems) == 0 {
-		return nil
-	}
-	return s.precheckNonces(queueItems, latestHeader, statedb)
+	return s.drainAndValidateQueueItems(s.config(), latestHeader, baseFee, maxQueueItems)
 }
 
 func readBaseFeeAndCollectTips(statedb *state.StateDB) (*big.Int, bool, error) {
@@ -1396,7 +1335,7 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		s.blockTxOrderer = containers.None[txOrderer]()
 	}()
 
-	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer, statedb)
+	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer)
 	if s.pendingQueueItemsResults == nil {
 		s.dataLimitedBlockStreak = 0
 	}
@@ -1411,7 +1350,7 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 
 // createBlockWithTxOrderer creates one block from the txs yielded by the orderer; split from
 // createBlockWithRegularTxs so tests can inject the orderer.
-func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrderer, statedb *state.StateDB) (sequencedMsg *execution.SequencedMsg, throttleRegularSequencingFor time.Duration) {
+func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrderer) (sequencedMsg *execution.SequencedMsg, throttleRegularSequencingFor time.Duration) {
 	s.pendingQueueItemsResults = nil
 	forwarder := s.getForwarder()
 
@@ -1427,7 +1366,9 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 			items := orderer.TakeRemaining()
 			if hooks != nil {
 				for _, st := range hooks.sequencedTxs {
-					items = append(items, st.queueItem)
+					if !st.inNonceFailureCache() {
+						items = append(items, st.queueItem)
+					}
 				}
 			}
 			for _, item := range items {
@@ -1458,11 +1399,10 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		return nil, config.MaxBlockSpeed
 	}
 
-	// Reset the nonce cache before the nonce precheck inside the orderer's StartBlock drain.
 	s.nonceCache.Resize(config.NonceCacheSize) // Would probably be better in a config hook but this is basically free
 	s.nonceCache.BeginNewBlock()
 
-	if !orderer.StartBlock(statedb) {
+	if !orderer.StartBlock() {
 		return nil, orderer.BlockInterval()
 	}
 
@@ -1470,6 +1410,7 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		orderer,
 		config.MaxTxDataSize,
 		s,
+		s.nonceFailures,
 		s.execEngine.transactionBroadcaster,
 	)
 
@@ -1606,14 +1547,18 @@ func (s *Sequencer) EndSequencing(ctx context.Context, errWhileSequencing error)
 		// Requeue for the next attempt; if we are no longer the active sequencer, the next
 		// backgroundForwarder tick forwards the retry queue, outside the createBlockMutex.
 		for _, st := range hooks.sequencedTxs {
-			s.txRetryQueue.Push(st.queueItem)
+			if !st.inNonceFailureCache() {
+				s.txRetryQueue.Push(st.queueItem)
+			}
 		}
 		return
 	}
 
 	if errWhileSequencing != nil {
 		for _, st := range hooks.sequencedTxs {
-			st.queueItem.returnResult(errWhileSequencing)
+			if !st.inNonceFailureCache() {
+				st.queueItem.returnResult(errWhileSequencing)
+			}
 		}
 	} else {
 		if s.pendingQueueItemsResults.block != nil {
@@ -1625,6 +1570,9 @@ func (s *Sequencer) EndSequencing(ctx context.Context, errWhileSequencing error)
 		var blockTxSize int64
 		blockOutOfGas := false
 		for _, st := range hooks.sequencedTxs {
+			if st.inNonceFailureCache() {
+				continue
+			}
 			queueItem := st.queueItem
 			err := st.err
 			if err == nil {
@@ -1644,11 +1592,6 @@ func (s *Sequencer) EndSequencing(ctx context.Context, errWhileSequencing error)
 			if errors.Is(err, core.ErrIntrinsicGas) {
 				// Strip additional information, as it's incorrect due to L1 data gas.
 				err = core.ErrIntrinsicGas
-			}
-			var nonceError NonceError
-			if errors.As(err, &nonceError) && nonceError.txNonce > nonceError.stateNonce {
-				s.nonceFailures.Add(nonceError, queueItem)
-				continue
 			}
 			queueItem.returnResult(err)
 		}
