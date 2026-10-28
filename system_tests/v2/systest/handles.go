@@ -279,10 +279,14 @@ func (c *ChainHandle) RequireNoReceipt(tx *types.Transaction) {
 		return
 	}
 	var err error
-	c.e.WaitFor("tx indexing to settle", func() bool {
-		_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
-		return !IsTxIndexing(err)
-	})
+	c.e.Require(c.e.await(waitSpec{
+		node: c.name,
+		desc: "tx indexing to settle",
+		check: func() (bool, string, error) {
+			_, err = c.Client.TransactionReceipt(c.e.Ctx, tx.Hash())
+			return !IsTxIndexing(err), "", nil
+		},
+	}))
 	c.e.True(errors.Is(err, ethereum.NotFound), "%s tx %s has a receipt (err %v)", c.name, tx.Hash(), err)
 }
 
@@ -346,8 +350,10 @@ type L2Handle struct {
 	boot *nodeBoot
 
 	stopMu sync.Mutex
-	// stop is nil once the node is stopped.
+	// stop is nil while the node isn't running.
 	stop func()
+	// unstarted is true for a StartsLater follower until its Start.
+	unstarted bool
 
 	parentOfL3 bool
 }

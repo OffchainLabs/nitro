@@ -1262,6 +1262,7 @@ dependencies = [
  "arb-storage",
  "arb-storage-errors",
  "arb-stylus",
+ "arb-test-harness",
  "arb-txpool",
  "arbos",
  "async-trait",

@@ -262,9 +262,10 @@ The path cells catch chain-tip regressions before validators move off hashdb.
 
 ### Changing a node's config
 
-A test's nodes and their config are fixed once it builds. No follower starts
-mid-scenario. A running node's config can't change. A test that needs a
-second config can do one of these:
+A test's nodes and their config are fixed once it builds. A follower declared
+with `StartsLater()` boots when the scenario calls its `Start`. A running
+node's config can't change. A test that needs a second config can do one of
+these:
 
 - Restart the node with the change, as `testRunRestartWithExecConfig` does,
   using `WithRestartableNode()` and a `RestartWith*Config` option.
