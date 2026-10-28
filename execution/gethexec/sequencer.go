@@ -743,14 +743,14 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		if err != nil {
 			return nil, err
 		}
-		release, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
+		hold, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
 		if err != nil {
 			return nil, err
 		}
 		// Keep this defer above the cancelFunc defer. The item ctx must be canceled before the
 		// nonce is released, or a new submission can be admitted while the drain still sees
 		// the old copy as live.
-		defer release()
+		defer s.pendingTxs.forget(hold)
 	}
 
 	queueTimeout := config.QueueTimeout
@@ -1981,6 +1981,10 @@ func (s *Sequencer) Start(ctxIn context.Context) error {
 	}
 
 	s.CallIteratively(s.backgroundForwarder)
+	s.CallIteratively(func(context.Context) time.Duration {
+		s.pendingTxs.sweep()
+		return time.Second
+	})
 
 	s.startFilterSetReporting()
 
