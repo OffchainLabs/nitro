@@ -17,6 +17,7 @@ use alloy_evm::{
     tx::{FromRecoveredTx, FromTxWithEncoded},
 };
 use alloy_primitives::{Address, B256, Bytes, Log, TxKind, U256, aliases::I512, keccak256};
+use arb_alloy_consensus::tx::ArbRetryTx;
 use arb_chainspec::{
     arbos_version::{
         ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_FIX_REDEEM_GAS,
@@ -41,12 +42,13 @@ use arbos::{
 };
 use reth_evm::TransactionEnvMut;
 use revm::{
-    context::{TxEnv, result::ExecutionResult},
+    context::{Block, TxEnv, result::ExecutionResult},
     context_interface::cfg::gas::calculate_initial_tx_gas_for_tx,
     database::State,
     inspector::Inspector,
 };
 use revm_database::{TransitionAccount, states::CacheAccount};
+use tracing::{trace, warn};
 
 use crate::{
     boxed_executor::ArbBoxedExecutor,
@@ -454,11 +456,6 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
         self.compute_budget.charge_failed_tx(is_user_tx);
     }
 
-    /// Pops the next scheduled retry tx (e.g. an auto-redeem) pending execution, in FIFO order.
-    pub fn next_scheduled_tx(&mut self) -> Option<Vec<u8>> {
-        self.redeem_queue.pop_front()
-    }
-
     /// Fails while a commit failure is stored; `finish` returns the original.
     fn check_commit_error(&self) -> Result<(), BlockExecutionError> {
         match &self.commit_error {
@@ -505,10 +502,6 @@ fn load_state_params<D: Database>(
         precompile_ctx.block.reset_recent_wasms(cap);
     } else {
         precompile_ctx.block.reset_recent_wasms(0);
-    }
-
-    if let Ok(backlog) = arb_state.l2_pricing_state.gas_backlog(state) {
-        precompile_ctx.block.set_current_gas_backlog(backlog);
     }
 
     if let Ok(addr) = arb_state.network_fee_account(state) {
@@ -603,6 +596,31 @@ where
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
+    pub fn next_scheduled_tx(&mut self) -> Result<Option<Vec<u8>>, BlockExecutionError> {
+        while let Some(encoded) = self.redeem_queue.pop_front() {
+            let retry = decode_retry_tx(&encoded)
+                .ok_or_else(|| BlockExecutionError::msg("scheduled tx is not a retry tx"))?;
+            if self.retryable_exists(retry.ticket_id)? {
+                return Ok(Some(encoded));
+            }
+        }
+        Ok(None)
+    }
+
+    fn retryable_exists(&mut self, ticket_id: B256) -> Result<bool, BlockExecutionError> {
+        let current_time = Block::timestamp(self.inner.evm().block()).to::<u64>();
+        let database: &mut State<DB> = self.inner.evm_mut().db_mut();
+        let retryable = self
+            .precompile_ctx
+            .block
+            .arbos_state(database)
+            .map_err(BlockExecutionError::other)?
+            .retryable_state
+            .open_retryable(database, ticket_id, current_time)
+            .map_err(BlockExecutionError::other)?;
+        Ok(retryable.is_some())
+    }
+
     /// Re-read the per-tx ArbOS state parameters from committed state into the
     /// cached context and hooks: the fee collectors, minimum base fee, brotli
     /// compression level, and calldata-pricing feature.
@@ -690,7 +708,7 @@ where
 
         // Compute fees (read block info before mutably borrowing db).
         let block = self.inner.evm().block();
-        let current_time = revm::context::Block::timestamp(block).to::<u64>();
+        let current_time = Block::timestamp(block).to::<u64>();
         let effective_base_fee = self.arb_ctx.basefee;
 
         let overlay = &mut self.state_overlay;
@@ -742,7 +760,7 @@ where
         // The deposit was already minted (separate ArbitrumDepositTx), and no
         // further transfers should occur.
         if let Some(ref err) = fees.error {
-            tracing::warn!(
+            warn!(
                 target: "arb::executor",
                 ticket_id = %ticket_id,
                 error = %err,
@@ -1011,14 +1029,14 @@ where
                                     alloy_rlp::Encodable::encode(&retry_tx, &mut encoded);
                                     hooks.tx_proc.scheduled_txs.push(encoded);
                                 } else {
-                                    tracing::warn!(
+                                    warn!(
                                         target: "arb::executor",
                                         "Cannot schedule auto-redeem: arb_hooks is None"
                                     );
                                 }
                             }
                             Err(_) => {
-                                tracing::warn!(
+                                warn!(
                                     target: "arb::executor",
                                     "Auto-redeem make_tx failed"
                                 );
@@ -1026,14 +1044,14 @@ where
                         }
                     }
                     Ok(None) => {
-                        tracing::warn!(
+                        warn!(
                             target: "arb::executor",
                             %ticket_id,
                             "open_retryable returned None after create"
                         );
                     }
                     Err(_) => {
-                        tracing::warn!(
+                        warn!(
                             target: "arb::executor",
                             "open_retryable failed"
                         );
@@ -1138,12 +1156,12 @@ where
         // Populate header-derived fields from the EVM block/cfg environment.
         {
             let block = self.inner.evm().block();
-            let timestamp = revm::context::Block::timestamp(block).to::<u64>();
+            let timestamp = Block::timestamp(block).to::<u64>();
             if self.arb_ctx.block_timestamp == 0 {
                 self.arb_ctx.block_timestamp = timestamp;
             }
-            self.arb_ctx.coinbase = revm::context::Block::beneficiary(block);
-            self.arb_ctx.basefee = U256::from(revm::context::Block::basefee(block));
+            self.arb_ctx.coinbase = Block::beneficiary(block);
+            self.arb_ctx.basefee = U256::from(Block::basefee(block));
             // The block env carries no chain id, so the generic execution path
             // (e.g. re-execute) leaves it defaulted; the producer sets it via
             // with_arb_ctx. Source it from the EVM cfg when unset so retryable
@@ -1151,7 +1169,7 @@ where
             if self.arb_ctx.chain_id == 0 {
                 self.arb_ctx.chain_id = self.inner.evm().chain_id();
             }
-            if let Some(prevrandao) = revm::context::Block::prevrandao(block)
+            if let Some(prevrandao) = Block::prevrandao(block)
                 && self.arb_ctx.l1_block_number == 0
             {
                 self.arb_ctx.l1_block_number = extract_l1_block_number_from_mix_hash(prevrandao);
@@ -1223,7 +1241,7 @@ where
             });
         }
 
-        tracing::trace!(
+        trace!(
             target: "arb::executor",
             l1_block = self.arb_ctx.l1_block_number,
             delayed_msgs = self.arb_ctx.delayed_messages_read,
@@ -1348,8 +1366,8 @@ where
                 let (block_number, current_time) = {
                     let block = self.inner.evm().block();
                     (
-                        revm::context::Block::number(block).to::<u64>(),
-                        revm::context::Block::timestamp(block).to::<u64>(),
+                        Block::number(block).to::<u64>(),
+                        Block::timestamp(block).to::<u64>(),
                     )
                 };
                 let db: &mut State<DB> = self.inner.evm_mut().db_mut();
@@ -1429,7 +1447,7 @@ where
                     &mut do_transfer,
                     &mut do_balance,
                 ) {
-                    tracing::warn!(
+                    warn!(
                         target: "arb::executor",
                         error = %e,
                         "internal tx processing failed"
@@ -1602,7 +1620,7 @@ where
         if is_retry_tx && let Some(info) = recovered.tx().retry_tx_info() {
             let current_time = {
                 let block = self.inner.evm().block();
-                revm::context::Block::timestamp(block).to::<u64>()
+                Block::timestamp(block).to::<u64>()
             };
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
@@ -2236,17 +2254,12 @@ where
         // Scan execution logs for RedeemScheduled events (manual redeem path).
         // The ArbRetryableTx.Redeem precompile emits this event; we discover it
         // here and schedule the retry tx via the ScheduledTxes() mechanism.
-        //
-        // The precompile emits a placeholder retry-tx hash (keccak256(ticket_id||nonce)).
-        // Replace it with the real EIP-2718 encoded tx hash.
         let mut total_donated_gas = 0u64;
-        // Collect (log_index, correct_hash) for patching logs before commit.
-        let mut retry_tx_hash_fixes: Vec<(usize, B256)> = Vec::new();
         if let ExecutionResult::Success { ref logs, .. } = output.result.result {
             let redeem_topic = arb_precompiles::redeem_scheduled_topic();
             let precompile_addr = arb_precompiles::ARBRETRYABLETX_ADDRESS;
 
-            for (log_idx, log) in logs.iter().enumerate() {
+            for log in logs {
                 if log.address != precompile_addr {
                     continue;
                 }
@@ -2271,10 +2284,10 @@ where
                 // Open the retryable and construct the retry tx. Scoped so
                 // `arb_state` is dropped before we re-borrow `self` to push the
                 // scheduled tx into `arb_hooks`.
-                let (encoded_retry_tx, latest_backlog) = {
+                let encoded_retry_tx = {
                     let current_time = {
                         let block = self.inner.evm().block();
-                        revm::context::Block::timestamp(block).to::<u64>()
+                        Block::timestamp(block).to::<u64>()
                     };
                     let chain_id = self.arb_ctx.chain_id;
                     let basefee = self.arb_ctx.basefee;
@@ -2289,10 +2302,7 @@ where
                         arb_state
                             .retryable_state
                             .open_retryable(state_ref, ticket_id, current_time)
-                    {
-                        let _ = retryable.increment_num_tries(state_ref);
-
-                        if let Ok(retry_tx) = retryable.make_tx(
+                        && let Ok(retry_tx) = retryable.make_tx(
                             state_ref,
                             U256::from(chain_id),
                             nonce,
@@ -2302,47 +2312,18 @@ where
                             gas_donor,
                             max_refund,
                             submission_fee_refund,
-                        ) {
-                            let mut encoded = Vec::new();
-                            encoded.push(ArbTxType::ArbitrumRetryTx.as_u8());
-                            alloy_rlp::Encodable::encode(&retry_tx, &mut encoded);
-                            let correct_hash = keccak256(&encoded);
-                            retry_tx_hash_fixes.push((log_idx, correct_hash));
-                            encoded_retry_tx = Some(encoded);
-                        }
+                        )
+                    {
+                        encoded_retry_tx = Some(retryables::encode_retry_tx(&retry_tx));
                     }
 
-                    arb_state
-                        .l2_pricing_state
-                        .shrink_backlog(state_ref, donated_gas)
-                        .map_err(BlockExecutionError::other)?;
-                    let backlog = arb_state.l2_pricing_state.gas_backlog(state_ref).ok();
-                    (encoded_retry_tx, backlog)
+                    encoded_retry_tx
                 };
 
                 if let Some(encoded) = encoded_retry_tx
                     && let Some(hooks) = self.arb_hooks.as_mut()
                 {
                     hooks.tx_proc.scheduled_txs.push(encoded);
-                }
-                if let Some(b) = latest_backlog {
-                    self.precompile_ctx.block.set_current_gas_backlog(b);
-                }
-            }
-        }
-
-        // Patch RedeemScheduled event logs with the correct retry tx hash.
-        // The precompile emits a placeholder; we replace topic[2] with the
-        // actual EIP-2718 encoded tx hash computed from the constructed retry tx.
-        if !retry_tx_hash_fixes.is_empty()
-            && let ExecutionResult::Success { ref mut logs, .. } = output.result.result
-        {
-            for (log_idx, correct_hash) in &retry_tx_hash_fixes {
-                if let Some(log) = logs.get_mut(*log_idx)
-                    && log.data.topics().len() > 2
-                {
-                    let topics = log.data.topics_mut_unchecked();
-                    topics[2] = *correct_hash;
                 }
             }
         }
@@ -2902,9 +2883,6 @@ where
                         .l2_pricing_state
                         .grow_backlog(state_ref, result.compute_gas_for_backlog)
                         .map_err(BlockExecutionError::other)?;
-                    if let Ok(b) = arb_state_retry.l2_pricing_state.gas_backlog(state_ref) {
-                        self.precompile_ctx.block.set_current_gas_backlog(b);
-                    }
                 }
             } else if matches!(
                 pending.arb_tx_type,
@@ -2949,7 +2927,7 @@ where
                     let arbos60_refund_gas = pending.arbos60_refund_gas;
                     let gas_price_positive_active = pending.gas_price_positive;
 
-                    let (refund_done, new_backlog) = {
+                    let refund_done = {
                         let db: &mut State<DB> = self.inner.evm_mut().db_mut();
                         let arb_state_post = ArbosState::open(db, SystemBurner::new(None, false))
                             .map_err(BlockExecutionError::other)?;
@@ -2993,7 +2971,6 @@ where
                             }
                         }
 
-                        let mut new_backlog: Option<u64> = None;
                         if gas_price_positive_active {
                             // SAFETY: see `Storage::state_mut()` invariant.
                             let state_ref = unsafe { arb_state_post.backing_storage.state_mut() };
@@ -3001,8 +2978,6 @@ where
                                 .l2_pricing_state
                                 .grow_backlog(state_ref, dist.compute_gas_for_backlog)
                                 .map_err(BlockExecutionError::other)?;
-                            new_backlog =
-                                arb_state_post.l2_pricing_state.gas_backlog(state_ref).ok();
                         }
                         if !dist.l1_fees_to_add.is_zero() {
                             // SAFETY: see `Storage::state_mut()` invariant.
@@ -3012,15 +2987,12 @@ where
                                 .add_to_l1_fees_available(state_ref, dist.l1_fees_to_add);
                         }
 
-                        (refund_done, new_backlog)
+                        refund_done
                     };
 
                     if refund_done {
                         self.touched_accounts.insert(dist.network_fee_account);
                         self.touched_accounts.insert(pending.sender);
-                    }
-                    if let Some(b) = new_backlog {
-                        self.precompile_ctx.block.set_current_gas_backlog(b);
                     }
                 }
             }
@@ -3032,7 +3004,7 @@ where
                     self.arb_hooks
                         .iter()
                         .flat_map(|hooks| &hooks.tx_proc.scheduled_txs)
-                        .filter_map(|scheduled| decode_retry_tx_gas(scheduled))
+                        .filter_map(|scheduled| decode_retry_tx(scheduled).map(|retry| retry.gas))
                         .collect()
                 } else {
                     Vec::new()
@@ -3356,7 +3328,7 @@ fn apply_fee_distribution<DB: Database>(
         let _ = l1_state.add_to_l1_fees_available(state, dist.l1_fees_to_add);
     }
 
-    tracing::trace!(
+    trace!(
         target: "arb::executor",
         network_fee = %dist.network_fee_amount,
         infra_fee = %dist.infra_fee_amount,
@@ -3448,26 +3420,14 @@ fn is_user_tx_type(arb_tx_type: Option<ArbTxType>) -> bool {
     )
 }
 
-/// Extract the gas field from a scheduled retry tx's encoded bytes.
-///
-/// The encoded format is `[type_byte][RLP(ArbRetryTx)]`.
-fn decode_retry_tx_gas(encoded: &[u8]) -> Option<u64> {
-    if encoded.is_empty() {
+/// Decode a scheduled retry tx from its `[type_byte][RLP(ArbRetryTx)]` encoding.
+fn decode_retry_tx(encoded: &[u8]) -> Option<ArbRetryTx> {
+    let (&transaction_type, rlp_data) = encoded.split_first()?;
+    if transaction_type != ArbTxType::ArbitrumRetryTx.as_u8() {
+        warn!(target: "arb::executor", transaction_type, "unexpected scheduled transaction type");
         return None;
     }
-    if encoded[0] != ArbTxType::ArbitrumRetryTx.as_u8() {
-        tracing::warn!(
-            target: "arb::executor",
-            tx_type = encoded[0],
-            "unexpected scheduled tx type"
-        );
-        return None;
-    }
-    let rlp_data = &encoded[1..];
-    let retry =
-        <arb_alloy_consensus::tx::ArbRetryTx as alloy_rlp::Decodable>::decode(&mut &rlp_data[..])
-            .ok()?;
-    Some(retry.gas)
+    alloy_rlp::Decodable::decode(&mut &rlp_data[..]).ok()
 }
 
 #[cfg(test)]

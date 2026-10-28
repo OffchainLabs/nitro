@@ -51,7 +51,26 @@ func (h *L2Handle) Restart(opts ...RestartOption) {
 	bootNode(h)
 }
 
+// Start boots a StartsLater follower. Call it once, from the scenario goroutine only.
+func (h *L2Handle) Start() {
+	h.e.t.Helper()
+	h.e.True(h.notStarted(), "systest: %s isn't waiting to start; Start boots a StartsLater follower once", h.name)
+	bootNode(h)
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	h.unstarted = false
+}
+
+func (h *L2Handle) notStarted() bool {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	return h.unstarted
+}
+
 func (h *L2Handle) restartable() error {
+	if h.notStarted() {
+		return fmt.Errorf("systest: Restart does not start %s, which starts later; call Start", h.name)
+	}
 	if h.boot == nil {
 		return fmt.Errorf("systest: Restart does not support %s, which runs on an external execution client", h.name)
 	}
@@ -61,8 +80,21 @@ func (h *L2Handle) restartable() error {
 	if h.e.Spec.FollowerExec != "" {
 		return errors.New("systest: Restart does not support a scenario with an external follower, whose feed URL would go stale; register the scenario with WithRestartableNode()")
 	}
+	if h.name == "l2" && !h.e.Spec.parentChain && len(h.e.L2Followers) > 0 {
+		return errors.New("systest: Restart does not support a sequencer whose followers read its feed, because their feed URL would go stale")
+	}
 	if h.boot.stackCfg.DBEngine == env.MemoryDB {
 		return fmt.Errorf("systest: Restart would lose %s's in-memory databases; register the scenario with WithRestartableNode()", h.name)
+	}
+	return nil
+}
+
+// requireStarted fails a run whose scenario returned without starting a StartsLater follower.
+func requireStarted(e *Env) error {
+	for _, f := range e.L2Followers {
+		if f.notStarted() {
+			return fmt.Errorf("systest: the scenario never started %s; call Start before returning", f.name)
+		}
 	}
 	return nil
 }
@@ -70,6 +102,10 @@ func (h *L2Handle) restartable() error {
 // requireRunning fails a post-hook up front when the scenario left a node
 // stopped, which the hook would otherwise report as a stall or a closed client.
 func (e *Env) requireRunning() error {
+	// An unstarted follower also reads as stopped, so its own error comes first.
+	if err := requireStarted(e); err != nil {
+		return err
+	}
 	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
 		if h != nil && h.stopped() {
 			return fmt.Errorf("systest: the scenario left %s stopped; Restart it before returning", h.name)

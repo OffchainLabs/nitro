@@ -6,6 +6,7 @@
 //! executing them against the current state, and persisting the results.
 
 use std::{
+    pin::pin,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -55,7 +56,7 @@ use reth_chain_state::{
 };
 use reth_engine_tree::tree::{EngineApiMetrics, TreeConfig};
 use reth_evm::ConfigureEvm;
-use reth_execution_cache::CachedStateProvider;
+use reth_execution_cache::{CacheFillMode, CacheStats, CachedStateProvider};
 use reth_execution_types::BlockExecutionOutput;
 use reth_metrics::{
     Metrics,
@@ -68,6 +69,7 @@ use reth_provider::{
 };
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
+use reth_tasks::shutdown::GracefulShutdown;
 use reth_trie_common::{
     HashedPostState, HashedPostStateSorted, KeccakKeyHasher, TrieInputSorted,
     prefix_set::TriePrefixSets,
@@ -79,6 +81,10 @@ use revm::{
     inspector::NoOpInspector,
 };
 use revm_database::{CacheState, State};
+use tokio::{
+    runtime::Handle,
+    time::{Instant as TokioInstant, sleep},
+};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -94,6 +100,8 @@ use crate::{
         compute_parallel_state_root, compute_serial_state_root,
     },
 };
+
+const SHUTDOWN_FLUSH_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Trait to access the in-memory canonical state from a provider.
 ///
@@ -169,6 +177,44 @@ struct ArbBlockProducerMetrics {
     prefetched_blocks_committed_total: Counter,
     /// Prefetched blocks discarded because the next message or head differed.
     prefetched_blocks_discarded_total: Counter,
+    /// Account reads served from the execution cache.
+    cache_account_hits_total: Counter,
+    /// Account reads that went to the state provider.
+    cache_account_misses_total: Counter,
+    /// Storage reads served from the execution cache.
+    cache_storage_hits_total: Counter,
+    /// Storage reads that went to the state provider.
+    cache_storage_misses_total: Counter,
+    /// Code reads served from the execution cache.
+    cache_code_hits_total: Counter,
+    /// Code reads that went to the state provider.
+    cache_code_misses_total: Counter,
+}
+
+#[derive(Default)]
+struct CacheLookups {
+    account_hits: u64,
+    account_misses: u64,
+    storage_hits: u64,
+    storage_misses: u64,
+    code_hits: u64,
+    code_misses: u64,
+}
+
+impl CacheLookups {
+    fn from_stats(stats: Option<&CacheStats>) -> Self {
+        let Some(stats) = stats else {
+            return Self::default();
+        };
+        Self {
+            account_hits: stats.account_hits() as u64,
+            account_misses: stats.account_misses() as u64,
+            storage_hits: stats.storage_hits() as u64,
+            storage_misses: stats.storage_misses() as u64,
+            code_hits: stats.code_hits() as u64,
+            code_misses: stats.code_misses() as u64,
+        }
+    }
 }
 
 struct PendingBlock {
@@ -182,6 +228,7 @@ struct PendingBlock {
     send_root: B256,
     state_root: B256,
     block_build_duration: Duration,
+    cache_lookups: CacheLookups,
 }
 
 type ProducerExecutor<'a, 'db, 'provider> = ArbBlockExecutor<
@@ -311,6 +358,7 @@ pub struct ArbBlockProducer<Provider> {
     state_root_strategy: StateRootStrategy,
     always_compare_trie_updates: bool,
     metrics: ArbBlockProducerMetrics,
+    cache_lookups_enabled: bool,
     streaming_metrics: StreamingStateRootMetrics,
     engine_metrics: EngineApiMetrics,
 }
@@ -347,6 +395,7 @@ where
             state_root_strategy: StateRootStrategy::from_config(tree_config),
             always_compare_trie_updates: tree_config.always_compare_trie_updates(),
             metrics: ArbBlockProducerMetrics::default(),
+            cache_lookups_enabled: !tree_config.disable_cache_metrics(),
             streaming_metrics: StreamingStateRootMetrics::default(),
             engine_metrics: EngineApiMetrics::default(),
         };
@@ -624,9 +673,23 @@ where
         self.producer_job_sender.set(jobs).map_err(|_| {
             BlockProducerError::Unexpected("block producer task already started".into())
         })?;
-        task_executor.spawn_critical_blocking_task(
+        let producer = Arc::clone(self);
+        let blocking_executor = task_executor.clone();
+        task_executor.spawn_critical_with_graceful_shutdown_signal(
             "block producer",
-            Self::run_producer_jobs(Arc::clone(self), receiver),
+            move |shutdown| async move {
+                let runtime = Handle::current();
+                let jobs_finished = blocking_executor
+                    .spawn_blocking(move || {
+                        runtime.block_on(Self::run_producer_jobs(producer, receiver, shutdown))
+                    })
+                    .await;
+                if let Err(err) = jobs_finished
+                    && err.is_panic()
+                {
+                    std::panic::resume_unwind(err.into_panic());
+                }
+            },
         );
         Ok(())
     }
@@ -642,17 +705,39 @@ where
     async fn run_producer_jobs(
         producer: Arc<Self>,
         mut jobs: tokio::sync::mpsc::UnboundedReceiver<ProducerJob>,
+        mut shutdown: GracefulShutdown,
     ) {
         let mut prefetched = None;
         let mut last_job_finished: Option<Instant> = None;
-        while let Some(job) = jobs.recv().await {
+        let mut shutdown_guard = None;
+        let mut flush_request_deadline = pin!(sleep(Duration::MAX));
+        loop {
+            let job = tokio::select! {
+                biased;
+                job = jobs.recv() => match job {
+                    Some(job) => job,
+                    None => break,
+                },
+                guard = &mut shutdown, if shutdown_guard.is_none() => {
+                    shutdown_guard = Some(guard);
+                    flush_request_deadline
+                        .as_mut()
+                        .reset(TokioInstant::now() + SHUTDOWN_FLUSH_REQUEST_TIMEOUT);
+                    continue;
+                }
+                () = &mut flush_request_deadline => break,
+            };
             if let Some(finished) = last_job_finished {
                 producer
                     .metrics
                     .idle_duration_seconds
                     .record(finished.elapsed().as_secs_f64());
             }
+            let shutdown_flush = matches!(job, ProducerJob::FlushForShutdown { .. });
             prefetched = producer.run_job(job, prefetched.take()).await;
+            if shutdown_flush {
+                break;
+            }
             last_job_finished = Some(Instant::now());
         }
     }
@@ -854,7 +939,11 @@ where
         } else {
             None
         };
-        let state_provider = self.parent_state_provider(parent_header.hash())?;
+        let cache_stats = self
+            .cache_lookups_enabled
+            .then(|| Arc::new(CacheStats::default()));
+        let state_provider =
+            self.parent_state_provider(parent_header.hash(), cache_stats.clone())?;
         let context = BlockContext::new(input, parent_header, state_provider.as_ref())?;
         let evm_env = self
             .evm_config
@@ -943,6 +1032,7 @@ where
         executor.evm_mut().db_mut().set_state_hook(None);
         let post_execution_start = Instant::now();
         let finish_result = executor.finish();
+        let cache_lookups = CacheLookups::from_stats(cache_stats.as_deref());
         self.engine_metrics
             .record_post_execution(post_execution_start.elapsed());
         let (_, execution_result) =
@@ -1005,21 +1095,27 @@ where
             send_root,
             state_root,
             block_build_duration: block_start.elapsed(),
+            cache_lookups,
         })
     }
 
     fn parent_state_provider(
         &self,
         parent_hash: B256,
+        cache_stats: Option<Arc<CacheStats>>,
     ) -> Result<StateProviderBox, BlockProducerError> {
         let raw_state_provider = self
             .provider
             .state_by_block_hash(parent_hash)
             .map_err(|err| BlockProducerError::StateAccess(err.to_string()))?;
         let execution_cache = self.caches.execution_cache(parent_hash);
-        Ok(Box::new(CachedStateProvider::new_prewarm(
+        // Prewarm providers record into CacheStats only; reth's own gauges stay untouched.
+        Ok(Box::new(CachedStateProvider::new_with_mode(
             raw_state_provider,
             execution_cache,
+            CacheFillMode::FillOnMiss,
+            None,
+            cache_stats,
         )))
     }
 
@@ -1167,7 +1263,7 @@ where
                             if !hostio_records.is_empty() {
                                 cache_trace(tx_hash, hostio_records);
                             }
-                            drain_scheduled_txs(executor, &mut transactions, &self.engine_metrics);
+                            drain_scheduled_txs(executor, &mut transactions, &self.engine_metrics)?;
                         }
                         Err(err) => {
                             warn!(target: "block_producer", error = %err, "Failed to commit transaction");
@@ -1286,6 +1382,7 @@ where
             send_root,
             state_root,
             block_build_duration,
+            cache_lookups,
         } = pending;
         let block_hash = sealed.hash();
         let l2_block_number = sealed.number();
@@ -1354,6 +1451,24 @@ where
             self.metrics
                 .transactions_processed_total
                 .increment(num_txs as u64);
+            self.metrics
+                .cache_account_hits_total
+                .increment(cache_lookups.account_hits);
+            self.metrics
+                .cache_account_misses_total
+                .increment(cache_lookups.account_misses);
+            self.metrics
+                .cache_storage_hits_total
+                .increment(cache_lookups.storage_hits);
+            self.metrics
+                .cache_storage_misses_total
+                .increment(cache_lookups.storage_misses);
+            self.metrics
+                .cache_code_hits_total
+                .increment(cache_lookups.code_hits);
+            self.metrics
+                .cache_code_misses_total
+                .increment(cache_lookups.code_misses);
         }
 
         if self.flush.record_block() {
@@ -1505,8 +1620,11 @@ fn drain_scheduled_txs(
     executor: &mut ProducerExecutor<'_, '_, '_>,
     transactions: &mut Vec<ArbTransactionSigned>,
     metrics: &EngineApiMetrics,
-) {
-    while let Some(encoded) = executor.next_scheduled_tx() {
+) -> Result<(), BlockProducerError> {
+    while let Some(encoded) = executor
+        .next_scheduled_tx()
+        .map_err(|err| BlockProducerError::Execution(err.to_string()))?
+    {
         let Ok(retry_tx) = ArbTransactionSigned::decode_2718(&mut &encoded[..]) else {
             continue;
         };
@@ -1557,6 +1675,7 @@ fn drain_scheduled_txs(
             cache_trace(retry_hash, retry_records);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

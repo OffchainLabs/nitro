@@ -9,14 +9,13 @@
 //! which would mis-cost Stylus sub-calls once the executor reached ArbOS v40+
 //! on a Sepolia-style upgrade path.
 
+use arb_chainspec::arbos_version::{ARBOS_VERSION_40, ARBOS_VERSION_STYLUS_CONTRACT_LIMIT};
 use arb_storage::{
     ARBOS_STATE_ADDRESS, Detached, Storage,
     layout::{PROGRAMS_SUBSPACE, ROOT_STORAGE_KEY, derive_subspace_key, programs::PARAMS_KEY},
 };
 use arb_test_utils::ArbosHarness;
-use arbos::programs::params::{
-    ARBOS_VERSION_40, ARBOS_VERSION_STYLUS_CONTRACT_LIMIT, INITIAL_PAGE_RAMP, StylusParams,
-};
+use arbos::programs::params::{INITIAL_PAGE_RAMP, StylusParams};
 
 /// Build a baseline `StylusParams` value for `arbos_version`. The version-gated
 /// fields are left as defaults; tests override the fields they assert on.

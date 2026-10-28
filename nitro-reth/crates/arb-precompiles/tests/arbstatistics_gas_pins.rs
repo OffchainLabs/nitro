@@ -6,10 +6,10 @@ mod common;
 
 use alloy_evm::precompiles::DynPrecompile;
 use alloy_primitives::Bytes;
+use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_precompiles::create_arbstatistics_precompile;
 use common::{PrecompileTest, calldata};
 
-const ARBOS_V30: u64 = 30;
 const GAS_LIMIT: u64 = 1_000_000;
 
 fn arbstatistics(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
@@ -18,7 +18,7 @@ fn arbstatistics(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPreco
 
 fn fixture() -> PrecompileTest {
     PrecompileTest::new()
-        .arbos_version(ARBOS_V30)
+        .arbos_version(ARBOS_VERSION_30)
         .arbos_state()
         .gas(GAS_LIMIT)
 }

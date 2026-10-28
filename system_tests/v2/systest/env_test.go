@@ -544,8 +544,8 @@ func TestFollowerHelperOnSingleNodeEnvFails(t *testing.T) {
 	if tb.errCount() != 1 {
 		t.Fatalf("follower helper on a single-node env must record exactly 1 error, got %d", tb.errCount())
 	}
-	if !strings.Contains(tb.errors[0], "systest.WithMultiNode()") {
-		t.Fatalf("failure must point at WithMultiNode, got %q", tb.errors[0])
+	if !strings.Contains(tb.errors[0], "systest.WithFollower()") {
+		t.Fatalf("failure must point at WithFollower, got %q", tb.errors[0])
 	}
 }
 

@@ -21,7 +21,7 @@ use caller_env::GuestPtr;
 use eyre::Result;
 use prover::value::Value;
 use user_host_trait::UserHost;
-use wasmer::{MemoryAccessError, WasmPtr};
+use wasmer::MemoryAccessError;
 
 use crate::env::{Escape, HostioInfo, MaybeEscape, WasmEnv, WasmEnvMut};
 
@@ -81,9 +81,7 @@ where
     }
 
     fn write_u32(&mut self, ptr: GuestPtr, x: u32) -> Result<(), Self::MemoryErr> {
-        let ptr: WasmPtr<u32> = WasmPtr::new(ptr.into());
-        ptr.deref(&self.view()).write(x)?;
-        Ok(())
+        self.write_slice(ptr, &x.to_le_bytes())
     }
 
     fn write_slice(&self, ptr: GuestPtr, src: &[u8]) -> Result<(), Self::MemoryErr> {

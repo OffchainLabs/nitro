@@ -3,9 +3,12 @@
 use alloy_primitives::U256;
 use arb_chainspec::arbos_version as version;
 use arb_storage::{StorageBackend, SystemStateBackend};
-use revm::Database;
 
 use super::{L2PricingError, L2PricingState};
+
+/// Initial constants for pricing model.
+/// StorageReadCost (SloadGasEIP2200 = 800) + StorageWriteCost (SstoreSetGasEIP2200 = 20000)
+pub const MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST: u64 = 20_800;
 
 /// Which gas pricing model to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,11 +25,7 @@ pub enum BacklogOperation {
     Grow,
 }
 
-// Initial constants for pricing model.
-// StorageReadCost (SloadGasEIP2200 = 800) + StorageWriteCost (SstoreSetGasEIP2200 = 20000)
-pub const MULTI_CONSTRAINT_STATIC_BACKLOG_UPDATE_COST: u64 = 20_800;
-
-impl<D: Database> L2PricingState<'_, D> {
+impl<D> L2PricingState<'_, D> {
     /// Determine which gas model to use based on ArbOS version and stored constraints.
     pub fn gas_model_to_use<B: SystemStateBackend>(
         &self,
