@@ -961,6 +961,16 @@ func (s *TransactionStreamer) GetMessageCountSync(t *testing.T) (arbutil.Message
 	return s.GetMessageCount()
 }
 
+// RunAsSequencingTurnForTest runs fn under the locks triggerSequencing holds, so a test that sequences
+// a block itself can't run between the sequencer staging a block and consensus committing it.
+func (s *TransactionStreamer) RunAsSequencingTurnForTest(_ *testing.T, fn func()) {
+	s.insertionMutex.Lock()
+	defer s.insertionMutex.Unlock()
+	s.blockProductionMutex.Lock()
+	defer s.blockProductionMutex.Unlock()
+	fn()
+}
+
 func endBatch(batch ethdb.Batch) error {
 	if batch == nil {
 		return nil

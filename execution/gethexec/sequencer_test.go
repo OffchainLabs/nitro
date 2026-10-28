@@ -14,7 +14,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -95,6 +94,12 @@ func TestSequencerConfigValidate(t *testing.T) {
 		}, true},
 		{"negative max block tx candidates", func(c *SequencerConfig) {
 			c.MaxBlockTxCandidates = -1
+		}, true},
+		{"zero queue size", func(c *SequencerConfig) {
+			c.QueueSize = 0
+		}, true},
+		{"negative queue size", func(c *SequencerConfig) {
+			c.QueueSize = -1
 		}, true},
 	}
 	for _, tt := range tests {
@@ -800,7 +805,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	}
 	bumped := sign(11, 110)
 	seq.orderingStrategy.Store(orderingStrategyFIFO)
-	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, core.ErrNonceTooLow) {
+	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
 		t.Errorf("same nonce under FIFO = %v, want ErrNonceTooLow", err)
 	}
 
@@ -842,6 +847,70 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	}
 	if n := seq.pendingTxs.len(); n != 0 {
 		t.Errorf("pendingTxs.len() = %d, want 0 after both calls returned", n)
+	}
+}
+
+func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
+	ctx := context.Background()
+	engine := newTestRecorderEngine(t, 0)
+	config := DefaultSequencerConfig
+	config.QueueSize = 1
+	configFetcher := func() *SequencerConfig { return &config }
+	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := types.LatestSigner(engine.bc.Config())
+	newTx := func() *types.Transaction {
+		key, err := crypto.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
+			ChainID:   engine.bc.Config().ChainID,
+			Nonce:     0,
+			GasTipCap: big.NewInt(10),
+			GasFeeCap: big.NewInt(100),
+			Gas:       21000,
+		})
+	}
+
+	first := newTx()
+	firstResult := make(chan error, 1)
+	go func() { firstResult <- publishForCompletion(seq, ctx, first) }()
+	waitForQueuedTxCount(t, seq, 1)
+
+	start := time.Now()
+	if err := publishForCompletion(seq, ctx, newTx()); !errors.Is(err, ErrQueueFull) {
+		t.Errorf("publishing into a full queue = %v, want ErrQueueFull", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("rejection took %v, want an immediate return", elapsed)
+	}
+	if n := seq.pendingTxs.len(); n != 1 {
+		t.Errorf("pendingTxs.len() = %d, want 1 after the rejected tx released its nonce", n)
+	}
+
+	drain := func(want *types.Transaction) {
+		t.Helper()
+		item := <-seq.txQueue
+		if item.tx.Hash() != want.Hash() {
+			t.Fatalf("drained item is %s, want %s", item.tx.Hash(), want.Hash())
+		}
+		item.returnResult(nil)
+	}
+	drain(first)
+	if res := awaitResult(t, firstResult, "first submission"); res != nil {
+		t.Errorf("first submission = %v, want nil", res)
+	}
+
+	third := newTx()
+	thirdResult := make(chan error, 1)
+	go func() { thirdResult <- publishForCompletion(seq, ctx, third) }()
+	waitForQueuedTxCount(t, seq, 1)
+	drain(third)
+	if res := awaitResult(t, thirdResult, "submission after the queue drained"); res != nil {
+		t.Errorf("submission after the queue drained = %v, want nil", res)
 	}
 }
 
