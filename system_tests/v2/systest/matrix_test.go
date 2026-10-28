@@ -302,8 +302,8 @@ func TestExpandMatrixPropagatesPostHooks(t *testing.T) {
 		t.Fatalf("got %d cells, want 2", len(out))
 	}
 	for _, cell := range out {
-		if len(cell.PostHooks) != 2 {
-			t.Fatalf("cell %q: got %d post-hooks, want 2", cell.Spec.Name, len(cell.PostHooks))
+		if len(cell.Checks) != 2 {
+			t.Fatalf("cell %q: got %d post-hooks, want 2", cell.Spec.Name, len(cell.Checks))
 		}
 	}
 }

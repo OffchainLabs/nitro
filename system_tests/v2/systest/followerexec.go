@@ -462,7 +462,7 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 }
 
 // applyFollowerExec attaches an external exec follower to an eligible builder;
-// ineligible tests run unchanged. The post-hook waits for the follower to sync.
+// ineligible tests run unchanged. A harness check waits for the follower to sync.
 func applyFollowerExec(b *builder, sp scheduleParams) {
 	if sp.FollowerExec == "" {
 		return
@@ -475,5 +475,4 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 	if len(b.followers) == 0 {
 		b.followers = append(b.followers, nodeSpec{})
 	}
-	b.postHooks = append(b.postHooks, (*Env).waitFollowersSynced)
 }

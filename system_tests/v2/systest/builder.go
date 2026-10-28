@@ -62,8 +62,9 @@ type builder struct {
 	followerExec         string
 	skipExternalFollower bool
 
-	postHooks []Hook
-	dims      map[axis][]axisVariant
+	setups []func(*Env)
+	checks []Hook
+	dims   map[axis][]axisVariant
 
 	nodeConfig            []func(*NodeConfig, *Env)
 	initDataOverrides     []func(*arbtest.BlockchainTestInfo)
@@ -86,8 +87,11 @@ func (b *builder) clone() *builder {
 	if len(b.skipStateSchemes) > 0 {
 		out.skipStateSchemes = append([]StateScheme{}, b.skipStateSchemes...)
 	}
-	if len(b.postHooks) > 0 {
-		out.postHooks = append([]Hook{}, b.postHooks...)
+	if len(b.setups) > 0 {
+		out.setups = append([]func(*Env){}, b.setups...)
+	}
+	if len(b.checks) > 0 {
+		out.checks = append([]Hook{}, b.checks...)
 	}
 	if len(b.nodeConfig) > 0 {
 		out.nodeConfig = append([]func(*NodeConfig, *Env){}, b.nodeConfig...)
@@ -189,6 +193,21 @@ func (b *builder) injectsParentChainFaults() bool {
 // nodes included.
 func (b *builder) validates() bool {
 	return b.sequencer.validates || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.validates })
+}
+
+// harnessChecks returns the checks the test's nodes imply, in the order they run.
+func (b *builder) harnessChecks() []Hook {
+	var checks []Hook
+	if b.validates() {
+		checks = append(checks, validateToHead)
+	}
+	if b.stakers() > 0 {
+		checks = append(checks, verifyStaked)
+	}
+	if b.followerExec != "" {
+		checks = append(checks, (*Env).waitFollowersSynced)
+	}
+	return checks
 }
 
 // stakers counts the declared staking nodes.
