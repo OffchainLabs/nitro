@@ -120,8 +120,11 @@ FROM rust:1.93.0-slim-bookworm AS prover-header-builder
 WORKDIR /workspace
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y make clang wabt && \
-    cargo install --force cbindgen --version 0.29.2
+    apt-get install -y make clang wabt
+COPY versions.env /versions/
+COPY scripts/read-version.sh /versions/scripts/
+RUN CBINDGEN_VERSION=$(/versions/scripts/read-version.sh CBINDGEN_VERSION) && \
+    cargo install --force cbindgen --version "$CBINDGEN_VERSION"
 COPY Cargo.* ./
 COPY ./Makefile ./
 COPY crates/ crates/
