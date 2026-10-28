@@ -14,7 +14,7 @@ import (
 
 func init() {
 	systest.Test(testRunStylusStorageFlush, systest.Named("StylusStorageFlushPublishedMachine"),
-		systest.WithL1(), systest.WithValidation(), systest.WithValidatorKind(systest.ValidatorArbitrator),
+		systest.WithL1(), systest.WithSequencer(systest.Validates()), systest.WithValidatorKind(systest.ValidatorArbitrator),
 		systest.WithModuleRoot(systest.PublishedRelease().Machine), systest.WithArbOS(params.ArbosVersion_51),
 		withMinedReverts)
 }
