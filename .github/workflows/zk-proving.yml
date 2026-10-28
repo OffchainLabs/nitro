@@ -96,7 +96,7 @@ jobs:
             echo "$BLOCK JIT hash: $JIT_HASH"
 
             case "$BLOCK" in
-              transfer|solidity|signatures)
+              transfer|solidity|signatures|stylus_activation|stylus_activation_multicall)
                 echo "--- Running SP1 validation ($BLOCK) ---"
                 if ! make -C crates/sp1 run BLOCK="$BLOCK" >"$LOG" 2>&1; then
                   echo "::error::SP1 validation failed for $BLOCK"

@@ -22,6 +22,8 @@ func init() {
 	systest.Test(testRunFollowerValidates, systest.WithMultiNode(systest.FollowerValidates()))
 	systest.Test(testRunValidatesOnRequest, systest.WithSequencer(systest.ValidatesOnRequest()))
 	systest.Test(testRunFollowerValidatesOnRequest, systest.WithFollower(systest.ValidatesOnRequest()))
+	systest.Test(testRunBlockValidatorEthSend, systest.Named("BlockValidatorPublishedMachine"), systest.WithMultiNode(systest.FollowerValidates()),
+		systest.WithPublishedMachine(), systest.MatrixValidatorKind(systest.ValidatorJIT, systest.ValidatorArbitrator))
 }
 
 func testRunFollowerValidatesOnRequest(env *systest.Env) {
@@ -41,6 +43,16 @@ func testRunValidatesOnRequest(env *systest.Env) {
 	inputs := env.L2.ValidationInputsAt(pos)
 	env.NotNil(inputs.ExpectedEndState, "expected end state")
 	env.Equal(receipt.BlockHash, inputs.ExpectedEndState.BlockHash, "end state block hash")
+}
+
+func testRunBlockValidatorEthSend(env *systest.Env) {
+	perTransfer := big.NewInt(1e12)
+	env.L2.Info.GenerateAccount("User2")
+	env.L2.TransferBalance("Owner", "User2", perTransfer)
+	env.SendSignedTxViaL1(env.L2.Info.PrepareTx("Owner", "User2", 30002, perTransfer, nil))
+	env.WaitForFollowersSync()
+	env.EqualBig(new(big.Int).Mul(perTransfer, big.NewInt(2)), env.Follower().BalanceAt(env.L2.Info.GetAddress("User2")), "follower balance")
+	env.Equal([]common.Hash{common.HexToHash(systest.PublishedRelease().Machine)}, env.Follower().Consensus.BlockValidator.GetModuleRootsToValidate(), "validated module roots")
 }
 
 func testRunFollowerValidates(env *systest.Env) {

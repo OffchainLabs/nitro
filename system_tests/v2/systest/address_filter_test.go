@@ -5,29 +5,34 @@ package systest
 
 import (
 	"bytes"
-	"reflect"
+	"context"
 	"testing"
 
 	"github.com/johannesboyne/gofakes3"
 
 	"github.com/ethereum/go-ethereum/common"
 
+	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
+func TestAddressFilterReachesOnlyItsNode(t *testing.T) {
+	e := newEnv(t, context.Background(), Spec{})
+	plain, plainFilter := configureSequencer(t, e, Spec{}, overrides{}, arbnode.ConfigDefaultL2Test(), nil)
+	if plainFilter != nil || plain.Exec.TransactionFiltering.Enable {
+		t.Fatal("a node without AddressFilter got a filter")
+	}
+	filtering, filter := configureSequencer(t, e, Spec{}, overrides{Sequencer: nodeSpec{addressFilter: true}}, arbnode.ConfigDefaultL2Test(), nil)
+	if filter == nil || !filtering.Exec.TransactionFiltering.Enable {
+		t.Fatal("a node with AddressFilter got no filter")
+	}
+}
+
 func TestNewAddressFilter(t *testing.T) {
 	execCfg := defaultExecConfig(t, containers.None[StateScheme]())
-	before := execCfg.TransactionFiltering
-	if backend := newAddressFilter(t, Spec{}, execCfg); backend != nil {
-		t.Fatal("Spec{}: want a nil backend")
-	}
-	if !reflect.DeepEqual(execCfg.TransactionFiltering, before) {
-		t.Fatal("Spec{}: TransactionFiltering changed")
-	}
-
-	backend := newAddressFilter(t, Spec{AddressFilter: true}, execCfg)
+	backend := newAddressFilter(t, execCfg)
 	if backend == nil {
 		t.Fatal("AddressFilter: want a backend, got nil")
 	}

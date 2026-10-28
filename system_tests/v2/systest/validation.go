@@ -12,18 +12,22 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/pubsub"
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/staker"
+	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 	"github.com/offchainlabs/nitro/validator/server_api"
 	"github.com/offchainlabs/nitro/validator/server_common"
 	"github.com/offchainlabs/nitro/validator/valnode"
+	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
 
 // validationBackstop bounds a harness wait on validation or parent-chain state
@@ -79,7 +83,7 @@ type valnodeHandle struct {
 	cancel  context.CancelFunc
 }
 
-var validators = &validatorPool{start: startValnode, nodes: map[ValidatorKind]*valnodeHandle{}}
+var validators = &validatorPool{start: startSharedValnode, nodes: map[ValidatorKind]*valnodeHandle{}}
 
 // endpoint returns the WS URL of kind's shared valnode, which starts on first use.
 func (p *validatorPool) endpoint(kind ValidatorKind) (string, error) {
@@ -103,8 +107,7 @@ func (p *validatorPool) shutdown() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for kind, h := range p.nodes {
-		h.valNode.Stop() // join spawner goroutines before closing the stack
-		closeStack("valnode", h.stack)
+		h.stop()
 		h.cancel()
 		delete(p.nodes, kind)
 	}
@@ -137,8 +140,66 @@ func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chain
 	}
 }
 
+// Valnode is a validation node a test starts for itself with StartValnode.
+type Valnode struct {
+	// URL is the valnode's WebSocket endpoint, which a Config hook puts in
+	// BlockValidator.ValidationServerConfigs.
+	URL string
+}
+
+// StartValnode starts a valnode with cfg for one run and stops it after the
+// nodes stop. Call it from a PreBuild's start. With Redis streams on, it creates
+// the streams that a client on redis.TestValidationClientConfig leaves uncreated.
+// With no module roots in cfg, the valnode serves the root the rollup deploys on.
+func StartValnode(s *PreBuildEnv, cfg valnode.Config) *Valnode {
+	t := s.T
+	t.Helper()
+	streams := &cfg.Arbitrator.RedisValidationServerConfig
+	if streams.Enabled() {
+		if len(streams.ModuleRoots) == 0 {
+			root := moduleRootFor(t, s.Spec)
+			if root == (common.Hash{}) {
+				t.Fatalf("systest: StartValnode: no wasm module root found under target/machines; run `make build-replay-env`")
+			}
+			streams.ModuleRoots = []string{root.Hex()}
+		}
+		if err := createValidationStreams(s.Ctx, streams); err != nil {
+			t.Fatalf("systest: StartValnode: %v", err)
+		}
+	}
+	h, err := startValnode(t.Context(), &cfg)
+	if err != nil {
+		t.Fatalf("systest: StartValnode: %v", err)
+	}
+	t.Cleanup(h.stop)
+	return &Valnode{URL: h.wsURL}
+}
+
+func createValidationStreams(ctx context.Context, cfg *valnoderedis.ValidationServerConfig) error {
+	client, err := redisutil.RedisClientFromURL(cfg.RedisURL)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	for _, root := range cfg.ModuleRoots {
+		mr := common.HexToHash(root)
+		for _, stream := range []string{server_api.RedisStreamForRoot(cfg.StreamPrefix, mr), server_api.RedisBoldStreamForRoot(cfg.StreamPrefix, mr)} {
+			if err := pubsub.CreateStream(ctx, stream, client); err != nil {
+				return fmt.Errorf("creating stream %s: %w", stream, err)
+			}
+		}
+	}
+	return nil
+}
+
+func startSharedValnode(ctx context.Context, kind ValidatorKind) (*valnodeHandle, error) {
+	conf := valnode.TestValidationConfig
+	conf.UseJit = kind == ValidatorJIT
+	return startValnode(ctx, &conf)
+}
+
 // startValnode brings up a standalone validation node.
-func startValnode(ctx context.Context, kind ValidatorKind) (*valnodeHandle, error) {
+func startValnode(ctx context.Context, conf *valnode.Config) (*valnodeHandle, error) {
 	stackConf := node.DefaultConfig
 	stackConf.HTTPPort = 0
 	stackConf.HTTPHost = ""
@@ -156,9 +217,7 @@ func startValnode(ctx context.Context, kind ValidatorKind) (*valnodeHandle, erro
 	if err != nil {
 		return nil, fmt.Errorf("valnode node.New: %w", err)
 	}
-	conf := valnode.TestValidationConfig
-	conf.UseJit = kind == ValidatorJIT
-	valNode, err := valnode.CreateValidationNode(func() *valnode.Config { return &conf }, stack, nil)
+	valNode, err := valnode.CreateValidationNode(func() *valnode.Config { return conf }, stack, nil)
 	if err != nil {
 		closeStack("valnode", stack)
 		return nil, fmt.Errorf("CreateValidationNode: %w", err)
@@ -172,6 +231,11 @@ func startValnode(ctx context.Context, kind ValidatorKind) (*valnodeHandle, erro
 		return nil, fmt.Errorf("valnode start: %w", err)
 	}
 	return &valnodeHandle{stack: stack, valNode: valNode, wsURL: stack.WSEndpoint()}, nil
+}
+
+func (h *valnodeHandle) stop() {
+	h.valNode.Stop() // join spawner goroutines before closing the stack
+	closeStack("valnode", h.stack)
 }
 
 // validateToHead is the first post-hook of every validating test: it waits for every
