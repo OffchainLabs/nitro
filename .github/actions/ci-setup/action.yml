@@ -21,7 +21,7 @@ runs:
     - name: Setup Node.js
       uses: actions/setup-node@v6
       with:
-        node-version: "24"
+        node-version-file: .nvmrc
 
     - name: Enable corepack (provides yarn)
       run: corepack enable
@@ -30,7 +30,7 @@ runs:
     - name: Setup Node.js with yarn cache
       uses: actions/setup-node@v6
       with:
-        node-version: "24"
+        node-version-file: .nvmrc
         cache: yarn
         cache-dependency-path: "**/yarn.lock"
 
