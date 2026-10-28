@@ -17,46 +17,16 @@ import (
 	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
-// configuredWithRoles mirrors the roles configureSequencer and buildFollowerNode
-// apply, without the valnode or wasm machines they need.
+const placeholderValnodeURL = "ws://shared"
+
 func configuredWithRoles(t *testing.T, spec Spec, follower *followerParams) (*NodeConfig, []pin) {
 	t.Helper()
 	if follower == nil {
-		c := newNodeConfig(t, spec, arbnode.ConfigDefaultL1Test(), nil)
-		if spec.Validate {
-			if err := configureValidation(c, "ws://shared", spec.ChainTipRecorder); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if spec.FollowerExec != "" {
-			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
-			c.Node.Feed.Output.Enable = true
-		}
+		c, _ := newSequencerConfig(t, spec, overrides{}, arbnode.ConfigDefaultL1Test(), nil, placeholderValnodeURL)
 		return c, sequencerPins(spec, nodeSpec{})
 	}
-	fp := *follower
-	base := arbnode.ConfigDefaultL1NonSequencerTest()
-	if fp.spec.sequences {
-		base = arbnode.ConfigDefaultL1Test()
-	}
-	c := newNodeConfig(t, spec, base, nil)
-	if fp.spec.addressFilter {
-		newAddressFilter(t, c.Exec)
-	}
-	if fp.spec.sequences {
-		c.Node.BatchPoster.Enable = false
-	} else {
-		c.Exec.Sequencer.Enable = false
-	}
-	if fp.spec.validates {
-		if err := configureValidation(c, "ws://shared", spec.ChainTipRecorder); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if fp.spec.stakes {
-		enableStaker(c, spec, fp.name, fp.stakerIndex)
-	}
-	return c, followerPins(spec, fp)
+	c, _ := newFollowerConfig(t, spec, *follower, nil, "", placeholderValnodeURL)
+	return c, followerPins(spec, *follower)
 }
 
 func TestHookChangingAPinFailsTheBuild(t *testing.T) {

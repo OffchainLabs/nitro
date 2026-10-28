@@ -127,10 +127,14 @@ func (e *Env) WaitForLog(pattern string) slog.Record {
 	var rec slog.Record
 	next := 0
 	desc := fmt.Sprintf("a log matching %q at %s or above", pattern, log.LevelString(e.logs.level))
-	e.Require(waitForNotified(e.Ctx, desc, wake, func() bool {
-		var found bool
-		rec, next, found = e.logs.find(re, next)
-		return found
+	e.Require(e.await(waitSpec{
+		desc:    desc,
+		signals: []<-chan struct{}{wake},
+		check: func() (bool, string, error) {
+			var found bool
+			rec, next, found = e.logs.find(re, next)
+			return found, "", nil
+		},
 	}))
 	return rec.Clone()
 }
