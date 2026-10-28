@@ -441,7 +441,7 @@ func (p *followerExecProc) stop() {
 // is out. A -systest.arbos pin stays eligible since it applies to the follower as well.
 func (b *builder) followerExecEligible(sp scheduleParams) string {
 	switch {
-	case b.topology() == TopologyL2Only:
+	case !b.hasParentChain():
 		return "L2-only scenarios assume no parent chain"
 	case b.arbOS.IsSome():
 		return "pinned ArbOS version changes the genesis"

@@ -50,7 +50,6 @@ type builder struct {
 	exposeRPC        bool
 	exclusive        bool
 	logCapture       containers.Option[slog.Level]
-	addressFilter    bool
 
 	requiredL1Fork       containers.Option[forks.Fork]
 	l1GenesisOverrides   map[string]any
@@ -133,9 +132,6 @@ func (b *builder) validate() {
 	if b.chainTipRecorder && !b.validates() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
-	if len(b.followers) > 0 && !b.hasParentChain() {
-		panic("systest: WithFollower requires a parent chain; add WithL1()")
-	}
 	for _, f := range b.followers {
 		if f.validates && f.execClientOnly {
 			role := "Validates"
@@ -148,9 +144,6 @@ func (b *builder) validate() {
 			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
 	}
-	if b.coordinator != nil && !b.hasParentChain() {
-		panic("systest: WithSeqCoordinator requires a parent chain")
-	}
 	if b.fastConfirm.IsSome() && b.stakers() == 0 {
 		panic("systest: fast confirmation requires a staking node; give a node systest.Stakes()")
 	}
@@ -161,7 +154,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly || f.stakes {
+		if f.validates || f.sequences || f.execClientOnly || f.addressFilter || f.stakes {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -365,10 +358,10 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		LogCapture:         b.logCapture,
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
-		AddressFilter:      b.addressFilter,
 		arbOSInit:          b.arbOSInit,
 		l1GenesisOverrides: b.l1GenesisOverrides,
 		l1HTTP:             b.l1HTTP,
+		parentChain:        b.hasParentChain(),
 		moduleRoot:         b.moduleRoot,
 		Validate:           b.sequencer.validates,
 		validator:          b.resolvedValidator(),

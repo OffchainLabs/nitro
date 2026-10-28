@@ -84,7 +84,7 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	t.Helper()
 	switch e.Spec.Topology {
 	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, overrides)
+		return buildL2Node(t, ctx, e, &overrides)
 	case TopologyL1L2:
 		return buildL1L2Node(t, ctx, e, &overrides)
 	case TopologyMultiNode:
@@ -95,18 +95,22 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	}
 }
 
-// buildL2Node spins up an L2-only node, with no parent chain (TopologyL2Only).
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+// buildL2Node spins up the sequencer of a test with no parent chain. overrides gains
+// the pre-builds' config mutators, which the followers apply too.
+func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	chainConfig := chainConfigFor(spec, overrides)
+	chainConfig := chainConfigFor(spec, *overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	overrides = e.startPreBuilds(ctx, overrides, l2Info)
-	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test(), nil)
+	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
+	if overrides.coordinator != nil {
+		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+	}
+	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
@@ -118,6 +122,9 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides)
 	}
 	bootNode(h)
 	rb.stage(h.stopNode)
+	if overrides.coordinator != nil {
+		e.WaitForChosenSequencer(h)
+	}
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
@@ -241,15 +248,19 @@ func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaini
 func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	c := newNodeConfig(t, spec, base, rollup)
-	addressFilter := newAddressFilter(t, spec, c.Exec)
+	var addressFilter gofakes3.Backend
+	if o.Sequencer.addressFilter {
+		addressFilter = newAddressFilter(t, c.Exec)
+	}
 	if spec.Validate {
 		mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
 	}
 	if o.Sequencer.stakes {
 		enableStaker(c, spec, "l2", 0)
 	}
-	if spec.FollowerExec != "" {
-		// The external follower verifies block hashes against this feed.
+	if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
+		// The external follower verifies block hashes against this feed, and
+		// a follower without a parent chain has no other source.
 		c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
 		c.Node.Feed.Output.Enable = true
 		c.Node.Feed.Output.Port = "0"
@@ -400,7 +411,7 @@ func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *nod
 
 // moduleRootFor returns the root the rollup deploys on: WithModuleRoot's machine, or else the
 // `latest` machine's, which is the zero hash when none is built.
-func moduleRootFor(t *testing.T, spec Spec) common.Hash {
+func moduleRootFor(t testing.TB, spec Spec) common.Hash {
 	t.Helper()
 	locator, err := server_common.NewMachineLocator("")
 	if err != nil {
