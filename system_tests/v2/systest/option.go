@@ -215,6 +215,51 @@ func MatrixValidatorKind(ks ...ValidatorKind) TestOption {
 // Deprecated: Use MatrixValidatorKind.
 func MatrixValidator(ks ...ValidatorKind) TestOption { return MatrixValidatorKind(ks...) }
 
+// WithDA declares where the batch poster stores batch data, and every node reads it from there.
+// It implies a parent chain. Panics if m is invalid, if applied twice, or if combined with MatrixDA.
+func WithDA(m DAMode) TestOption {
+	return func(b *builder) {
+		if !m.Valid() {
+			panic(fmt.Sprintf("systest: WithDA invalid mode %q", m))
+		}
+		if b.da.IsSome() {
+			panic(fmt.Sprintf("systest: WithDA applied twice (existing=%q, new=%q)", b.da.Unwrap(), m))
+		}
+		if _, ok := b.dims[axisDA]; ok {
+			panic(fmt.Sprintf("systest: WithDA(%q) conflicts with MatrixDA on same axis", m))
+		}
+		applyDA(b, m)
+	}
+}
+
+// MatrixDA declares a matrix axis over DA modes. It implies a parent chain. Panics if no values
+// are given, if combined with WithDA, or if applied twice.
+func MatrixDA(ms ...DAMode) TestOption {
+	if len(ms) == 0 {
+		panic("systest: MatrixDA requires at least one value")
+	}
+	seen := map[DAMode]bool{}
+	for _, m := range ms {
+		if !m.Valid() {
+			panic(fmt.Sprintf("systest: MatrixDA invalid mode %q", m))
+		}
+		if seen[m] {
+			panic(fmt.Sprintf("systest: MatrixDA has duplicate value %q", m))
+		}
+		seen[m] = true
+	}
+	variants := mkDAAxis(ms)
+	return func(b *builder) {
+		if b.da.IsSome() {
+			panic(fmt.Sprintf("systest: MatrixDA(...) conflicts with WithDA(%q) pin on same axis", b.da.Unwrap()))
+		}
+		if _, ok := b.dims[axisDA]; ok {
+			panic("systest: MatrixDA(...) applied twice")
+		}
+		b.dims[axisDA] = variants
+	}
+}
+
 // WithCategory tags this test with a named category; untagged tests are in the
 // default one. Tests run only when their category is enabled.
 // Panics if applied twice.

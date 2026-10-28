@@ -51,7 +51,6 @@ import (
 )
 
 var (
-	sequencerBacklogGauge                   = metrics.NewRegisteredGauge("arb/sequencer/backlog", nil)
 	sequencerQueueGauge                     = metrics.NewRegisteredGauge("arb/sequencer/queue/length", nil)
 	sequencerQueueHistogram                 = metrics.NewRegisteredHistogram("arb/sequencer/queue/histogram", nil, metrics.NewBoundedHistogramSample())
 	sequencerQueueThrottledCounter          = metrics.NewRegisteredCounter("arb/sequencer/queue/throttled", nil)
@@ -66,6 +65,7 @@ var (
 	txSizeHistogram                         = metrics.NewRegisteredHistogram("arb/sequencer/transactions/txsize", nil, metrics.NewBoundedHistogramSample())
 	txDroppedQueueTimeoutCounter            = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/queuetimeout", nil)
 	txDroppedCanceledCounter                = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/canceled", nil)
+	txRejectedQueueFullCounter              = metrics.NewRegisteredCounter("arb/sequencer/transactions/rejected/queuefull/counter", nil)
 	conditionalTxRejectedBySequencerCounter = metrics.NewRegisteredCounter("arb/sequencer/conditionaltx/rejected", nil)
 	conditionalTxAcceptedBySequencerCounter = metrics.NewRegisteredCounter("arb/sequencer/conditionaltx/accepted", nil)
 	l1GasPriceGauge                         = metrics.NewRegisteredGauge("arb/sequencer/l1gasprice", nil)
@@ -226,6 +226,9 @@ func (c *SequencerConfig) Validate() error {
 	if c.MaxBlockTxCandidates <= 0 {
 		return fmt.Errorf("sequencer max-block-tx-candidates must be positive, got %d", c.MaxBlockTxCandidates)
 	}
+	if c.QueueSize <= 0 {
+		return fmt.Errorf("sequencer queue-size must be positive, got %d", c.QueueSize)
+	}
 
 	return nil
 }
@@ -240,7 +243,7 @@ var DefaultSequencerConfig = SequencerConfig{
 	PollInterval:                10 * time.Millisecond,
 	SenderWhitelist:             []string{},
 	Forwarder:                   DefaultSequencerForwarderConfig,
-	QueueSize:                   1024,
+	QueueSize:                   100_000,
 	QueueTimeout:                time.Second * 12,
 	MaxBlockTxCandidates:        3000,
 	NonceCacheSize:              1024,
@@ -291,7 +294,7 @@ func SequencerConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	PGAAddOptions(prefix+".pga", f)
 
 	DangerousAddOptions(prefix+".dangerous", f)
-	f.Int(prefix+".queue-size", DefaultSequencerConfig.QueueSize, "size of the pending tx queue")
+	f.Int(prefix+".queue-size", DefaultSequencerConfig.QueueSize, "size of the pending tx queue; new transactions are rejected while it is full")
 	f.Duration(prefix+".queue-timeout", DefaultSequencerConfig.QueueTimeout, "maximum amount of time transaction can wait in queue")
 	f.Int(prefix+".max-block-tx-candidates", DefaultSequencerConfig.MaxBlockTxCandidates, "maximum number of queued transactions considered for a block at the same time (e.g., during a single PGA round)")
 	f.Int(prefix+".nonce-cache-size", DefaultSequencerConfig.NonceCacheSize, "size of the tx sender nonce cache")
@@ -855,9 +858,6 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 		}
 	}
 
-	sequencerBacklogGauge.Inc(1)
-	defer sequencerBacklogGauge.Dec(1)
-
 	if len(s.senderWhitelist) > 0 {
 		signer := types.LatestSigner(s.execEngine.bc.Config())
 		sender, err := types.Sender(signer, tx)
@@ -896,6 +896,9 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 	case s.txQueue <- queueItem:
 	case <-queueCtx.Done():
 		return queueCtx.Err()
+	default:
+		txRejectedQueueFullCounter.Inc(1)
+		return ErrQueueFull
 	}
 	return nil
 }
@@ -1083,6 +1086,15 @@ func (noSequencerError) Error() string  { return "sequencer temporarily not avai
 func (noSequencerError) ErrorCode() int { return noSequencerErrorCode }
 
 var ErrNoSequencer error = noSequencerError{}
+
+const queueFullErrorCode = -32011
+
+type queueFullError struct{}
+
+func (queueFullError) Error() string  { return "sequencer transaction queue is full" }
+func (queueFullError) ErrorCode() int { return queueFullErrorCode }
+
+var ErrQueueFull error = queueFullError{}
 
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout
 // deadline has passed: it is no longer the chosen sequencer and commits would

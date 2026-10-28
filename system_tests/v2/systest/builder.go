@@ -37,6 +37,7 @@ type builder struct {
 	arbOS       containers.Option[uint64]
 	stateScheme containers.Option[StateScheme]
 	dbEngine    containers.Option[DBEngine]
+	da          containers.Option[DAMode]
 
 	category string
 
@@ -164,7 +165,8 @@ func (b *builder) validate() {
 // needs one.
 func (b *builder) hasParentChain() bool {
 	return b.l1 || b.validates() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
-		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != ""
+		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != "" ||
+		b.da.IsSome() || len(b.dims[axisDA]) > 0
 }
 
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
@@ -350,6 +352,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		ArbOSVersion:       b.arbOS,
 		StateScheme:        b.stateScheme,
 		DBEngine:           b.dbEngine,
+		DA:                 b.da.UnwrapOr(DAOnchain),
 		Category:           b.category,
 		Topology:           b.topology(),
 		L3:                 b.l3,

@@ -29,6 +29,7 @@ func TestDoublePinPanics(t *testing.T) {
 		{"WithArbOS twice", []TestOption{WithArbOS(params.ArbosVersion_30), WithArbOS(params.ArbosVersion_40)}, "WithArbOS applied twice"},
 		{"WithStateScheme twice", []TestOption{WithStateScheme(StateSchemeHash), WithStateScheme(StateSchemePath)}, "WithStateScheme applied twice"},
 		{"WithDBEngine twice", []TestOption{WithDBEngine(DBEnginePebble), WithDBEngine(DBEngineLevelDB)}, "WithDBEngine applied twice"},
+		{"WithDA twice", []TestOption{WithDA(DAOnchain), WithDA(DAAnyTrust)}, "WithDA applied twice"},
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
 		{"WithLogCapture twice", []TestOption{WithLogCapture(slog.LevelInfo), WithLogCapture(slog.LevelInfo)}, "WithLogCapture applied twice"},
@@ -241,6 +242,7 @@ func TestOptionValueValidation(t *testing.T) {
 		{"WithStateScheme invalid", []TestOption{WithStateScheme("bogus")}, "WithStateScheme invalid"},
 		{"SkipOnStateSchemes invalid", []TestOption{SkipOnStateSchemes("bogus")}, "SkipOnStateSchemes invalid"},
 		{"WithDBEngine invalid", []TestOption{WithDBEngine("rocksdb")}, "WithDBEngine invalid"},
+		{"WithDA invalid", []TestOption{WithDA("bogus")}, "WithDA invalid"},
 		{"WithTimeout zero", []TestOption{WithTimeout(0)}, "must be positive"},
 		{"WithTimeout negative", []TestOption{WithTimeout(-time.Second)}, "must be positive"},
 		{"WithGenesisAccount empty", []TestOption{WithGenesisAccount("", common.Big1)}, "name must be non-empty and not Owner or Faucet"},
@@ -471,5 +473,21 @@ func TestWithL3Panics(t *testing.T) {
 				b.validate()
 			})
 		})
+	}
+}
+
+func TestDAImpliesParentChain(t *testing.T) {
+	for name, opt := range map[string]TestOption{"WithDA": WithDA(DAAnyTrust), "MatrixDA": MatrixDA(DAOnchain, DAAnyTrust)} {
+		b := newBuilder()
+		b.name = "X"
+		opt(b)
+		for _, cell := range expandMatrix(b, scheduleParams{}) {
+			if cell.Spec.Topology != TopologyL1L2 {
+				t.Errorf("%s: %s topology = %v, want TopologyL1L2", name, cell.Spec.Name, cell.Spec.Topology)
+			}
+		}
+	}
+	if got := newBuilder().freeze("").DA; got != DAOnchain {
+		t.Errorf("unset DA: Spec.DA = %q, want %q", got, DAOnchain)
 	}
 }

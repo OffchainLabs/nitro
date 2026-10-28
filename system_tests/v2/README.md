@@ -84,20 +84,19 @@ their own. To match CI, start a Redis server and end the `-args` with
 `-args -h` lists every flag, with its default, its skips, and which tests
 `-systest.follower-exec` applies to.
 
-### Running one group from an IDE
+### Running one package from an IDE
 
-Each suite package's `ide_test.go` has a plain Go test per group of scenarios.
-These need no build tag:
+Each suite package's `ide_test.go` has one plain Go test, `TestScenarios`, with
+a subtest per run. It needs no build tag:
 
 ```bash
-go test ./system_tests/v2/smoketest -run TestTransfers -v -count=1
-go test ./system_tests/v2/smoketest -run 'TestTransfers/Transfer$' -v -count=1
+go test ./system_tests/v2/smoketest -run '^TestScenarios$' -v -count=1 -timeout 30m
+go test ./system_tests/v2/smoketest -run '^TestScenarios$/^Transfer$' -v -count=1 -timeout 30m
 ```
 
 A test's registered options, including its matrix and validation, still
-apply. The wrappers ignore `-systest.tests`, `-systest.categories`,
-`-systest.arbos`, `-systest.state-scheme`, `-systest.db-engine`, the
-`-systest.matrix.*` flags, and `-systest.follower-exec`. The wrappers skip themselves when `CI` is set.
+apply. `TestScenarios` ignores every `-systest.*` flag except
+`-systest.test-timeout`. It skips itself when `CI` is set.
 
 ### What CI runs
 
@@ -151,13 +150,13 @@ needs `Env` internals. A helper in `systest` follows the pitfalls in
 [AGENTS.md](AGENTS.md#pitfalls).
 
 Put the scenario in a plain `.go` file in the suite package that fits, not in
-a `_test.go` file. Register it with `systest.Test` in a package-level slice.
-This example is trimmed from `smoketest/transfers.go`:
+a `_test.go` file. Register it with `systest.Test` from the file's `init`
+function. This example is trimmed from `smoketest/transfers.go`:
 
 ```go
-var transferTests = []systest.Scenario{
-	systest.Test(testRunTransfer),
-	systest.Test(testRunSelfDestruct),
+func init() {
+	systest.Test(testRunTransfer)
+	systest.Test(testRunSelfDestruct)
 }
 
 func testRunTransfer(env *systest.Env) {
@@ -175,24 +174,30 @@ func testRunTransfer(env *systest.Env) {
 Options follow the scenario, as in
 `systest.Test(testRunX, systest.WithL1(), systest.MinArbOS(40))`. The test's
 name is the function's name without `testRun`, so the example registers
-`Transfer`. Use `systest.Named("X")` to register one function twice, or to
-register a closure.
+`Transfer`.
 
-Scenarios built in a loop or by a shared helper register from `func init()`, as
-the scenarios in `sequencer/pga_ordering.go` do, because `systest.Test` panics
-once `TestRunner` has scheduled.
-
-Then add the slice to the package's `ide_test.go`:
+To run one function over a table of parameters, write a factory that returns
+the scenario and register each case with `systest.TestCase`. A case is named
+after the factory with the case name appended. This example, trimmed from
+`smoketest/deployment.go`, registers `ContractDeploy0`, `ContractDeploy1`,
+and `ContractDeploy1000`:
 
 ```go
-func TestTransfers(t *testing.T) { systest.RunScenarios(t, transferTests) }
+func init() {
+	for _, size := range []int{0, 1, 1000} {
+		systest.TestCase(testRunContractDeploy, fmt.Sprint(size), deployCase{size: size})
+	}
+}
 ```
 
-A new suite package needs its own `ide_test.go`, with a `TestMain` that calls
-`systest.RunTestMain(m)`:
+Pass `systest.Named("X")` to `systest.Test` to register one function twice, or
+a closure that `TestCase` can't name.
+
+A new suite package needs its own `ide_test.go` with these two lines:
 
 ```go
-func TestMain(m *testing.M) { systest.RunTestMain(m) }
+func TestMain(m *testing.M)      { systest.RunTestMain(m) }
+func TestScenarios(t *testing.T) { systest.RunPackage(t) }
 ```
 
 It also needs a blank import in `systest/suites_test.go`, or `TestRunner` never
@@ -282,7 +287,7 @@ A test whose name contains `Flaky` is quarantined. `TestRunner` skips it
 unless `-systest.flaky` is set. With that flag, `TestRunner` runs only
 quarantined tests. The scheduled Quarantine CI workflow runs them on `master`
 and posts to Slack when one fails its first try and its rerun. PR CI and Merge
-CI skip them. The IDE wrappers run quarantined tests like any other.
+CI skip them. `TestScenarios` runs quarantined tests like any other.
 
 To quarantine a test, end its name with `Flaky`: rename `testRunX` to
 `testRunXFlaky`, or register it with `systest.Named("XFlaky")`. Remove the
@@ -295,5 +300,5 @@ Verify a new scenario in order:
 
 1. `go vet -tags systest ./system_tests/...`
 2. The dry run with `-systest.tests=<Name>`, checking the weight, cells, and skips.
-3. The package's `ide_test.go` wrapper.
+3. The package's `TestScenarios`, with `-run '^TestScenarios$/^<Name>$'`.
 4. `TestRunner` with `-systest.tests=<Name>` under each job's flags in [What CI runs](#what-ci-runs), including the race detector.
