@@ -16,10 +16,11 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	arbtest "github.com/offchainlabs/nitro/system_tests"
 )
 
-// PreBuild is a resource a test starts before its nodes build, such as a server
-// whose address goes into node config. Register it with WithPreBuild.
+// PreBuild is a resource a test starts before its L2 nodes build, such as a
+// server whose address goes into node config. Register it with WithPreBuild.
 type PreBuild[T any] struct {
 	start func(*PreBuildEnv) T
 }
@@ -27,6 +28,9 @@ type PreBuild[T any] struct {
 // NewPreBuild returns a PreBuild whose start runs once per run, concurrently
 // across matrix cells. start must not share mutable state between calls.
 // Panics if start is nil.
+//
+// A pre-build is a resource the test owns and the scenario holds a handle to.
+// A process that only one node needs starts in that node's Config hook instead.
 func NewPreBuild[T any](start func(*PreBuildEnv) T) *PreBuild[T] {
 	if start == nil {
 		panic("systest: NewPreBuild start must be non-nil")
@@ -44,7 +48,7 @@ func (p *PreBuild[T]) Get(env *Env) T {
 	return r
 }
 
-// PreBuildEnv is what a PreBuild's start gets. No node exists yet.
+// PreBuildEnv is what a PreBuild's start gets. No L2 node exists yet.
 type PreBuildEnv struct {
 	// T fails the run. Its Cleanup functions run after the nodes stop, within
 	// what is left of the node teardown bound, and a panic in one fails the run.
@@ -54,19 +58,30 @@ type PreBuildEnv struct {
 	// which ends before T's Cleanup functions run.
 	Ctx  context.Context
 	Spec Spec
-	ov   *overrides
+	// L1 is the parent chain with the rollup deployed, nil in a test without one.
+	// It closes before T.Context() ends and T's Cleanup functions run.
+	L1 *L1Handle
+	// L2Info is the scenario's env.L2.Info. A genesis account goes through
+	// WithGenesisAccount, because -systest.follower-exec can't see one added here.
+	L2Info *arbtest.BlockchainTestInfo
+	ov     *overrides
 }
 
 // NodeConfig mutates the consensus config of every L2 node in this run, after
-// the WithNodeConfigOverride mutators. Unlike those, f may close over what
-// start created.
-func (s *PreBuildEnv) NodeConfig(f func(*arbnode.Config)) { s.ov.Node = append(s.ov.Node, f) }
+// the WithNodeConfig hooks. Unlike those, f may close over what start created.
+func (s *PreBuildEnv) NodeConfig(f func(*arbnode.Config)) {
+	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Node) })
+}
 
 // ExecConfig mutates the execution config. Same contract as NodeConfig.
-func (s *PreBuildEnv) ExecConfig(f func(*gethexec.Config)) { s.ov.Exec = append(s.ov.Exec, f) }
+func (s *PreBuildEnv) ExecConfig(f func(*gethexec.Config)) {
+	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Exec) })
+}
 
 // StackConfig mutates the geth stack config. Same contract as NodeConfig.
-func (s *PreBuildEnv) StackConfig(f func(*node.Config)) { s.ov.Stack = append(s.ov.Stack, f) }
+func (s *PreBuildEnv) StackConfig(f func(*node.Config)) {
+	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Stack) })
+}
 
 // preBuilder is a *PreBuild with its result type erased. One test can hold
 // pre-builds of different types.
@@ -74,25 +89,35 @@ type preBuilder interface{ run(*PreBuildEnv) any }
 
 func (p *PreBuild[T]) run(s *PreBuildEnv) any { return p.start(s) }
 
-// runPreBuilds starts ov's pre-builds and returns ov with their results and
+// startPreBuilds runs ov's pre-builds and returns ov with their config mutators.
+// Call it after the rollup deploy and before the first L2 node's config.
+func (e *Env) startPreBuilds(ctx context.Context, ov overrides, l2Info *arbtest.BlockchainTestInfo) overrides {
+	e.t.Helper()
+	ov = runPreBuilds(PreBuildEnv{T: e.afterNodes, Ctx: ctx, Spec: e.Spec, L1: e.L1, L2Info: l2Info}, ov)
+	e.preBuilt = ov.preBuilt
+	return ov
+}
+
+// runPreBuilds starts ov's pre-builds with s and returns ov with their results and
 // config mutators. Clipping keeps the appends off the cell's shared backing arrays.
-func runPreBuilds(t testing.TB, ctx context.Context, spec Spec, ov overrides) overrides {
+func runPreBuilds(s PreBuildEnv, ov overrides) overrides {
+	t := s.T
 	t.Helper()
 	if len(ov.preBuilds) == 0 {
 		return ov
 	}
-	ov.Node, ov.Exec, ov.Stack = slices.Clip(ov.Node), slices.Clip(ov.Exec), slices.Clip(ov.Stack)
+	ov.NodeConfig = slices.Clip(ov.NodeConfig)
 	ov.preBuilt = make(map[any]any, len(ov.preBuilds))
-	s := &PreBuildEnv{T: t, Ctx: ctx, Spec: spec, ov: &ov}
+	s.ov = &ov
 	defer func() {
 		if r := recover(); r != nil {
-			t.Fatalf("pre-build for %q panicked: %v\n%s", spec.Name, r, debug.Stack())
+			t.Fatalf("pre-build for %q panicked: %v\n%s", s.Spec.Name, r, debug.Stack())
 		}
 	}()
 	for _, p := range ov.preBuilds {
-		ov.preBuilt[p] = p.run(s)
-		if ctx.Err() != nil {
-			t.Fatalf("systest: pre-build for %q: %v", spec.Name, context.Cause(ctx))
+		ov.preBuilt[p] = p.run(&s)
+		if s.Ctx.Err() != nil {
+			t.Fatalf("systest: pre-build for %q: %v", s.Spec.Name, context.Cause(s.Ctx))
 		}
 		if t.Failed() {
 			t.FailNow()

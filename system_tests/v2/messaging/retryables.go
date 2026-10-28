@@ -163,14 +163,16 @@ func warpTime(env *systest.Env, current, advance uint64) uint64 {
 	gas := env.L2.EstimateGas(ethereum.CallMsg{From: env.L2.Info.GetAddress("Faucet"), To: &user2, Value: common.Big1})
 	tx := env.L2.Info.PrepareTx("Faucet", "User2", gas, common.Big1, nil)
 	hooks := gethexec.MakeZeroTxSizeSequencingHooksForTesting(types.Transactions{tx}, nil, nil)
-	msg, _, err := env.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
-	env.Require(err, "SequenceTransactions")
-	for _, res := range hooks.SequencedTxes() {
-		env.Require(res.Err, "sequencing the time-warp tx")
-	}
-	env.NotNil(msg, "SequenceTransactions sequenced no message")
-	env.Require(env.L2.Consensus.TxStreamer.WriteSequencedMsg(msg), "WriteSequencedMsg")
-	env.Require(env.L2.ExecNode.AppendLastSequencedBlock(), "AppendLastSequencedBlock")
+	env.L2.Consensus.TxStreamer.RunAsSequencingTurnForTest(nil, func() {
+		msg, _, err := env.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
+		env.Require(err, "SequenceTransactions")
+		for _, res := range hooks.SequencedTxes() {
+			env.Require(res.Err, "sequencing the time-warp tx")
+		}
+		env.NotNil(msg, "SequenceTransactions sequenced no message")
+		env.Require(env.L2.Consensus.TxStreamer.WriteSequencedMsg(msg), "WriteSequencedMsg")
+		env.Require(env.L2.ExecNode.AppendLastSequencedBlock(), "AppendLastSequencedBlock")
+	})
 	return timestamp
 }
 

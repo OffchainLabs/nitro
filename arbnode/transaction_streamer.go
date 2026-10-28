@@ -398,6 +398,9 @@ func deleteFromRange(ctx context.Context, db ethdb.Database, prefix []byte, star
 			batch.Reset()
 		}
 	}
+	if err := startIter.Error(); err != nil {
+		return nil, err
+	}
 	if batch.ValueSize() > 0 {
 		if err := batch.Write(); err != nil {
 			return nil, err
@@ -956,6 +959,16 @@ func (s *TransactionStreamer) GetMessageCountSync(t *testing.T) (arbutil.Message
 	s.insertionMutex.Lock()
 	defer s.insertionMutex.Unlock()
 	return s.GetMessageCount()
+}
+
+// RunAsSequencingTurnForTest runs fn under the locks triggerSequencing holds, so a test that sequences
+// a block itself can't run between the sequencer staging a block and consensus committing it.
+func (s *TransactionStreamer) RunAsSequencingTurnForTest(_ *testing.T, fn func()) {
+	s.insertionMutex.Lock()
+	defer s.insertionMutex.Unlock()
+	s.blockProductionMutex.Lock()
+	defer s.blockProductionMutex.Unlock()
+	fn()
 }
 
 func endBatch(batch ethdb.Batch) error {

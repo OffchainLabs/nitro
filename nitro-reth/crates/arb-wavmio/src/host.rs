@@ -14,15 +14,9 @@ use alloy_primitives::{Address, B256};
 use nitro_arbutil::PreimageType;
 
 use crate::{
-    HaltStatus, WavmioOracle, address_from_word, read_buffer,
-    target_parent_chain_block_hash_from_word,
+    HaltStatus, IDX_INBOX_POSITION, IDX_LAST_BLOCKHASH, IDX_POSITION_WITHIN_MESSAGE, IDX_SEND_ROOT,
+    WavmioOracle, address_from_word, read_buffer, target_parent_chain_block_hash_from_word,
 };
-
-// Global-state register indices, from `wavmio/higher.go`.
-const IDX_LAST_BLOCKHASH: u32 = 0; // bytes32
-const IDX_SEND_ROOT: u32 = 1; // bytes32
-const IDX_INBOX_POSITION: u32 = 0; // u64
-const IDX_POSITION_WITHIN_MESSAGE: u32 = 1; // u64
 
 /// Guards wavmio access: an oracle only exists after the pre-IO checkpoint fired.
 #[derive(Copy, Clone, Debug)]

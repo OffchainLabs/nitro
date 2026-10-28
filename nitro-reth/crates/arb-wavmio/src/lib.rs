@@ -88,6 +88,19 @@ pub trait WavmioOracle {
     }
 }
 
+// Global-state register indices, from `wavmio/higher.go`. The bytes32 and u64
+// registers are numbered separately, so an index only means something together
+// with the width it is read or written at.
+
+/// The chain head replay starts from, and reports back to.
+pub const IDX_LAST_BLOCKHASH: u32 = 0;
+/// The outbox root of the block replay produced.
+pub const IDX_SEND_ROOT: u32 = 1;
+/// Which sequencer message the inbox is on.
+pub const IDX_INBOX_POSITION: u32 = 0;
+/// How far into that message the reader has got.
+pub const IDX_POSITION_WITHIN_MESSAGE: u32 = 1;
+
 /// The most bytes a single host read returns; a shorter chunk ends the read.
 pub const QUERY_SIZE: usize = 32;
 

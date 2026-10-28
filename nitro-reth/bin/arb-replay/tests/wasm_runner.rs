@@ -35,7 +35,10 @@ use arb_test_utils::{
     ChainFixture,
     chain::{PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
 };
-use arb_wavmio::{HaltStatus, PreimageType, QUERY_SIZE, WavmioOracle};
+use arb_wavmio::{
+    HaltStatus, IDX_INBOX_POSITION, IDX_LAST_BLOCKHASH, IDX_POSITION_WITHIN_MESSAGE, IDX_SEND_ROOT,
+    PreimageType, QUERY_SIZE, WavmioOracle,
+};
 use arbos_types::BATCH_POSTER_ADDRESS;
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
@@ -529,7 +532,7 @@ fn served_chain() -> &'static ChainFixture {
 fn serve_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: GuestPtr) {
     let (data, store) = ctx.data_and_store_mut();
     let value = match idx {
-        0 => data.oracle.last_block_hash(),
+        IDX_LAST_BLOCKHASH => data.oracle.last_block_hash(),
         _ => panic!("guest read an unknown bytes32 register {idx}"),
     };
     WasmerMem::new(data.memory(), store).write_slice(out_ptr, value.as_slice());
@@ -544,8 +547,8 @@ fn record_bytes32_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, src_ptr: G
 fn serve_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
     let data = ctx.data_mut();
     match idx {
-        0 => data.oracle.inbox_position(),
-        1 => data.oracle.position_within_message(),
+        IDX_INBOX_POSITION => data.oracle.inbox_position(),
+        IDX_POSITION_WITHIN_MESSAGE => data.oracle.position_within_message(),
         _ => panic!("guest read an unknown u64 register {idx}"),
     }
 }
@@ -554,8 +557,8 @@ fn record_u64_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
     let data = ctx.data_mut();
     data.wavmio.u64_writes.push((idx, val));
     match idx {
-        0 => data.oracle.set_inbox_position(val),
-        1 => data.oracle.set_position_within_message(val),
+        IDX_INBOX_POSITION => data.oracle.set_inbox_position(val),
+        IDX_POSITION_WITHIN_MESSAGE => data.oracle.set_position_within_message(val),
         _ => panic!("guest wrote an unknown u64 register {idx}"),
     }
 }
@@ -1111,6 +1114,40 @@ fn replay_wasm_executes_the_block() {
         assert!(
             stdout.contains("arb-replay executed: ok (txs 2, receipts 2, gas used 22872,"),
             "guest did not execute the block as expected: {stdout:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_reports_the_block_through_the_global_state() {
+    with_classic_guest(|stdout, env| {
+        let writes = &env.wavmio.bytes32_writes;
+        assert_eq!(
+            writes.iter().map(|(idx, _)| *idx).collect::<Vec<_>>(),
+            [IDX_LAST_BLOCKHASH, IDX_SEND_ROOT],
+            "replay writes the block hash first, then the send root: {writes:?}"
+        );
+        let last_block_hash = B256::from(writes[0].1);
+        let send_root = B256::from(writes[1].1);
+
+        assert_ne!(
+            last_block_hash,
+            env.oracle.last_block_hash(),
+            "the reported block must not be the parent the host served"
+        );
+
+        assert!(
+            stdout.contains(&format!(
+                "arb-replay global state: ok (block hash {last_block_hash}, send root {send_root})"
+            )),
+            "the written words disagree with what the guest reported: {stdout:?}"
+        );
+
+        assert_eq!(
+            env.wavmio.u64_writes,
+            [(IDX_POSITION_WITHIN_MESSAGE, 0), (IDX_INBOX_POSITION, 1)],
+            "popping the message rewinds the position and advances the inbox"
         );
     });
 }

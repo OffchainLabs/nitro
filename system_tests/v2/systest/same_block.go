@@ -26,12 +26,16 @@ func (h *L2Handle) SequenceInOneBlock(txs ...*types.Transaction) (*types.Block, 
 
 	header, hooks := seq.MakeSameBlockSequencingHooksAndHeaderForTest(nil, txs)
 	header.Timestamp = h.HeaderByNumber(nil).Time
-	msg, block, err := h.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
-	h.e.Require(err, "%s SequenceTransactions", h.name)
-	if msg != nil {
-		h.e.Require(h.Consensus.TxStreamer.WriteSequencedMsg(msg), "%s WriteSequencedMsg", h.name)
-		h.e.Require(h.ExecNode.AppendLastSequencedBlock(), "%s AppendLastSequencedBlock", h.name)
-	}
+	var block *types.Block
+	h.Consensus.TxStreamer.RunAsSequencingTurnForTest(nil, func() {
+		msg, sequencedBlock, err := h.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
+		h.e.Require(err, "%s SequenceTransactions", h.name)
+		block = sequencedBlock
+		if msg != nil {
+			h.e.Require(h.Consensus.TxStreamer.WriteSequencedMsg(msg), "%s WriteSequencedMsg", h.name)
+			h.e.Require(h.ExecNode.AppendLastSequencedBlock(), "%s AppendLastSequencedBlock", h.name)
+		}
+	})
 	seq.DispatchPendingFilteredTxReportsForTest(nil)
 
 	// The sequencer skips txs that don't fit but keeps input order for the rest.

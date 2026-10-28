@@ -8,8 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/johannesboyne/gofakes3"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -44,20 +50,19 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/server_common"
+	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
-// overrides bundles escape-hatch mutators applied to default configs before
-// the L2 node is built. Populated by WithExecConfigOverride etc. and carried
-// schedule→buildNode. Each slice runs in registration order.
+// overrides bundles the mutators and node specs carried schedule→buildNode. Each
+// slice runs in registration order.
 type overrides struct {
-	Node         []func(*arbnode.Config)
-	Exec         []func(*gethexec.Config)
-	Stack        []func(*node.Config)
+	NodeConfig   []func(*NodeConfig, *Env)
+	Sequencer    nodeSpec
 	InitData     []func(*arbtest.BlockchainTestInfo)
 	ChainConfig  []func(*params.ChainConfig)
 	RollupConfig []func(*rollupgen.Config)
-	Followers    []followerSpec
-	L3Followers  []followerSpec
+	Followers    []nodeSpec
+	L3Followers  []nodeSpec
 	preBuilds    []preBuilder
 	// preBuilt holds what each of preBuilds returned.
 	preBuilt    map[any]any
@@ -79,10 +84,10 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	t.Helper()
 	switch e.Spec.Topology {
 	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, overrides)
+		return buildL2Node(t, ctx, e, &overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, overrides)
-	case TopologyMultiNode, TopologyStakingValidation:
+		return buildL1L2Node(t, ctx, e, &overrides)
+	case TopologyMultiNode:
 		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
 		t.Fatalf("systest: unknown topology %d", e.Spec.Topology)
@@ -90,29 +95,36 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	}
 }
 
-// buildL2Node spins up an L2-only node, with no parent chain (TopologyL2Only).
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+// buildL2Node spins up the sequencer of a test with no parent chain. overrides gains
+// the pre-builds' config mutators, which the followers apply too.
+func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
 	t.Helper()
 	spec := e.Spec
-
-	nodeConfig, chainConfig, execCfg, stackCfg := seedConfigs(t, spec, overrides, arbnode.ConfigDefaultL2Test())
-	addressFilter := newAddressFilter(t, spec, execCfg)
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
+	chainConfig := chainConfigFor(spec, *overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
+	if overrides.coordinator != nil {
+		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+	}
+	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: nodeConfig, execCfg: execCfg, stackCfg: stackCfg, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
-			initData: l2Info.ArbInitData, wasmRoot: latestWasmModuleRoot(t),
+			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
+			initData: l2Info.ArbInitData, wasmRoot: moduleRootFor(t, spec),
 		},
 	}
 	bootNode(h)
 	rb.stage(h.stopNode)
+	if overrides.coordinator != nil {
+		e.WaitForChosenSequencer(h)
+	}
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
 
@@ -146,6 +158,8 @@ type nodeBoot struct {
 	blobReader      containers.Option[daprovider.BlobReader]
 	wasmRoot        common.Hash
 	execClientOnly  bool
+	// faults is nil unless the node declared ParentChainFaults.
+	faults *ParentChainFaultInjector
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
@@ -157,6 +171,7 @@ func bootNode(h *L2Handle) {
 	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
+	matchAnyTrustWriter(h.e.Spec, b.nodeCfg)
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
 	// watcher suppress shutdown's context errors as it does at teardown.
@@ -214,16 +229,50 @@ func stackConfigForSpec(t *testing.T, spec Spec) *node.Config {
 	return cfg
 }
 
-func seedConfigs(t *testing.T, spec Spec, o overrides, defaultNodeConfig *arbnode.Config) (*arbnode.Config, *params.ChainConfig, *gethexec.Config, *node.Config) {
-	nodeConfig := cloneConfig(defaultNodeConfig)
+// chainConfigFor returns the L2 chain config with the test's chain-config overrides applied.
+func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
 	chainConfig := chainConfigForSpec(spec)
 	for _, f := range o.ChainConfig {
 		f(chainConfig)
 	}
-	execCfg := defaultExecConfig(t, spec.StateScheme)
-	stackCfg := stackConfigForSpec(t, spec)
-	applyOverrides(o, nodeConfig, execCfg, stackCfg)
-	return nodeConfig, chainConfig, execCfg, stackCfg
+	return chainConfig
+}
+
+// newNodeConfig returns a node's harness defaults, with base as its consensus config
+// and rollup as the contracts it reads.
+func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaininfo.RollupAddresses) *NodeConfig {
+	t.Helper()
+	return &NodeConfig{Node: cloneConfig(base), Exec: defaultExecConfig(t, spec.StateScheme), Stack: stackConfigForSpec(t, spec), Rollup: cloneRollup(rollup)}
+}
+
+// configureSequencer builds env.L2's config with the roles spec gives it.
+func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses) (*NodeConfig, gofakes3.Backend) {
+	t.Helper()
+	c := newNodeConfig(t, spec, base, rollup)
+	var addressFilter gofakes3.Backend
+	if o.Sequencer.addressFilter {
+		addressFilter = newAddressFilter(t, c.Exec)
+	}
+	if spec.Validate {
+		mustEnableValidation(t, spec.validator.Unwrap(), c, spec.ChainTipRecorder, "validation requested but no wasm machines found")
+	}
+	if o.Sequencer.stakes {
+		enableStaker(c, spec, "l2", 0)
+	}
+	if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
+		// The external follower verifies block hashes against this feed, and
+		// a follower without a parent chain has no other source.
+		c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
+		c.Node.Feed.Output.Enable = true
+		c.Node.Feed.Output.Port = "0"
+	}
+	if err := applyHooks(c, e, "l2", sequencerPins(spec, o.Sequencer), o.NodeConfig, o.Sequencer.config); err != nil {
+		t.Fatal(err)
+	}
+	if o.coordinator != nil {
+		o.coordinator.join(e, c.Node, "l2")
+	}
+	return c, addressFilter
 }
 
 // applyRPCFlag connects consensus and execution over JSON-RPC when the test flag asks for it.
@@ -231,19 +280,6 @@ func seedConfigs(t *testing.T, spec Spec, o overrides, defaultNodeConfig *arbnod
 func applyRPCFlag(execCfg *gethexec.Config, nodeCfg *arbnode.Config, stackCfg *node.Config) {
 	if *testflag.ConsensusExecutionInSameProcessUseRPC {
 		configureConsensusExecutionOverRPC(execCfg, nodeCfg, stackCfg)
-	}
-}
-
-// applyOverrides runs the registered config mutators in order.
-func applyOverrides(o overrides, nodeCfg *arbnode.Config, execCfg *gethexec.Config, stackCfg *node.Config) {
-	for _, f := range o.Node {
-		f(nodeCfg)
-	}
-	for _, f := range o.Exec {
-		f(execCfg)
-	}
-	for _, f := range o.Stack {
-		f(stackCfg)
 	}
 }
 
@@ -374,14 +410,40 @@ func newConsensusNode(t *testing.T, ctx context.Context, name string, stack *nod
 	return consensusNode
 }
 
-// latestWasmModuleRoot returns the newest wasm module root under target/machines.
-func latestWasmModuleRoot(t *testing.T) common.Hash {
+// moduleRootFor returns the root the rollup deploys on: WithModuleRoot's machine, or else the
+// `latest` machine's, which is the zero hash when none is built.
+func moduleRootFor(t testing.TB, spec Spec) common.Hash {
 	t.Helper()
 	locator, err := server_common.NewMachineLocator("")
 	if err != nil {
 		t.Fatalf("NewMachineLocator: %v", err)
 	}
-	return locator.LatestWasmModuleRoot()
+	if spec.moduleRoot == "" {
+		return locator.LatestWasmModuleRoot()
+	}
+	root, err := namedModuleRoot(locator, spec.moduleRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// namedModuleRoot reads machine's root. The valnode serves a root only from a directory named by
+// its hash, so a root with no such directory is an error too.
+func namedModuleRoot(locator *server_common.MachineLocator, machine string) (common.Hash, error) {
+	dir := locator.RootPath()
+	if dir == "" {
+		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) found no machines; run `make build-replay-env`, then build the machine (`make download-published-machine` for the published one)", machine)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, machine, "module-root.txt"))
+	if err != nil {
+		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) needs the machine under %s (`make download-published-machine` for the published one): %w", machine, dir, err)
+	}
+	root := common.HexToHash(strings.TrimSpace(string(data)))
+	if !slices.Contains(locator.ModuleRoots(), root) {
+		return common.Hash{}, fmt.Errorf("systest: WithModuleRoot(%q) needs %s for the validation server to load its root", machine, filepath.Join(dir, root.Hex()))
+	}
+	return root, nil
 }
 
 // startNode wires the built pieces into h and starts its nodes with the fatal

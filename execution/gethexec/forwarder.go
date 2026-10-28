@@ -5,6 +5,7 @@ package gethexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/arbitrum_types"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/log"
@@ -144,6 +146,48 @@ func (f *TxForwarder) PublishTransaction(inctx context.Context, tx *types.Transa
 	}
 	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
 	return errors.New("failed to publish transaction to any of the forwarding targets")
+}
+
+// PublishTransactionWithReceipt sends eth_sendRawTransactionSync to the forwarding target and
+// relays its reply, receipt or error, unchanged.
+func (f *TxForwarder) PublishTransactionWithReceipt(inctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+	if !f.enabled.Load() {
+		return nil, ErrNoSequencer
+	}
+	rawTx, err := tx.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	// Like PublishTransaction, ignore the caller's context: once the target has the tx it may
+	// sequence it. The target starts its params.Timeout wait only after it has submitted the tx,
+	// which the connection timeout already bounds for a plain send, so allow both; otherwise a
+	// sequenced tx could end in a bare deadline error instead of the target's receipt or timeout.
+	ctx, cancelFunc := context.WithCancel(f.ctx)
+	defer cancelFunc()
+	if f.timeout != 0 {
+		var cancelTimeout context.CancelFunc
+		ctx, cancelTimeout = context.WithTimeout(ctx, f.timeout+params.Timeout)
+		defer cancelTimeout()
+	}
+	timeoutMs := uint64(params.Timeout.Milliseconds()) // #nosec G115 -- geth resolves a positive timeout
+	for pos, rpcClient := range f.rpcClients {
+		var reply map[string]json.RawMessage
+		err := rpcClient.CallContext(ctx, &reply, "eth_sendRawTransactionSync", hexutil.Bytes(rawTx), timeoutMs)
+		if err == nil {
+			receipt := make(map[string]interface{}, len(reply))
+			for k, v := range reply {
+				receipt[k] = v
+			}
+			return receipt, nil
+		}
+		if returnErr := terminalError(ctx, err); returnErr != nil {
+			log.Warn("error forwarding sync transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
+			return nil, returnErr
+		}
+		log.Warn("error forwarding sync transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
+	}
+	log.Error("Failed to publish sync transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
+	return nil, errors.New("failed to publish transaction to any of the forwarding targets")
 }
 
 func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *timeboost.ExpressLaneSubmission) error {
@@ -325,6 +369,10 @@ func (f *TxDropper) PublishAuctionResolutionTransaction(ctx context.Context, tx 
 	return txDropperErr
 }
 
+func (f *TxDropper) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+	return nil, txDropperErr
+}
+
 func (f *TxDropper) CheckHealth(ctx context.Context) error {
 	return txDropperErr
 }
@@ -366,6 +414,14 @@ func (f *RedisTxForwarder) PublishTransaction(ctx context.Context, tx *types.Tra
 		return ErrNoSequencer
 	}
 	return forwarder.PublishTransaction(ctx, tx, options)
+}
+
+func (f *RedisTxForwarder) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+	forwarder := f.getForwarder()
+	if forwarder == nil {
+		return nil, ErrNoSequencer
+	}
+	return forwarder.PublishTransactionWithReceipt(ctx, tx, params)
 }
 
 func (f *RedisTxForwarder) PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error {

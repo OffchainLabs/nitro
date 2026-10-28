@@ -134,9 +134,13 @@ fn auto_redeem_redeemer_is_coinbase_changeset_baseline() {
 
     let scheduled = executor
         .next_scheduled_tx()
+        .expect("next scheduled tx")
         .expect("submit should schedule an auto-redeem");
     assert!(
-        executor.next_scheduled_tx().is_none(),
+        executor
+            .next_scheduled_tx()
+            .expect("next scheduled tx")
+            .is_none(),
         "submit should schedule exactly one auto-redeem"
     );
     let redeem = ArbTransactionSigned::decode_2718(&mut &scheduled[..]).expect("decode redeem");

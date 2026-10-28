@@ -505,6 +505,7 @@ dependencies = [
  "brotli",
  "hex",
  "k256",
+ "prover",
  "rand 0.10.2",
  "rand_pcg",
  "spin 0.10.1",
@@ -3947,6 +3948,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "caller-env",
+ "corosensei",
  "hex",
  "once_cell",
  "rand 0.10.2",

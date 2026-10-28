@@ -36,8 +36,8 @@ func CoordinatorSwitchTo(r *PreBuild[*Redis]) CoordinatorOption {
 //
 // The option registers r and any CoordinatorSwitchTo instance as pre-builds.
 // -systest.follower-exec never adds an external follower to the test. Panics if
-// r is nil, if it's applied twice, if the switch target is r, if the test also
-// passes WithPreBuild for either instance, or if the test has no parent chain.
+// r is nil, if it's applied twice, if the switch target is r, or if the test
+// also passes WithPreBuild for either instance.
 func WithSeqCoordinator(r *PreBuild[*Redis], opts ...CoordinatorOption) TestOption {
 	if r == nil {
 		panic("systest: WithSeqCoordinator requires a non-nil Redis")
@@ -76,9 +76,9 @@ func (e *Env) WaitForChosenSequencer(h *L2Handle) {
 func coordinatorURL(name string) string { return "http://" + name + ".invalid" }
 
 // coordinatorMembers names the nodes behind the coordinator, in priority order.
-func coordinatorMembers(spec Spec, ov overrides) []string {
+func coordinatorMembers(ov overrides) []string {
 	members := []string{"l2"}
-	for _, fp := range followersFor(spec, ov.Followers) {
+	for _, fp := range followersFor(ov) {
 		if fp.spec.sequences {
 			members = append(members, fp.name)
 		}
