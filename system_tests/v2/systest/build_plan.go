@@ -9,6 +9,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/params"
+
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 )
@@ -26,8 +30,14 @@ type buildRun struct {
 	ctx context.Context
 	e   *Env
 	// o gains the pre-builds' config mutators once they start.
-	o     overrides
-	stops []func()
+	o           overrides
+	chainConfig *params.ChainConfig
+	// l1 is nil without a parent chain.
+	l1       *l1Chain
+	initMsg  *arbostypes.ParsedInitMessage
+	wasmRoot common.Hash
+	l2Info   *arbtest.BlockchainTestInfo
+	stops    []func()
 }
 
 // onStop adds fn to what the run stops at teardown, or in the rollback if the build fails.
@@ -42,22 +52,32 @@ func (r *buildRun) stop() {
 // planFor lists the steps that build a run of spec, in the order they run when no
 // edge says otherwise.
 func planFor(spec Spec, o overrides) []buildStep {
-	plan := []buildStep{{name: "l2", run: buildSequencer}}
-	prev := "l2"
+	var plan []buildStep
+	add := func(name string, run func(*buildRun), after ...string) {
+		if after == nil && len(plan) > 0 {
+			after = []string{plan[len(plan)-1].name}
+		}
+		plan = append(plan, buildStep{name: name, after: after, run: run})
+	}
+	if spec.parentChain {
+		add("l1", startL1)
+		add("rollup", deployL2Rollup)
+	}
+	add("prebuilds", prepareL2)
+	if o.coordinator != nil {
+		add("coordinator", func(r *buildRun) { r.o.coordinator.writePriorities(r.e, coordinatorMembers(r.o)) })
+	}
+	add("l2", buildSequencer)
 	for _, fp := range followersFor(o) {
 		fp.external = spec.FollowerExec != ""
-		plan = append(plan, buildStep{name: fp.name, after: []string{prev}, run: func(r *buildRun) { buildFollower(r, fp) }})
-		prev = fp.name
+		add(fp.name, func(r *buildRun) { buildFollower(r, fp) })
 	}
-	if !spec.L3 {
-		return plan
-	}
-	plan = append(plan, buildStep{name: "l3", after: []string{"l2"}, run: buildL3})
-	prev = "l3"
-	for i, fs := range o.L3Followers {
-		fp := followerParams{name: followerName("l3-follower", i), spec: fs}
-		plan = append(plan, buildStep{name: fp.name, after: []string{prev}, run: func(r *buildRun) { buildL3Follower(r, fp) }})
-		prev = fp.name
+	if spec.L3 {
+		add("l3", buildL3, "l2")
+		for i, fs := range o.L3Followers {
+			fp := followerParams{name: followerName("l3-follower", i), spec: fs}
+			add(fp.name, func(r *buildRun) { buildL3Follower(r, fp) })
+		}
 	}
 	return plan
 }
@@ -116,15 +136,6 @@ func planOrder(plan []buildStep) ([]buildStep, error) {
 		order = append(order, plan[next])
 	}
 	return order, nil
-}
-
-func buildSequencer(r *buildRun) {
-	r.t.Helper()
-	if r.e.Spec.parentChain {
-		buildL1L2Node(r)
-	} else {
-		buildL2Node(r)
-	}
 }
 
 func buildFollower(r *buildRun, fp followerParams) {

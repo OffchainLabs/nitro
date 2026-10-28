@@ -93,15 +93,19 @@ func TestPlanForBuildsNodesInDeclarationOrder(t *testing.T) {
 		o    overrides
 		want []string
 	}{
-		{"sequencer alone", Spec{}, overrides{}, []string{"l2"}},
-		{"parent chain", Spec{parentChain: true}, overrides{}, []string{"l2"}},
+		{"sequencer alone", Spec{}, overrides{}, []string{"prebuilds", "l2"}},
+		{"parent chain", Spec{parentChain: true}, overrides{}, []string{"l1", "rollup", "prebuilds", "l2"}},
+		{"coordinator", Spec{}, overrides{coordinator: &coordinatorSpec{}, Followers: []nodeSpec{{sequences: true}}},
+			[]string{"prebuilds", "coordinator", "l2", "follower"}},
+		{"coordinator with a parent chain", Spec{parentChain: true}, overrides{coordinator: &coordinatorSpec{}},
+			[]string{"l1", "rollup", "prebuilds", "coordinator", "l2"}},
 		{"followers", Spec{parentChain: true}, overrides{Followers: []nodeSpec{{stakes: true}, {startsLater: true}, {}}},
-			[]string{"l2", "follower", "follower2", "follower3"}},
+			[]string{"l1", "rollup", "prebuilds", "l2", "follower", "follower2", "follower3"}},
 		{"external follower", Spec{parentChain: true, FollowerExec: "arb-reth"}, overrides{Followers: []nodeSpec{{}}},
-			[]string{"l2", "follower"}},
-		{"L3 alone", Spec{L3: true}, overrides{}, []string{"l2", "l3"}},
+			[]string{"l1", "rollup", "prebuilds", "l2", "follower"}},
+		{"L3 alone", Spec{L3: true}, overrides{}, []string{"prebuilds", "l2", "l3"}},
 		{"L3 after followers", Spec{L3: true}, overrides{Followers: []nodeSpec{{}}, L3Followers: []nodeSpec{{}, {}}},
-			[]string{"l2", "follower", "l3", "l3-follower", "l3-follower2"}},
+			[]string{"prebuilds", "l2", "follower", "l3", "l3-follower", "l3-follower2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := planFor(tc.spec, tc.o)
