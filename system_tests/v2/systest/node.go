@@ -4,8 +4,8 @@
 package systest
 
 // WithSequencer configures env.L2, the sequencer every test has. Its options
-// accumulate across calls. Panics on Sequences or ExecutionClientOnly, which only
-// a follower takes.
+// accumulate across calls. Panics on Sequences, ExecutionClientOnly, or StartsLater,
+// which only a follower takes.
 func WithSequencer(opts ...NodeOption) TestOption {
 	return func(b *builder) {
 		for _, o := range opts {
@@ -16,6 +16,9 @@ func WithSequencer(opts ...NodeOption) TestOption {
 		}
 		if b.sequencer.execClientOnly {
 			panic("systest: ExecutionClientOnly is for followers")
+		}
+		if b.sequencer.startsLater {
+			panic("systest: StartsLater is for followers")
 		}
 	}
 }
@@ -45,12 +48,13 @@ type nodeSpec struct {
 	validates         bool
 	stakes            bool
 	sequences         bool
+	startsLater       bool
 	addressFilter     bool
 	parentChainFaults bool
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.addressFilter || s.parentChainFaults
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.startsLater || s.addressFilter || s.parentChainFaults
 }
 
 // Validates runs a block validator on this node against the test binary's shared
@@ -93,6 +97,14 @@ func Sequences() NodeOption {
 // Validates and Sequences, because that interface can't record blocks or sequence.
 func ExecutionClientOnly() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.execClientOnly, "ExecutionClientOnly") }
+}
+
+// StartsLater leaves a follower stopped until the scenario calls its Start, which the
+// scenario has to do before returning. The follower counts toward the test's weight
+// throughout. Until Start, its handle's clients and nodes are nil, including in the
+// Config of a follower declared after it. Followers only.
+func StartsLater() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.startsLater, "StartsLater") }
 }
 
 // AddressFilter turns on transaction filtering on this node, starting from an

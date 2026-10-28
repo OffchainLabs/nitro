@@ -160,11 +160,14 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
+		unstarted: fp.spec.startsLater,
 	}
 	if fp.spec.parentChainFaults {
 		h.boot.injectParentChainFaults()
 	}
-	bootNode(h)
+	if !h.unstarted {
+		bootNode(h)
+	}
 	return h
 }
 

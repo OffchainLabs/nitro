@@ -155,7 +155,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly || f.addressFilter || f.stakes {
+		if f.validates || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -193,6 +193,9 @@ func (b *builder) validates() bool {
 // harnessChecks returns the checks the test's nodes imply, in the order they run.
 func (b *builder) harnessChecks() []Hook {
 	var checks []Hook
+	if slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.startsLater }) {
+		checks = append(checks, requireStarted)
+	}
 	if b.validates() {
 		checks = append(checks, validateToHead)
 	}

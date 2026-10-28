@@ -5,6 +5,7 @@ package systest
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -22,6 +23,8 @@ func TestNodeOptionPanics(t *testing.T) {
 		{"ExecutionClientOnly on the sequencer", []TestOption{WithSequencer(ExecutionClientOnly())}, "ExecutionClientOnly is for followers"},
 		{"ExecutionClientOnly with Validates", []TestOption{WithFollower(Validates(), ExecutionClientOnly())}, "Validates conflicts with ExecutionClientOnly"},
 		{"ExecutionClientOnly with Sequences", []TestOption{WithL1(), WithFollower(Sequences(), ExecutionClientOnly())}, "Sequences conflicts with ExecutionClientOnly"},
+		{"StartsLater on the sequencer", []TestOption{WithSequencer(StartsLater())}, "StartsLater is for followers"},
+		{"StartsLater on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(StartsLater())}, "WithL3Follower takes only Config hooks"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -55,6 +58,37 @@ func TestValidatingFollowerAddsTheParentChain(t *testing.T) {
 	b.validate()
 	if got := b.topology(); got != TopologyMultiNode {
 		t.Fatalf("topology = %v, want TopologyMultiNode", got)
+	}
+}
+
+func TestAnUnstartedFollowerFailsTheChecksAndRestart(t *testing.T) {
+	unstarted := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, unstarted: true}
+	e := &Env{L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{unstarted}}
+	if err := e.requireRunning(); err == nil || !strings.Contains(err.Error(), "never started follower; call Start") {
+		t.Errorf("requireRunning = %v, want the never-started error", err)
+	}
+	if err := unstarted.restartable(); err == nil || !strings.Contains(err.Error(), "call Start") {
+		t.Errorf("restartable = %v, want the call-Start error", err)
+	}
+}
+
+func TestStartRejectsAFollowerNotWaitingToStart(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}}).Start()
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower isn't waiting to start") {
+		t.Fatalf("failures = %q, want one saying the follower isn't waiting to start", failures)
+	}
+}
+
+func TestAStartsLaterFollowerGetsTheStartedCheck(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithL1()(b)
+	WithFollower(StartsLater())(b)
+	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	if len(checks) != 1 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf(requireStarted).Pointer() {
+		t.Fatalf("checks = %d, want only requireStarted", len(checks))
 	}
 }
 
