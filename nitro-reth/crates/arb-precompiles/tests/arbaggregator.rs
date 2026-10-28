@@ -12,13 +12,12 @@ use arb_storage::{
         map_slot_b256,
     },
 };
+use arbos::l1_pricing::BATCH_POSTER_ADDRESS;
 use common::{PrecompileTest, calldata, decode_address, decode_u256, decode_word, word_address};
 
 fn arbaggregator(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
     create_arbaggregator_precompile(ctx)
 }
-
-const BATCH_POSTER: Address = address!("a4b000000000000000000073657175656e636572");
 
 #[test]
 fn get_preferred_aggregator_returns_address_then_bool() {
@@ -30,7 +29,7 @@ fn get_preferred_aggregator_returns_address_then_bool() {
     let out = run.output();
     assert_eq!(out.len(), 64);
     let addr = decode_address(out);
-    assert_eq!(addr, BATCH_POSTER);
+    assert_eq!(addr, BATCH_POSTER_ADDRESS);
     assert_eq!(decode_word(out, 1), common::word_u256(U256::from(1)));
 }
 
@@ -40,7 +39,7 @@ fn get_default_aggregator_returns_batch_poster() {
         .arbos_version(30)
         .arbos_state()
         .call(arbaggregator, &calldata("getDefaultAggregator()", &[]));
-    assert_eq!(decode_address(run.output()), BATCH_POSTER);
+    assert_eq!(decode_address(run.output()), BATCH_POSTER_ADDRESS);
 }
 
 #[test]
@@ -88,17 +87,20 @@ fn get_fee_collector_returns_stored_pay_to() {
         .arbos_state()
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_addrs_member_slot(BATCH_POSTER),
+            poster_addrs_member_slot(BATCH_POSTER_ADDRESS),
             U256::from(1),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_info_pay_to_slot(BATCH_POSTER),
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS),
             U256::from_be_slice(collector.as_slice()),
         )
         .call(
             arbaggregator,
-            &calldata("getFeeCollector(address)", &[word_address(BATCH_POSTER)]),
+            &calldata(
+                "getFeeCollector(address)",
+                &[word_address(BATCH_POSTER_ADDRESS)],
+            ),
         );
     assert_eq!(decode_address(run.output()), collector);
 }
@@ -108,28 +110,34 @@ fn set_fee_collector_succeeds_when_caller_is_batch_poster() {
     let new_collector: Address = address!("0000000000000000000000000000000000000bbb");
     let run = PrecompileTest::new()
         .arbos_version(30)
-        .caller(BATCH_POSTER)
+        .caller(BATCH_POSTER_ADDRESS)
         .arbos_state()
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_addrs_member_slot(BATCH_POSTER),
+            poster_addrs_member_slot(BATCH_POSTER_ADDRESS),
             U256::from(1),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_info_pay_to_slot(BATCH_POSTER),
-            U256::from_be_slice(BATCH_POSTER.as_slice()),
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS),
+            U256::from_be_slice(BATCH_POSTER_ADDRESS.as_slice()),
         )
         .call(
             arbaggregator,
             &calldata(
                 "setFeeCollector(address,address)",
-                &[word_address(BATCH_POSTER), word_address(new_collector)],
+                &[
+                    word_address(BATCH_POSTER_ADDRESS),
+                    word_address(new_collector),
+                ],
             ),
         );
     let _ = run.assert_ok();
     assert_eq!(
-        run.storage(ARBOS_STATE_ADDRESS, poster_info_pay_to_slot(BATCH_POSTER)),
+        run.storage(
+            ARBOS_STATE_ADDRESS,
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS)
+        ),
         U256::from_be_slice(new_collector.as_slice())
     );
 }
@@ -146,24 +154,30 @@ fn set_fee_collector_succeeds_when_caller_is_current_collector() {
         .arbos_state()
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_addrs_member_slot(BATCH_POSTER),
+            poster_addrs_member_slot(BATCH_POSTER_ADDRESS),
             U256::from(1),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_info_pay_to_slot(BATCH_POSTER),
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS),
             U256::from_be_slice(current.as_slice()),
         )
         .call(
             arbaggregator,
             &calldata(
                 "setFeeCollector(address,address)",
-                &[word_address(BATCH_POSTER), word_address(new_collector)],
+                &[
+                    word_address(BATCH_POSTER_ADDRESS),
+                    word_address(new_collector),
+                ],
             ),
         );
     let _ = run.assert_ok();
     assert_eq!(
-        run.storage(ARBOS_STATE_ADDRESS, poster_info_pay_to_slot(BATCH_POSTER)),
+        run.storage(
+            ARBOS_STATE_ADDRESS,
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS)
+        ),
         U256::from_be_slice(new_collector.as_slice())
     );
 }
@@ -178,13 +192,13 @@ fn set_fee_collector_succeeds_when_caller_is_chain_owner() {
         .arbos_state()
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_addrs_member_slot(BATCH_POSTER),
+            poster_addrs_member_slot(BATCH_POSTER_ADDRESS),
             U256::from(1),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_info_pay_to_slot(BATCH_POSTER),
-            U256::from_be_slice(BATCH_POSTER.as_slice()),
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS),
+            U256::from_be_slice(BATCH_POSTER_ADDRESS.as_slice()),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
@@ -195,12 +209,18 @@ fn set_fee_collector_succeeds_when_caller_is_chain_owner() {
             arbaggregator,
             &calldata(
                 "setFeeCollector(address,address)",
-                &[word_address(BATCH_POSTER), word_address(new_collector)],
+                &[
+                    word_address(BATCH_POSTER_ADDRESS),
+                    word_address(new_collector),
+                ],
             ),
         );
     let _ = run.assert_ok();
     assert_eq!(
-        run.storage(ARBOS_STATE_ADDRESS, poster_info_pay_to_slot(BATCH_POSTER)),
+        run.storage(
+            ARBOS_STATE_ADDRESS,
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS)
+        ),
         U256::from_be_slice(new_collector.as_slice())
     );
 }
@@ -215,14 +235,17 @@ fn set_fee_collector_rejects_unauthorised_caller() {
         .arbos_state()
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_info_pay_to_slot(BATCH_POSTER),
-            U256::from_be_slice(BATCH_POSTER.as_slice()),
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS),
+            U256::from_be_slice(BATCH_POSTER_ADDRESS.as_slice()),
         )
         .call(
             arbaggregator,
             &calldata(
                 "setFeeCollector(address,address)",
-                &[word_address(BATCH_POSTER), word_address(new_collector)],
+                &[
+                    word_address(BATCH_POSTER_ADDRESS),
+                    word_address(new_collector),
+                ],
             ),
         );
     let out = run.assert_ok();
@@ -313,17 +336,20 @@ fn get_fee_collector_charges_two_sloads_after_init_and_one_copy_word() {
         .arbos_state()
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_addrs_member_slot(BATCH_POSTER),
+            poster_addrs_member_slot(BATCH_POSTER_ADDRESS),
             U256::from(1),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_info_pay_to_slot(BATCH_POSTER),
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS),
             U256::from_be_slice(collector.as_slice()),
         )
         .call(
             arbaggregator,
-            &calldata("getFeeCollector(address)", &[word_address(BATCH_POSTER)]),
+            &calldata(
+                "getFeeCollector(address)",
+                &[word_address(BATCH_POSTER_ADDRESS)],
+            ),
         );
     // init(800 + 1 arg word * 3) + 2 SLOADs + 1 result word = 2406.
     assert_eq!(run.gas_used(), 3 * SLOAD_GAS + 2 * COPY_GAS);
@@ -334,23 +360,26 @@ fn set_fee_collector_caller_is_poster_charges_three_sloads_and_one_sstore() {
     let new_collector: Address = address!("0000000000000000000000000000000000000bbb");
     let run = PrecompileTest::new()
         .arbos_version(30)
-        .caller(BATCH_POSTER)
+        .caller(BATCH_POSTER_ADDRESS)
         .arbos_state()
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_addrs_member_slot(BATCH_POSTER),
+            poster_addrs_member_slot(BATCH_POSTER_ADDRESS),
             U256::from(1),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_info_pay_to_slot(BATCH_POSTER),
-            U256::from_be_slice(BATCH_POSTER.as_slice()),
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS),
+            U256::from_be_slice(BATCH_POSTER_ADDRESS.as_slice()),
         )
         .call(
             arbaggregator,
             &calldata(
                 "setFeeCollector(address,address)",
-                &[word_address(BATCH_POSTER), word_address(new_collector)],
+                &[
+                    word_address(BATCH_POSTER_ADDRESS),
+                    word_address(new_collector),
+                ],
             ),
         );
     // init(800 + 2 arg words * 3) + 2 SLOADs + 1 SSTORE = 22_406.
@@ -367,13 +396,13 @@ fn set_fee_collector_caller_is_chain_owner_charges_extra_sload() {
         .arbos_state()
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_addrs_member_slot(BATCH_POSTER),
+            poster_addrs_member_slot(BATCH_POSTER_ADDRESS),
             U256::from(1),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
-            poster_info_pay_to_slot(BATCH_POSTER),
-            U256::from_be_slice(BATCH_POSTER.as_slice()),
+            poster_info_pay_to_slot(BATCH_POSTER_ADDRESS),
+            U256::from_be_slice(BATCH_POSTER_ADDRESS.as_slice()),
         )
         .storage(
             ARBOS_STATE_ADDRESS,
@@ -384,7 +413,10 @@ fn set_fee_collector_caller_is_chain_owner_charges_extra_sload() {
             arbaggregator,
             &calldata(
                 "setFeeCollector(address,address)",
-                &[word_address(BATCH_POSTER), word_address(new_collector)],
+                &[
+                    word_address(BATCH_POSTER_ADDRESS),
+                    word_address(new_collector),
+                ],
             ),
         );
     // Owner path includes an extra is_chain_owner SLOAD: 23_206.

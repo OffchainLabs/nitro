@@ -1,5 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use alloy_eips::eip4895::GWEI_TO_WEI;
 use alloy_primitives::U256;
 use arb_test_utils::ArbosHarness;
 use arbos::{
@@ -7,23 +8,21 @@ use arbos::{
     retryables::retryable_submission_fee,
 };
 
-const ONE_GWEI: u64 = 1_000_000_000;
-
 #[test]
 fn submission_fee_zero_calldata() {
-    let l1 = U256::from(ONE_GWEI);
+    let l1 = U256::from(GWEI_TO_WEI);
     assert_eq!(retryable_submission_fee(0, l1), U256::from(1400u64) * l1);
 }
 
 #[test]
 fn submission_fee_100_bytes() {
-    let l1 = U256::from(ONE_GWEI);
+    let l1 = U256::from(GWEI_TO_WEI);
     assert_eq!(retryable_submission_fee(100, l1), U256::from(2000u64) * l1);
 }
 
 #[test]
 fn submission_fee_10kb() {
-    let l1 = U256::from(ONE_GWEI);
+    let l1 = U256::from(GWEI_TO_WEI);
     assert_eq!(
         retryable_submission_fee(10_000, l1),
         U256::from(61400u64) * l1
@@ -37,7 +36,7 @@ fn submission_fee_with_zero_base_fee_is_zero() {
 
 #[test]
 fn submission_fee_handles_1mb_calldata() {
-    let l1 = U256::from(ONE_GWEI);
+    let l1 = U256::from(GWEI_TO_WEI);
     let len = 1_048_576usize;
     let fee = retryable_submission_fee(len, l1);
     assert_eq!(fee, U256::from(1400u64 + 6 * len as u64) * l1);
@@ -269,20 +268,20 @@ mod end_tx_retryable {
         EndTxRetryableParams {
             gas_left: 50_000,
             gas_used: 50_000,
-            effective_base_fee: U256::from(ONE_GWEI),
+            effective_base_fee: U256::from(GWEI_TO_WEI),
             from: FROM,
             refund_to: REFUND_TO,
-            max_refund: U256::from(10u64) * U256::from(ONE_GWEI) * U256::from(1_000_000u64),
-            submission_fee_refund: U256::from(1_000u64) * U256::from(ONE_GWEI),
+            max_refund: U256::from(10u64) * U256::from(GWEI_TO_WEI) * U256::from(1_000_000u64),
+            submission_fee_refund: U256::from(1_000u64) * U256::from(GWEI_TO_WEI),
             ticket_id: B256::repeat_byte(0x42),
             value: U256::ZERO,
             success,
             network_fee_account: NETWORK,
             infra_fee_account: infra,
-            min_base_fee: U256::from(ONE_GWEI / 2),
+            min_base_fee: U256::from(GWEI_TO_WEI / 2),
             arbos_version,
             arbos60_refund_cost: None,
-            block_base_fee: U256::from(ONE_GWEI),
+            block_base_fee: U256::from(GWEI_TO_WEI),
         }
     }
 
@@ -438,7 +437,7 @@ mod end_tx_retryable {
         let p = TxProcessor::new(COINBASE);
         let mut params = base_params(true, 60, INFRA);
         let single = params.effective_base_fee * U256::from(params.gas_used);
-        params.arbos60_refund_cost = Some(single - U256::from(20_000u64) * U256::from(ONE_GWEI));
+        params.arbos60_refund_cost = Some(single - U256::from(20_000u64) * U256::from(GWEI_TO_WEI));
         let (_, transfers) = run(&p, &params);
         let log = transfers.borrow();
         let refund = single - params.arbos60_refund_cost.unwrap();
@@ -452,8 +451,8 @@ mod end_tx_retryable {
     fn arbos60_refund_skipped_when_estimating() {
         let p = TxProcessor::new(COINBASE);
         let mut params = base_params(true, 60, INFRA);
-        params.effective_base_fee = U256::from(2 * ONE_GWEI);
-        params.block_base_fee = U256::from(ONE_GWEI);
+        params.effective_base_fee = U256::from(2 * GWEI_TO_WEI);
+        params.block_base_fee = U256::from(GWEI_TO_WEI);
         let single = params.effective_base_fee * U256::from(params.gas_used);
         params.arbos60_refund_cost = Some(single / U256::from(2u64));
         let (_, transfers) = run(&p, &params);
@@ -581,7 +580,7 @@ mod retryable_submission_fee_overflow {
 
     #[test]
     fn submission_fee_handles_large_calldata_without_overflow() {
-        let l1 = U256::from(ONE_GWEI);
+        let l1 = U256::from(GWEI_TO_WEI);
         let len = 1_000_000_000usize;
         let fee = retryable_submission_fee(len, l1);
         let expected = U256::from(1400u64 + 6 * len as u64) * l1;
@@ -608,16 +607,16 @@ mod compute_poster_gas_overflow {
 
     #[test]
     fn compute_poster_gas_with_u256_max_cost_does_not_panic() {
-        let _ = compute_poster_gas(U256::MAX, U256::from(ONE_GWEI), false, U256::ZERO);
+        let _ = compute_poster_gas(U256::MAX, U256::from(GWEI_TO_WEI), false, U256::ZERO);
     }
 
     #[test]
     fn compute_poster_gas_with_u256_max_cost_estimation_mode_does_not_panic() {
         let _ = compute_poster_gas(
             U256::MAX,
-            U256::from(ONE_GWEI),
+            U256::from(GWEI_TO_WEI),
             true,
-            U256::from(ONE_GWEI / 2),
+            U256::from(GWEI_TO_WEI / 2),
         );
     }
 
@@ -639,7 +638,7 @@ mod compute_retryable_gas_split_overflow {
     fn retryable_gas_split_with_u64_max_gas_does_not_panic() {
         let _ = compute_retryable_gas_split(
             u64::MAX,
-            U256::from(ONE_GWEI),
+            U256::from(GWEI_TO_WEI),
             Address::ZERO,
             U256::ZERO,
             10,
