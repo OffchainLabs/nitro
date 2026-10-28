@@ -45,3 +45,5 @@ Applies to first-party code and to the lines you touch. Submodules keep their ow
 
 - Propagate with `?`, mapping into the function's error type. No `.unwrap_or_default()` or `.unwrap_or(0)` on a `Result`.
 - Nothing from `std::os::unix`; code stays cross-platform.
+- Import an item and use its bare name: `HashMap::new()`, not `std::collections::HashMap::new()`. Keep the path only where the bare name would collide or mislead, such as `io::Result` and `fmt::Result`.
+- A module reads top to bottom: `mod` declarations, `use` imports, constants, then types and functions with each `impl` directly below its `struct` or `enum`, and `#[cfg(test)] mod tests` last. A blank line separates each group.
