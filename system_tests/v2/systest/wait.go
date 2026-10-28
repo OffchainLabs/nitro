@@ -366,11 +366,14 @@ func (h *L2Handle) WaitForSequencerQuiescent() {
 			if seq.QuiescentForTesting() {
 				return true, "", nil
 			}
-			queued := seq.QueuedTxCount()
-			if queued > 0 && !seq.IsActive() {
-				return false, "", fmt.Errorf("%d txs are queued on a paused sequencer with no forwarder", queued)
+			pending := seq.PendingRegularTxCountForTesting()
+			if pending > 0 && !seq.IsActive() {
+				return false, "", fmt.Errorf("%d txs are queued on a paused sequencer with no forwarder", pending)
 			}
-			return false, fmt.Sprintf("%d in the incoming queue", queued), nil
+			if pending == 0 {
+				return false, "a sequencing turn still open", nil
+			}
+			return false, fmt.Sprintf("%d regular txs queued", pending), nil
 		},
 	}))
 }

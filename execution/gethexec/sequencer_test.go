@@ -1028,15 +1028,16 @@ func TestQuiescentForTesting(t *testing.T) {
 	for name, tt := range map[string]struct {
 		stage     func(*Sequencer, txQueueItem)
 		quiescent bool
+		pending   int
 	}{
-		"idle":                  {func(*Sequencer, txQueueItem) {}, true},
-		"queued tx":             {func(s *Sequencer, item txQueueItem) { s.txQueue <- item }, false},
-		"retry queue":           {func(s *Sequencer, item txQueueItem) { s.txRetryQueue.Push(item) }, false},
-		"auction resolution tx": {func(s *Sequencer, item txQueueItem) { s.timeboostAuctionResolutionTxQueue <- item }, false},
-		"staged delayed commit": {func(s *Sequencer, _ txQueueItem) { s.pendingDelayedMsgCommit = true }, false},
+		"idle":                  {func(*Sequencer, txQueueItem) {}, true, 0},
+		"queued tx":             {func(s *Sequencer, item txQueueItem) { s.txQueue <- item }, false, 1},
+		"retry queue":           {func(s *Sequencer, item txQueueItem) { s.txRetryQueue.Push(item) }, false, 1},
+		"auction resolution tx": {func(s *Sequencer, item txQueueItem) { s.timeboostAuctionResolutionTxQueue <- item }, false, 1},
+		"staged delayed commit": {func(s *Sequencer, _ txQueueItem) { s.pendingDelayedMsgCommit = true }, false, 0},
 		"parked nonce failure": {func(s *Sequencer, item txQueueItem) {
 			s.nonceFailures.Add(NonceError{txNonce: 1}, item)
-		}, true},
+		}, true, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
@@ -1048,6 +1049,9 @@ func TestQuiescentForTesting(t *testing.T) {
 			tt.stage(seq, item)
 			if got := seq.QuiescentForTesting(); got != tt.quiescent {
 				t.Errorf("QuiescentForTesting() = %v, want %v", got, tt.quiescent)
+			}
+			if got := seq.PendingRegularTxCountForTesting(); got != tt.pending {
+				t.Errorf("PendingRegularTxCountForTesting() = %d, want %d", got, tt.pending)
 			}
 		})
 	}

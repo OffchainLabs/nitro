@@ -1992,6 +1992,14 @@ func (s *Sequencer) QuiescentForTesting() bool {
 	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs()
 }
 
+// PendingRegularTxCountForTesting returns how many regular txs wait in the incoming, retry, and
+// auction resolution queues. Parked nonce failures don't count.
+func (s *Sequencer) PendingRegularTxCountForTesting() int {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.pendingRegularTxCount()
+}
+
 func (s *Sequencer) OrderingStrategyForTesting() string {
 	return s.orderingStrategy.Load().String()
 }
@@ -2014,9 +2022,11 @@ func (s *Sequencer) TakeBlockThrottlesForTesting() map[common.Hash]time.Duration
 }
 
 func (s *Sequencer) hasPendingRegularTxs() bool {
-	return s.txRetryQueue.Len() > 0 ||
-		len(s.txQueue) > 0 ||
-		len(s.timeboostAuctionResolutionTxQueue) > 0
+	return s.pendingRegularTxCount() > 0
+}
+
+func (s *Sequencer) pendingRegularTxCount() int {
+	return s.txRetryQueue.Len() + len(s.txQueue) + len(s.timeboostAuctionResolutionTxQueue)
 }
 
 // DigestMessage ensures the engine call doesn't race with sequencing.
