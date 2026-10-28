@@ -67,7 +67,7 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *test
 	})
 	forwarder := newTestForwarder(t, ctx, target.URL())
 
-	_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: time.Second, WaitMode: arbitrum_types.WaitForExecution})
+	_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.Sync{Timeout: time.Second})
 	var rpcErr rpc.Error
 	var dataErr rpc.DataError
 	if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {
@@ -440,7 +440,7 @@ func publishTransaction() publishOp {
 		accepts:    sequencerAccepts,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.WaitForCompletion})
+			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.WaitSealed{})
 			return err
 		},
 	}
@@ -452,7 +452,7 @@ func publishTransactionSync() publishOp {
 		accepts:    sequencerReturnsReceipt,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: 100 * time.Millisecond, WaitMode: arbitrum_types.WaitForExecution})
+			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.Sync{Timeout: 100 * time.Millisecond})
 			return err
 		},
 	}

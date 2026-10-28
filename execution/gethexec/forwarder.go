@@ -122,27 +122,33 @@ func (f *TxForwarder) ctxWithTimeout() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(f.ctx, f.timeout)
 }
 
-func (f *TxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+// PublishTransaction relays the submission to the forwarding target over the RPC method its
+// kind names. The caller's context is ignored on purpose: once the target has the tx it may
+// sequence it.
+func (f *TxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, submission arbitrum_types.TxSubmission) (map[string]interface{}, error) {
 	if !f.enabled.Load() {
 		return nil, ErrNoSequencer
 	}
-	if params.WaitMode == arbitrum_types.WaitForExecution {
-		if params.Conditional != nil {
-			return nil, errors.New("conditional options cannot be forwarded with eth_sendRawTransactionSync")
-		}
-		return f.forwardSync(tx, params.Timeout)
+	switch sub := submission.(type) {
+	case arbitrum_types.Sync:
+		// eth_sendRawTransactionSync: the target answers with the provisional receipt.
+		return f.forwardSync(tx, sub.Timeout)
+	case arbitrum_types.WaitSealed:
+		// eth_sendRawTransaction, or eth_sendRawTransactionConditional for a conditional tx:
+		// the target answers once the tx is sealed.
+		return nil, f.forwardSealed(tx, sub.Options)
+	case arbitrum_types.Admit:
+		// Same wire methods as WaitSealed: no method answers at admission, so the target
+		// answers no earlier than the seal.
+		return nil, f.forwardSealed(tx, sub.Options)
+	default:
+		return nil, fmt.Errorf("unsupported transaction submission %T", submission)
 	}
-	pos, err := f.forwardCompletion(tx, params.Conditional)
-	if err != nil || !params.WaitMode.ReturnsReceipt() {
-		return nil, err
-	}
-	return f.finalReceipt(pos, tx)
 }
 
-// forwardCompletion sends tx as a plain or conditional submission and returns the position of
-// the target that accepted it; the target answers once the tx is sequenced. The caller's
-// context is ignored on purpose: once the target has the tx it may sequence it.
-func (f *TxForwarder) forwardCompletion(tx *types.Transaction, options *arbitrum_types.ConditionalOptions) (int, error) {
+// forwardSealed sends tx over eth_sendRawTransaction, or eth_sendRawTransactionConditional
+// when it carries options, trying the targets in order.
+func (f *TxForwarder) forwardSealed(tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	ctx, cancelFunc := f.ctxWithTimeout()
 	defer cancelFunc()
 	for pos, rpcClient := range f.rpcClients {
@@ -153,34 +159,16 @@ func (f *TxForwarder) forwardCompletion(tx *types.Transaction, options *arbitrum
 			err = arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, options)
 		}
 		if err == nil {
-			return pos, nil
+			return nil
 		}
 		if returnErr := terminalError(ctx, err); returnErr != nil {
 			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
-			return pos, returnErr
+			return returnErr
 		}
 		log.Warn("error forwarding transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
 	}
 	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
-	return 0, errors.New("failed to publish transaction to any of the forwarding targets")
-}
-
-// finalReceipt reads the receipt of a tx the target at pos has sequenced.
-func (f *TxForwarder) finalReceipt(pos int, tx *types.Transaction) (map[string]interface{}, error) {
-	ctx, cancelFunc := f.ctxWithTimeout()
-	defer cancelFunc()
-	var reply map[string]json.RawMessage
-	if err := f.rpcClients[pos].CallContext(ctx, &reply, "eth_getTransactionReceipt", tx.Hash()); err != nil {
-		return nil, err
-	}
-	if reply == nil {
-		return nil, fmt.Errorf("forwarding target %s has no receipt for sequenced tx %s", f.targets[pos], tx.Hash())
-	}
-	receipt := make(map[string]interface{}, len(reply))
-	for k, v := range reply {
-		receipt[k] = v
-	}
-	return receipt, nil
+	return errors.New("failed to publish transaction to any of the forwarding targets")
 }
 
 // forwardSync sends eth_sendRawTransactionSync to the forwarding target and relays its reply,
@@ -190,7 +178,7 @@ func (f *TxForwarder) forwardSync(tx *types.Transaction, timeout time.Duration) 
 	if err != nil {
 		return nil, err
 	}
-	// Like forwardCompletion, ignore the caller's context. The target starts its timeout wait
+	// Like forwardSealed, ignore the caller's context. The target starts its timeout wait
 	// only after it has submitted the tx, which the connection timeout already bounds for a
 	// plain send, so allow both; otherwise a sequenced tx could end in a bare deadline error
 	// instead of the target's receipt or timeout.
@@ -389,7 +377,7 @@ func NewTxDropper() *TxDropper {
 
 var txDropperErr = errors.New("publishing transactions not supported by this endpoint")
 
-func (f *TxDropper) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+func (f *TxDropper) PublishTransaction(ctx context.Context, tx *types.Transaction, submission arbitrum_types.TxSubmission) (map[string]interface{}, error) {
 	return nil, txDropperErr
 }
 
@@ -436,12 +424,12 @@ func NewRedisTxForwarder(fallbackTarget string, config *ForwarderConfig) *RedisT
 	}
 }
 
-func (f *RedisTxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+func (f *RedisTxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, submission arbitrum_types.TxSubmission) (map[string]interface{}, error) {
 	forwarder := f.getForwarder()
 	if forwarder == nil {
 		return nil, ErrNoSequencer
 	}
-	return forwarder.PublishTransaction(ctx, tx, params)
+	return forwarder.PublishTransaction(ctx, tx, submission)
 }
 
 func (f *RedisTxForwarder) PublishExpressLaneTransaction(ctx context.Context, msg *timeboost.ExpressLaneSubmission) error {

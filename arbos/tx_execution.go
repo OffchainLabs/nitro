@@ -10,7 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 )
 
-// TxExecution is what a WaitForExecution submitter receives: everything known about the
+// TxExecution is what an AnswerAtExecution submitter receives: everything known about the
 // transaction the moment it has executed, before its block is complete. Header and Receipt
 // point at the live block state until Snapshot is taken; the block builder keeps modifying
 // both until the block is finished.
