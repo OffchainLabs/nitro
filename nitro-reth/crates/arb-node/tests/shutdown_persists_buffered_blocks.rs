@@ -6,7 +6,6 @@ use alloy_primitives::{Address, B256, Bytes, U256, address, b256};
 use arb_test_harness::{
     genesis::GenesisBuilder,
     messaging::{L2TxKind, MessageBuilder, SignedL2TxBuilder, l2_signing_key_to_address},
-    mock_l1::MockL1,
     node::{BlockId, ExecutionNode, NodeStartCtx, arbreth::ArbrethProcess},
 };
 use arbos::{arbos_state::MAX_ARBOS_VERSION_SUPPORTED, l1_pricing::BATCH_POSTER_ADDRESS};
@@ -43,11 +42,10 @@ fn transfer(nonce: u64) -> SignedL2TxBuilder {
 
 #[test]
 #[cfg_attr(
-    not(feature = "spec-binary"),
-    ignore = "requires `--features spec-binary` plus ARB_SPEC_BINARY"
+    not(feature = "binary-tests"),
+    ignore = "requires `--features binary-tests` plus ARB_SPEC_BINARY"
 )]
 fn graceful_shutdown_persists_blocks_below_the_flush_interval() {
-    let mock = MockL1::start(L1_CHAIN_ID).expect("mock l1");
     let mut genesis = GenesisBuilder::new(L2_CHAIN_ID, MAX_ARBOS_VERSION_SUPPORTED)
         .build()
         .expect("genesis build");
@@ -63,7 +61,7 @@ fn graceful_shutdown_persists_blocks_below_the_flush_interval() {
         binary: None,
         l2_chain_id: L2_CHAIN_ID,
         l1_chain_id: L1_CHAIN_ID,
-        mock_l1_rpc: mock.rpc_url(),
+        mock_l1_rpc: String::new(),
         genesis,
         jwt_hex: String::new(),
         workdir: PathBuf::new(),
@@ -87,5 +85,4 @@ fn graceful_shutdown_persists_blocks_below_the_flush_interval() {
     let head_after = arbreth.block(BlockId::Latest).expect("head after restart");
     assert_eq!(head_after.number, head_before.number);
     assert_eq!(head_after.hash, head_before.hash);
-    std::mem::forget(mock);
 }

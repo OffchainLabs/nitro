@@ -705,11 +705,10 @@ where
     async fn run_producer_jobs(
         producer: Arc<Self>,
         mut jobs: tokio::sync::mpsc::UnboundedReceiver<ProducerJob>,
-        shutdown: GracefulShutdown,
+        mut shutdown: GracefulShutdown,
     ) {
         let mut prefetched = None;
         let mut last_job_finished: Option<Instant> = None;
-        let mut shutdown = pin!(shutdown);
         let mut shutdown_guard = None;
         let mut flush_request_deadline = pin!(sleep(Duration::MAX));
         loop {
