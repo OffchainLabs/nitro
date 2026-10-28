@@ -49,12 +49,12 @@ var pgaExecConfig = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systes
 // withPGA runs the sequencer with the auction orderer. The orderer only activates on a
 // collect-tips chain, which each scenario enables through enableCollectTips.
 var withPGA = systest.Compose(
-	systest.WithArbOS(params.ArbosVersion_60),
+	systest.MinArbOS(params.ArbosVersion_60),
 	pgaExecConfig,
 )
 
 var withFIFO = systest.Compose(
-	systest.WithArbOS(params.ArbosVersion_60),
+	systest.MinArbOS(params.ArbosVersion_60),
 	systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
 		c.Exec.Sequencer.MaxBlockSpeed = pgaMaxBlockSpeed
 		c.Exec.Sequencer.QueueTimeout = pgaQueueTimeout
