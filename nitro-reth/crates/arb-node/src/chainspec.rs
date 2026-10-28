@@ -22,9 +22,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::{EnumString, IntoStaticStr, VariantNames};
 
-use crate::genesis::{self, NitroGenesis, build_genesis, chain_spec_from_nitro_genesis};
+use crate::genesis::{
+    self, NitroGenesis, build_genesis, chain_spec_from_nitro_genesis, dev_chain_spec,
+};
 
 const SEPOLIA_CHAIN_INFO_NAME: &str = "sepolia-rollup";
+const DEV_CHAIN_INFO_NAME: &str = "arb-dev-test";
 const ARBITRUM_CHAIN_INFO: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../cmd/chaininfo/arbitrum_chain_info.json"
@@ -457,6 +460,7 @@ enum BuiltinChain {
     Sepolia,
     Robinhood,
     RobinhoodTestnet,
+    Dev,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -511,11 +515,10 @@ impl ChainSpecParser for ArbChainSpecParser {
     }
 
     fn parse(s: &str) -> eyre::Result<Arc<ArbChainSpec>> {
-        // TODO(NIT-5779): support `--dev`, which clap passes through as `--chain dev`.
-        if s == "dev" {
-            bail!("--dev is not supported yet, pass an Arbitrum chain spec file with --chain");
-        }
         let raw = match s.parse::<BuiltinChain>().ok() {
+            Some(BuiltinChain::Dev) => {
+                return dev_chain_spec(builtin_chain_info(DEV_CHAIN_INFO_NAME)?.chain_config);
+            }
             Some(BuiltinChain::Arb1 | BuiltinChain::Nova) => {
                 return chain_spec_from_chain_info(builtin_chain_info(s)?);
             }
@@ -760,6 +763,21 @@ mod tests {
         assert_eq!(
             spec.genesis_hash(),
             b256!("0xaad15f3d702aaea00caf3e9bb56395efe9127bc3b31b24921abf1eee3409305c")
+        );
+    }
+
+    #[test]
+    fn builtin_dev_matches_nitro_geth_dev_genesis() {
+        let spec = ArbChainSpecParser::parse(BuiltinChain::Dev.into()).expect("parse builtin dev");
+        assert!(!spec.is_pending());
+        assert_eq!(spec.chain(), 412346);
+        assert_eq!(
+            spec.genesis_header().state_root,
+            b256!("0xb8e0247c3a44642d574f91f8e2493863d8268d7c85cac07d6ebb3dca61c30a2f")
+        );
+        assert_eq!(
+            spec.genesis_hash(),
+            b256!("0x91d25fc61240927ab960347f3ede23305bcea43d9123601d6d0534df47170daa")
         );
     }
 

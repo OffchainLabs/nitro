@@ -100,6 +100,7 @@ pub fn genesis_from_fixture(
             .pointer("/arbitrum/ArbOSInit/transactionFilteringEnabled")
             .and_then(Value::as_bool)
             .unwrap_or_default(),
+        additional_chain_owner: None,
     };
 
     let serialized_chain_config = serde_json::to_string(&chain_config)?;
