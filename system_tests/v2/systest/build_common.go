@@ -69,48 +69,26 @@ type overrides struct {
 	coordinator *coordinatorSpec
 }
 
-// buildNode constructs the node layout selected by e.Spec.Topology and e.Spec.L3
-// into e and returns a cleanup the runner owns.
-func buildNode(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+// buildNode builds the run's nodes into e and returns a cleanup the runner owns.
+func buildNode(t *testing.T, ctx context.Context, e *Env, o overrides) func() {
 	t.Helper()
-	cleanup := buildTopology(t, ctx, e, overrides)
-	if e.Spec.L3 {
-		cleanup = buildL3(t, ctx, overrides, e, cleanup)
-	}
-	return cleanup
+	return runPlan(&buildRun{t: t, ctx: ctx, e: e, o: o}, planFor(e.Spec, o))
 }
 
-func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
-	t.Helper()
-	switch e.Spec.Topology {
-	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, &overrides)
-	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, &overrides)
-	case TopologyMultiNode:
-		return buildMultiNodeStack(t, ctx, e, overrides)
-	default:
-		t.Fatalf("systest: unknown topology %d", e.Spec.Topology)
-		return nil
-	}
-}
-
-// buildL2Node spins up the sequencer of a test with no parent chain. overrides gains
+// buildL2Node spins up the sequencer of a test with no parent chain. r.o gains
 // the pre-builds' config mutators, which the followers apply too.
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
+func buildL2Node(r *buildRun) {
+	t, ctx, e := r.t, r.ctx, r.e
 	t.Helper()
 	spec := e.Spec
 
-	rb := rollbackGuard{e: e}
-	defer rb.run()
-
-	chainConfig := chainConfigFor(spec, *overrides)
-	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
-	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+	chainConfig := chainConfigFor(spec, r.o)
+	l2Info := newL2Info(t, chainConfig, r.o.InitData)
+	r.o = e.startPreBuilds(ctx, r.o, l2Info)
+	if r.o.coordinator != nil {
+		r.o.coordinator.writePriorities(e, coordinatorMembers(r.o))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL2Test(), nil)
+	cfg, addressFilter := configureSequencer(t, e, spec, r.o, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
@@ -121,15 +99,12 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides
 		},
 	}
 	bootNode(h)
-	rb.stage(h.stopNode)
-	if overrides.coordinator != nil {
+	r.onStop(h.stopNode)
+	if r.o.coordinator != nil {
 		e.WaitForChosenSequencer(h)
 	}
 	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
 	e.L2 = h
-
-	rb.commit()
-	return h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle

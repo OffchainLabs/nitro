@@ -85,20 +85,17 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 }
 
 // buildL1L2Node brings up an L1 parent chain, deploys the rollup, and starts a
-// sequencer L2 wired to it, filling e.L1 and e.L2. overrides gains the
-// pre-builds' config mutators, which the followers apply too.
-func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
+// sequencer L2 wired to it, filling e.L1 and e.L2. r.o gains the pre-builds'
+// config mutators, which the followers apply too.
+func buildL1L2Node(r *buildRun) {
+	t, ctx, e := r.t, r.ctx, r.e
 	t.Helper()
 	spec := e.Spec
 
-	chainConfig := chainConfigFor(spec, *overrides)
-
-	rb := rollbackGuard{e: e}
-	defer rb.run()
+	chainConfig := chainConfigFor(spec, r.o)
 
 	l1 := createL1Chain(t, ctx, spec)
-	closeL1Chain := l1.close
-	rb.stage(closeL1Chain)
+	r.onStop(l1.close)
 
 	wasmModuleRoot := moduleRootFor(t, spec)
 	if wasmModuleRoot == (common.Hash{}) {
@@ -106,24 +103,24 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	}
 
 	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, overrides.RollupConfig)
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, r.o.RollupConfig)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e.L1 = l1.handle(e)
 	e.L1.rollup = addresses
-	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
-	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+	l2Info := newL2Info(t, chainConfig, r.o.InitData)
+	r.o = e.startPreBuilds(ctx, r.o, l2Info)
+	if r.o.coordinator != nil {
+		r.o.coordinator.writePriorities(e, coordinatorMembers(r.o))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL1Test(), addresses)
+	cfg, addressFilter := configureSequencer(t, e, spec, r.o, arbnode.ConfigDefaultL1Test(), addresses)
 	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
 	// unreliable on Amsterdam.
 	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
 		cfg.Node.BatchPoster.ParentChainEip7623 = "yes"
 	}
 	var validatorTxOpts *bind.TransactOpts
-	if overrides.Sequencer.stakes {
+	if r.o.Sequencer.stakes {
 		validatorTxOpts = stakerTxOpts(ctx, l1.info, 0)
 	}
 	l2Handle := &L2Handle{
@@ -136,24 +133,17 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
 		},
 	}
-	if overrides.Sequencer.parentChainFaults {
+	if r.o.Sequencer.parentChainFaults {
 		l2Handle.boot.injectParentChainFaults()
 	}
 	bootNode(l2Handle)
-	cleanup := func() {
-		l2Handle.stopNode()
-		closeL1Chain()
-	}
-	rb.stage(cleanup)
-	if overrides.coordinator != nil {
+	r.onStop(l2Handle.stopNode)
+	if r.o.coordinator != nil {
 		e.WaitForChosenSequencer(l2Handle)
 	}
 	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
 
 	e.L2 = l2Handle
-
-	rb.commit()
-	return cleanup
 }
 
 // newParentChain builds the parent chain an L2 node's exec and consensus nodes

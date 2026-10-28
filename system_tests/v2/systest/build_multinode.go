@@ -6,7 +6,6 @@ package systest
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -24,41 +23,6 @@ import (
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
 )
-
-// buildMultiNodeStack builds a sequencer stack plus its followers.
-func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides overrides) func() {
-	t.Helper()
-	spec := env.Spec
-
-	buildSequencer := buildL2Node
-	if spec.parentChain {
-		buildSequencer = buildL1L2Node
-	}
-	seqCleanup := buildSequencer(t, ctx, env, &overrides)
-	var parentInfo *arbtest.BlockchainTestInfo
-	var rollup *chaininfo.RollupAddresses
-	if env.L1 != nil {
-		parentInfo, rollup = env.L1.Info, env.L1.rollup
-	}
-	cleanup := func() {
-		for _, f := range slices.Backward(env.L2Followers) {
-			f.stopNode()
-		}
-		seqCleanup()
-	}
-	// Tear down what was built if a later follower's build fails (Goexit).
-	rb := rollbackGuard{e: env}
-	rb.stage(cleanup)
-	defer rb.run()
-
-	for _, fp := range followersFor(overrides) {
-		fp.external = spec.FollowerExec != ""
-		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, parentInfo, env.L2, rollup, fp))
-	}
-
-	rb.commit()
-	return cleanup
-}
 
 // followerParams is one follower to build. A staking follower posts from
 // stakerAccount(stakerIndex), which a Safe fast-confirmer has to own.

@@ -85,3 +85,36 @@ func TestRunPlanStopsOnlyWhatStartedWhenAStepFails(t *testing.T) {
 		t.Errorf("rollback stopped %v, want %v", stopped, want)
 	}
 }
+
+func TestPlanForBuildsNodesInDeclarationOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		spec Spec
+		o    overrides
+		want []string
+	}{
+		{"sequencer alone", Spec{}, overrides{}, []string{"l2"}},
+		{"parent chain", Spec{parentChain: true}, overrides{}, []string{"l2"}},
+		{"followers", Spec{parentChain: true}, overrides{Followers: []nodeSpec{{stakes: true}, {startsLater: true}, {}}},
+			[]string{"l2", "follower", "follower2", "follower3"}},
+		{"external follower", Spec{parentChain: true, FollowerExec: "arb-reth"}, overrides{Followers: []nodeSpec{{}}},
+			[]string{"l2", "follower"}},
+		{"L3 alone", Spec{L3: true}, overrides{}, []string{"l2", "l3"}},
+		{"L3 after followers", Spec{L3: true}, overrides{Followers: []nodeSpec{{}}, L3Followers: []nodeSpec{{}, {}}},
+			[]string{"l2", "follower", "l3", "l3-follower", "l3-follower2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := planFor(tc.spec, tc.o)
+			order, err := planOrder(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stepNames(order); !slices.Equal(got, tc.want) {
+				t.Fatalf("order = %v, want %v", got, tc.want)
+			}
+			if got := stepNames(plan); !slices.Equal(got, tc.want) {
+				t.Fatalf("plan lists %v, want the order it runs in, %v", got, tc.want)
+			}
+		})
+	}
+}
