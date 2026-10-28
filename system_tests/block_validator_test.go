@@ -28,7 +28,6 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
-	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/client/redis"
 )
 
@@ -330,34 +329,6 @@ func TestBlockValidatorSimpleOnchain(t *testing.T) {
 		workloadLoops: 1,
 		workload:      ethSend,
 		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleJITOnchainWithPublishedMachine(t *testing.T) {
-	cr, err := github.LatestConsensusRelease(context.Background())
-	Require(t, err)
-	machPath := populateMachineDir(t, cr)
-	opts := Options{
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    false,
-		wasmRootDir:   machPath,
-		arbosVersion:  cr.ArbosVersion,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleOnchainWithPublishedMachine(t *testing.T) {
-	cr, err := github.LatestConsensusRelease(context.Background())
-	Require(t, err)
-	machPath := populateMachineDir(t, cr)
-	opts := Options{
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-		wasmRootDir:   machPath,
-		arbosVersion:  cr.ArbosVersion,
 	}
 	testBlockValidatorSimple(t, opts)
 }

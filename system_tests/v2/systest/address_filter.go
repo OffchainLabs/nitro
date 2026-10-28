@@ -27,13 +27,10 @@ const (
 
 var addressFilterSalt = uuid.MustParse("3ccf0cbf-b23f-47ba-9c2f-4e7bd672b4c7")
 
-// newAddressFilter returns a nil backend unless spec asks for a filter. The fake S3
+// newAddressFilter turns on filtering in execCfg and returns its fake S3. The fake S3
 // has to exist before the build because the node syncs the bucket in Initialize.
-func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) gofakes3.Backend {
+func newAddressFilter(t *testing.T, execCfg *gethexec.Config) gofakes3.Backend {
 	t.Helper()
-	if !spec.AddressFilter {
-		return nil
-	}
 	emptyList, err := hashListJSON(nil)
 	if err != nil {
 		t.Fatalf("empty address filter list: %v", err)
@@ -67,11 +64,11 @@ func newAddressFilter(t *testing.T, spec Spec, execCfg *gethexec.Config) gofakes
 }
 
 // SetFilteredAddresses replaces the filtered set with addrs and returns once
-// the node has synced it. Only a WithAddressFilter scenario's sequencer has a filter.
+// the node has synced it. Only a node given AddressFilter has a filter.
 func (h *L2Handle) SetFilteredAddresses(addrs ...common.Address) {
 	e := h.e
 	e.t.Helper()
-	e.NotNil(h.addressFilter, "%s has no address filter; the scenario needs WithAddressFilter", h.name)
+	e.NotNil(h.addressFilter, "%s has no address filter; give it systest.AddressFilter()", h.name)
 	body, err := hashListJSON(addrs)
 	e.Require(err)
 	_, err = h.addressFilter.PutObject(addressFilterBucket, addressFilterObjectKey, map[string]string{},

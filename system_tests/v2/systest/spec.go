@@ -103,7 +103,7 @@ type Topology int
 const (
 	TopologyL2Only    Topology = iota // L2-only sequencer, no parent chain
 	TopologyL1L2                      // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                 // L1 + sequencer L2 + follower L2
+	TopologyMultiNode                 // sequencer L2 + follower L2, plus L1 when the test has a parent chain
 )
 
 // Spec is the resolved per-variant config. Scenarios receive it by value on
@@ -131,13 +131,12 @@ type Spec struct {
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
 	// (Off by default — tests use the in-process Client).
 	ExposeRPC bool
-	// AddressFilter enables transaction filtering on the sequencer, backed by a fake S3 list.
-	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
 	l1HTTP             bool
+	parentChain        bool
 	// moduleRoot names the target/machines directory the rollup deploys on. Empty means the
 	// `latest` machine.
 	moduleRoot string

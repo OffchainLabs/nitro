@@ -23,7 +23,8 @@
 //
 //   - the L2 sequencer alone, weight 1
 //   - a parent chain, from [WithL1] or an option that needs one, weight 2
-//   - an L2 follower from [WithFollower], weight 3
+//   - an L2 follower from [WithFollower], weight 3, which reads the sequencer's
+//     feed when the test has no parent chain
 //
 // Any test that validates or has more than one follower weighs 4, and no option
 // sets weight directly. [WithSequencer] and [WithFollower] take node options
@@ -47,6 +48,9 @@
 // It runs after the scenario returns and validates through the last block that
 // holds a non-internal transaction.
 // It uses JIT unless [WithValidator] or [MatrixValidator] picks another validator.
+//
+// [WithSetup] runs before the scenario. [WithCheck] runs after it passes,
+// following the harness's own checks such as validation.
 //
 // [WithCategory] moves a test out of the default category. [Compose] combines
 // options into one reusable preset:

@@ -162,7 +162,6 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true})(b)
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
-	WithAddressFilter()(b)
 	WithL1HTTP()(b)
 	WithModuleRoot("mel")(b)
 	spec := b.freeze("")
@@ -174,9 +173,6 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	}
 	if !spec.ExposeRPC {
 		t.Fatal("WithRPCEndpoints did not set Spec.ExposeRPC")
-	}
-	if !spec.AddressFilter {
-		t.Fatal("WithAddressFilter did not set Spec.AddressFilter")
 	}
 	if !spec.l1HTTP {
 		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")

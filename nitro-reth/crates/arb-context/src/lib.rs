@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize},
+        atomic::{AtomicBool, AtomicUsize},
     },
 };
 
@@ -72,8 +72,8 @@ pub struct BlockCtx {
     pub l2_block_number: u64,
     pub allow_debug_precompiles: bool,
     pub code_size_limit: usize,
-    /// Live counter mutated by the executor between transactions in the same block.
-    pub current_gas_backlog: AtomicU64,
+    /// The block header's base fee, kept when `eth_call` lowers the EVM base fee to zero.
+    pub header_base_fee: u64,
     /// Set by an owner setter when a transaction changes a per-tx state
     /// parameter (fee collectors, minimum base fee, brotli level, calldata
     /// pricing); the executor refreshes its cached values after the transaction.
@@ -106,7 +106,7 @@ impl std::fmt::Debug for BlockCtx {
             .field("l1_block_number_for_evm", &self.l1_block_number_for_evm)
             .field("l2_block_number", &self.l2_block_number)
             .field("allow_debug_precompiles", &self.allow_debug_precompiles)
-            .field("current_gas_backlog", &self.current_gas_backlog)
+            .field("header_base_fee", &self.header_base_fee)
             .field("chain_caches", &self.chain_caches)
             .field("recent_wasms", &self.recent_wasms)
             .field("arbos_state_cached", &self.arbos_state.get().is_some())
@@ -149,12 +149,17 @@ impl BlockCtx {
             l2_block_number,
             allow_debug_precompiles,
             code_size_limit,
-            current_gas_backlog: AtomicU64::new(0),
+            header_base_fee: 0,
             state_params_dirty: AtomicBool::new(false),
             chain_caches,
             recent_wasms: Mutex::new(RecentWasms::default()),
             arbos_state: OnceLock::new(),
         }
+    }
+
+    pub fn with_header_base_fee(mut self, header_base_fee: u64) -> Self {
+        self.header_base_fee = header_base_fee;
+        self
     }
 
     /// Borrow the cached [`ArbosState`], constructing it on first call via
@@ -169,16 +174,6 @@ impl BlockCtx {
             .get_or_init(|| arbos_from_input_system(backend, SystemBurner::new(None, false)))
             .as_ref()
             .map_err(Clone::clone)
-    }
-
-    pub fn current_gas_backlog(&self) -> u64 {
-        self.current_gas_backlog
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    pub fn set_current_gas_backlog(&self, value: u64) {
-        self.current_gas_backlog
-            .store(value, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Insert an L1 block number into the cache, retaining a rolling window
