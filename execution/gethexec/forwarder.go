@@ -122,10 +122,6 @@ func (f *TxForwarder) ctxWithTimeout() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(f.ctx, f.timeout)
 }
 
-// PublishTransaction relays the submission to the forwarding target over the RPC method the
-// params select: eth_sendRawTransactionSync in WaitForExecution, which carries no conditional
-// options, and eth_sendRawTransaction or eth_sendRawTransactionConditional otherwise. A
-// completion mode that returns a receipt reads it back from the target that sequenced the tx.
 func (f *TxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if !f.enabled.Load() {
 		return nil, ErrNoSequencer
