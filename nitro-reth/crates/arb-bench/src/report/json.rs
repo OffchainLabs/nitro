@@ -2,10 +2,13 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::path::Path;
 
+use eyre::ensure;
+
 use crate::{
     metrics::RunResult,
+    record::{BenchRecord, RECORD_VERSION},
     report::compare::ComparisonReport,
-    runner::{abba::AbbaResult, bench::BenchResult},
+    runner::abba::AbbaResult,
 };
 
 pub fn write_run_result(result: &RunResult, path: &Path) -> eyre::Result<()> {
@@ -20,8 +23,8 @@ pub fn write_comparison(report: &ComparisonReport, path: &Path) -> eyre::Result<
     write_json(report, path)
 }
 
-pub fn write_bench_result(result: &BenchResult, path: &Path) -> eyre::Result<()> {
-    write_json(result, path)
+pub fn write_bench_record(record: &BenchRecord, path: &Path) -> eyre::Result<()> {
+    write_json(record, path)
 }
 
 pub fn read_run_result(path: &Path) -> eyre::Result<RunResult> {
@@ -32,6 +35,18 @@ pub fn read_run_result(path: &Path) -> eyre::Result<RunResult> {
 pub fn read_abba_result(path: &Path) -> eyre::Result<AbbaResult> {
     let bytes = std::fs::read(path)?;
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub fn read_bench_record(path: &Path) -> eyre::Result<BenchRecord> {
+    let bytes = std::fs::read(path)?;
+    let record: BenchRecord = serde_json::from_slice(&bytes)?;
+    ensure!(
+        record.version == RECORD_VERSION,
+        "unsupported record version {} in {}",
+        record.version,
+        path.display()
+    );
+    Ok(record)
 }
 
 fn write_json<T: serde::Serialize>(value: &T, path: &Path) -> eyre::Result<()> {
@@ -73,5 +88,23 @@ mod tests {
         let r2 = read_run_result(&path).unwrap();
         assert_eq!(r2.blocks.len(), 1);
         assert_eq!(r2.manifest_name, "t");
+    }
+
+    #[test]
+    fn bench_record_round_trips_and_rejects_other_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        let record = BenchRecord::new("abc".into(), "local".into(), vec![]);
+        write_bench_record(&record, &path).unwrap();
+        assert_eq!(read_bench_record(&path).unwrap(), record);
+
+        let mut other = record.clone();
+        other.version += 1;
+        write_bench_record(&other, &path).unwrap();
+        let err = read_bench_record(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("unsupported record version"),
+            "{err}"
+        );
     }
 }

@@ -8,11 +8,10 @@ use arbutil::{
         api::{Gas, Ink},
         user::UserOutcomeKind,
     },
-    format::DebugBytes,
     heapify,
 };
 use caller_env::{GuestPtr, MemAccess, static_caller::StaticMem};
-use prover::{machine::Module, programs::config::StylusConfig};
+use prover::programs::config::StylusConfig;
 
 use crate::program::{Program, current_requester};
 
@@ -59,46 +58,23 @@ pub unsafe extern "C" fn programs__activate_v2(
     err_buf: GuestPtr,
     err_buf_len: usize,
 ) -> usize {
-    unsafe {
-        let wasm = StaticMem.read_slice(wasm_ptr, wasm_size);
-        let codehash = &read_bytes32(codehash);
-        let debug = debug != 0;
-
-        let page_limit = StaticMem.read_u16(pages_ptr);
-        let gas_left = &mut StaticMem.read_u64(gas_ptr);
-        match Module::activate(
-            &wasm,
-            codehash,
-            stylus_version,
-            arbos_version_for_activation,
-            page_limit,
-            debug,
-            gas_left,
-            0,
-        ) {
-            Ok((module, data)) => {
-                StaticMem.write_u64(gas_ptr, *gas_left);
-                StaticMem.write_u16(pages_ptr, data.footprint);
-                StaticMem.write_u32(asm_estimate_ptr, data.asm_estimate);
-                StaticMem.write_u16(init_cost_ptr, data.init_cost);
-                StaticMem.write_u16(cached_init_cost_ptr, data.cached_init_cost);
-                StaticMem.write_slice(module_hash_ptr, module.hash().as_slice());
-                0
-            }
-            Err(error) => {
-                let mut err_bytes = error.wrap_err("failed to activate").debug_bytes();
-                err_bytes.truncate(err_buf_len);
-                StaticMem.write_slice(err_buf, &err_bytes);
-                StaticMem.write_u64(gas_ptr, 0);
-                StaticMem.write_u16(pages_ptr, 0);
-                StaticMem.write_u32(asm_estimate_ptr, 0);
-                StaticMem.write_u16(init_cost_ptr, 0);
-                StaticMem.write_u16(cached_init_cost_ptr, 0);
-                StaticMem.write_slice(module_hash_ptr, Bytes32::default().as_slice());
-                err_bytes.len()
-            }
-        }
-    }
+    caller_env::stylus_activation::activate_v2(
+        &mut StaticMem,
+        wasm_ptr,
+        wasm_size as u32,
+        pages_ptr,
+        asm_estimate_ptr,
+        init_cost_ptr,
+        cached_init_cost_ptr,
+        stylus_version,
+        arbos_version_for_activation,
+        debug,
+        codehash,
+        module_hash_ptr,
+        gas_ptr,
+        err_buf,
+        err_buf_len as u32,
+    ) as usize
 }
 
 unsafe fn read_bytes32(ptr: GuestPtr) -> Bytes32 {
