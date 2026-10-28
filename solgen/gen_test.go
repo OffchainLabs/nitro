@@ -169,7 +169,7 @@ func TestCompareGenerations_NamesTheAdjacentGenerationsThatDiffer(t *testing.T) 
 	}
 }
 
-func TestAssignModules_EmitsSharedPackagesFromCurrentAndVersionedPackagesPerGeneration(t *testing.T) {
+func TestAssignModules_EmitsSharedDirectoriesFromCurrentAndVersionedDirectoriesPerGeneration(t *testing.T) {
 	gens := []loadedGeneration{
 		generationOf("v3_2_0", map[string][]string{
 			"bridge": {"Bridge"},
@@ -191,7 +191,6 @@ func TestAssignModules_EmitsSharedPackagesFromCurrentAndVersionedPackagesPerGene
 			current: "v3_2_0",
 			want: map[string][]string{
 				"bridgegen":                 {"Bridge@v3_2_0"},
-				"rollupgen":                 {"RollupAdmin@v3_2_0", "RollupCore@v3_2_0"},
 				"v3_2_0/rollupgen":          {"RollupAdmin@v3_2_0", "RollupCore@v3_2_0"},
 				"mel0/rollupgen":            {"RollupAdmin@mel0", "RollupCore@mel0"},
 				"mel0/rollup_transitiongen": {"ITransition@mel0"},
@@ -201,8 +200,6 @@ func TestAssignModules_EmitsSharedPackagesFromCurrentAndVersionedPackagesPerGene
 			current: "mel0",
 			want: map[string][]string{
 				"bridgegen":                 {"Bridge@mel0"},
-				"rollupgen":                 {"RollupAdmin@mel0", "RollupCore@mel0"},
-				"rollup_transitiongen":      {"ITransition@mel0"},
 				"v3_2_0/rollupgen":          {"RollupAdmin@v3_2_0", "RollupCore@v3_2_0"},
 				"mel0/rollupgen":            {"RollupAdmin@mel0", "RollupCore@mel0"},
 				"mel0/rollup_transitiongen": {"ITransition@mel0"},
@@ -216,6 +213,24 @@ func TestAssignModules_EmitsSharedPackagesFromCurrentAndVersionedPackagesPerGene
 			got := moduleContents(assignModules(gens, tt.current, versioned))
 			if !maps.EqualFunc(got, tt.want, slices.Equal[[]string]) {
 				t.Fatalf("assignModules() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestModulePath_NamesTheGenerationOnlyForVersionedDirectories(t *testing.T) {
+	versioned := map[string]bool{"rollup": true}
+	tests := []struct {
+		dir  string
+		want string
+	}{
+		{dir: "rollup", want: filepath.Join("mel0", "rollupgen")},
+		{dir: "node-interface", want: "node_interfacegen"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dir, func(t *testing.T) {
+			if got := modulePath(tt.dir, "mel0", versioned); got != tt.want {
+				t.Fatalf("modulePath(%q) = %q, want %q", tt.dir, got, tt.want)
 			}
 		})
 	}

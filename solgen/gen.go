@@ -51,6 +51,13 @@ func (m moduleSet) get(dir string) *moduleInfo {
 	return m[dir]
 }
 
+func (m moduleSet) mustGet(dir string) *moduleInfo {
+	if m[dir] == nil {
+		log.Fatal("no generated package at solgen/go/", dir)
+	}
+	return m[dir]
+}
+
 func (m *moduleInfo) addArtifact(artifact HardHatArtifact) {
 	m.add(newContract(artifact))
 }
@@ -186,8 +193,8 @@ func main() {
 	if _, err := os.Stat(blockscout); err != nil {
 		fmt.Println("skipping abi export since blockscout is not present")
 	} else {
-		modules["precompilesgen"].exportABIs(blockscout)
-		modules["node_interfacegen"].exportABIs(blockscout)
+		modules.mustGet("precompilesgen").exportABIs(blockscout)
+		modules.mustGet(modulePath("node-interface", current.Name, versioned)).exportABIs(blockscout)
 		fmt.Println("successfully exported abi files")
 	}
 }
@@ -370,15 +377,19 @@ func assignModules(gens []loadedGeneration, current string, versioned map[string
 	modules := moduleSet{}
 	for _, gen := range gens {
 		for _, dir := range slices.Sorted(maps.Keys(gen.artifacts)) {
-			if gen.Name == current {
-				modules.get(moduleName(dir)).addContracts(gen.artifacts[dir])
-			}
-			if versioned[dir] {
-				modules.get(filepath.Join(gen.Name, moduleName(dir))).addContracts(gen.artifacts[dir])
+			if versioned[dir] || gen.Name == current {
+				modules.get(modulePath(dir, gen.Name, versioned)).addContracts(gen.artifacts[dir])
 			}
 		}
 	}
 	return modules
+}
+
+func modulePath(dir string, gen string, versioned map[string]bool) string {
+	if versioned[dir] {
+		return filepath.Join(gen, moduleName(dir))
+	}
+	return moduleName(dir)
 }
 
 // Precompile bindings come from contracts-local.
