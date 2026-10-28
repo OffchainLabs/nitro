@@ -25,6 +25,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/timeboost"
+	"github.com/offchainlabs/nitro/util/ctxhelper"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
@@ -115,177 +116,128 @@ func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
 	}
 }
 
-func (f *TxForwarder) ctxWithTimeout() (context.Context, context.CancelFunc) {
-	if f.timeout == time.Duration(0) {
-		return context.WithCancel(f.ctx)
+func (f *TxForwarder) forwardAsWithTimeout(timeout time.Duration, attempt func(context.Context, *ethclient.Client, *rpc.Client) (map[string]interface{}, error)) (map[string]interface{}, error) {
+	if !f.enabled.Load() {
+		return nil, ErrNoSequencer
 	}
-	return context.WithTimeout(f.ctx, f.timeout)
+	ctx, cancel := ctxhelper.WithTimeoutOrCancel(f.ctx, timeout)
+	defer cancel()
+
+	for pos, rpcClient := range f.rpcClients {
+		res, err := attempt(ctx, f.ethClients[pos], rpcClient)
+		if err == nil {
+			return res, nil
+		}
+		if returnErr := terminalError(ctx, err); returnErr != nil {
+			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
+			return nil, returnErr
+		}
+		log.Warn("error forwarding transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
+	}
+	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
+	return nil, errors.New("failed to publish transaction to any of the forwarding targets")
+}
+
+func (f *TxForwarder) forwardAs(attempt func(context.Context, *ethclient.Client, *rpc.Client) (map[string]interface{}, error)) (map[string]interface{}, error) {
+	return f.forwardAsWithTimeout(f.timeout, attempt)
 }
 
 // PublishTransaction relays the submission to the forwarding target over the RPC method the
 // mode needs. The caller's context is ignored on purpose: once the target has the tx it may
 // sequence it.
-func (f *TxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
-	if !f.enabled.Load() {
-		return nil, ErrNoSequencer
-	}
+func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	switch params.WaitMode {
-	case arbitrum_types.ProvisionalReceiptAtExecution:
-		// eth_sendRawTransactionSync carries no conditional options.
+	case arbitrum_types.ProvisionalReceiptAtExecution, arbitrum_types.FinalReceiptAtCompletion:
 		if params.Conditional != nil {
 			return nil, errors.New("conditional options cannot be forwarded with eth_sendRawTransactionSync")
 		}
-		return f.forwardSync(tx, params.Timeout)
-	case arbitrum_types.FinalReceiptAtCompletion:
-		pos, err := f.forwardCompletion(tx, params.Conditional)
-		if err != nil {
-			return nil, err
+		timeout := f.timeout
+		if params.Timeout != 0 {
+			timeout += params.Timeout
 		}
-		return f.finalReceipt(pos, tx)
+		return f.forwardAsWithTimeout(timeout, func(
+			ctx context.Context,
+			ethClient *ethclient.Client,
+			rpcClient *rpc.Client,
+		) (map[string]interface{}, error) {
+			// Note, not using `ethClient.SendTransactionSync` because standard `types.Receipt` does not carry nitro specific fields.
+			rawTx, err := tx.MarshalBinary()
+			if err != nil {
+				return nil, err
+			}
+
+			timeoutMs := uint64(params.Timeout.Milliseconds()) // #nosec G115 -- geth resolves a positive timeout
+
+			var reply map[string]json.RawMessage
+			err = rpcClient.CallContext(ctx, &reply, "eth_sendRawTransactionSync", hexutil.Bytes(rawTx), timeoutMs)
+			if err != nil {
+				return nil, err
+			} else {
+				return extractReceipt(reply), nil
+			}
+		})
+
 	case arbitrum_types.NoReceiptAtCompletion, arbitrum_types.NoReceiptAtAdmission:
-		// No RPC method answers at admission: the target answers no earlier than the seal.
-		_, err := f.forwardCompletion(tx, params.Conditional)
-		return nil, err
+		if params.Conditional != nil {
+			return f.forwardAs(func(
+				ctx context.Context,
+				ethClient *ethclient.Client,
+				rpcClient *rpc.Client,
+			) (map[string]interface{}, error) {
+				return nil, arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, params.Conditional)
+			})
+		} else {
+			return f.forwardAs(func(
+				ctx context.Context,
+				ethClient *ethclient.Client,
+				rpcClient *rpc.Client,
+			) (map[string]interface{}, error) {
+				return nil, ethClient.SendTransaction(ctx, tx)
+			})
+		}
 	default:
 		return nil, fmt.Errorf("unsupported wait mode %v", params.WaitMode)
 	}
 }
 
-// forwardCompletion sends tx over eth_sendRawTransaction, or eth_sendRawTransactionConditional
-// when it carries options, trying the targets in order, and returns the position of the target
-// that accepted it; the target answers once the tx is sequenced.
-func (f *TxForwarder) forwardCompletion(tx *types.Transaction, options *arbitrum_types.ConditionalOptions) (int, error) {
-	ctx, cancelFunc := f.ctxWithTimeout()
-	defer cancelFunc()
-	for pos, rpcClient := range f.rpcClients {
-		var err error
-		if options == nil {
-			err = f.ethClients[pos].SendTransaction(ctx, tx)
-		} else {
-			err = arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, options)
-		}
-		if err == nil {
-			return pos, nil
-		}
-		if returnErr := terminalError(ctx, err); returnErr != nil {
-			log.Warn("error forwarding transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
-			return pos, returnErr
-		}
-		log.Warn("error forwarding transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
-	}
-	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
-	return 0, errors.New("failed to publish transaction to any of the forwarding targets")
-}
-
-// finalReceipt reads the receipt of a tx the target at pos has sequenced.
-func (f *TxForwarder) finalReceipt(pos int, tx *types.Transaction) (map[string]interface{}, error) {
-	ctx, cancelFunc := f.ctxWithTimeout()
-	defer cancelFunc()
-	var reply map[string]json.RawMessage
-	if err := f.rpcClients[pos].CallContext(ctx, &reply, "eth_getTransactionReceipt", tx.Hash()); err != nil {
-		return nil, err
-	}
-	if reply == nil {
-		return nil, fmt.Errorf("forwarding target %s has no receipt for sequenced tx %s", f.targets[pos], tx.Hash())
-	}
+func extractReceipt(reply map[string]json.RawMessage) map[string]interface{} {
 	receipt := make(map[string]interface{}, len(reply))
 	for k, v := range reply {
 		receipt[k] = v
 	}
-	return receipt, nil
-}
-
-// forwardSync sends eth_sendRawTransactionSync to the forwarding target and relays its reply,
-// receipt or error, unchanged.
-func (f *TxForwarder) forwardSync(tx *types.Transaction, timeout time.Duration) (map[string]interface{}, error) {
-	rawTx, err := tx.MarshalBinary()
-	if err != nil {
-		return nil, err
-	}
-	// Like forwardCompletion, ignore the caller's context. The target starts its timeout wait
-	// only after it has submitted the tx, which the connection timeout already bounds for a
-	// plain send, so allow both; otherwise a sequenced tx could end in a bare deadline error
-	// instead of the target's receipt or timeout.
-	ctx, cancelFunc := context.WithCancel(f.ctx)
-	defer cancelFunc()
-	if f.timeout != 0 {
-		var cancelTimeout context.CancelFunc
-		ctx, cancelTimeout = context.WithTimeout(ctx, f.timeout+timeout)
-		defer cancelTimeout()
-	}
-	timeoutMs := uint64(timeout.Milliseconds()) // #nosec G115 -- geth resolves a positive timeout
-	for pos, rpcClient := range f.rpcClients {
-		var reply map[string]json.RawMessage
-		err := rpcClient.CallContext(ctx, &reply, "eth_sendRawTransactionSync", hexutil.Bytes(rawTx), timeoutMs)
-		if err == nil {
-			receipt := make(map[string]interface{}, len(reply))
-			for k, v := range reply {
-				receipt[k] = v
-			}
-			return receipt, nil
-		}
-		if returnErr := terminalError(ctx, err); returnErr != nil {
-			log.Warn("error forwarding sync transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
-			return nil, returnErr
-		}
-		log.Warn("error forwarding sync transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
-	}
-	log.Error("Failed to publish sync transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
-	return nil, errors.New("failed to publish transaction to any of the forwarding targets")
+	return receipt
 }
 
 func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *timeboost.ExpressLaneSubmission) error {
 	if !f.enabled.Load() {
 		return ErrNoSequencer
 	}
-	ctx, cancelFunc := f.ctxWithTimeout()
-	defer cancelFunc()
-	for pos, rpcClient := range f.rpcClients {
-		err := sendExpressLaneTransactionRPC(ctx, rpcClient, msg)
-		if err == nil {
-			return nil
+	_, err := f.forwardAs(func(
+		ctx context.Context,
+		ethClient *ethclient.Client,
+		rpcClient *rpc.Client,
+	) (map[string]interface{}, error) {
+		jsonMsg, err := msg.ToJson()
+		if err != nil {
+			return nil, err
 		}
-		if returnErr := terminalError(ctx, err); returnErr != nil {
-			log.Warn("error forwarding express lane transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
-			return returnErr
-		}
-		log.Warn("error forwarding express lane transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
-	}
-	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
-	return errors.New("failed to publish transaction to any of the forwarding targets")
-}
-
-func sendExpressLaneTransactionRPC(ctx context.Context, rpcClient *rpc.Client, msg *timeboost.ExpressLaneSubmission) error {
-	jsonMsg, err := msg.ToJson()
-	if err != nil {
-		return err
-	}
-	return rpcClient.CallContext(ctx, nil, "timeboost_sendExpressLaneTransaction", jsonMsg)
+		return nil, rpcClient.CallContext(ctx, nil, "timeboost_sendExpressLaneTransaction", jsonMsg)
+	})
+	return err
 }
 
 func (f *TxForwarder) PublishAuctionResolutionTransaction(inctx context.Context, tx *types.Transaction) error {
 	if !f.enabled.Load() {
 		return ErrNoSequencer
 	}
-	ctx, cancelFunc := f.ctxWithTimeout()
-	defer cancelFunc()
-	for pos, rpcClient := range f.rpcClients {
-		err := sendAuctionResolutionTransactionRPC(ctx, rpcClient, tx)
-		if err == nil {
-			return nil
-		}
-		if returnErr := terminalError(ctx, err); returnErr != nil {
-			log.Warn("error forwarding auction resolution transaction, returning error to client without trying other targets", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err, "returning", returnErr)
-			return returnErr
-		}
-		log.Warn("error forwarding auction resolution transaction, trying next target if available", "target", f.targets[pos], "pos", pos, "total targets", len(f.rpcClients), "err", err)
-	}
-	log.Error("Failed to publish transaction to any of the forwarding targets", "numTargets", len(f.rpcClients))
-	return errors.New("failed to publish transaction to any of the forwarding targets")
-}
-
-func sendAuctionResolutionTransactionRPC(ctx context.Context, rpcClient *rpc.Client, tx *types.Transaction) error {
-	return rpcClient.CallContext(ctx, nil, "auctioneer_submitAuctionResolutionTransaction", tx)
+	_, err := f.forwardAs(func(
+		ctx context.Context,
+		ethClient *ethclient.Client,
+		rpcClient *rpc.Client,
+	) (map[string]interface{}, error) {
+		return nil, rpcClient.CallContext(ctx, nil, "auctioneer_submitAuctionResolutionTransaction", tx)
+	})
+	return err
 }
 
 const cacheUpstreamHealth = 2 * time.Second
@@ -317,7 +269,7 @@ func (f *TxForwarder) Initialize(inctx context.Context) error {
 	if f.ctx == nil {
 		f.ctx = inctx
 	}
-	ctx, cancelFunc := f.ctxWithTimeout()
+	ctx, cancelFunc := ctxhelper.WithTimeoutOrCancel(f.ctx, f.timeout)
 	defer cancelFunc()
 	var targets []string
 	var lastError error

@@ -731,15 +731,9 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// PublishTransaction forwards while this sequencer is on standby. Locally it answers at the
-// point params.WaitMode names, with the receipt the mode names: the provisional one at
-// execution, the final one at completion, or none. params.Timeout bounds the wait and
-// withdraws a tx that has not been answered; zero means no request bound, but the queue
-// timeout and the abort deadline of submitLocally still apply.
 func (s *Sequencer) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(ctx, tx, params)
-		// ErrNoSequencer: the forwarder was disabled before sending, so the tx is not sent yet.
 		if !errors.Is(err, ErrNoSequencer) {
 			return receipt, err
 		}
@@ -753,12 +747,11 @@ func (s *Sequencer) PublishTransaction(ctx context.Context, tx *types.Transactio
 		return nil, res.Err
 	}
 	if !params.WaitMode.ReturnsReceipt() {
-		// NoReceiptAtAdmission is served as NoReceiptAtCompletion: the submitter waited for the seal.
 		return nil, nil
 	}
 	if params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 		if res.Value == nil {
-			return nil, errors.New("execution result carried no details")
+			return nil, errors.New("execution result carried no receipt")
 		}
 		return marshalProvisionalReceipt(res.Value, s.execEngine.bc.Config()), nil
 	}
@@ -790,9 +783,6 @@ func (s *Sequencer) finalReceipt(ctx context.Context, tx *types.Transaction) (ma
 	return arbitrum.MarshalReceipt(receipt, lookup.BlockHash, lookup.BlockIndex, signer, tx, int(lookup.Index), bc.Config(), header, blockMetadata), nil // #nosec G115
 }
 
-// submitLocally queues tx on this sequencer and waits for its answer as params ask; the
-// queued tx lives for the queue timeout, is withdrawn if ctx or params.Timeout ends before it
-// is answered, and the result arrives on the item's result channel.
 func (s *Sequencer) submitLocally(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (submissionResult, error) {
 	config := s.config()
 	release := func() {}
