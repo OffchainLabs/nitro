@@ -4,6 +4,386 @@ All notable changes to this project will be documented in this file.
 
 The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
+## [v3.13.0](https://github.com/OffchainLabs/nitro/compare/v3.12.0...v3.13.0) - 2026-10-26
+
+### Security
+
+- Feed relay client IP detection is now configurable via `--node.feed.output.client-ip-header` (defaults to `CF-Connecting-IP`) and `--node.feed.output.client-ip-from-socket` (use the TCP socket address instead of a proxy header), and header values reporting non-public addresses are rejected instead of falling back to the socket address, preventing per-IP connection limit evasion via spoofed headers. [[commit]](https://github.com/OffchainLabs/nitro/commit/596ba1f2c33cd318c5520b8f3f63852e74ba3d6e)
+
+### Configuration
+
+- `execution.stylus-target.amd64` default now includes the `popcnt` CPU feature. [[commit]](https://github.com/OffchainLabs/nitro/commit/0a653001368ca7773e567200efd6eb76f5b572ff)
+- **Breaking:** legacy Arbitrum genesis rejected by `--chain`; use chain-info or `--genesis`. [[commit]](https://github.com/OffchainLabs/nitro/commit/2dd74e553058b646297071c523c9364aa66a90c4)
+- **Breaking:** Removed the `--node.message-extraction.*` flags; delete them from config files. [[commit]](https://github.com/OffchainLabs/nitro/commit/fe56d731e6f63e12f3eee526a299f0095c5b68b7)
+- **Breaking:** Removed `execution.expose-multi-gas`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- **Breaking:** Removed `blocks-reexecutor.validate-multigas`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Added `execution.sequencer.pga.size-penalty-exponent`. [[commit]](https://github.com/OffchainLabs/nitro/commit/102eb8ba943d9396e25df716199f9aebd0fd95f5)
+- Added `--conf.url` to load a config file from a URL, refetched every `--conf.reload-interval`. [[commit]](https://github.com/OffchainLabs/nitro/commit/14ac1bb3b710efd4b28ab8ea345a387440f45209)
+- Added `--conf.url-max-size` to limit the size of the config file downloaded from `--conf.url`. [[commit]](https://github.com/OffchainLabs/nitro/commit/14ac1bb3b710efd4b28ab8ea345a387440f45209)
+- Added `--conf.url-timeout` to set the timeout for downloading the `--conf.url` config file. [[commit]](https://github.com/OffchainLabs/nitro/commit/14ac1bb3b710efd4b28ab8ea345a387440f45209)
+- **Breaking:** removed `execution.caching.state-size-tracking`; geth retired the state sizer. [[commit]](https://github.com/OffchainLabs/nitro/commit/ab091042ac196f3d6bcba8760972709f585c99b0)
+- **Breaking:** GCS DAS `access-token` and `access-token-file` accept only service account JSON. [[commit]](https://github.com/OffchainLabs/nitro/commit/ab091042ac196f3d6bcba8760972709f585c99b0)
+- Add `pruning.enable` to `transaction-filterer`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Add `pruning.parent-chain.connection` to `transaction-filterer`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Add `pruning.parent-chain.bridge` to `transaction-filterer`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Add `pruning.child-chain.connection` to `transaction-filterer`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Add `pruning.start-parent-block` to `transaction-filterer`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Add `pruning.poll-interval` to `transaction-filterer`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Add `pruning.parent-block-chunk-size` to `transaction-filterer`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- `execution.forwarder.max-idle-connections` default raised from 1 to 50. [[commit]](https://github.com/OffchainLabs/nitro/commit/63d39795f8557fd2b5c4135be0a0301fda321811)
+- Added `--node.sync-monitor.feed-wait-timeout` (default `5m`) to cap the wait for a feed message. [[commit]](https://github.com/OffchainLabs/nitro/commit/46808f3439a8c4224ef7bed61940c4543dbbf524)
+- Add `execution.rpc.tx-sync-forward` (default false) to enable that routing. [[commit]](https://github.com/OffchainLabs/nitro/commit/1e499469ceb3828bb79986cdb0920895badbfc13)
+
+### Added
+
+- Added the `arb/sequencer/pga/rounds/blocksizefilled` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/102eb8ba943d9396e25df716199f9aebd0fd95f5)
+- Add `arb/tx_filterer/delete_success_total` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Add `arb/tx_filterer/delete_failure_total` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Add `arb/tx_filterer/unfilter_queue_depth` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- Forwarders and standby sequencers can relay eth_sendRawTransactionSync to the active sequencer. [[commit]](https://github.com/OffchainLabs/nitro/commit/1e499469ceb3828bb79986cdb0920895badbfc13)
+
+### Changed
+
+- `jit` now runs the Stylus host by executing the machine's own `user_host.wasm`, `program_exec.wasm` and `forward.wasm` instead of its native reimplementation, so its hostio semantics follow the machine being validated rather than the version `jit` was built at. It takes `--machine-dir <dir>` in place of `--binary <dir>/replay.wasm`, and a machine directory that does not carry the library modules is rejected. [[commit]](https://github.com/OffchainLabs/nitro/commit/b41e2719501eb203897966265cee7784afe6ce44)
+- Update go-ethereum to the v1.17.5 merge. New pebble databases are created with pebble v2, while existing v1-format databases keep opening with pebble v1. [[commit]](https://github.com/OffchainLabs/nitro/commit/df2684e2ad29cf234ba2551a15033cec8901d69a)
+- arb-reth now instruments Stylus programs with the prover's middlewares instead of its own copy. [[commit]](https://github.com/OffchainLabs/nitro/commit/496a5a885646a28e0e559962f262d97a6edd2b8f)
+- Ephemeral error log throttling matches known errors by identity, not message text. [[commit]](https://github.com/OffchainLabs/nitro/commit/a3eac4add462d474cfa744f044db27bb3468b360)
+- Lower noisy per-message logs emitted while catching up to the chain to debug level. [[commit]](https://github.com/OffchainLabs/nitro/commit/997342974141038a961541b73a19dc921d19897d)
+- `0x8033` is now `GetParentChainInput`, serving the target block hash and MEL config address. [[commit]](https://github.com/OffchainLabs/nitro/commit/5e15f4f8de044b5471e3c66fa8c439a10e5e103a)
+- The PGA boost of transactions left out of a block sealed for data size now shrinks with size. [[commit]](https://github.com/OffchainLabs/nitro/commit/102eb8ba943d9396e25df716199f9aebd0fd95f5)
+- `arb/sequencer/pga/rounds/blockfilled` now counts only rounds ended by the block gas limit. [[commit]](https://github.com/OffchainLabs/nitro/commit/102eb8ba943d9396e25df716199f9aebd0fd95f5)
+- **Breaking:** Transaction feed v2 adds a `kind` field and a `PGARoundEnd` message. [[commit]](https://github.com/OffchainLabs/nitro/commit/02612681ef0005300440c150fef2ca9be6f6beb4)
+- Clearer startup error when the block validator uses `current-module-root=current` without the staker. [[commit]](https://github.com/OffchainLabs/nitro/commit/cd8c18300c2e3efb8e8a566772937da21cc81d08)
+- Updated go-ethereum to v1.17.6. [[commit]](https://github.com/OffchainLabs/nitro/commit/ab091042ac196f3d6bcba8760972709f585c99b0)
+- Conditional txs are checked for funds, nonce and gas before their conditions. [[commit]](https://github.com/OffchainLabs/nitro/commit/7c5d8caffe1b9892421ac756dfb54deb156a210f)
+- Path-scheme nodes store the state journal in the `triedb` directory instead of the database. [[commit]](https://github.com/OffchainLabs/nitro/commit/cf7b02cca1a191052706567d9aa6ad20834494ae)
+- Updated go-ethereum to v1.17.7. [[commit]](https://github.com/OffchainLabs/nitro/commit/de113502fabb56504305c15a7dc7dae0033d28dd)
+
+### Removed
+
+- **Breaking:** Removed multi-dimensional gas metering and the `multiGasUsed` receipt field. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/total`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/unknown`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/computation`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/historygrowth`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/storageaccessread`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/storageaccesswrite`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/storagegrowth`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/singledim`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/l2calldata`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- Removed metric `arb/multigas_used/wasmcomputation`. [[commit]](https://github.com/OffchainLabs/nitro/commit/227bda2ff89d8d4eee8a6bd88d461f98be321e2f)
+- **Breaking:** Removed the `deploy` binary and the `github.com/offchainlabs/nitro/deploy` package. [[commit]](https://github.com/OffchainLabs/nitro/commit/cb260e27c2de38b160cfebe6965de94628c4aa62)
+
+### Fixed
+
+- Use `L1PricingState.UnitsSinceUpdate` read from L2 to calculate `expectedSurplus` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/3b22e2e0c230860641e02f694c3e68d6970c3ba4)
+- Fixed-memory Stylus programs no longer call `pay_for_memory_grow` on `memory.grow` in arb-reth. [[commit]](https://github.com/OffchainLabs/nitro/commit/496a5a885646a28e0e559962f262d97a6edd2b8f)
+- Fix a crash on node startup failure that hid the original startup error. [[commit]](https://github.com/OffchainLabs/nitro/commit/4caa54a6c2f45e2d7a66df7052e523c379732e52)
+- Fixed a data race between the Redis lock's shutdown and the batch poster's lock probe. [[commit]](https://github.com/OffchainLabs/nitro/commit/a2f8ad1aa79cb52d00353d7e627b7ac5370594b3)
+- Clear zombie entries when the state journal is reset, preventing zombie counts from leaking across transactions and causing `Finalise` to skip deleting empty accounts. [[commit]](https://github.com/OffchainLabs/nitro/commit/34641870700b4eca85840e71344623385fdea590)
+- Fix dbconv failing on databases that have ancient data. [[commit]](https://github.com/OffchainLabs/nitro/commit/9726960c5e6b50bf8246ad3909456ebda508a1ec)
+- Add the missing `Opcode::from_repr` inverse for `0x8033`. [[commit]](https://github.com/OffchainLabs/nitro/commit/5e15f4f8de044b5471e3c66fa8c439a10e5e103a)
+- `scripts/check-build.sh` checks the tools and versions a local build actually needs. [[commit]](https://github.com/OffchainLabs/nitro/commit/62f07e3757a481c032f3c17f6157fa1852290e3a)
+- Log errors fetching safe/finalized message counts instead of silently skipping finality updates. [[commit]](https://github.com/OffchainLabs/nitro/commit/2a2ff10a378a51b3b310b5ed27a0c59276dbd35a)
+- Forwarder now fails over to the next target when a target reports it isn't sequencing. [[commit]](https://github.com/OffchainLabs/nitro/commit/de6057bc80e07a520873109013657ba7474fd832)
+- `arb/delayedsequencer/filtered_tx_wait_seconds` stays current and reads 0 once a halt ends. [[commit]](https://github.com/OffchainLabs/nitro/commit/3d4eff4680e9fc58a2ed622c3e0836f6f44887b2)
+- Tracing now returns an error when reading state fails. [[commit]](https://github.com/OffchainLabs/nitro/commit/940bc96165f62b65017febb00132859d616563b8)
+- Sequencer feed reconnects now honor the configured backoff. [[commit]](https://github.com/OffchainLabs/nitro/commit/2d42c92270fdd0320a9ec2162f31554ec1535ad6)
+- Node shutdown no longer hangs when the execution client never answers a feed-start request. [[commit]](https://github.com/OffchainLabs/nitro/commit/4629e07e93afe6fab7c2f7ad09f864970e9b29dc)
+- Sequencer feed reconnects wait the maximum backoff after being rate limited. [[commit]](https://github.com/OffchainLabs/nitro/commit/a542276d0b80e4b31c0d29938393fc59b4fabc44)
+- The data-streaming receiver drops idle streams on time and no longer crashes on a conflicting chunk. [[commit]](https://github.com/OffchainLabs/nitro/commit/1ec586e2b5d790be5c3d8207d2aeb111c39be40a)
+- Address filter no longer hangs sequencer shutdown or filters transactions without a lookup. [[commit]](https://github.com/OffchainLabs/nitro/commit/239868b0aaa132d0a15ed1acb0227dbafe5ec1cc)
+- `jit` now sets the chain's Stylus version on the store that runs programs, matching the native path. [[commit]](https://github.com/OffchainLabs/nitro/commit/c1f9dd3ea45c56bcf13ff518d2209ea61f5f6ddf)
+- Fix block processing stalls caused by the transaction indexer. [[commit]](https://github.com/OffchainLabs/nitro/commit/8d594912cc0064558d880e73c0d71bca9611af5b)
+- Fixed a rare panic when a component starts a background thread while it shuts down. [[commit]](https://github.com/OffchainLabs/nitro/commit/429e11d575edbf51defa7197bfe552a478c8e05d)
+- `eth_capabilities` now reports the state range of archive nodes and the tx lookup window. [[commit]](https://github.com/OffchainLabs/nitro/commit/cf1b01b79bc92c3b735dd065238b8285a5d57781)
+- The `movePrecompileToAddress` state override now rejects ArbOS precompiles with an explicit error. [[commit]](https://github.com/OffchainLabs/nitro/commit/ff32396e0d1e8dc0ff79037e6c262747b0150d1d)
+- JIT reports a non-boolean Stylus program status as a revert, matching the prover. [[commit]](https://github.com/OffchainLabs/nitro/commit/c4993e2b73227d854a172bcda7988152e7589feb)
+- `make build-replay-env` now rebuilds `replay.wasm` whenever any of its Go sources change. [[commit]](https://github.com/OffchainLabs/nitro/commit/8e5746d49770d6a7f82b13a761a355bdeb6affd1)
+- Feed-following nodes no longer report synced on a cold start before receiving any feed message. [[commit]](https://github.com/OffchainLabs/nitro/commit/46808f3439a8c4224ef7bed61940c4543dbbf524)
+- A sequencer avoiding the lockout for maintenance or shutdown no longer takes it over. [[commit]](https://github.com/OffchainLabs/nitro/commit/f4a13114e005ec4c32e5685ac5acaeb6fec0245d)
+- BoLD no longer overestimates the wait for txs to become safe on fast-block parent chains. [[commit]](https://github.com/OffchainLabs/nitro/commit/fd6de0c4adc5d2fc43d3458222af24a71a0eea5f)
+- The tx pre-checker rejects transactions below the EIP-7623 calldata floor at submission. [[commit]](https://github.com/OffchainLabs/nitro/commit/fbfdb9d2949af6a293606ea431d6eedeb91ecd15)
+- Fix a panic on the first boot of a node from a downloaded snapshot. [[commit]](https://github.com/OffchainLabs/nitro/commit/922bbd2cae76c1ec13b101da301e2c4bd208144b)
+- Fix crashes when a database is closed while a background task is still reading it. [[commit]](https://github.com/OffchainLabs/nitro/commit/922bbd2cae76c1ec13b101da301e2c4bd208144b)
+
+### Internal
+
+- Wait for each contract deploy receipt in the BOLD test rollup stack, and bound the parent chain deploy so a stalled setup fails its own test instead of the CI shard. [[commit]](https://github.com/OffchainLabs/nitro/commit/9a9b4063d8bb2330922096aa9e6559f6f24eaccb)
+- Expanded the `block_recording` test suite to 56 recorded blocks covering contract-to-contract calls, Stylus error paths, and `user_host` hostios, and added `scripts/record-validation-corpus.sh` to regenerate and replay the corpus through jit and the prover. The added recordings sit in `system_tests/block_recording_stylus_test.go` behind a `block_recording_stylus` build tag, on top of the existing `block_recording` one, so the base corpus can still be recorded on its own. [[commit]](https://github.com/OffchainLabs/nitro/commit/b41e2719501eb203897966265cee7784afe6ce44)
+- Define the 21k base transaction gas once in `arb-primitives` and reuse it across nitro-reth. [[commit]](https://github.com/OffchainLabs/nitro/commit/9780ec083a21bdf6ed919382e4c57ec8c8e2c31b)
+- The SP1 guest now deserializes, instantiates, and runs replay.wasm up to its first wavmio read: wasi and arbcrypto hostios are real (shared with jit via `caller-env`), the ELF dump moved into the `beforeFirstIO` hook, and block validation itself remains mocked. [[commit]](https://github.com/OffchainLabs/nitro/commit/451bec6f9ce3715431ebb8c79971e4110d8cf41c)
+- Unquarantine `TestSendRawTransactionConditionalBasic` and `TestSendRawTransactionConditionalPreCheck`. [[commit]](https://github.com/OffchainLabs/nitro/commit/7a6284bd47f4e2f34d6435b3b97479dc636b9f72)
+- Unquarantine `TestTwoNodesLongLocalAnyTrust`. [[commit]](https://github.com/OffchainLabs/nitro/commit/aeea91e1ba26d9b05984ca42c3902252ed8b55c6)
+- Move the count change feed to `util/changefeed` so execution packages can subscribe to it. [[commit]](https://github.com/OffchainLabs/nitro/commit/92f78b108cce04e888688d1989f95d8e897e454f)
+- Add a broadcast subscription for the message, sequencer batch and delayed message counts, and convert the v2 system-test follower-sync wait onto it. [[commit]](https://github.com/OffchainLabs/nitro/commit/92f78b108cce04e888688d1989f95d8e897e454f)
+- Add `WithExclusive()` so a system tests v2 scenario can run with no other test running. [[commit]](https://github.com/OffchainLabs/nitro/commit/a4ec57c09078b293e23b7a08c79b37e945d32ecc)
+- System tests v2 can move L1 time and rewind the parent chain deterministically. [[commit]](https://github.com/OffchainLabs/nitro/commit/a2b26cbb4a9ddbe1eb08ce58ce3df83d75370dfc)
+- Move the sequencer nonce-too-high scenarios to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/0b9aa0b8611c41e30abe054097893f8410e826ff)
+- Correct the multi-gas refund scenario comments and drain guard in system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/3c4f84a7a42a02979ff8404a7a36b35ec7738d0b)
+- `StylusEvmApi` adopts arbutil's `StorageCache`: the storage-cache slot cap (`EvmData.storage_cache_limit`, 0 on-chain per Go) is wired end to end with its distinct outcome (Go status byte 6), and partial out-of-gas flushes now write a deterministic, key-sorted prefix of the dirty slots. [[commit]](https://github.com/OffchainLabs/nitro/commit/647a9506095004e4aa0874e4f9872ac35f60d6d9)
+- Any number of callers can now wait on the block validator's validated count. [[commit]](https://github.com/OffchainLabs/nitro/commit/0484f13704659e261c05463a0f344d6108da0a35)
+- arb-replay declares the `programs` lifecycle imports (`new_program`, `start_program`, `pop`). [[commit]](https://github.com/OffchainLabs/nitro/commit/f6cf789e4b484af9411361b7407e948d2158ef5b)
+- arb-replay declares the `programs` request-loop imports, from `get_request` to `send_response`. [[commit]](https://github.com/OffchainLabs/nitro/commit/d3002706f90a82679dad239d5f9a2d2d4e1f2d54)
+- Run the p256Verify system tests v2 scenarios under `-race` instead of skipping them. [[commit]](https://github.com/OffchainLabs/nitro/commit/cfbab4609c2c417424b6d67585db597cb6633d58)
+- Move the RPC address filter scenarios to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/a7a7ae688ab7c8fcb234ea528e8738c5fbf1853f)
+- arb-replay declares the `programs` config and EvmData handle imports. [[commit]](https://github.com/OffchainLabs/nitro/commit/8e0577e0861d2a2835c07842302e5ecb54babef6)
+- Outbox withdrawal coverage moved to system tests v2, where the BOLD staker confirms it. [[commit]](https://github.com/OffchainLabs/nitro/commit/a6152493e90fe8cb35d4bc17d31044f4eee94d1b)
+- System tests v2 scenarios can stop an L2 node and restart it on the same data directory. [[commit]](https://github.com/OffchainLabs/nitro/commit/e6668909148a60bb8f682d6d81a6a6695fb77ab7)
+- Stop the system tests v2 L1 Faucet balance from wrapping around as it collects priority fees. [[commit]](https://github.com/OffchainLabs/nitro/commit/473b76d3c0e307cccb43a8018a3a8822a2f988d5)
+- arb-replay declares the `programs` preparation imports and ports `handleProgramPrepare`. [[commit]](https://github.com/OffchainLabs/nitro/commit/72bd77ddaed2caeab08dca01a5a9c682b96c053f)
+- Move Stylus call depth, storage cache, and activation gas scenarios to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/cdafa08fc2ea675eaaf7271e549b02881a4de47c)
+- Move the batch posting scenarios to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/e1f6c5bf50e1d8102fbbbe6c6ae9a96a82ecf656)
+- Fast confirmation coverage moved to system tests v2, now running against the BOLD staker. [[commit]](https://github.com/OffchainLabs/nitro/commit/064c797015960920c2ae6b38293b34a6f0e292f2)
+- Safe-based fast confirmation coverage moved to system tests v2, with two BOLD stakers. [[commit]](https://github.com/OffchainLabs/nitro/commit/ef81bd363d70644a2eb1f9971dfb9cc35fa79bd1)
+- Quarantine a system tests v2 scenario by naming it `...Flaky`, as v1 tests are. [[commit]](https://github.com/OffchainLabs/nitro/commit/aee1076538b23df5a0bb6d179b786d4d2ff62b6f)
+- Batch posting report internal tx is now built in the arbos crate instead of the block producer. [[commit]](https://github.com/OffchainLabs/nitro/commit/9163c04fec665ca14637cdfb6638854d9c73296f)
+- Simplify how system tests v2 roll back a node boot that fails. [[commit]](https://github.com/OffchainLabs/nitro/commit/76af6d3434f6f7408fb5a1c927b931a8c39d9df6)
+- System tests v2 scenarios can declare followers with their own node, exec, and stack config. [[commit]](https://github.com/OffchainLabs/nitro/commit/2fc6f0a2c40d95894e0d96680c954738bc778174)
+- Stop system tests v2 scenarios from waiting out their deadline after a node fatal. [[commit]](https://github.com/OffchainLabs/nitro/commit/b19e40337749ca0bb0998e5f4c5bfbd843a1357d)
+- Feed REST backfill treats a 410 from the archive as an evicted chunk instead of retrying it. [[commit]](https://github.com/OffchainLabs/nitro/commit/65d90cba88311dc576b9d95212f68b232ba08163)
+- arb-replay drives Stylus programs through the runner's request loop. [[commit]](https://github.com/OffchainLabs/nitro/commit/81a79d76fe40abd533b1dba6787f2270c7dafcec)
+- Add a preimage-backed revm `Database` for `replay.wasm` state reads. [[commit]](https://github.com/OffchainLabs/nitro/commit/b5b8e360f2c6f3ba539cf978c52fba886c8d5dff)
+- Record the sequencer batch and delayed message preimages a MEL0 replay needs to walk the Bridge's accumulators, with the layouts they commit to centralized in `arbnode/mel`. [[commit]](https://github.com/OffchainLabs/nitro/commit/17d4d2f847a4d902678b79ea0ca6953aadc433b5)
+- `staker.InboxTrackerInterface` gains `GetDelayedCount`, so a requested delayed message is bounds-checked the way batches already are. [[commit]](https://github.com/OffchainLabs/nitro/commit/17d4d2f847a4d902678b79ea0ca6953aadc433b5)
+- Move the retryable scenarios to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/d0b9b29df2c887e0ec9b8625a2cfb0a4a249e9c1)
+- Removed native MEL message extraction; the inbox reader is again the only ingestion path. [[commit]](https://github.com/OffchainLabs/nitro/commit/fe56d731e6f63e12f3eee526a299f0095c5b68b7)
+- Move the filtered-transaction trace scenarios to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/59d7c9884dced5c6ec93bee50f6e27e76d17e439)
+- System tests v2 validate on the path state scheme, using the chain-tip block recorder. [[commit]](https://github.com/OffchainLabs/nitro/commit/b33d1647d8277bddde58057a587b039aeb1e7a99)
+- Let system tests v2 scenarios validate with the arbitrator instead of JIT. [[commit]](https://github.com/OffchainLabs/nitro/commit/db2896a845db9d77bc586f33f7b43f4a7435f2e7)
+- Parsing a batch posting report without a batch fetcher no longer panics. [[commit]](https://github.com/OffchainLabs/nitro/commit/9e58b27120659023d013a9ce36cb5dad7ee6eaec)
+- arb-reth runs Stylus programs on wasm through the runner's `programs` request loop. [[commit]](https://github.com/OffchainLabs/nitro/commit/3bcda7113f8e7d0df6317eb9c88209d21426f987)
+- `transaction-filterer` prunes on-chain filter entries once their delayed messages are sequenced. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- `transaction-filterer` retries sequencer RPC calls matching `sequencer.retry-errors`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a4ea2bf28b5bdbf3bc0842d31038f10b1dca9e7)
+- MEL parent-chain inputs: in `ValidationInput`, served by the JIT, `host-io` and `arb-wavmio`. [[commit]](https://github.com/OffchainLabs/nitro/commit/1e5d5e54e8bdc4a61a38142fe8342f88fbfeadfd)
+- Let a system tests v2 scenario assert on the log lines its nodes emit. [[commit]](https://github.com/OffchainLabs/nitro/commit/d83384f044a3b2c561d1999ae02cdc2a8582943e)
+- Name the MEL target parent-chain block hash `targetParentChainBlockHash`, matching the contracts. [[commit]](https://github.com/OffchainLabs/nitro/commit/364c3a87fb06017b49c5dd78e127ca4f9bf02991)
+- Add a validator matrix axis and `-systest.matrix.validator` flag to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/45d7a04ef58b0d9d9b0b01dfd024bbbddda2f94e)
+- Let systest v2 scenarios serve the external L1 over HTTP. [[commit]](https://github.com/OffchainLabs/nitro/commit/6cfbf9dbd40480b97009978d757feac46987aeb2)
+- systest v2 can sequence several L2 transactions into one block and mine several into one L1 block. [[commit]](https://github.com/OffchainLabs/nitro/commit/f9d000eaa1df5ff048cb3219986596359ba44160)
+- Add ArbOS 70: Amsterdam opcodes, ETH transfer logs, EIP-8246 selfdestruct, EIP-7997 factory. [[commit]](https://github.com/OffchainLabs/nitro/commit/d70a3140c2a2820bb87632f3d0716957cddbec2e)
+- Add WithValidatorKind and MatrixValidatorKind to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/d87fff96a35f31de84b54f3d155c0ff5bd7dfb1a)
+- Stop system tests v2 build-time cleanups after the nodes, even when the build fails. [[commit]](https://github.com/OffchainLabs/nitro/commit/501a6805ba4d16567ea7cdd436d85e5ab8041c66)
+- MEL replay reads the parent-chain inputs and traps when either is unset. [[commit]](https://github.com/OffchainLabs/nitro/commit/5b7db897108f3e5077a99326c2f5eddbbbda7f99)
+- Go recorder for the MEL stand-in and prover CLI flags for the MEL parent-chain inputs. [[commit]](https://github.com/OffchainLabs/nitro/commit/5b7db897108f3e5077a99326c2f5eddbbbda7f99)
+- Add one-call sends, revert assertions, and resolved run settings to system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/64b02ada2841a43be0ff9a7b00eea214a9c320dd)
+- Move system tests v2 scenarios to one-call sends and deprecate the old send helpers. [[commit]](https://github.com/OffchainLabs/nitro/commit/64b02ada2841a43be0ff9a7b00eea214a9c320dd)
+- `mel-provider` serves MEL proof data to the Go MEL client. [[commit]](https://github.com/OffchainLabs/nitro/commit/f2818c5022d0c8ebe309b94787ec00aef7428f34)
+- Move system tests v2 to the validator-kind options and drop the chain-tip twins. [[commit]](https://github.com/OffchainLabs/nitro/commit/4c41912978ea5856486bd088d43c6a8863381b6e)
+- Add the YIELDED machine status to the arbitrator for MEL. [[commit]](https://github.com/OffchainLabs/nitro/commit/1f13bfaca0f80bb2d9b92ba859eff3158643fe53)
+- Declare system tests v2 nodes with per-node roles and config, and derive the topology. [[commit]](https://github.com/OffchainLabs/nitro/commit/a0b653176b70d625973fe48a3131670ac491669b)
+- Any system tests v2 node can stake, with a validator or a Safe as the fast confirmer. [[commit]](https://github.com/OffchainLabs/nitro/commit/a0b653176b70d625973fe48a3131670ac491669b)
+- The SP1 guest runs replay.wasm on a coroutine, preparing to multiplex Stylus programs. [[commit]](https://github.com/OffchainLabs/nitro/commit/a7254f9ce8f613a4b1aba3a1ff4a3ef10df35fbd)
+- Add the `ParentChainFaults` node option for parent-chain fault injection in system tests v2. [[commit]](https://github.com/OffchainLabs/nitro/commit/2216470d6ad6243bd32382840976457446daad64)
+- Start system tests v2 pre-builds after the rollup deploy, before the first L2 node. [[commit]](https://github.com/OffchainLabs/nitro/commit/167741fc184bfe4f51c06cf5b7e93cf165f496cc)
+
+
+## [v3.12.3](https://github.com/OffchainLabs/nitro/compare/v3.12.2...v3.12.3) - 2026-10-26
+
+### Configuration
+
+- Add `--execution.sequencer.fifo.size-sampling-max-exponent`. [[commit]](https://github.com/OffchainLabs/nitro/commit/e019b4e6dd4121411191a44cf864652280cd9e0b)
+- Add `--execution.sequencer.fifo.size-sampling-grace-blocks`. [[commit]](https://github.com/OffchainLabs/nitro/commit/e019b4e6dd4121411191a44cf864652280cd9e0b)
+- Add `--execution.sequencer.fifo.size-sampling-min-tx-size`. [[commit]](https://github.com/OffchainLabs/nitro/commit/e019b4e6dd4121411191a44cf864652280cd9e0b)
+- Add `--execution.sequencer.reject-noop-replacements`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+- Add `--execution.sequencer.pga.min-priority-fee-percent-bump-to-replace`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+
+### Added
+
+- Add metric `arb/sequencer/fifo/sizesampling/skipped`. [[commit]](https://github.com/OffchainLabs/nitro/commit/e019b4e6dd4121411191a44cf864652280cd9e0b)
+- Add metric `arb/sequencer/fifo/sizesampling/exponent`. [[commit]](https://github.com/OffchainLabs/nitro/commit/e019b4e6dd4121411191a44cf864652280cd9e0b)
+- Add metric `arb/sequencer/pending/count/gauge`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+- Add metric `arb/sequencer/pending/count/histogram`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+- Add metric `arb/sequencer/pending/rejected/alreadyknown/counter`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+- Add metric `arb/sequencer/pending/rejected/noncepending/counter`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+- Add metric `arb/sequencer/pending/rejected/replaceunderpriced/counter`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+- Add metric `arb/sequencer/pending/replaced/counter`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+
+### Changed
+
+- Small transactions can overtake large ones after consecutive data-limited FIFO blocks. [[commit]](https://github.com/OffchainLabs/nitro/commit/e019b4e6dd4121411191a44cf864652280cd9e0b)
+- The sequencer rejects same-sender, same-nonce txs unless PGA is on and the tip is higher. [[commit]](https://github.com/OffchainLabs/nitro/commit/8c467151a18461b9cadaec5d57eddee588b4a26e)
+
+## [v3.12.2](https://github.com/OffchainLabs/nitro/compare/v3.12.1...v3.12.2) - 2026-10-14
+
+### Added
+
+- Add transaction-feed client example implementation. [[commit]](https://github.com/OffchainLabs/nitro/commit/b8d83b7541e15c9d0fa8ae296470b518430200f9)
+
+### Fixed
+
+- Fix for head truncation below a diverged tail group. [[commit]](https://github.com/OffchainLabs/nitro/commit/c9f1ccf374a12eb3d91c84e6f0178da6a8795848)
+- The sequencer survives a panic while sequencing a delayed message, retrying it after a minute. [[commit]](https://github.com/OffchainLabs/nitro/commit/498ce18fcba28eba8f0a6594ea95522b60c61ad2)
+- Returning to 3.12.x after running 3.11.x no longer deletes recent blocks. [[commit]](https://github.com/OffchainLabs/nitro/commit/5f02f3f03076343061f167e81b8e82ec5518064b)
+
+## [v3.12.1](https://github.com/OffchainLabs/nitro/compare/v3.12.0...v3.12.1) - 2026-09-29
+
+### Configuration
+
+- Add `node.feed.input.rest.enable` (default false). [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `node.feed.input.rest.url`, required when `node.feed.input.rest.enable` is set. [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `node.feed.input.rest.timeout` (default 10s). [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `execution.stylus-target.allow-offchain-activation`. [[commit]](https://github.com/OffchainLabs/nitro/commit/0cecce14a06058ba3439be15c34b8a5955d9d345)
+- `node.feed.input.rest.url` is now optional. [[commit]](https://github.com/OffchainLabs/nitro/commit/70fa99a6e711f09eedd96a907290c3df0f3bcf7d)
+
+### Added
+
+- Feed clients can fill gaps from the feed's REST backlog instead of the websocket backlog. [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `arb/feed/backfill/runs`. [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `arb/feed/backfill/chunks`. [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `arb/feed/backfill/messages`. [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `arb/feed/backfill/chunks_missing`. [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `arb/feed/backfill/errors`. [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+- Add `arb/feed/backfill/permanent_errors`. [[commit]](https://github.com/OffchainLabs/nitro/commit/60b57c1d4135bf65b8f030e6d93f4737fe3d4313)
+
+### Changed
+
+- **Breaking:** Stylus activation is refused for `eth_call` and `eth_estimateGas` by default. [[commit]](https://github.com/OffchainLabs/nitro/commit/0cecce14a06058ba3439be15c34b8a5955d9d345)
+- Feed REST backfill reads from the feed's host when no REST url is set. [[commit]](https://github.com/OffchainLabs/nitro/commit/70fa99a6e711f09eedd96a907290c3df0f3bcf7d)
+
+### Fixed
+
+- `debug_traceCall` and `eth_simulateV1` no longer crash on chains that collect tips. [[commit]](https://github.com/OffchainLabs/nitro/commit/3f5afac31f5283f6c386da2d9e02faacdb09fad3)
+
+
+## [v3.12.0](https://github.com/OffchainLabs/nitro/compare/v3.11.4...v3.12.0) - 2026-09-22
+
+### Configuration
+
+- Add `--execution.sequencer.poll-interval`. [[commit]](https://github.com/OffchainLabs/nitro/commit/15094865eb37be546b40e3b595305feec68446c5)
+- **Breaking:** Remove `--execution.sequencer.read-from-tx-queue-timeout`. [[commit]](https://github.com/OffchainLabs/nitro/commit/761d056ce436246750ee1a0842b316394db1464e)
+- Add `--execution.transaction-feed.enable`. [[commit]](https://github.com/OffchainLabs/nitro/commit/b60558f711b9fcd2cc9b4a54bd4e2e59b044e453)
+- Add `--execution.transaction-feed.addr`. [[commit]](https://github.com/OffchainLabs/nitro/commit/b60558f711b9fcd2cc9b4a54bd4e2e59b044e453)
+- Add `--execution.transaction-feed.port`. [[commit]](https://github.com/OffchainLabs/nitro/commit/b60558f711b9fcd2cc9b4a54bd4e2e59b044e453)
+- Add `--execution.transaction-feed.client-buf`. [[commit]](https://github.com/OffchainLabs/nitro/commit/b60558f711b9fcd2cc9b4a54bd4e2e59b044e453)
+- Add `--execution.transaction-feed.broadcast-buf`. [[commit]](https://github.com/OffchainLabs/nitro/commit/b60558f711b9fcd2cc9b4a54bd4e2e59b044e453)
+- Add `--execution.transaction-feed.write-timeout`. [[commit]](https://github.com/OffchainLabs/nitro/commit/b60558f711b9fcd2cc9b4a54bd4e2e59b044e453)
+- Add `--execution.transaction-feed.ping-interval`. [[commit]](https://github.com/OffchainLabs/nitro/commit/b60558f711b9fcd2cc9b4a54bd4e2e59b044e453)
+- Add `--execution.transaction-feed.handshake-timeout`. [[commit]](https://github.com/OffchainLabs/nitro/commit/b60558f711b9fcd2cc9b4a54bd4e2e59b044e453)
+- Change the default of `--node.batch-poster.data-poster.min-blob-tx-tip-cap-gwei`. [[commit]](https://github.com/OffchainLabs/nitro/commit/d3a8c30a1a8a2ed1d2dab5d5cdeb283b342daac8)
+- Change the default of `--node.batch-poster.data-poster.blob-tx-replacement-times`. [[commit]](https://github.com/OffchainLabs/nitro/commit/d3a8c30a1a8a2ed1d2dab5d5cdeb283b342daac8)
+- **Breaking:** Rename `--execution.sequencer.experimental-pga.*` to `--execution.sequencer.pga.*`. [[commit]](https://github.com/OffchainLabs/nitro/commit/99331461700eeabcbdf52c68fecfec29c44644df)
+- `--node.batch-poster.ignore-blob-price` now defaults to `true`. [[commit]](https://github.com/OffchainLabs/nitro/commit/c6d72dbea4444e36ceb5e9b332b0922ecc20341a)
+- Add `--execution.sequencer.max-block-tx-candidates`. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a9efe8d24fb0cd707825a015c55f8576da4f851)
+- Add `--execution.caching.node-full-value-checkpoint`. [[commit]](https://github.com/OffchainLabs/nitro/commit/9cc09720023a480657dcb8a3361fd022b849c7a8)
+- Add `init.genesis-json`.
+- Add `init.genesis-mode`.
+- **Breaking:** Remove `--execution.transaction-filtering.address-filter.s3.*`. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- **Breaking:** Remove `--execution.transaction-filtering.address-filter.poll-interval`. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- Add `execution.transaction-filtering.address-filter.files`. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- Add `--execution.transaction-filtering.address-filter.static-list`. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- Add per-file `min-bytes-per-hash-entry` to the address filter. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- Add the `plaintext` hashing scheme for address filter hash lists. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- Add `--count-steps` to the arbitrator prover CLI. [[commit]](https://github.com/OffchainLabs/nitro/commit/8939f3b1a7e82434d7eb5716aabd7d6c785ab730)
+- Add `--node.block-recordings-pruner.enable`. [[commit]](https://github.com/OffchainLabs/nitro/commit/c3fe22b75ab572b3f60ac1f69b9f0b3274e95045)
+- `--node.batch-poster.data-poster.dangerous.clear-dbstorage` now also clears Redis storage. [[commit]](https://github.com/OffchainLabs/nitro/commit/99f2036cb3def2ee99aebece5945fc1c04777223)
+
+### Added
+
+- Add verifiable (SP1) compiler for Stylus programs (from wasm to rv64). [[commit]](https://github.com/OffchainLabs/nitro/commit/b3216d4c52cc2fe35b926a4adf16027566b88bd3)
+- Add `ValidationInput::from_request_allowing_missing_binaries` and `SP1_BOOTLOAD_SENTINEL`. [[commit]](https://github.com/OffchainLabs/nitro/commit/86eccf4617887ca6ee463e2b74679f0cf6cb498a)
+- Record chain-tip validation inputs for pathdb. [[commit]](https://github.com/OffchainLabs/nitro/commit/56a8f660613619443571ff59d62f86a01a59fae6)
+- Store chain-tip block recordings in a dedicated append-only freezer. [[commit]](https://github.com/OffchainLabs/nitro/commit/92484e0a2eec8255ac4daaea6fcccefb985ea48e)
+- Update go-ethereum to upstream v1.17.2. [[commit]](https://github.com/OffchainLabs/nitro/commit/9cc09720023a480657dcb8a3361fd022b849c7a8)
+- Report the current address-filter set ID to the filtering-report service. [[commit]](https://github.com/OffchainLabs/nitro/commit/15f397af27d64afb0e1b2cab9cb4841022194a50)
+- Add rust-analyzer to the rust toolchain components. [[commit]](https://github.com/OffchainLabs/nitro/commit/b8df9a22424c7c992071f1058eeccced0554778a)
+- Add priority gas auction (PGA) transaction ordering. [[commit]](https://github.com/OffchainLabs/nitro/commit/3f770df7483827e33efd70f67688ca759ab0fd81)
+- Update go-ethereum to upstream v1.17.3. [[commit]](https://github.com/OffchainLabs/nitro/commit/13f3f14d4ca86b93ecb427c7b9f573c241cdaac4)
+- Log the transaction ordering strategy (FIFO or PGA) when it is set or changes. [[commit]](https://github.com/OffchainLabs/nitro/commit/856ef433dc96649ffc6cd3f6ac80e9d26ebbd3a3)
+- Add a limit to the Stylus storage cache size. [[commit]](https://github.com/OffchainLabs/nitro/commit/8d24f6eab81698d0e555ab52ce6278904b1eb45e)
+- Add an RPC client for running native MEL in a separate process. [[commit]](https://github.com/OffchainLabs/nitro/commit/b0f9c8c3fbd95482a2bca649ac1605516a6355ca)
+- Add `arb/sequencer/timeboost/*` metrics. [[commit]](https://github.com/OffchainLabs/nitro/commit/305da0a31a1394c577c38cfed4eaed2dea9cf53d)
+- Add `arb/txprechecker/expresslane/*` metrics. [[commit]](https://github.com/OffchainLabs/nitro/commit/305da0a31a1394c577c38cfed4eaed2dea9cf53d)
+- Add `arb/transactionfeed/*` metrics. [[commit]](https://github.com/OffchainLabs/nitro/commit/b253038204e896e539ba916b30b17354b976de38)
+- Add `arb/dataposter/*` metrics. [[commit]](https://github.com/OffchainLabs/nitro/commit/01dbd2630c796e584852fe6bbe2968ce6b6b0b64)
+- Add `arb/sequencer/ordering/fifo` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/68dc30e593640bc95a0d9fa4ec87ee2b49a47304)
+- Add `arb/sequencer/ordering/pga` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/68dc30e593640bc95a0d9fa4ec87ee2b49a47304)
+- Add `arb/sequencer/pga/*` metrics. [[commit]](https://github.com/OffchainLabs/nitro/commit/68dc30e593640bc95a0d9fa4ec87ee2b49a47304)
+- Add `arb/sequencer/live` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/a59084c832dbfa2630a6f04c2f476e6ff4dddfe7)
+- Add `arb/sequencer/priority` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/a59084c832dbfa2630a6f04c2f476e6ff4dddfe7)
+- Add `arb/sequencer/transactions/dropped/*` metrics. [[commit]](https://github.com/OffchainLabs/nitro/commit/7729ecbc5edfade03be6e0953a7687da0d96fd7b)
+- Add `arb/sequencer/block/timelimited` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/a864bdad6196feb6e690b8b2bb5e1dde094dd638)
+- Add per-file `arb/addressfilter/file/<bucket>/<object_key>/size` metrics. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+
+### Changed
+
+- The BOLD staker gets the module root from the latest staked assertion. [[commit]](https://github.com/OffchainLabs/nitro/commit/7a4c0eac0c1b82cdcd97fdc9ae41cee3b427fbf8)
+- Replace the bincode Stylus module cache with a stable WAVM wire format. [[commit]](https://github.com/OffchainLabs/nitro/commit/89490e246945e955c2c51b259d965c6bc2b81b9d)
+- **Breaking:** Rename filtering errors `ErrArbTxFilter` and `ErrFilteredTx`. [[commit]](https://github.com/OffchainLabs/nitro/commit/08d1dcfcb42cfdc3461226d0d14b727518b74c01)
+- Block production is now driven by consensus instead of execution. [[commit]](https://github.com/OffchainLabs/nitro/commit/15094865eb37be546b40e3b595305feec68446c5)
+- `TxForwarder` logs whether a forwarding error will be retried against another target. [[commit]](https://github.com/OffchainLabs/nitro/commit/5124ad1f4fc8b81219c649002d7282ca761ddd42)
+- `eth_call` and gas estimation reject filtered `from`/`to` addresses before execution. [[commit]](https://github.com/OffchainLabs/nitro/commit/bcc67facf4913869506d4d8f8787a41ded442bdd)
+- Improve address hash caching. [[commit]](https://github.com/OffchainLabs/nitro/commit/2c8899d7e174ce7cc178002ac25c51dd30803d17)
+- Use Reth's execution cache when executing blocks. [[commit]](https://github.com/OffchainLabs/nitro/commit/dd64d65a1751d7ffe0988ec971930d28b70541f6)
+- Nitro binaries report explicit build provenance, including the commit timestamp. [[commit]](https://github.com/OffchainLabs/nitro/commit/b589681074a3c25e990d08a7b0e4f7eea55d9ab7)
+- After a block, the sequencer throttles to the next PGA round boundary. [[commit]](https://github.com/OffchainLabs/nitro/commit/1a57513a1020de3863af725128f13c4e400d8915)
+- Transaction feed messages report the PGA round in `pga_round`. [[commit]](https://github.com/OffchainLabs/nitro/commit/ade62d45b13ae91f0abb9d09f0cf0800bc506d29)
+- Pin go-ethereum to an Amsterdam L1 compatible version. [[commit]](https://github.com/OffchainLabs/nitro/commit/00f983ebbca6e32a68aeeb501d5380392188f7bf)
+- The sequencer ends a block once remaining gas is below the intrinsic tx cost. [[commit]](https://github.com/OffchainLabs/nitro/commit/a864bdad6196feb6e690b8b2bb5e1dde094dd638)
+- The `memory.fill` value overflow transaction filter applies only below ArbOS 59. [[commit]](https://github.com/OffchainLabs/nitro/commit/a81923cd91cf301531e7af8c38b3cd82c40153fa)
+- The sequencer rejects configurations yielding a PGA round length below 5ms. [[commit]](https://github.com/OffchainLabs/nitro/commit/8a9efe8d24fb0cd707825a015c55f8576da4f851)
+- Update go-ethereum to upstream v1.17.4. [[commit]](https://github.com/OffchainLabs/nitro/commit/eb6459d3538f26b24b0ce5e7d5bf37f270b6f48b)
+- Rename `arb/filter_report/api/filter_set_id_post_failure_total` to `filter_set_ids_post_failure_total`. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- Rename `arb/filter_report/api/filter_set_id_post_success_total` to `filter_set_ids_post_success_total`. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- Rename `arb/filter_report/client/filter_set_id_failure_total` to `filter_set_ids_failure_total`. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+- Rename `arb/filter_report/client/filter_set_id_success_total` to `filter_set_ids_success_total`. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+
+### Removed
+
+- Remove `arb/addressfilter/file/size` metric. [[commit]](https://github.com/OffchainLabs/nitro/commit/83be87866b87928b540f71445c6fc19982ffdf5c)
+
+### Fixed
+
+- Fix re-entrant mutable aliasing UB in `user-host`. [[commit]](https://github.com/OffchainLabs/nitro/commit/d82135ce7dcf47de1149b65e9ec0641b4c2e4a5a)
+- Fix initialization of the BOLD redis execution client. [[commit]](https://github.com/OffchainLabs/nitro/commit/b882cc88030774124de3122a73fc2a8d129f6a79)
+- `LocalFileStorageService` fsyncs data and directories before signing. [[commit]](https://github.com/OffchainLabs/nitro/commit/5b6f89c84ffbea502c2f69e68c65327586e485a2)
+- The delayed sequencer no longer stays halted on a filtered, already-finalized delayed message. [[commit]](https://github.com/OffchainLabs/nitro/commit/9a607e664389e97a53d1e40a3ca9cf5bfd10465b)
+- Fix a panic when syncing Arbitrum Sepolia at block 204060502. [[commit]](https://github.com/OffchainLabs/nitro/commit/b181164dfe88fa9ab12215b82313a29d4ffc89ff)
+- Correct the Arbitrum One `GenesisBlockNum` in the chain info config. [[commit]](https://github.com/OffchainLabs/nitro/commit/bdcafb1bec9cc0ff3150400bda6b176dd84d62a4)
+- The address filter checks the de-aliased L1 sender of retryable submissions and deposits. [[commit]](https://github.com/OffchainLabs/nitro/commit/6612d34d87d16fff8b0de3a56da7e88cf8d1dbb1)
+- Allow arbitrary size payloads in the rust validator service. [[commit]](https://github.com/OffchainLabs/nitro/commit/72ddd46ce4531336596e9007bfa7b45f0563a7e2)
+- `timeboost` rejects express lane submissions with a nil chain id instead of panicking. [[commit]](https://github.com/OffchainLabs/nitro/commit/c66497467a5816df392b0b1596c87fa3f5274436)
+- Txs drained but not attempted stay queued when a block fails to commit. [[commit]](https://github.com/OffchainLabs/nitro/commit/c36c4d736475801e64f91f97361e1d55e42d7f87)
+- Fix a "send on closed channel" panic in the BOLD event `Producer`. [[commit]](https://github.com/OffchainLabs/nitro/commit/87633da88791e9e402f0a11a0850b4408f69f3de)
+- Bump `WasmerSerializeVersion` to 17 to match wasmer. [[commit]](https://github.com/OffchainLabs/nitro/commit/8abc8be4a08222569515f70ed91f61464117b2ea)
+- Delete stale keys during a sequence number jump. [[commit]](https://github.com/OffchainLabs/nitro/commit/5c37ce50bf4524f565099cd63439e515e4c13c02)
+- Fix the brotli build script watching a nonexistent path. [[commit]](https://github.com/OffchainLabs/nitro/commit/a2cf824f90b6af3e9d5692021e091a58bee688a0)
+- Rate-limit the "error checking onchain filter" log while the delayed sequencer is halted. [[commit]](https://github.com/OffchainLabs/nitro/commit/159e18a98ff932206d100569c7fb5a1b4895917f)
+- An unusable revalidation start batch no longer aborts node startup. [[commit]](https://github.com/OffchainLabs/nitro/commit/6c1241b83a45cf213a4c704e8e764f4dedd8d401)
+- Stylus activation database failures are reported instead of crashing the node. [[commit]](https://github.com/OffchainLabs/nitro/commit/10a214a4e5915501929c645faebbe44995c659ad)
+- Fix a race where a concurrent head update could move the chain head during block building. [[commit]](https://github.com/OffchainLabs/nitro/commit/e37590e1f942c8f091b418236abd8ed82a363b10)
+- The sequencer reads the sender's nonce from post-execution state. [[commit]](https://github.com/OffchainLabs/nitro/commit/4abede6200a0a81f8e49fb50e51cd97b0a1cee31)
+- `ExecutionEngine.Reorg` prefetches the next message, not the current one. [[commit]](https://github.com/OffchainLabs/nitro/commit/a2b40c014a813d27733e41301c7474f0d5a25012)
+- Bump nitro-testnode so `--l2-anytrust` works again. [[commit]](https://github.com/OffchainLabs/nitro/commit/0451c10c4ac5ea2217376e19f68016638620a28d)
+- A force-included retryable with a very large gas limit no longer drops its auto-redeem. [[commit]](https://github.com/OffchainLabs/nitro/commit/430f31710c6b610bb7ebfde437a5db2bd6d53c58)
+- Select state scheme compatible snapshots when using `--init.latest` with PathDB. [[commit]](https://github.com/OffchainLabs/nitro/commit/b801fe34e062985d006815f7c81edd7508ac103d)
+- Return native Stylus initialization failures to Go instead of panicking in Rust. [[commit]](https://github.com/OffchainLabs/nitro/commit/ccc5c828d9ea22f161efc784bac4d4a6559b7e59)
+- Prevent shutdown deadlocks when waiting for the processed message count over execution RPC. [[commit]](https://github.com/OffchainLabs/nitro/commit/314acc93e8f20e20eb677467fc3fb6119fb2d8d1)
+- Fix opening a database with an unexpected freezer state. [[commit]](https://github.com/OffchainLabs/nitro/commit/daaf37eb042d2f000a348471646ebefb39d3223e)
+- Cancelled `eth_getLogs` requests no longer leak goroutines or stall log index rendering. [[commit]](https://github.com/OffchainLabs/nitro/commit/ebe9e83e5dbc83909822cc208f5defc8b1892b46)
+
+### Internal
+
+- Add the PGA round schedule state machine. [[commit]](https://github.com/OffchainLabs/nitro/commit/1f92cb824a4a868b26a2aadd8adb17f592da77e9)
+- Add the priority mempool for PGA ordering. [[commit]](https://github.com/OffchainLabs/nitro/commit/2dfeaf513009543b9be5ac04dab246723b987411)
+- Add the anti-starvation priority boost to the priority mempool. [[commit]](https://github.com/OffchainLabs/nitro/commit/3f59102bef7339a63239893557a8839463d5d978)
+- Add transaction address filtering support to `eth_call`, matching `eth_estimateGas`. [[commit]](https://github.com/OffchainLabs/nitro/commit/61d7a951926420656171b1572b6f28704ecc8026)
+- The execution engine sequences transactions through the `BlockSequencingHooks` interface. [[commit]](https://github.com/OffchainLabs/nitro/commit/ef28c845313c6fdda9fce93602fe53a210d60cff)
+- Pin SP1 version to 6.2.1. [[commit]](https://github.com/OffchainLabs/nitro/commit/c472164c644aa579118e33dea4d9ffe1920577cc)
+- Reject tx submissions with `ErrNoSequencer` once the sequencer is stopped. [[commit]](https://github.com/OffchainLabs/nitro/commit/761d056ce436246750ee1a0842b316394db1464e)
+- `make` installs safe-smart-account's dependencies with `npm ci`. [[commit]](https://github.com/OffchainLabs/nitro/commit/660984d3defea8dec365358eef16585dcf77bd47)
+- Restore the unfiltered baseline in `TestEthCallFilterPreservesResultWithScheduledTxes`. [[commit]](https://github.com/OffchainLabs/nitro/commit/daeb3b9d464eac5071bef9e15cbad23c9fa525c8)
+- **Breaking:** `gethexec.CreateExecutionNode` takes functional options. [[commit]](https://github.com/OffchainLabs/nitro/commit/ed151569bade1c64be18e5e415487abf7718c11e)
+- Use `ComputeBudget` and `BalanceLedger` from arbos in the block executor. [[commit]](https://github.com/OffchainLabs/nitro/commit/4ee7f5232f034d2e824a7c12973ee754b17e1d2d)
+- Decompose the nitro-reth block producer. [[commit]](https://github.com/OffchainLabs/nitro/commit/57dc95c93c2d5aeacd9dc1b1c9a5abce9d8d6cce)
+- Seed the `arb-replay` crate in nitro-reth. [[commit]](https://github.com/OffchainLabs/nitro/commit/3675efa26305f612c99b01a0de0f018dbdcbf764)
+- `arb-stylus` reuses `arbutil` gas types and constants instead of duplicating them. [[commit]](https://github.com/OffchainLabs/nitro/commit/350017e7feedaf761d01e2ab89a2d60c72d97f6f)
+- `arb-stylus` implements `arbutil`'s `EvmApi` trait. [[commit]](https://github.com/OffchainLabs/nitro/commit/816b2bcc75ff5f56bd0dc23e230ad7f1156c3c01)
+- `arb-stylus` compiles for wasm32. [[commit]](https://github.com/OffchainLabs/nitro/commit/ba65ed5a4dc4cd5bcb88df3a447775c8a68712e5)
+- nitro-reth links the prebuilt brotli static libs. [[commit]](https://github.com/OffchainLabs/nitro/commit/19e94c6e0f0850bd54c70302fad2ec674dd1f670)
+
+
+
 ## [v3.11.0-rc.6](https://github.com/OffchainLabs/nitro-private/compare/v3.11.0-rc.5...v3.11.0-rc.6) - 2026-06-16
 
 ### Fixed

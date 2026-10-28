@@ -25,17 +25,7 @@ func sequencerPins(spec Spec, ns nodeSpec) []pin {
 		get: func(c *NodeConfig) any { return c.Exec.Sequencer.Enable },
 	}, stakerPin(ns.stakes)}
 	pins = append(pins, validationPins(spec, spec.Validate)...)
-	if spec.AddressFilter {
-		pins = append(pins, pin{
-			field: "Exec.TransactionFiltering.Enable", role: "WithAddressFilter()",
-			fix: "Remove WithAddressFilter() to run without the filter.",
-			get: func(c *NodeConfig) any { return c.Exec.TransactionFiltering.Enable },
-		}, pin{
-			field: "Exec.TransactionFiltering.AddressFilter.Files", role: "WithAddressFilter()",
-			fix: "Change the filtered set with SetFilteredAddresses.",
-			get: func(c *NodeConfig) any { return slices.Clone(c.Exec.TransactionFiltering.AddressFilter.Files) },
-		})
-	}
+	pins = append(pins, addressFilterPins(ns)...)
 	if spec.FollowerExec != "" {
 		pins = append(pins, pin{
 			field: "Node.Feed.Output.Enable", role: "-systest.follower-exec",
@@ -44,6 +34,21 @@ func sequencerPins(spec Spec, ns nodeSpec) []pin {
 		})
 	}
 	return pins
+}
+
+func addressFilterPins(ns nodeSpec) []pin {
+	if !ns.addressFilter {
+		return nil
+	}
+	return []pin{{
+		field: "Exec.TransactionFiltering.Enable", role: "AddressFilter()",
+		fix: "Remove AddressFilter() to run the node without the filter.",
+		get: func(c *NodeConfig) any { return c.Exec.TransactionFiltering.Enable },
+	}, {
+		field: "Exec.TransactionFiltering.AddressFilter.Files", role: "AddressFilter()",
+		fix: "Change the filtered set with SetFilteredAddresses.",
+		get: func(c *NodeConfig) any { return slices.Clone(c.Exec.TransactionFiltering.AddressFilter.Files) },
+	}}
 }
 
 func followerPins(spec Spec, fp followerParams) []pin {
@@ -61,6 +66,7 @@ func followerPins(spec Spec, fp followerParams) []pin {
 		fix: "Only env.L2 posts batches, because a follower signs with the same parent-chain key.",
 		get: func(c *NodeConfig) any { return c.Node.BatchPoster.Enable },
 	}, stakerPin(fp.spec.stakes)}
+	pins = append(pins, addressFilterPins(fp.spec)...)
 	return append(pins, validationPins(spec, fp.spec.validates)...)
 }
 

@@ -364,3 +364,29 @@ fn production_sepolia_hash_unchanged() {
         "production Sepolia block hash must not regress"
     );
 }
+
+#[test]
+fn production_robinhood_mainnet_hash_matches() {
+    let path = format!(
+        "{}/../../genesis/robinhood-mainnet.json",
+        env!("CARGO_MANIFEST_DIR"),
+    );
+    let chain_info =
+        std::fs::read_to_string(path).expect("read production Robinhood mainnet chain info");
+    let spec = ArbChainSpecParser::parse(&chain_info)
+        .expect("parse production Robinhood mainnet chain info");
+    let expected_hash: B256 =
+        hex!("aad15f3d702aaea00caf3e9bb56395efe9127bc3b31b24921abf1eee3409305c").into();
+    let expected_state_root: B256 =
+        hex!("bff31855ecf33b2db87febb9e571d57497a45d20d94c3024173bf82fedd44fd0").into();
+    assert_eq!(
+        spec.genesis_header().state_root,
+        expected_state_root,
+        "Robinhood mainnet state root must match the canonical block 0"
+    );
+    assert_eq!(
+        spec.genesis_hash(),
+        expected_hash,
+        "Robinhood mainnet block hash must match the canonical block 0"
+    );
+}

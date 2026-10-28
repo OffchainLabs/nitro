@@ -65,10 +65,9 @@ pub fn state_root<R: PreimageResolver>(
         }
 
         let leaf = match post_state.accounts.get(&account) {
-            Some(Some(info)) if !(info.is_empty() && storage_root == EMPTY_ROOT_HASH) => {
-                Some(info.into_trie_account(storage_root))
-            }
-            Some(_) => None,
+            // An empty account the change set still carries keeps its leaf.
+            Some(Some(info)) => Some(info.into_trie_account(storage_root)),
+            Some(None) => None,
             // Only the storage moved, so an absent account stays absent.
             None => match leaf {
                 Some(leaf) => {
@@ -295,6 +294,33 @@ mod tests {
                 },
             )]),
         }
+    }
+
+    #[test]
+    fn an_empty_account_the_change_set_still_carries_keeps_its_leaf() {
+        let zombie = addr(0xaa);
+        let other = addr(0xbb);
+
+        let before = StateFixture::build([
+            AccountFixture::with_storage(zombie, []),
+            AccountFixture::with_storage(other, []),
+        ]);
+
+        let mut emptied = AccountFixture::with_storage(zombie, []);
+        emptied.nonce = 0;
+        emptied.balance = U256::ZERO;
+        let after = StateFixture::build([emptied, AccountFixture::with_storage(other, [])]);
+
+        assert_root(
+            before,
+            HashedPostState {
+                accounts: [(keccak256(zombie), Some(Account::default()))]
+                    .into_iter()
+                    .collect(),
+                storages: Default::default(),
+            },
+            after,
+        );
     }
 
     /// Applies `post` to `before` through the oracle, against a fixture built
