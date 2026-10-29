@@ -25,11 +25,15 @@ pub struct CothreadInput {
 }
 
 impl CothreadInput {
-    pub fn new(store: &Store, instance: &Instance, function_env: &FunctionEnv<StylusEnv>) -> Self {
+    pub fn new(
+        store: &mut Store,
+        instance: &Instance,
+        function_env: &mut FunctionEnv<StylusEnv>,
+    ) -> Self {
         Self {
-            store: store as *const _ as usize,
+            store: store as *mut _ as usize,
             instance: instance as *const _ as usize,
-            function_env: function_env as *const _ as usize,
+            function_env: function_env as *mut _ as usize,
         }
     }
 
