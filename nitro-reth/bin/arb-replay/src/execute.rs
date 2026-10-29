@@ -123,10 +123,8 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // Step 7: The StartBlock internal transaction, always first.
     let mut transactions = Vec::with_capacity(parsed.len() + 1);
     let start_block = start_block_tx(chain_id, &message.message.header, derived);
-    match execute_and_commit_tx(&mut executor, &start_block, "StartBlock") {
-        Ok(()) => transactions.push(start_block),
-        Err(err) => println!("arb-replay dropped StartBlock: {err}"),
-    }
+    execute_and_commit_tx(&mut executor, &start_block, "StartBlock").expect("StartBlock");
+    transactions.push(start_block);
 
     // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
