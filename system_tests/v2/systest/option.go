@@ -22,6 +22,7 @@ import (
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 // TestOption mutates a fresh internal builder during Test. Functions
@@ -530,30 +531,69 @@ func WithRollupConfigOverride(f func(*rollupgen.Config)) TestOption {
 }
 
 // WithL1 builds the test on a real parent chain (L1 + sequencer L2 with batch
-// posting and inbox reading) instead of the default L2-only node. Options that
-// need a parent chain imply WithL1. A test passes WithL1 only when nothing else does.
-func WithL1() TestOption {
-	return func(b *builder) { b.l1 = true }
-}
-
-// WithL1GenesisOverrides merges overrides into the external L1's genesis chain
-// config, on top of the preset's forkScheduleOverrides in l1-forks.json. The
-// test wins per key, and a nil value deletes the key. Later calls win per key
-// too. Implies WithL1.
-func WithL1GenesisOverrides(overrides map[string]any) TestOption {
+// posting and inbox reading) instead of the default L2-only node, configured by
+// opts. Calls accumulate. Options that need a parent chain imply WithL1. A test
+// passes WithL1 when nothing else implies it, or to set opts.
+func WithL1(opts ...L1Option) TestOption {
 	return func(b *builder) {
-		if b.l1GenesisOverrides == nil {
-			b.l1GenesisOverrides = map[string]any{}
+		b.l1 = true
+		for _, o := range opts {
+			o(&b.l1Spec)
 		}
-		maps.Copy(b.l1GenesisOverrides, overrides)
 	}
 }
 
-// WithL1HTTP serves the external L1 at L1Handle.HTTPEndpoint for a process the
+// L1Option sets one of the parent chain's own settings. Pass it to WithL1.
+type L1Option func(*l1Spec)
+
+// l1Spec is the parent chain's declared settings.
+type l1Spec struct {
+	requiredFork     containers.Option[forks.Fork]
+	genesisOverrides map[string]any
+	http             bool
+}
+
+// GenesisOverrides merges overrides into the external L1's genesis chain
+// config, on top of the preset's forkScheduleOverrides in l1-forks.json. The
+// test wins per key, and a nil value deletes the key. Later calls win per key
+// too.
+func GenesisOverrides(overrides map[string]any) L1Option {
+	return func(s *l1Spec) {
+		if s.genesisOverrides == nil {
+			s.genesisOverrides = map[string]any{}
+		}
+		maps.Copy(s.genesisOverrides, overrides)
+	}
+}
+
+// OverHTTP serves the external L1 at L1Handle.HTTPEndpoint for a process the
 // test starts. A transaction sent there isn't mined, and the endpoint has no
-// safe or finalized block. Implies WithL1.
+// safe or finalized block.
+func OverHTTP() L1Option {
+	return func(s *l1Spec) { s.http = true }
+}
+
+// RequireFork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
+// When the L1 fork can't be resolved, the test runs and fails when it builds
+// the L1. Panics if another RequireFork names a different fork.
+func RequireFork(fork forks.Fork) L1Option {
+	return func(s *l1Spec) {
+		if s.requiredFork.IsSome() && s.requiredFork.Unwrap() != fork {
+			panic(fmt.Sprintf("systest: RequireFork(%s) conflicts with RequireFork(%s)",
+				externall1.ForkName(fork), externall1.ForkName(s.requiredFork.Unwrap())))
+		}
+		s.requiredFork = containers.Some(fork)
+	}
+}
+
+// WithL1GenesisOverrides is WithL1(GenesisOverrides(overrides)) under its older name.
+func WithL1GenesisOverrides(overrides map[string]any) TestOption {
+	return WithL1(GenesisOverrides(overrides))
+}
+
+// WithL1HTTP is WithL1(OverHTTP()) under its older name.
 func WithL1HTTP() TestOption {
-	return func(b *builder) { b.l1HTTP = true }
+	return WithL1(OverHTTP())
 }
 
 // WithModuleRoot deploys the rollup on the machine in target/machines/<machine>, which every
@@ -571,11 +611,9 @@ func WithModuleRoot(machine string) TestOption {
 	}
 }
 
-// RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
-// Implies WithL1. When the L1 fork can't be resolved, the test
-// runs and fails when it builds the L1.
+// RequireL1Fork is WithL1(RequireFork(fork)) under its older name.
 func RequireL1Fork(fork forks.Fork) TestOption {
-	return func(b *builder) { b.requiredL1Fork = containers.Some(fork) }
+	return WithL1(RequireFork(fork))
 }
 
 // WithMultiNode adds a follower configured by opts, the same as WithL1() plus

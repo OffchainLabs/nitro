@@ -15,7 +15,6 @@ import (
 	"unicode"
 
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
@@ -52,9 +51,7 @@ type builder struct {
 	exclusive        bool
 	logCapture       containers.Option[slog.Level]
 
-	requiredL1Fork       containers.Option[forks.Fork]
-	l1GenesisOverrides   map[string]any
-	l1HTTP               bool
+	l1Spec               l1Spec
 	moduleRoot           string
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
@@ -173,8 +170,7 @@ func (b *builder) validate() {
 // needs one.
 func (b *builder) hasParentChain() bool {
 	return b.l1 || b.usesValnode() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
-		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != "" ||
-		b.da.IsSome() || len(b.dims[axisDA]) > 0
+		b.moduleRoot != "" || b.da.IsSome() || len(b.dims[axisDA]) > 0
 }
 
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
@@ -288,8 +284,8 @@ func (b *builder) conflictReason(sp scheduleParams) string {
 	if b.dbEngine.IsSome() && sp.DBEngine.IsSome() && b.dbEngine.Unwrap() != sp.DBEngine.Unwrap() {
 		return fmt.Sprintf("db engine %q conflicts with db engine pin %q", b.dbEngine.Unwrap(), sp.DBEngine.Unwrap())
 	}
-	if b.requiredL1Fork.IsSome() {
-		want := b.requiredL1Fork.Unwrap()
+	if b.l1Spec.requiredFork.IsSome() {
+		want := b.l1Spec.requiredFork.Unwrap()
 		// An unresolvable L1 fork fails the test in createL1Chain. A skip would hide the bad
 		// value. A panic here would stop every test in the binary.
 		if got, err := externall1.ForkFromEnv(); err == nil && got != want {
@@ -378,8 +374,8 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
 		arbOSInit:          b.arbOSInit,
-		l1GenesisOverrides: b.l1GenesisOverrides,
-		l1HTTP:             b.l1HTTP,
+		l1GenesisOverrides: b.l1Spec.genesisOverrides,
+		l1HTTP:             b.l1Spec.http,
 		parentChain:        b.hasParentChain(),
 		moduleRoot:         b.moduleRoot,
 		Validate:           b.sequencer.validates,
