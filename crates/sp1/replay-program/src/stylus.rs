@@ -20,7 +20,7 @@ use wasmer::{FunctionEnv, Instance, Memory, Store};
 use wasmer_vm::UnwindReason;
 
 use crate::{JitConfig, MeterData};
-use crate::yielder::SendYielder;
+use crate::yielder::Yielder;
 
 pub type CothreadYield = Option<UnwindReason>;
 
@@ -90,7 +90,7 @@ impl MessageQueue {
 
 pub struct CothreadRequestor {
     queue: Arc<Mutex<MessageQueue>>,
-    pub yielder: Option<SendYielder<CothreadInput, CothreadYield>>,
+    pub yielder: Option<Yielder<CothreadInput, CothreadYield>>,
 }
 
 impl CothreadRequestor {

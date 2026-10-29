@@ -7,20 +7,20 @@ use std::marker::PhantomData;
 
 /// A single-threaded `Send` yielder: corosensei's own `Yielder` is not `Send`, but wasmer's
 /// `FunctionEnv` payload must be. SP1 is single-threaded, so smuggling the pointer is sound.
-pub struct SendYielder<Input, Yield> {
+pub struct Yielder<Input, Yield> {
     yielder: u64,
     _phantom: PhantomData<(Input, Yield)>,
 }
 
-impl<Input, Yield> Copy for SendYielder<Input, Yield> {}
+impl<Input, Yield> Copy for Yielder<Input, Yield> {}
 
-impl<Input, Yield> Clone for SendYielder<Input, Yield> {
+impl<Input, Yield> Clone for Yielder<Input, Yield> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<Input, Yield> std::ops::Deref for SendYielder<Input, Yield> {
+impl<Input, Yield> std::ops::Deref for Yielder<Input, Yield> {
     type Target = corosensei::Yielder<Input, Yield>;
 
     fn deref(&self) -> &Self::Target {
@@ -28,7 +28,7 @@ impl<Input, Yield> std::ops::Deref for SendYielder<Input, Yield> {
     }
 }
 
-impl<Input, Yield> SendYielder<Input, Yield> {
+impl<Input, Yield> Yielder<Input, Yield> {
     pub fn new(yielder: &corosensei::Yielder<Input, Yield>) -> Self {
         Self {
             yielder: yielder as *const _ as u64,
