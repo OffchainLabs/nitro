@@ -64,6 +64,9 @@ pub const RETRYABLE_MAX_SUBMISSION_FEE: U256 =
     U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 pub const RETRYABLE_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d2");
+/// Gas and a fee cap above the base fee, so the submit schedules an auto-redeem.
+pub const RETRYABLE_AUTO_REDEEM_GAS: u64 = 100_000;
+pub const RETRYABLE_AUTO_REDEEM_FEE_CAP: U256 = U256::from_limbs([2_000_000_000, 0, 0, 0]);
 
 /// What the fixture's parent-chain messages report the L1 base fee was.
 pub const PARENT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
@@ -74,7 +77,7 @@ pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
     Report(BatchPostingReport),
-    Retryable(SubmitRetryable),
+    Retryable(Box<SubmitRetryable>), // Boxed for clippy's `large_enum_variant`
 }
 
 impl FixtureBlock {
@@ -264,7 +267,19 @@ impl ChainFixtureBuilder {
     }
 
     /// The same chain, but the block is one submit-retryable.
+    ///
+    /// The ticket buys no gas, so the block holds the submit alone.
     pub fn retryable() -> Self {
+        Self::retryable_buying_gas(0, U256::ZERO)
+    }
+
+    /// The same chain, but the ticket pays for its own redeem, so the block holds
+    /// the retry behind the submit that scheduled it.
+    pub fn retryable_auto_redeem() -> Self {
+        Self::retryable_buying_gas(RETRYABLE_AUTO_REDEEM_GAS, RETRYABLE_AUTO_REDEEM_FEE_CAP)
+    }
+
+    fn retryable_buying_gas(gas_limit: u64, max_fee_per_gas: U256) -> Self {
         let retryable = submit_retryable(RetryableTicket {
             from: RETRYABLE_FROM,
             retry_to: RETRYABLE_TO,
@@ -272,13 +287,17 @@ impl ChainFixtureBuilder {
             call_value: RETRYABLE_CALL_VALUE,
             deposit: RETRYABLE_DEPOSIT,
             max_submission_fee: RETRYABLE_MAX_SUBMISSION_FEE,
-            gas_limit: 0,
+            gas_limit,
+            max_fee_per_gas,
             request_id: RETRYABLE_REQUEST_ID,
             l1_base_fee: PARENT_L1_BASE_FEE,
             calldata: [&[0x2e, 0x56, 0x7b, 0x36][..], &[0x11; 32][..]].concat(),
         });
         let delayed_message = retryable.message.serialize();
-        Self::from_delayed(FixtureBlock::Retryable(retryable), delayed_message)
+        Self::from_delayed(
+            FixtureBlock::Retryable(Box::new(retryable)),
+            delayed_message,
+        )
     }
 
     /// A chain whose one block arrives on the delayed inbox, behind a batch that

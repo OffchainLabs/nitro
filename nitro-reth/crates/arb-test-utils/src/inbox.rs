@@ -146,9 +146,6 @@ pub fn batch_posting_report(
     }
 }
 
-/// What a submit-retryable asks for. Named fields rather than nine positional
-/// arguments, three of them `Address` and three `U256`: transposing two would
-/// compile, and the test would then assert the wrong money.
 #[derive(Debug, Clone)]
 pub struct RetryableTicket {
     pub from: Address,
@@ -158,6 +155,7 @@ pub struct RetryableTicket {
     pub deposit: U256,
     pub max_submission_fee: U256,
     pub gas_limit: u64,
+    pub max_fee_per_gas: U256,
     pub request_id: B256,
     pub l1_base_fee: U256,
     pub calldata: Vec<u8>,
@@ -186,10 +184,7 @@ pub fn submit_retryable(ticket: RetryableTicket) -> SubmitRetryable {
     body.extend_from_slice(&address_word(ticket.from));
     body.extend_from_slice(&address_word(ticket.beneficiary));
     body.extend_from_slice(&word(U256::from(ticket.gas_limit)));
-    // No fee cap, which is what actually suppresses the auto-redeem: ArbOS needs
-    // both a cap at or above the base fee and `gas_limit >= TX_MIN_GAS` before it
-    // schedules one, so raising the gas limit alone changes nothing here.
-    body.extend_from_slice(&word(U256::ZERO));
+    body.extend_from_slice(&word(ticket.max_fee_per_gas));
     body.extend_from_slice(&word(U256::from(ticket.calldata.len())));
     body.extend_from_slice(&ticket.calldata);
 
