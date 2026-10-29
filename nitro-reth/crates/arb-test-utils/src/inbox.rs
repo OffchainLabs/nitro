@@ -146,65 +146,64 @@ pub fn batch_posting_report(
     }
 }
 
-/// A submit-retryable, and the delayed message carrying it.
+/// What a submit-retryable asks for. Named fields rather than nine positional
+/// arguments, three of them `Address` and three `U256`: transposing two would
+/// compile, and the test would then assert the wrong money.
 #[derive(Debug, Clone)]
-pub struct SubmitRetryable {
+pub struct RetryableTicket {
     pub from: Address,
     pub retry_to: Address,
     pub beneficiary: Address,
     pub call_value: U256,
     pub deposit: U256,
+    pub max_submission_fee: U256,
+    pub gas_limit: u64,
+    pub request_id: B256,
+    pub l1_base_fee: U256,
+}
+
+/// A submit-retryable, and the delayed message carrying it.
+#[derive(Debug, Clone)]
+pub struct SubmitRetryable {
+    pub ticket: RetryableTicket,
     pub message: L1IncomingMessage,
 }
 
-/// One submit-retryable creating a ticket for `retry_to`, as a delayed-inbox
-/// message.
-#[allow(clippy::too_many_arguments)]
-pub fn submit_retryable(
-    from: Address,
-    retry_to: Address,
-    beneficiary: Address,
-    call_value: U256,
-    deposit: U256,
-    max_submission_fee: U256,
-    gas_limit: u64,
-    request_id: B256,
-    l1_base_fee: U256,
-) -> SubmitRetryable {
+/// One submit-retryable creating a ticket for `ticket.retry_to`, as a
+/// delayed-inbox message.
+pub fn submit_retryable(ticket: RetryableTicket) -> SubmitRetryable {
     let word = |value: U256| value.to_be_bytes::<32>();
     let address_word = |address: Address| B256::left_padding_from(address.as_slice()).0;
 
     let mut body = Vec::with_capacity(32 * 9);
-    body.extend_from_slice(&address_word(retry_to));
-    body.extend_from_slice(&word(call_value));
-    body.extend_from_slice(&word(deposit));
-    body.extend_from_slice(&word(max_submission_fee));
-    body.extend_from_slice(&address_word(from)); // excess fee refund
-    body.extend_from_slice(&address_word(beneficiary));
-    body.extend_from_slice(&word(U256::from(gas_limit)));
-    body.extend_from_slice(&word(U256::ZERO)); // max fee per gas
+    body.extend_from_slice(&address_word(ticket.retry_to));
+    body.extend_from_slice(&word(ticket.call_value));
+    body.extend_from_slice(&word(ticket.deposit));
+    body.extend_from_slice(&word(ticket.max_submission_fee));
+    // Excess fee refund goes to the sender itself, so that refund is a
+    // self-transfer and the sender's closing balance comes out exact.
+    body.extend_from_slice(&address_word(ticket.from));
+    body.extend_from_slice(&address_word(ticket.beneficiary));
+    body.extend_from_slice(&word(U256::from(ticket.gas_limit)));
+    // No fee cap, which is what actually suppresses the auto-redeem: ArbOS needs
+    // both a cap at or above the base fee and `gas_limit >= TX_MIN_GAS` before it
+    // schedules one, so raising the gas limit alone changes nothing here.
+    body.extend_from_slice(&word(U256::ZERO));
     body.extend_from_slice(&word(U256::ZERO)); // no calldata
 
     let message = L1IncomingMessage {
         header: L1IncomingMessageHeader {
             kind: L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
-            poster: from,
-            request_id: Some(request_id),
-            l1_base_fee: Some(l1_base_fee),
+            poster: ticket.from,
+            request_id: Some(ticket.request_id),
+            l1_base_fee: Some(ticket.l1_base_fee),
             ..Default::default()
         },
         l2_msg: body.into(),
         ..Default::default()
     };
 
-    SubmitRetryable {
-        from,
-        retry_to,
-        beneficiary,
-        call_value,
-        deposit,
-        message,
-    }
+    SubmitRetryable { ticket, message }
 }
 
 #[cfg(test)]
