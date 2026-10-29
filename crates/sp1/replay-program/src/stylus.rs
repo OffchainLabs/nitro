@@ -55,11 +55,8 @@ impl CothreadInput {
 pub struct StylusEnv {
     pub memory: Option<Memory>,
     pub meter: Option<MeterData>,
-
     pub calldata: Vec<u8>,
-    /// The compile-time config.
     pub compile: CompileConfig,
-    /// The runtime config.
     pub config: StylusConfig,
     pub evm_data: EvmData,
     pub outs: Vec<u8>,
