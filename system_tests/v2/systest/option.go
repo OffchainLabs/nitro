@@ -215,6 +215,51 @@ func MatrixValidatorKind(ks ...ValidatorKind) TestOption {
 // Deprecated: Use MatrixValidatorKind.
 func MatrixValidator(ks ...ValidatorKind) TestOption { return MatrixValidatorKind(ks...) }
 
+// WithDA declares where the batch poster stores batch data, and every node reads it from there.
+// It implies a parent chain. Panics if m is invalid, if applied twice, or if combined with MatrixDA.
+func WithDA(m DAMode) TestOption {
+	return func(b *builder) {
+		if !m.Valid() {
+			panic(fmt.Sprintf("systest: WithDA invalid mode %q", m))
+		}
+		if b.da.IsSome() {
+			panic(fmt.Sprintf("systest: WithDA applied twice (existing=%q, new=%q)", b.da.Unwrap(), m))
+		}
+		if _, ok := b.dims[axisDA]; ok {
+			panic(fmt.Sprintf("systest: WithDA(%q) conflicts with MatrixDA on same axis", m))
+		}
+		applyDA(b, m)
+	}
+}
+
+// MatrixDA declares a matrix axis over DA modes. It implies a parent chain. Panics if no values
+// are given, if combined with WithDA, or if applied twice.
+func MatrixDA(ms ...DAMode) TestOption {
+	if len(ms) == 0 {
+		panic("systest: MatrixDA requires at least one value")
+	}
+	seen := map[DAMode]bool{}
+	for _, m := range ms {
+		if !m.Valid() {
+			panic(fmt.Sprintf("systest: MatrixDA invalid mode %q", m))
+		}
+		if seen[m] {
+			panic(fmt.Sprintf("systest: MatrixDA has duplicate value %q", m))
+		}
+		seen[m] = true
+	}
+	variants := mkDAAxis(ms)
+	return func(b *builder) {
+		if b.da.IsSome() {
+			panic(fmt.Sprintf("systest: MatrixDA(...) conflicts with WithDA(%q) pin on same axis", b.da.Unwrap()))
+		}
+		if _, ok := b.dims[axisDA]; ok {
+			panic("systest: MatrixDA(...) applied twice")
+		}
+		b.dims[axisDA] = variants
+	}
+}
+
 // WithCategory tags this test with a named category; untagged tests are in the
 // default one. Tests run only when their category is enabled.
 // Panics if applied twice.
@@ -349,17 +394,31 @@ func WithRPCEndpoints() TestOption {
 	return func(b *builder) { b.exposeRPC = true }
 }
 
-// WithAddressFilter enables transaction filtering on the sequencer, starting
-// from an empty list that L2Handle.SetFilteredAddresses replaces.
+// WithAddressFilter gives the sequencer an address filter. It's the old form of
+// WithSequencer(AddressFilter()). Unlike that form, it may be given twice.
 func WithAddressFilter() TestOption {
-	return func(b *builder) { b.addressFilter = true }
+	return func(b *builder) { b.sequencer.addressFilter = true }
 }
 
-// WithPostHook appends a hook run after the scenario completes without a fatal
-// assertion. Hook errors fail the test via t.Errorf so all hooks attempt before exit.
-// A validating test runs validateToHead before every WithPostHook hook.
+// WithSetup runs f after the nodes start and before the scenario, in the scenario's
+// goroutine. Setups run in registration order, so a preset can carry the accounts or
+// contracts its tests share. A failed setup fails the test like a failed scenario,
+// and the scenario and its checks don't run.
+func WithSetup(f func(*Env)) TestOption {
+	return func(b *builder) { b.setups = append(b.setups, f) }
+}
+
+// WithCheck runs f after the scenario passes and after the harness's own checks. A
+// failed check fails the test. The checks after it still run.
+func WithCheck(f func(*Env)) TestOption {
+	return func(b *builder) { b.checks = append(b.checks, func(e *Env) error { f(e); return nil }) }
+}
+
+// WithPostHook is WithCheck for a hook that returns its failure as an error.
+//
+// Deprecated: Use WithCheck, whose function fails through the Env as a scenario does.
 func WithPostHook(h Hook) TestOption {
-	return func(b *builder) { b.postHooks = append(b.postHooks, h) }
+	return WithCheck(func(e *Env) { reportCheckErr(e.t, e, h(e)) })
 }
 
 // WithPreBuild runs p's start once per run, after the rollup deploys on the L1
@@ -386,9 +445,11 @@ func WithPreBuild[T any](p *PreBuild[T]) TestOption {
 // WithPrestateTracerChecks checks the L2's prestateTracer diffs against its
 // state at every block once the scenario completes.
 func WithPrestateTracerChecks() TestOption {
-	return WithPostHook(func(e *Env) error {
-		return arbtest.CheckPrestateTracer(e.Ctx, e.L2.ExecNode.Backend.BlockChain(), e.L2.Client.Client())
-	})
+	return func(b *builder) {
+		b.checks = append(b.checks, func(e *Env) error {
+			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.ExecNode.Backend.BlockChain(), e.L2.Client.Client())
+		})
+	}
 }
 
 // WithInitDataOverride registers a function that mutates the L2 genesis init data
@@ -420,6 +481,8 @@ func WithGenesisAccount(name string, balance *big.Int) TestOption {
 
 // WithExecConfigOverride mutates the execution config of every L2 node. It's
 // shorthand for a WithNodeConfig hook that changes c.Exec.
+//
+// Deprecated: Use WithNodeConfig.
 func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
 	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Exec) })
 }
@@ -438,18 +501,23 @@ func WithRestartableNode() TestOption {
 
 // WithNodeConfigOverride mutates the consensus config of every L2 node. It's
 // shorthand for a WithNodeConfig hook that changes c.Node.
+//
+// Deprecated: Use WithNodeConfig.
 func WithNodeConfigOverride(f func(*arbnode.Config)) TestOption {
 	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Node) })
 }
 
 // WithStackConfigOverride mutates the geth stack config of every L2 node. It's
 // shorthand for a WithNodeConfig hook that changes c.Stack.
+//
+// Deprecated: Use WithNodeConfig.
 func WithStackConfigOverride(f func(*node.Config)) TestOption {
 	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Stack) })
 }
 
 // WithChainConfigOverride mutates the L2 chain config (ArbOS chain params,
-// code-size limits, …) before the chain is built. Same contract as WithExecConfigOverride.
+// code-size limits, …) before the chain is built. f runs once per L2 node per matrix cell,
+// concurrently across cells — keep it stateless.
 func WithChainConfigOverride(f func(*params.ChainConfig)) TestOption {
 	return func(b *builder) { b.chainConfigOverrides = append(b.chainConfigOverrides, f) }
 }
@@ -512,6 +580,8 @@ func RequireL1Fork(fork forks.Fork) TestOption {
 
 // WithMultiNode adds a follower configured by opts, the same as WithL1() plus
 // WithFollower(opts...).
+//
+// Deprecated: Use WithL1 and WithFollower.
 func WithMultiNode(opts ...FollowerOption) TestOption {
 	return Compose(WithL1(), WithFollower(opts...))
 }
@@ -543,34 +613,50 @@ func WithL3Follower(opts ...NodeOption) TestOption {
 }
 
 // FollowerOption is NodeOption under its older name.
+//
+// Deprecated: Use NodeOption.
 type FollowerOption = NodeOption
 
 // FollowerNodeConfig is shorthand for a Config hook that changes c.Node.
+//
+// Deprecated: Use Config.
 func FollowerNodeConfig(f func(*arbnode.Config, *Env)) FollowerOption {
 	return Config(func(c *NodeConfig, e *Env) { f(c.Node, e) })
 }
 
 // FollowerExecConfig is shorthand for a Config hook that changes c.Exec.
+//
+// Deprecated: Use Config.
 func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
 	return Config(func(c *NodeConfig, e *Env) { f(c.Exec, e) })
 }
 
 // FollowerStackConfig is shorthand for a Config hook that changes c.Stack.
+//
+// Deprecated: Use Config.
 func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
 	return Config(func(c *NodeConfig, e *Env) { f(c.Stack, e) })
 }
 
 // FollowerExecutionClientOnly is ExecutionClientOnly under its older name.
+//
+// Deprecated: Use ExecutionClientOnly.
 func FollowerExecutionClientOnly() FollowerOption { return ExecutionClientOnly() }
 
 // FollowerSequences is Sequences under its older name.
+//
+// Deprecated: Use Sequences.
 func FollowerSequences() FollowerOption { return Sequences() }
 
 // FollowerValidates is Validates under its older name.
+//
+// Deprecated: Use Validates.
 func FollowerValidates() FollowerOption { return Validates() }
 
 // WithValidation runs a block validator on the sequencer, the same as
 // WithSequencer(Validates()).
+//
+// Deprecated: Use WithSequencer(Validates()).
 func WithValidation() TestOption { return WithSequencer(Validates()) }
 
 // WithValidatorKind declares the validator every validating node in this test runs. Panics

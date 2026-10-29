@@ -199,7 +199,7 @@ func printDryRun(items []scheduledTest) {
 // "l1 seq(validates) follower(stakes) l3".
 func nodesColumn(it scheduledTest) string {
 	var nodes []string
-	if it.Spec.Topology != TopologyL2Only {
+	if it.Spec.parentChain {
 		nodes = append(nodes, "l1")
 	}
 	seqRoles := validationRoles(it.overrides.Sequencer)
@@ -218,6 +218,9 @@ func nodesColumn(it scheduledTest) string {
 			}
 			if fp.spec.execClientOnly {
 				roles = append(roles, "exec-client-only")
+			}
+			if fp.spec.startsLater {
+				roles = append(roles, "starts-later")
 			}
 		}
 		if fp.spec.parentChainFaults {
@@ -242,6 +245,8 @@ func validationRoles(s nodeSpec) []string {
 		return []string{"stakes"}
 	case s.validates:
 		return []string{"validates"}
+	case s.validatesOnRequest:
+		return []string{"validates-on-request"}
 	}
 	return nil
 }

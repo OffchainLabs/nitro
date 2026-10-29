@@ -18,11 +18,12 @@ use arb_inbox::test_utils::{delayed_message_batch, l2_message_batch};
 use arb_stylus::compress_classic_program_code;
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
+use arbos_types::BATCH_POSTER_ADDRESS;
 use revm::database::states::bundle_state::BundleRetention;
 
 use crate::{
-    ArbosHarness, EthDeposit, SignedTransfer, eth_deposit, inbox::l2_batch, signed_call,
-    signed_transfer,
+    ArbosHarness, BatchPostingReport, EthDeposit, SignedTransfer, batch_posting_report,
+    eth_deposit, inbox::l2_batch, signed_call, signed_transfer,
 };
 
 pub const CHAIN_ID: u64 = 412346;
@@ -52,6 +53,9 @@ pub const DEPOSIT_RECIPIENT: Address = Address::repeat_byte(0xcc);
 pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 0, 0]);
 pub const DEPOSIT_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
+
+/// What the fixture's report says the parent chain charged for the batch.
+pub const REPORT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
 
 pub const ARB_WASM: Address = address!("0000000000000000000000000000000000000071");
 pub const STYLUS_TX_GAS_LIMIT: u64 = 10_000_000;
@@ -91,6 +95,7 @@ impl StylusTx {
 pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
+    Report(BatchPostingReport),
     Stylus { sender: Address, txs: Vec<StylusTx> },
 }
 
@@ -98,24 +103,32 @@ impl FixtureBlock {
     pub fn transfer(&self) -> &SignedTransfer {
         match self {
             Self::Transfer(transfer) => transfer,
-            other => panic!("this fixture's block is not a transfer: {other:?}"),
+            other => panic!("this fixture's block is a {other:?}, not a transfer"),
         }
     }
 
     pub fn deposit(&self) -> &EthDeposit {
         match self {
             Self::Deposit(deposit) => deposit,
-            other => panic!("this fixture's block is not a deposit: {other:?}"),
+            other => panic!("this fixture's block is a {other:?}, not a deposit"),
         }
     }
 
-    /// The accounts this block needs funded before it can run. A deposit needs
-    /// none — it mints, and its sender lives on the parent chain.
+    pub fn report(&self) -> &BatchPostingReport {
+        match self {
+            Self::Report(report) => report,
+            other => panic!("this fixture's block is a {other:?}, not a report"),
+        }
+    }
+
+    /// The accounts this block needs funded before it can run. Only a transfer
+    /// or a Stylus block does: a deposit mints, its sender lives on the parent
+    /// chain, and a report only moves pricing state.
     fn prefunded(&self) -> Option<(Address, U256)> {
         match self {
             Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
-            Self::Deposit(_) => None,
             Self::Stylus { sender, .. } => Some((*sender, SENDER_BALANCE)),
+            Self::Deposit(_) | Self::Report(_) => None,
         }
     }
 }
@@ -132,82 +145,19 @@ pub struct ChainFixture {
 }
 
 impl ChainFixture {
-    /// Bootstraps ArbOS, funds the block's sender and `accounts`, and files the
-    /// lot. The block is one signed transfer, carried in a sequencer batch.
-    pub fn build(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
-        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
-        let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
-        Self::assemble(
-            accounts,
-            [],
-            FixtureBlock::Transfer(transfer),
-            sequencer_batch,
-            BTreeMap::new(),
-        )
-    }
-
-    /// The same chain, but the block is one ETH deposit.
-    ///
-    /// A deposit never rides in a sequencer batch: the bridge files it on the
-    /// delayed inbox, and a batch that leaves a higher `after_delayed_messages`
-    /// behind is what makes the multiplexer read it.
-    pub fn build_with_deposit(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
-        let deposit = eth_deposit(
-            DEPOSIT_FROM,
-            DEPOSIT_RECIPIENT,
-            DEPOSIT_VALUE,
-            DEPOSIT_REQUEST_ID,
-        );
-        // The parent stopped at `PARENT_DELAYED_MESSAGES_READ`, so the batch owes
-        // exactly one more and the guest reads the message filed at that position.
-        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
-        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
-        Self::assemble(
-            accounts,
-            [],
-            FixtureBlock::Deposit(deposit),
-            sequencer_batch,
-            delayed,
-        )
-    }
-
-    /// The same chain, with each `(address, wasm)` deployed as Stylus code, and
-    /// a block that runs `txs` in order.
-    pub fn build_with_stylus(
-        programs: impl IntoIterator<Item = (Address, Vec<u8>)>,
-        txs: &[StylusTx],
-    ) -> Self {
-        let (senders, calls): (Vec<_>, Vec<_>) =
-            (0..).zip(txs).map(|(nonce, tx)| tx.signed(nonce)).unzip();
-        let sender = *senders
-            .first()
-            .expect("a Stylus block needs at least one tx");
-        let sequencer_batch = l2_message_batch(&l2_batch(&calls));
-        let deployed = programs.into_iter().map(|(address, wasm)| {
-            let code = compress_classic_program_code(&wasm).expect("compress the program");
-            AccountFixture::with_storage(address, []).with_code(code.into())
-        });
-        Self::assemble(
-            [],
-            deployed,
-            FixtureBlock::Stylus {
-                sender,
-                txs: txs.to_vec(),
-            },
-            sequencer_batch,
-            BTreeMap::new(),
-        )
-    }
-
     fn assemble(
         accounts: impl IntoIterator<Item = (Address, U256)>,
         deployed: impl IntoIterator<Item = AccountFixture>,
         block: FixtureBlock,
         sequencer_batch: Vec<u8>,
         delayed: BTreeMap<u64, Vec<u8>>,
+        chain_config: Vec<u8>,
     ) -> Self {
         // `ArbosHarness` already defaults to ARBOS_VERSION_30.
-        let mut harness = ArbosHarness::new().with_chain_id(CHAIN_ID).initialize();
+        let mut harness = ArbosHarness::new()
+            .with_chain_id(CHAIN_ID)
+            .with_chain_config(chain_config)
+            .initialize();
 
         // `ArbosHarness` builds its `State` with bundle updates on, so the
         // bootstrap writes sit in transitions until merged.
@@ -270,6 +220,134 @@ impl ChainFixture {
             position_within_message: 0,
             send_root: None,
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct ChainFixtureBuilder {
+    block: FixtureBlock,
+    sequencer_batch: Vec<u8>,
+    delayed: BTreeMap<u64, Vec<u8>>,
+    accounts: Vec<(Address, U256)>,
+    deployed: Vec<AccountFixture>,
+    chain_config: Vec<u8>,
+}
+
+impl ChainFixtureBuilder {
+    /// Bootstraps ArbOS, funds the block's sender, and files the lot. The block
+    /// is one signed transfer, carried in a sequencer batch.
+    pub fn transfer() -> Self {
+        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
+        let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
+        Self {
+            block: FixtureBlock::Transfer(transfer),
+            sequencer_batch,
+            delayed: BTreeMap::new(),
+            accounts: Vec::new(),
+            deployed: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// The same chain, but the block is one ETH deposit.
+    ///
+    /// A deposit never rides in a sequencer batch: the bridge files it on the
+    /// delayed inbox, and a batch that leaves a higher `after_delayed_messages`
+    /// behind is what makes the multiplexer read it.
+    pub fn deposit() -> Self {
+        let deposit = eth_deposit(
+            DEPOSIT_FROM,
+            DEPOSIT_RECIPIENT,
+            DEPOSIT_VALUE,
+            DEPOSIT_REQUEST_ID,
+        );
+        // The parent stopped at `PARENT_DELAYED_MESSAGES_READ`, so the batch owes
+        // exactly one more and the guest reads the message filed at that position.
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
+        Self {
+            block: FixtureBlock::Deposit(deposit),
+            sequencer_batch,
+            delayed,
+            accounts: Vec::new(),
+            deployed: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// The same chain, but the block is one batch posting report.
+    pub fn batch_posting_report() -> Self {
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        let report = batch_posting_report(
+            BATCH_POSTER_ADDRESS,
+            BATCH_POSITION,
+            &sequencer_batch,
+            PARENT_TIMESTAMP,
+            REPORT_L1_BASE_FEE,
+        );
+        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, report.message.serialize())]);
+        Self {
+            block: FixtureBlock::Report(report),
+            sequencer_batch,
+            delayed,
+            accounts: Vec::new(),
+            deployed: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// The same chain, with each `(address, wasm)` deployed as Stylus code, and
+    /// a block that runs `txs` in order.
+    pub fn stylus(
+        programs: impl IntoIterator<Item = (Address, Vec<u8>)>,
+        txs: &[StylusTx],
+    ) -> Self {
+        let (senders, calls): (Vec<_>, Vec<_>) =
+            (0..).zip(txs).map(|(nonce, tx)| tx.signed(nonce)).unzip();
+        let sender = *senders
+            .first()
+            .expect("a Stylus block needs at least one tx");
+        let sequencer_batch = l2_message_batch(&l2_batch(&calls));
+        let deployed = programs
+            .into_iter()
+            .map(|(address, wasm)| {
+                let code = compress_classic_program_code(&wasm).expect("compress the program");
+                AccountFixture::with_storage(address, []).with_code(code.into())
+            })
+            .collect();
+        Self {
+            block: FixtureBlock::Stylus {
+                sender,
+                txs: txs.to_vec(),
+            },
+            sequencer_batch,
+            delayed: BTreeMap::new(),
+            accounts: Vec::new(),
+            deployed,
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// Funds `accounts` alongside the block's sender.
+    pub fn accounts(mut self, accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
+        self.accounts.extend(accounts);
+        self
+    }
+
+    pub fn chain_config(mut self, chain_config: Vec<u8>) -> Self {
+        self.chain_config = chain_config;
+        self
+    }
+
+    pub fn build(self) -> ChainFixture {
+        ChainFixture::assemble(
+            self.accounts,
+            self.deployed,
+            self.block,
+            self.sequencer_batch,
+            self.delayed,
+            self.chain_config,
+        )
     }
 }
 
@@ -376,7 +454,9 @@ mod tests {
     const FUNDING: u64 = 1_000_000_000_000_000_000;
 
     fn fixture() -> ChainFixture {
-        ChainFixture::build([(FUNDED, U256::from(FUNDING))])
+        ChainFixtureBuilder::transfer()
+            .accounts([(FUNDED, U256::from(FUNDING))])
+            .build()
     }
 
     /// The oracle resolves the parent header from its hash alone — the one

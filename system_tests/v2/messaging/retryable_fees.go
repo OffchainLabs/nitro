@@ -23,16 +23,16 @@ import (
 
 func init() {
 	// Below ArbOS 11 the infra fee account receives nothing from retryables.
-	systest.Test(testRunSubmissionGasCosts, withSetup(systest.MinArbOS(params.ArbosVersion_11))...)
+	systest.Test(testRunSubmissionGasCosts, withRetryableAccounts, systest.MinArbOS(params.ArbosVersion_11))
 	// Below ArbOS 6 elevateBaseFee raises the base fee past the test info's gas price.
-	systest.Test(testRunSubmitManyRetryableFailThenRetry, withSetup(
+	systest.Test(testRunSubmitManyRetryableFailThenRetry, withRetryableAccounts,
 		systest.MinArbOS(params.ArbosVersion_6),
-		systest.WithValidation(),
-	)...)
-	systest.Test(testRunRetryableSubmissionAndRedeemFees, withSetup(
+		systest.WithSequencer(systest.Validates()),
+	)
+	systest.Test(testRunRetryableSubmissionAndRedeemFees, withRetryableAccounts,
 		systest.MinArbOS(params.ArbosVersion_11),
-		systest.WithValidation(),
-	)...)
+		systest.WithSequencer(systest.Validates()),
+	)
 }
 
 // feeAccounts points the infra and network fee accounts at fresh addresses.
@@ -80,7 +80,6 @@ func balanceChangeAt(env *systest.Env, addr common.Address, block *big.Int) *big
 }
 
 func testRunSubmissionGasCosts(env *systest.Env) {
-	setup(env)
 	infraFeeAddr, networkFeeAddr := feeAccounts(env)
 	elevateBaseFee(env)
 
@@ -153,7 +152,6 @@ func testRunSubmissionGasCosts(env *systest.Env) {
 }
 
 func testRunSubmitManyRetryableFailThenRetry(env *systest.Env) {
-	setup(env)
 	elevateBaseFee(env)
 
 	env.L2.Info.GenerateAccount("Refund")
@@ -211,7 +209,6 @@ func testRunSubmitManyRetryableFailThenRetry(env *systest.Env) {
 }
 
 func testRunRetryableSubmissionAndRedeemFees(env *systest.Env) {
-	setup(env)
 	infraFeeAddr, networkFeeAddr := feeAccounts(env)
 	simpleAddr, simple := deploySimple(env, env.L2.TransactOpts("Owner"))
 	simpleABI, err := localgen.SimpleMetaData.GetAbi()

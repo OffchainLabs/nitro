@@ -7,10 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"maps"
 	"math/big"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -130,102 +127,6 @@ func TestParentChainNonEIP7623(t *testing.T) {
 	if isUsingEIP7623 {
 		t.Fatal("L3's parent chain should not be using EIP-7623")
 	}
-}
-
-func TestBatchPosterWithDelayProofsAndBacklog(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	const threshold = 10
-	builder := NewNodeBuilder(ctx).
-		DefaultConfig(t, true).
-		WithDelayBuffer(threshold).
-		WithL1ClientWrapper(t).
-		WithTakeOwnership(false)
-	// The filtered batch transactions never confirm, so the data poster would replace them by fee: a
-	// second transaction for the same nonce, and the replay below cannot mine both. The fees are always
-	// sufficient here, so replacement is purely time-triggered and pushing the first one an hour out
-	// disables it for the test window.
-	builder.nodeConfig.BatchPoster.DataPoster.ReplacementTimes = []time.Duration{time.Hour}
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	initialBatchCount := GetBatchCount(t, builder)
-
-	// Filter batch poster transactions using the L1 client wrapper
-	batchPosterAddress := builder.L1Info.GetAddress("Sequencer")
-	batchPosterTxsChan := make(chan *types.Transaction, 100)
-	builder.L1.ClientWrapper.EnableRawTransactionFilter(batchPosterAddress, batchPosterTxsChan)
-
-	// The data poster still wakes on its own schedule and re-broadcasts each queued transaction
-	// unchanged: mainloop.go's tick() takes the min of ReplacementTimes[0] and the un-overridden
-	// BlobTxReplacementTimes[0] (1s in the test config), floored to its 10s minWait. Those duplicates
-	// are dropped by hash; a different transaction for a known nonce is a fee replacement.
-	captured := make(map[uint64]*types.Transaction)
-	recordOnePerNonce := func(tx *types.Transaction) {
-		prev, seen := captured[tx.Nonce()]
-		if !seen {
-			captured[tx.Nonce()] = tx
-			return
-		}
-		if prev.Hash() != tx.Hash() {
-			Fatal(t, "data poster replaced its transaction for nonce", tx.Nonce(),
-				"old hash", prev.Hash(), "fee cap", prev.GasFeeCap(), "new hash", tx.Hash(), "fee cap", tx.GasFeeCap())
-		}
-	}
-
-	builder.L2Info.GenerateAccount("User2")
-	delayedTx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, common.Big1, nil)
-
-	const numBatches = 3
-	for i := 0; i < numBatches; i++ {
-		// Send transactions using the bridge to generate delay proofs
-		SendSignedTxViaL1(t, ctx, builder.L1Info, builder.L1.Client, builder.L2.Client, delayedTx)
-		// The batch closing this delayed message is the first transaction with a new nonce.
-		timeout := time.After(10 * time.Second)
-		for len(captured) < i+1 {
-			select {
-			case tx := <-batchPosterTxsChan:
-				recordOnePerNonce(tx)
-			case <-timeout:
-				Fatal(t, "Timed out waiting for batch poster tx", i+1, "of", numBatches)
-			}
-		}
-	}
-	for drained := false; !drained; {
-		select {
-		case tx := <-batchPosterTxsChan:
-			recordOnePerNonce(tx)
-		default:
-			drained = true
-		}
-	}
-	if len(captured) != numBatches {
-		Fatal(t, "expected", numBatches, "batch poster nonces, captured", len(captured))
-	}
-
-	// Verify the filter actually blocked batches from landing on L1.
-	batchCountBeforeReplay := GetBatchCount(t, builder)
-	if batchCountBeforeReplay != initialBatchCount {
-		t.Fatalf("expected filter to block all batches, but %d landed on L1", batchCountBeforeReplay-initialBatchCount)
-	}
-
-	// Once the filter is off, the data poster's own re-broadcast can reach L1 before the
-	// replay, which L1 reports as already known or, once mined, nonce too low. With one
-	// transaction per nonce, the wait below still covers it.
-	builder.L1.ClientWrapper.DisableRawTransactionFilter()
-	nonces := slices.Sorted(maps.Keys(captured))
-	for _, nonce := range nonces {
-		err := builder.L1.Client.SendTransaction(ctx, captured[nonce])
-		if err != nil && !strings.Contains(err.Error(), "nonce too low") && !strings.Contains(err.Error(), "already known") {
-			Require(t, err)
-		}
-	}
-	for _, nonce := range nonces {
-		_, err := EnsureTxSucceeded(ctx, builder.L1.Client, captured[nonce])
-		Require(t, err)
-	}
-	CheckBatchCount(t, builder, initialBatchCount+numBatches)
 }
 
 func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {

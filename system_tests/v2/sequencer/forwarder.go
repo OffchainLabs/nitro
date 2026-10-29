@@ -9,24 +9,22 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
 func init() {
 	systest.Test(testRunStaticForwarder, noBatchPoster, systest.WithRPCEndpoints(),
-		systest.WithMultiNode(systest.FollowerExecConfig(func(c *gethexec.Config, env *systest.Env) {
-			c.ForwardingTarget = env.L2.HTTPEndpoint()
+		systest.WithL1(), systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
+			c.Exec.ForwardingTarget = env.L2.HTTPEndpoint()
 		})))
 	systest.Test(testRunSetForwardToWhilePaused, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
-		systest.WithMultiNode(systest.FollowerSequences(),
-			systest.FollowerExecConfig(func(c *gethexec.Config, _ *systest.Env) {
-				c.Sequencer.MaxBlockSpeed = 100 * time.Millisecond
+		systest.WithL1(), systest.WithFollower(systest.Sequences(),
+			systest.Config(func(c *systest.NodeConfig, _ *systest.Env) {
+				c.Exec.Sequencer.MaxBlockSpeed = 100 * time.Millisecond
 			})))
 }
 
-var noBatchPoster = systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.BatchPoster.Enable = false })
+var noBatchPoster = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false })
 
 func testRunStaticForwarder(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")

@@ -84,7 +84,7 @@ async fn parent_chain() -> ParentChain {
     module
         .register_method("eth_getProof", move |params, _, _| {
             let (address, keys, block): (Address, Vec<B256>, Value) = params.parse()?;
-            if block["blockHash"] != json!(block_hash) {
+            if block != json!(block_hash) {
                 return Err(ErrorObject::owned(
                     -32000,
                     "proof not pinned to the block",

@@ -109,15 +109,15 @@ pub struct ParentBlock {
     pub base_fee_per_gas: Option<u64>,
 }
 
-impl From<&Header> for ParentBlock {
-    fn from(parent_header: &Header) -> Self {
+impl ParentBlock {
+    pub fn with_hash(hash: B256, header: &Header) -> Self {
         Self {
-            hash: parent_header.hash_slow(),
-            number: parent_header.number,
-            timestamp: parent_header.timestamp,
-            mix_hash: parent_header.mix_hash,
-            gas_limit: parent_header.gas_limit,
-            base_fee_per_gas: parent_header.base_fee_per_gas,
+            hash,
+            number: header.number,
+            timestamp: header.timestamp,
+            mix_hash: header.mix_hash,
+            gas_limit: header.gas_limit,
+            base_fee_per_gas: header.base_fee_per_gas,
         }
     }
 }
@@ -450,4 +450,43 @@ pub fn finalize_header(
         mix_hash,
         ..provisional
     }
+}
+
+/// What the next block is before anything runs: the values its parent and the
+/// incoming message settle between them, plus the base fee read off ArbOS state,
+/// assembled into the provisional header to execute against. [`finalize_block`]
+/// completes that header afterwards.
+pub fn derive_block<R: SlotReader>(
+    parent: ParentBlock,
+    message: &L1IncomingMessageHeader,
+    delayed_messages_read: u64,
+    reader: &R,
+) -> Result<(BlockDerivation, Header), R::Error> {
+    let derived = derive_next_block(parent, message);
+    let base_fee_from_state = read_l2_base_fee(reader)?;
+    let header = provisional_header(
+        &parent,
+        &derived,
+        message,
+        delayed_messages_read,
+        base_fee_from_state,
+    );
+    Ok((derived, header))
+}
+
+/// Completes the block's header: reads ArbOS's header info off the executed state,
+/// and uses it to finish `provisional` and name the send root. Sealing the header
+/// that comes back is the caller's.
+pub fn finalize_block<R: SlotReader>(
+    provisional: Header,
+    parent_extra_data: &[u8],
+    bundle: &BundleState,
+    reader: R,
+    coinbase: Address,
+    outcome: &ExecutionOutcome,
+) -> Result<(Header, B256), R::Error> {
+    let arb_info = derive_arb_header_info(&slot_over_bundle(bundle, reader), coinbase)?;
+    let send_root = block_send_root(arb_info.as_ref(), parent_extra_data);
+    let header = finalize_header(provisional, arb_info.as_ref(), parent_extra_data, outcome);
+    Ok((header, send_root))
 }
