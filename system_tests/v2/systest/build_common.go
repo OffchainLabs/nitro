@@ -246,7 +246,7 @@ func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaini
 }
 
 // newSequencerConfig returns env.L2's config with the roles spec and o give it, before
-// any hook runs. valnodeURL is unused unless spec.Validate is set.
+// any hook runs. valnodeURL is unused unless the sequencer uses a valnode.
 func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	c := newNodeConfig(t, spec, base, rollup)
@@ -254,8 +254,8 @@ func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Conf
 	if o.Sequencer.addressFilter {
 		addressFilter = newAddressFilter(t, c.Exec)
 	}
-	if spec.Validate {
-		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder); err != nil {
+	if spec.Validate || spec.validatesOnRequest {
+		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder, spec.Validate); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -276,7 +276,7 @@ func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Conf
 func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	var valnodeURL string
-	if spec.Validate {
+	if spec.Validate || spec.validatesOnRequest {
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "validation requested but no wasm machines found")
 	}
 	c, addressFilter := newSequencerConfig(t, spec, o, base, rollup, valnodeURL)
