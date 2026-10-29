@@ -24,8 +24,7 @@ use eyre::{ErrReport, eyre};
 use prover::programs::{config::PricingParams, meter::OutOfInkError, prelude::*};
 use thiserror::Error;
 use wasmer::{FunctionEnvMut, Memory, MemoryAccessError, MemoryView, Pages, StoreMut};
-use wasmer_types::RawValue;
-use wasmer_vm::VMGlobalDefinition;
+pub use prover::programs::meter::MeterData;
 
 pub type WasmEnvMut<'a, D, E> = FunctionEnvMut<'a, WasmEnv<D, E>>;
 
@@ -109,37 +108,6 @@ impl<D: DataReader, E: EvmApi<D>> WasmEnv<D, E> {
         self.meter.as_ref().expect("not metered")
     }
 }
-
-#[derive(Clone, Copy, Debug)]
-pub struct MeterData {
-    /// The amount of ink left
-    pub ink_left: NonNull<VMGlobalDefinition>,
-    /// Whether the instance has run out of ink
-    pub ink_status: NonNull<VMGlobalDefinition>,
-}
-
-impl MeterData {
-    pub fn ink(&self) -> Ink {
-        Ink(unsafe { self.ink_left.as_ref().val.u64 })
-    }
-
-    pub fn status(&self) -> u32 {
-        unsafe { self.ink_status.as_ref().val.u32 }
-    }
-
-    pub fn set_ink(&mut self, ink: Ink) {
-        unsafe { self.ink_left.as_mut().val = RawValue { u64: ink.0 } }
-    }
-
-    pub fn set_status(&mut self, status: u32) {
-        unsafe { self.ink_status.as_mut().val = RawValue { u32: status } }
-    }
-}
-
-/// The data we're pointing to is owned by the `NativeInstance`.
-/// These are simple integers whose lifetime is that of the instance.
-/// Stylus is also single-threaded.
-unsafe impl Send for MeterData {}
 
 pub struct HostioInfo<'a, D: DataReader, E: EvmApi<D>> {
     pub env: &'a mut WasmEnv<D, E>,

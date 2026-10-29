@@ -3,8 +3,7 @@
 
 //! Communication primitives between the coroutines and the event loop.
 
-use std::marker::PhantomData;
-use std::ops::Deref;
+use std::{marker::PhantomData, ops::Deref};
 
 /// A single-threaded `Send` yielder: corosensei's own `Yielder` is not `Send`, but wasmer's
 /// `FunctionEnv` payload must be. SP1 is single-threaded, so smuggling the pointer is sound.

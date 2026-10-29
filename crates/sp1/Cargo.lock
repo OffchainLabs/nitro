@@ -3571,6 +3571,7 @@ dependencies = [
  "wasmer",
  "wasmer-compiler-singlepass",
  "wasmer-types",
+ "wasmer-vm",
  "wasmparser 0.245.1",
  "wat",
 ]
@@ -3959,7 +3960,6 @@ dependencies = [
  "thiserror 1.0.63",
  "validation",
  "wasmer",
- "wasmer-types",
  "wasmer-vm",
 ]
 

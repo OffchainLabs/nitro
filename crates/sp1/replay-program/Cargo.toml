@@ -24,5 +24,4 @@ sp1-zkvm = { workspace = true, features = ["may_dump_elf", "untrusted_programs"]
 thiserror = { workspace = true }
 validation = { workspace = true, features = ["rkyv"] }
 wasmer = { workspace = true, features = ["baremetal"] }
-wasmer-types = { workspace = true }
 wasmer-vm = { workspace = true, features = ["baremetal"] }

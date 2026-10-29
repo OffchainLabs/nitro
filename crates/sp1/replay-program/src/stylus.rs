@@ -14,13 +14,12 @@ use arbutil::evm::{
 use caller_env::wasmer_traits::HasMemory;
 use prover::programs::{
     config::PricingParams,
-    meter::{GasMeteredMachine, MachineMeter, MeteredMachine},
+    meter::{GasMeteredMachine, MachineMeter, MeterData, MeteredMachine},
 };
 use wasmer::{FunctionEnv, Instance, Memory, Store};
 use wasmer_vm::UnwindReason;
 
-use crate::{JitConfig, MeterData};
-use crate::yielder::Yielder;
+use crate::{JitConfig, yielder::Yielder};
 
 pub type CothreadYield = Option<UnwindReason>;
 

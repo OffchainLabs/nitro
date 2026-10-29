@@ -5,7 +5,7 @@ use caller_env::{
     arbcrypto::host as arbcrypto, brotli::host as arbcompress,
     stylus_activation::host as activation, wasip1_stub::host as wasi, wavmio::host as wavmio,
 };
-use corosensei::{stack::DefaultStack, Coroutine, CoroutineResult, Yielder};
+use corosensei::{Coroutine, CoroutineResult, Yielder, stack::DefaultStack};
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
     RuntimeError, Store, Value, imports, sys::NativeEngineExt,

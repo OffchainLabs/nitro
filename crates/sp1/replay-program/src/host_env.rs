@@ -9,9 +9,8 @@ use wasmer::Memory;
 
 use crate::{
     Escape, platform,
-    yielder::{YieldRequest},
+    yielder::{YieldRequest, Yielder},
 };
-use crate::yielder::Yielder;
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 pub struct HostEnv {
