@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -145,6 +146,22 @@ type BatchPoster struct {
 	parentChain  *parent.ParentChain
 	checkEip7623 bool
 	useEip7623   bool
+
+	clockOffset atomic.Int64 // a time.Duration, added by AdvanceClockForTest
+}
+
+// now is the clock the MaxDelay and MaxEmptyBatchDelay checks read.
+func (b *BatchPoster) now() time.Time {
+	return time.Now().Add(time.Duration(b.clockOffset.Load()))
+}
+
+// AdvanceClockForTest moves the clock the MaxDelay and MaxEmptyBatchDelay checks read forward by d,
+// because a test parent chain stamps its blocks ahead of wall clock.
+func (b *BatchPoster) AdvanceClockForTest(_ *testing.T, d time.Duration) {
+	if d < 0 {
+		panic(fmt.Sprintf("AdvanceClockForTest can't move the clock back by %v", -d))
+	}
+	b.clockOffset.Add(int64(d))
 }
 
 type l1BlockBound int
@@ -1674,7 +1691,7 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 			}
 		}
 		// #nosec G115
-		timeSinceMsg := time.Since(time.Unix(int64(msg.Message.Header.Timestamp), 0))
+		timeSinceMsg := b.now().Sub(time.Unix(int64(msg.Message.Header.Timestamp), 0))
 		if (msg.Message.Header.Kind != arbostypes.L1MessageType_BatchPostingReport) ||
 			(config.MaxEmptyBatchDelay > 0 && timeSinceMsg >= config.MaxEmptyBatchDelay) {
 			b.building.haveUsefulMessage = true
@@ -1699,13 +1716,13 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 	if b.building.firstUsefulMsg != nil {
 		// #nosec G115
 		feeEscalationBaseTime = time.Unix(int64(b.building.firstUsefulMsg.Message.Header.Timestamp), 0)
-		if time.Since(feeEscalationBaseTime) >= config.MaxDelay {
+		if b.now().Sub(feeEscalationBaseTime) >= config.MaxDelay {
 			forcePostBatch = true
 		}
 	} else if b.building.firstDelayedMsg != nil && config.MaxEmptyBatchDelay > 0 {
 		// #nosec G115
 		feeEscalationBaseTime = time.Unix(int64(b.building.firstDelayedMsg.Message.Header.Timestamp), 0)
-		if time.Since(feeEscalationBaseTime) >= config.MaxEmptyBatchDelay {
+		if b.now().Sub(feeEscalationBaseTime) >= config.MaxEmptyBatchDelay {
 			forcePostBatch = true
 			b.building.haveUsefulMessage = true
 		}
