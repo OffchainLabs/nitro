@@ -3,27 +3,36 @@
 
 //! Communication primitives between the coroutines and the event loop.
 
-use corosensei::Yielder;
+use std::marker::PhantomData;
 
 /// A single-threaded `Send` yielder: corosensei's own `Yielder` is not `Send`, but wasmer's
 /// `FunctionEnv` payload must be. SP1 is single-threaded, so smuggling the pointer is sound.
-#[derive(Copy, Clone)]
-pub struct SendYielder {
+pub struct SendYielder<Input, Yield> {
     yielder: u64,
+    _phantom: PhantomData<(Input, Yield)>,
 }
 
-impl std::ops::Deref for SendYielder {
-    type Target = Yielder<(), YieldRequest>;
+impl<Input, Yield> Copy for SendYielder<Input, Yield> {}
+
+impl<Input, Yield> Clone for SendYielder<Input, Yield> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Input, Yield> std::ops::Deref for SendYielder<Input, Yield> {
+    type Target = corosensei::Yielder<Input, Yield>;
 
     fn deref(&self) -> &Self::Target {
         unsafe { &*(self.yielder as *const _) }
     }
 }
 
-impl SendYielder {
-    pub fn new(yielder: &Yielder<(), YieldRequest>) -> Self {
+impl<Input, Yield> SendYielder<Input, Yield> {
+    pub fn new(yielder: &corosensei::Yielder<Input, Yield>) -> Self {
         Self {
             yielder: yielder as *const _ as u64,
+            _phantom: PhantomData,
         }
     }
 }

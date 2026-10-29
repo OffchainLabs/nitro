@@ -10,8 +10,9 @@ use wasmer::Memory;
 
 use crate::{
     Escape, platform,
-    yielder::{SendYielder, YieldRequest},
+    yielder::{YieldRequest},
 };
+use crate::yielder::SendYielder;
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 pub struct HostEnv {
@@ -22,7 +23,7 @@ pub struct HostEnv {
     /// Suspends replay's coroutine back to the event loop. Unused until the stylus hostios
     /// arrive (NIT-6138): nothing yields yet.
     #[allow(dead_code)]
-    yielder: SendYielder,
+    yielder: SendYielder<(), YieldRequest>,
 }
 
 fn read_input() -> ValidationInput {
@@ -40,7 +41,7 @@ impl HostEnv {
             memory: None,
             go_state: GoRuntimeState::default(),
             input: Lazy::new(read_input),
-            yielder: SendYielder::new(yielder),
+            yielder: SendYielder::<(), YieldRequest>::new(yielder),
         }
     }
 

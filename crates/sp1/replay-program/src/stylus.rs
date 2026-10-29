@@ -12,7 +12,6 @@ use arbutil::evm::{
     req::{EvmApiRequestor, RequestHandler},
 };
 use caller_env::wasmer_traits::HasMemory;
-use corosensei::Yielder;
 use prover::programs::{
     config::PricingParams,
     meter::{GasMeteredMachine, MachineMeter, MeteredMachine},
@@ -21,31 +20,9 @@ use wasmer::{FunctionEnv, Instance, Memory, Store};
 use wasmer_vm::UnwindReason;
 
 use crate::{JitConfig, MeterData};
+use crate::yielder::SendYielder;
 
 pub type CothreadYield = Option<UnwindReason>;
-
-/// The cothread-side twin of [`crate::yielder::SendYielder`], with the cothread channel's
-/// types; the same single-threaded pointer-smuggling argument makes it sound.
-#[derive(Copy, Clone)]
-pub struct CothreadYielder {
-    yielder: u64,
-}
-
-impl std::ops::Deref for CothreadYielder {
-    type Target = Yielder<CothreadInput, CothreadYield>;
-
-    fn deref(&self) -> &Self::Target {
-        unsafe { &*(self.yielder as *const _) }
-    }
-}
-
-impl CothreadYielder {
-    pub fn new(yielder: &Yielder<CothreadInput, CothreadYield>) -> Self {
-        Self {
-            yielder: yielder as *const _ as u64,
-        }
-    }
-}
 
 #[derive(Clone)]
 pub struct CothreadInput {
@@ -113,7 +90,7 @@ impl MessageQueue {
 
 pub struct CothreadRequestor {
     queue: Arc<Mutex<MessageQueue>>,
-    pub yielder: Option<CothreadYielder>,
+    pub yielder: Option<SendYielder<CothreadInput, CothreadYield>>,
 }
 
 impl CothreadRequestor {
