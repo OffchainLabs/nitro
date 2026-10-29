@@ -1572,6 +1572,7 @@ dependencies = [
  "reth-primitives-traits",
  "reth-trie-common",
  "reth-trie-sparse",
+ "revm",
  "thiserror 2.0.18",
 ]
 

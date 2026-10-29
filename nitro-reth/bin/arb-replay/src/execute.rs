@@ -10,7 +10,7 @@ use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
 };
-use alloy_primitives::{Address, B256, keccak256};
+use alloy_primitives::{Address, B256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
     block_producer::{execute_and_commit_tx, take_block_bundle},
@@ -18,7 +18,7 @@ use arb_evm::{
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
-use arb_state_root::state_root;
+use arb_state_root::{hashed_post_state, state_root};
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
     internal_tx::start_block_tx,
@@ -28,7 +28,6 @@ use arbos::{
 use reth_chainspec::{Chain, ChainSpec};
 use reth_evm::ConfigureEvm;
 use reth_primitives_traits::SealedHeader;
-use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use revm::database::{BundleState, State, StateBuilder};
 
 /// What executing the block produced: the sealed header and everything under it.
@@ -153,7 +152,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
 
-    let hashed_state = hash_bundle(&bundle);
+    let hashed_state = hashed_post_state(&bundle);
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
@@ -180,17 +179,6 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     }
 }
 
-/// Wipes destroyed accounts' storage; replay has no provider to zero the parent slots.
-fn hash_bundle(bundle: &BundleState) -> HashedPostState {
-    let mut hashed = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
-    for (address, account) in bundle.state() {
-        if account.was_destroyed() {
-            hashed.storages.entry(keccak256(address)).or_default().wiped = true;
-        }
-    }
-    hashed
-}
-
 #[cfg(test)]
 mod tests {
     use alloy_consensus::TxReceipt;
@@ -203,10 +191,6 @@ mod tests {
     };
     use arb_wavmio::WavmioOracle;
     use arbos::header::read_chain_id;
-    use revm::{
-        database::{AccountStatus, BundleAccount},
-        state::AccountInfo,
-    };
 
     use super::*;
     use crate::replay::replay_block;
@@ -370,22 +354,5 @@ mod tests {
             U256::from(executed.header.gas_used) * U256::from(base_fee),
             "the fee must be exactly gas used times the L2 base fee"
         );
-    }
-
-    #[test]
-    fn a_destroyed_account_wipes_its_storage() {
-        let address = Address::repeat_byte(0x11);
-        let mut bundle = BundleState::default();
-        bundle.state.insert(
-            address,
-            BundleAccount::new(
-                Some(AccountInfo::default()),
-                None,
-                Default::default(),
-                AccountStatus::Destroyed,
-            ),
-        );
-
-        assert!(hash_bundle(&bundle).storages[&keccak256(address)].wiped);
     }
 }
