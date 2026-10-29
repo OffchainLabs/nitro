@@ -1408,7 +1408,6 @@ name = "arb-replay"
 version = "0.1.5"
 dependencies = [
  "alloy-consensus",
- "alloy-eips",
  "alloy-evm",
  "alloy-genesis",
  "alloy-primitives",

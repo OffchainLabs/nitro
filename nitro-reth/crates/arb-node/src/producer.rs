@@ -18,7 +18,7 @@ use alloy_consensus::{
     Block, BlockBody, BlockHeader, Header,
     transaction::{SignerRecoverable, TxHashRef},
 };
-use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
+use alloy_eips::BlockNumHash;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
@@ -1467,14 +1467,10 @@ fn drain_scheduled_txs(
     transactions: &mut Vec<ArbTransactionSigned>,
     metrics: &EngineApiMetrics,
 ) -> Result<(), BlockProducerError> {
-    while let Some(encoded) = executor
+    while let Some(retry_tx) = executor
         .next_scheduled_tx()
         .map_err(|err| BlockProducerError::Execution(err.to_string()))?
     {
-        let Ok(retry_tx) = ArbTransactionSigned::decode_2718(&mut &encoded[..]) else {
-            continue;
-        };
-
         let retry_signed = retry_tx.clone();
         let retry_hash = *retry_signed.tx_hash();
 

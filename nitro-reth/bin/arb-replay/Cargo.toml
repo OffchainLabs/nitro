@@ -17,7 +17,6 @@ mel = []
 
 [dependencies]
 alloy-consensus = { workspace = true, features = ["k256"] }
-alloy-eips = { workspace = true }
 alloy-evm = { workspace = true }
 alloy-genesis = { workspace = true }
 alloy-primitives = { workspace = true }

@@ -5,7 +5,6 @@
 use core::{convert::Infallible, fmt::Debug};
 
 use alloy_consensus::Header;
-use alloy_eips::eip2718::Decodable2718;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
@@ -150,12 +149,10 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         transactions.push(signed);
 
         // Step 9: The retries this transaction scheduled, run directly behind it.
-        while let Some(encoded) = executor
+        while let Some(retry) = executor
             .next_scheduled_tx()
             .expect("the executor's queue must hold decodable retries the host can serve")
         {
-            let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..])
-                .expect("the executor encoded this retry itself");
             execute_and_commit_tx(&mut executor, &retry, "scheduled retry")
                 .expect("a scheduled retry must execute");
             transactions.push(retry);
