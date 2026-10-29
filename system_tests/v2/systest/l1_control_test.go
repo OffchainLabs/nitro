@@ -39,7 +39,9 @@ func TestL1ReorgToMakesTargetTheHead(t *testing.T) {
 	target := h.HeaderByNumber(nil)
 	// Faucet transfers, unlike empty blocks, leave orphaned transactions for the
 	// pool and nonce counters for ReorgTo to recalibrate.
-	h.ChainHandle.AdvanceBlocks(3)
+	for range 3 {
+		h.Send(h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil))
+	}
 
 	h.ReorgTo(target)
 

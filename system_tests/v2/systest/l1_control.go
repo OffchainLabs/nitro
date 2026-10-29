@@ -41,8 +41,7 @@ func (h *L1Handle) commitEmptyBlocks(ctx context.Context, n int) error {
 	return nil
 }
 
-// AdvanceBlocks commits n empty L1 blocks. A call through the embedded
-// ChainHandle still sends Faucet transfers.
+// AdvanceBlocks commits n empty L1 blocks.
 func (h *L1Handle) AdvanceBlocks(n int) {
 	h.e.t.Helper()
 	h.e.Require(h.commitEmptyBlocks(h.e.Ctx, n), "%s AdvanceBlocks %d", h.name, n)
