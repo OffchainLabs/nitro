@@ -1207,19 +1207,19 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 		return false
 	}
 	var err error
+	var receipt map[string]interface{}
 	if item.isAuctionResolution {
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {
 		// A drained item is re-sent as it was submitted, so a sync waiter gets the target's
 		// provisional receipt; the terminal result below covers everything else.
-		var receipt map[string]interface{}
 		receipt, err = forwarder.PublishTransaction(item.ctx, item.tx, item.params)
-		if item.params.WaitMode.ReturnsReceipt() {
-			item.publishExecution(submissionResult{Receipt: receipt, Err: err})
-		}
 	}
 	if errors.Is(err, ErrNoSequencer) {
 		return true
+	}
+	if item.params.WaitMode.ReturnsReceipt() {
+		item.publishExecution(submissionResult{Receipt: receipt, Err: err})
 	}
 	if err != nil {
 		log.Warn("failed to forward transaction", "txHash", item.tx.Hash(), "err", err)
