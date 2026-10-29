@@ -204,7 +204,7 @@ mod tests {
     use arb_test_utils::{
         ChainFixture, ChainFixtureBuilder,
         chain::{
-            CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, REPORT_L1_BASE_FEE, SENDER_BALANCE, TRANSFER_VALUE,
+            CHAIN_ID, DEPOSIT_VALUE, PARENT_L1_BASE_FEE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE,
         },
     };
     use arb_wavmio::WavmioOracle;
@@ -253,6 +253,16 @@ mod tests {
             .map(|info| info.balance)
     }
 
+    /// What the bundle says an account's nonce is after the block.
+    fn nonce(executed: &ExecutedBlock, address: Address) -> Option<u64> {
+        executed
+            .bundle
+            .state
+            .get(&address)
+            .and_then(|account| account.info.as_ref())
+            .map(|info| info.nonce)
+    }
+
     /// Which ArbOS state slots the block wrote.
     fn arbos_slots_written(executed: &ExecutedBlock) -> BTreeSet<U256> {
         executed
@@ -269,72 +279,6 @@ mod tests {
         for (i, receipt) in executed.receipts.iter().enumerate() {
             assert!(receipt.status(), "transaction {i} reverted");
         }
-    }
-
-    #[test]
-    fn the_retryable_block_holds_the_submit_and_it_succeeds() {
-        let (chain, executed) = execute_retryable_block();
-        let retryable = chain.block.retryable();
-
-        assert_eq!(
-            executed.transactions.len(),
-            2,
-            "StartBlock, then the submit"
-        );
-        assert_all_succeeded(&executed);
-
-        let ArbTypedTransaction::SubmitRetryable(tx) = executed.transactions[1].inner() else {
-            panic!(
-                "expected a submit-retryable, got {:?}",
-                executed.transactions[1].inner()
-            );
-        };
-        assert_eq!(tx.retry_to, Some(retryable.retry_to));
-        assert_eq!(tx.retry_value, retryable.call_value);
-        assert_eq!(tx.beneficiary, retryable.beneficiary);
-    }
-
-    #[test]
-    fn the_submit_escrows_the_call_value() {
-        let (chain, executed) = execute_retryable_block();
-        let retryable = chain.block.retryable();
-
-        let escrow = retryable_escrow_address(*executed.transactions[1].tx_hash());
-        assert_eq!(balance(&executed, escrow), Some(retryable.call_value));
-        assert_eq!(
-            balance(&executed, retryable.retry_to),
-            None,
-            "an unredeemed ticket must not pay its recipient yet"
-        );
-    }
-
-    #[test]
-    fn the_submit_leaves_the_sender_nonce_alone() {
-        let (chain, executed) = execute_retryable_block();
-        let sender = chain.block.retryable().from;
-
-        let nonce = executed
-            .bundle
-            .state
-            .get(&sender)
-            .and_then(|account| account.info.as_ref())
-            .map(|info| info.nonce)
-            .expect("the sender is in the bundle");
-        assert_eq!(nonce, 0, "a submit must not bump the sender's nonce");
-    }
-
-    #[test]
-    fn the_submit_charges_the_sender_a_submission_fee() {
-        let (chain, executed) = execute_retryable_block();
-        let retryable = chain.block.retryable();
-
-        let submission_fee = retryable_submission_fee(0, REPORT_L1_BASE_FEE);
-
-        assert_eq!(
-            balance(&executed, retryable.from),
-            Some(retryable.deposit - retryable.call_value - submission_fee),
-            "the sender keeps the deposit less what the ticket escrowed and cost"
-        );
     }
 
     #[test]
@@ -448,6 +392,74 @@ mod tests {
                 .next()
                 .is_some(),
             "the report must write state a transfer block never writes"
+        );
+    }
+
+    #[test]
+    fn the_retryable_block_holds_the_submit_and_it_succeeds() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the submit"
+        );
+        assert_all_succeeded(&executed);
+
+        // Not just "two transactions": the second must have come off the delayed
+        // inbox as a submit, carrying the ticket the bridge described.
+        let ArbTypedTransaction::SubmitRetryable(tx) = executed.transactions[1].inner() else {
+            panic!(
+                "expected a submit-retryable, got {:?}",
+                executed.transactions[1].inner()
+            );
+        };
+        assert_eq!(tx.retry_to, Some(ticket.retry_to));
+        assert_eq!(tx.retry_value, ticket.call_value);
+        assert_eq!(tx.beneficiary, ticket.beneficiary);
+    }
+
+    #[test]
+    fn the_submit_escrows_the_call_value() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        let escrow = retryable_escrow_address(*executed.transactions[1].tx_hash());
+        assert_eq!(balance(&executed, escrow), Some(ticket.call_value));
+        assert_eq!(
+            balance(&executed, ticket.retry_to),
+            None,
+            "an unredeemed ticket must not pay its recipient yet"
+        );
+    }
+
+    #[test]
+    fn the_submit_leaves_the_sender_nonce_alone() {
+        let (chain, executed) = execute_retryable_block();
+        let sender = chain.block.retryable().ticket.from;
+
+        assert_eq!(
+            nonce(&executed, sender),
+            Some(0),
+            "a submit must not bump the sender's nonce"
+        );
+    }
+
+    #[test]
+    fn the_submit_charges_the_sender_a_submission_fee() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        // The ticket carries no calldata, so the fee is the constant term alone.
+        let submission_fee = retryable_submission_fee(0, PARENT_L1_BASE_FEE);
+
+        // Exact rather than approximate: the excess-fee refund address is the
+        // sender itself, so that refund is a self-transfer and nets out.
+        assert_eq!(
+            balance(&executed, ticket.from),
+            Some(ticket.deposit - ticket.call_value - submission_fee),
+            "the sender keeps the deposit less what the ticket escrowed and cost"
         );
     }
 
