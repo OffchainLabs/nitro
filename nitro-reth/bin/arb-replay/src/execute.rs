@@ -17,7 +17,7 @@ use arb_evm::{
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
-use arb_state_root::state_root;
+use arb_state_root::{hashed_post_state, state_root};
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
     internal_tx::{build_batch_posting_report_tx, start_block_tx},
@@ -28,7 +28,6 @@ use arbos::{
 };
 use reth_evm::ConfigureEvm;
 use reth_primitives_traits::SealedHeader;
-use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use revm::database::{BundleState, State, StateBuilder};
 
 use crate::chain_spec::ReplayChainSpec;
@@ -165,7 +164,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
 
-    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+    let hashed_state = hashed_post_state(&bundle);
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,

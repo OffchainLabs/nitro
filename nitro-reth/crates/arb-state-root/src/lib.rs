@@ -5,17 +5,21 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-use alloy_primitives::{B256, map::B256Map};
+use alloy_primitives::{B256, keccak256, map::B256Map};
 use alloy_rlp::Decodable;
 use alloy_trie::{EMPTY_ROOT_HASH, Nibbles};
 use arb_chain_state::{PreimageResolver, TrieWalkError, read_proof_nodes};
 use reth_trie_common::{
-    HashedPostState, HashedStorage, MultiProof, StorageMultiProof, TrieAccount,
+    HashedPostState, HashedStorage, MultiProof, ProofV2TargetParent, StorageMultiProof, TrieAccount,
 };
 use reth_trie_sparse::{
-    LeafUpdate, SparseStateTrie,
+    LeafUpdate, SparseStateTrie, TrieNodeEpoch,
     errors::{SparseStateTrieError, SparseStateTrieErrorKind},
 };
+use revm::database::BundleState;
+
+// Epochs only drive pruning, which these one-shot tries never do.
+const EPOCH: TrieNodeEpoch = TrieNodeEpoch::UNMODIFIED;
 
 /// Nothing the oracle serves settles the new root.
 #[derive(Debug, thiserror::Error)]
@@ -89,7 +93,29 @@ pub fn state_root<R: PreimageResolver>(
         )?;
     }
 
-    Ok(trie.root()?)
+    Ok(trie.root(EPOCH)?)
+}
+
+/// Without a provider to zero a destroyed account's old slots, its storage is marked wiped.
+pub fn hashed_post_state(bundle: &BundleState) -> HashedPostState {
+    bundle
+        .state()
+        .iter()
+        .map(|(address, account)| {
+            let mut storage = HashedStorage::from_plain_storage(
+                account
+                    .storage
+                    .iter()
+                    .map(|(slot, value)| (slot, &value.present_value)),
+            );
+            storage.wiped = account.was_destroyed();
+            (
+                keccak256(address),
+                account.info.as_ref().map(Into::into),
+                (!storage.is_empty()).then_some(storage),
+            )
+        })
+        .collect()
 }
 
 /// Every account the change set names, whether its info moved, its storage
@@ -158,7 +184,7 @@ fn apply_storage<R: PreimageResolver>(
         .collect();
     update_leaves(trie, resolver, &target, updates)?;
 
-    trie.storage_root(&account)
+    trie.storage_root(&account, EPOCH)
         .ok_or_else(|| StateRootError::RevealMadeNoProgress {
             path: Nibbles::new(),
         })
@@ -180,8 +206,10 @@ fn update_leaves<R: PreimageResolver>(
     let mut last = Vec::new();
     loop {
         let mut wanted = Vec::new();
-        let collect = |key: B256, min_len: u8| {
-            wanted.push(Nibbles::unpack(key).slice(..usize::from(min_len)));
+        // The proof starts at the blinded child of `parent`, or at the root.
+        let collect = |key: B256, parent: ProofV2TargetParent| {
+            let len = parent.path_len().map_or(0, |len| len + 1);
+            wanted.push(Nibbles::unpack(key).slice(..len));
         };
         match *target {
             TrieRoot::State { .. } => trie
@@ -265,6 +293,10 @@ mod tests {
         test_utils::{AccountFixture, StateFixture},
     };
     use reth_primitives_traits::Account;
+    use revm::{
+        database::{AccountStatus, BundleAccount},
+        state::AccountInfo,
+    };
 
     use super::*;
 
@@ -545,5 +577,21 @@ mod tests {
         let post = storage_change(addr(0xaa), true, []);
 
         assert_root(before, post, after);
+    }
+
+    #[test]
+    fn a_destroyed_account_wipes_its_storage() {
+        let mut bundle = BundleState::default();
+        bundle.state.insert(
+            addr(0xaa),
+            BundleAccount::new(
+                Some(AccountInfo::default()),
+                None,
+                Default::default(),
+                AccountStatus::Destroyed,
+            ),
+        );
+
+        assert!(hashed_post_state(&bundle).storages[&keccak256(addr(0xaa))].wiped);
     }
 }

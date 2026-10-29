@@ -184,6 +184,11 @@ where
         if ctx.config().jit.enabled {
             bail!("arb-reth does not support JIT compilation (--jit)");
         }
+        if ctx.config().engine.txpool_prewarming_enabled {
+            eyre::bail!(
+                "--engine.txpool-prewarming is not supported: the block producer bypasses the engine tree that drives it"
+            );
+        }
         let chain_spec = ctx.chain_spec();
         let allow_debug = chain_spec.allow_debug_precompiles();
         Ok(ArbEvmConfig::with_allow_debug_precompiles(

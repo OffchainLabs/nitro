@@ -21,7 +21,6 @@ use arb_payload::ArbEngineTypes;
 use arb_primitives::ArbPrimitives;
 use eyre::eyre;
 use futures::{FutureExt, StreamExt, stream::FusedStream, stream_select};
-use reth_chain_state::StateTrieOverlayManager;
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
 use reth_db::{Database, database_metrics::DatabaseMetrics};
 use reth_engine_tree::{
@@ -56,10 +55,10 @@ use reth_provider::{
     BlockNumReader, StorageSettingsCache,
     providers::{BlockchainProvider, NodeTypesForProvider},
 };
+use reth_storage_overlay::OverlayManager;
 use reth_tasks::TaskExecutor;
 use reth_tokio_util::EventSender;
 use reth_tracing::tracing::{debug, error, info};
-use reth_trie_db::ChangesetCache;
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
@@ -178,7 +177,9 @@ impl ArbEngineLauncher {
             ..
         } = hooks;
 
-        let changeset_cache = ChangesetCache::new();
+        let overlay_manager = OverlayManager::<N::Primitives>::new(
+            ctx.task_executor.state_trie_overlay_worker_pool(),
+        );
         let disabled_stages = N::disabled_stages();
 
         let ctx = ctx
@@ -188,7 +189,7 @@ impl ArbEngineLauncher {
             .attach(database.clone())
             .with_adjusted_configs()
             .with_provider_factory::<_, <CB::Components as NodeComponents<T>>::Evm>(
-                changeset_cache.clone(),
+                overlay_manager.clone(),
                 rocksdb_provider,
                 disabled_stages,
             )
@@ -284,20 +285,17 @@ impl ArbEngineLauncher {
             engine_events: event_sender.clone(),
         };
         let validator_builder = add_ons.engine_validator_builder();
-        let state_trie_overlays =
-            StateTrieOverlayManager::new(ctx.task_executor().state_trie_overlay_worker_pool());
 
         let engine_validator = validator_builder
             .clone()
             .build_tree_validator(
                 &add_ons_ctx,
                 engine_tree_config.clone(),
-                changeset_cache.clone(),
-                state_trie_overlays.clone(),
+                overlay_manager.clone(),
             )
             .await?;
 
-        let reorg_state_trie_overlays = state_trie_overlays.clone();
+        let reorg_overlay_manager = overlay_manager.clone();
         let consensus_engine_stream = UnboundedReceiverStream::from(consensus_engine_rx)
             .maybe_skip_fcu(node_config.debug.skip_fcu)
             .maybe_skip_new_payload(node_config.debug.skip_new_payload)
@@ -305,13 +303,11 @@ impl ArbEngineLauncher {
                 ctx.blockchain_db().clone(),
                 ctx.components().evm_config().clone(),
                 || async {
-                    let reorg_cache = ChangesetCache::new();
                     validator_builder
                         .build_tree_validator(
                             &add_ons_ctx,
                             engine_tree_config.clone(),
-                            reorg_cache,
-                            reorg_state_trie_overlays.clone(),
+                            reorg_overlay_manager.clone(),
                         )
                         .await
                 },
@@ -327,7 +323,7 @@ impl ArbEngineLauncher {
             EngineApiKind::Ethereum
         };
 
-        PersistenceService::new(ctx.provider_factory().clone(), changeset_cache.clone()).spawn()?;
+        PersistenceService::new(ctx.provider_factory().clone(), overlay_manager.clone()).spawn()?;
         install_serial_state_root(ctx.provider_factory().clone())?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
@@ -342,11 +338,10 @@ impl ArbEngineLauncher {
             pruner,
             ctx.components().payload_builder_handle().clone(),
             engine_validator,
-            state_trie_overlays,
+            overlay_manager,
             engine_tree_config,
             ctx.sync_metrics_tx(),
             ctx.components().evm_config().clone(),
-            changeset_cache,
             ctx.task_executor().clone(),
         );
 
