@@ -8,9 +8,7 @@ pub mod stylus;
 pub mod wasm_module;
 pub mod yielder;
 
-use arbutil::{Bytes20, Bytes32, evm::api::Gas};
 use caller_env::wavmio::WavmioError;
-use prover::programs::config::{CompileConfig, StylusConfig};
 use thiserror::Error;
 
 pub use crate::wasm_module::run;
@@ -25,17 +23,4 @@ pub type MaybeEscape = Result<(), Escape>;
 pub enum Escape {
     #[error("wavmio error: `{0}`")]
     Wavmio(#[from] WavmioError),
-}
-
-pub struct JitConfig {
-    pub stylus: StylusConfig,
-    pub compile: CompileConfig,
-}
-
-pub struct CallInputs {
-    pub contract: Bytes20,
-    pub input: Vec<u8>,
-    pub gas_left: Gas,
-    pub gas_req: Gas,
-    pub value: Option<Bytes32>,
 }

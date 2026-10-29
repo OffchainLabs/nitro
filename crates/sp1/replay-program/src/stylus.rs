@@ -13,13 +13,13 @@ use arbutil::evm::{
 };
 use caller_env::wasmer_traits::HasMemory;
 use prover::programs::{
-    config::PricingParams,
+    config::{CompileConfig, PricingParams, StylusConfig},
     meter::{GasMeteredMachine, MachineMeter, MeterData, MeteredMachine},
 };
 use wasmer::{FunctionEnv, Instance, Memory, Store};
 use wasmer_vm::UnwindReason;
 
-use crate::{JitConfig, yielder::Yielder};
+use crate::yielder::Yielder;
 
 pub type CothreadYield = Option<UnwindReason>;
 
@@ -138,7 +138,10 @@ pub struct StylusEnv {
     pub meter: Option<MeterData>,
 
     pub calldata: Vec<u8>,
-    pub config: JitConfig,
+    /// The compile-time config.
+    pub compile: CompileConfig,
+    /// The runtime config.
+    pub config: StylusConfig,
     pub evm_data: EvmData,
     pub outs: Vec<u8>,
     pub evm_api: EvmApiRequestor<VecReader, CothreadRequestor>,
@@ -182,7 +185,7 @@ impl MeteredMachine for StylusEnv {
 
 impl GasMeteredMachine for StylusEnv {
     fn pricing(&self) -> PricingParams {
-        self.config.stylus.pricing
+        self.config.pricing
     }
 }
 
