@@ -21,7 +21,7 @@ pub const ACTIVATE_FIXTURE_WAT: &str = r#"
 "#;
 
 /// Calls the contract at calldata bytes 32..52 with its whole calldata, and
-/// returns what the call returned.
+/// returns what the call returned, reverting if it did.
 pub const CALLER_FIXTURE_WAT: &str = r#"
 (module
     (import "vm_hooks" "read_args" (func $read_args (param i32)))
@@ -32,13 +32,14 @@ pub const CALLER_FIXTURE_WAT: &str = r#"
     (memory (export "memory") 1 1)
     ;; 0: calldata, 32: callee, 52: value, 84: return data length, 96: return data
     (func (export "user_entrypoint") (param $args_len i32) (result i32)
+        (local $status i32)
         (call $read_args (i32.const 0))
-        (drop (call $call_contract
+        (local.set $status (call $call_contract
             (i32.const 32) (i32.const 0) (local.get $args_len) (i32.const 52)
             (i64.const -1) (i32.const 84)))
         (drop (call $read_return_data (i32.const 96) (i32.const 0) (i32.load (i32.const 84))))
         (call $write_result (i32.const 96) (i32.load (i32.const 84)))
-        (i32.const 0)))
+        (local.get $status)))
 "#;
 
 pub const INVALID_FIXTURE_WAT: &str = r#"
