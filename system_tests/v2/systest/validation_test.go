@@ -108,6 +108,15 @@ func TestValidateMessageNeedsAValnode(t *testing.T) {
 	}
 }
 
+func TestRecordBlockInputsNeedsAValnodeWithoutTheFlag(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, Consensus: &arbnode.Node{}}).RecordBlockInputs(1)
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower has no stateless validator") {
+		t.Fatalf("failures = %q, want one naming the missing valnode", failures)
+	}
+}
+
 func TestFollowerValidatesAddsOneHook(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
 		"follower only":            {WithMultiNode(FollowerValidates())},

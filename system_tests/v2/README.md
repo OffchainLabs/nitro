@@ -261,6 +261,8 @@ block recorder, though nitro refuses to run a validator on path in production.
 The path cells catch chain-tip regressions before validators move off hashdb.
 `ValidatesOnRequest()` connects a node to the valnode without a block validator,
 and the scenario calls `ValidateMessage` or `ValidationInputsAt` itself.
+`RecordBlockInputs` writes a block's validation inputs to a file when
+`--recordBlockInputs.enable` is set after `--`.
 
 ### Changing a node's config
 
