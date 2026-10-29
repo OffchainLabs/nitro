@@ -13,7 +13,7 @@ use crate::yielder::Yielder;
 
 pub struct CothreadRequestor {
     queue: Arc<Mutex<MessageQueue>>,
-    pub yielder: Option<Yielder<CothreadInput, CothreadYield>>,
+    yielder: Option<Yielder<CothreadInput, CothreadYield>>,
 }
 
 impl CothreadRequestor {
@@ -24,19 +24,25 @@ impl CothreadRequestor {
         }
     }
 
-    pub(super) fn send_from_cothread(&mut self, msg: MessageFromCothread) {
+    pub fn set_yielder(&mut self, yielder: Yielder<CothreadInput, CothreadYield>) {
+        assert!(self.yielder.is_none());
+        self.yielder = Some(yielder);
+    }
+
+    pub fn send_from_cothread(&mut self, msg: MessageFromCothread) {
         self.queue.lock().expect("lock").send_from_cothread(msg);
     }
 
     fn wait_next_message(&mut self) -> MessageToCothread {
-        const MAX_YIELD_ITERATIONS: usize = 10;
-        for _ in 0..MAX_YIELD_ITERATIONS {
-            if let Some(msg) = self.queue.lock().expect("lock").read_to_cothread() {
-                return msg;
-            }
+        self.read_response().unwrap_or_else(|| {
             self.yielder.as_ref().unwrap().suspend(None);
-        }
-        panic!("did not receive message to cothread after {MAX_YIELD_ITERATIONS} iterations");
+            self.read_response()
+                .expect("cothread resumed without a response")
+        })
+    }
+
+    fn read_response(&self) -> Option<MessageToCothread> {
+        self.queue.lock().expect("lock").read_to_cothread()
     }
 }
 
