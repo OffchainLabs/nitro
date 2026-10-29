@@ -145,10 +145,14 @@ func (d *DelayedSequencer) enqueueWithoutLockout(ctx context.Context, lastBlockH
 		return nil
 	}
 
-	// Reset what block we're waiting for if we've caught up
-	if d.waitingForFinalizedBlock.Swap(nil) != nil {
-		d.waitingForFinalizedBlockFeed.Notify()
-	}
+	// Publishing the wait once, on return, keeps readers from seeing it
+	// cleared while the next message is still unfinalized.
+	var waitFor *uint64
+	defer func() {
+		if d.waitingForFinalizedBlock.Swap(waitFor) != nil || waitFor != nil {
+			d.waitingForFinalizedBlockFeed.Notify()
+		}
+	}()
 
 	dbDelayedCount, err := d.delayedMessageFetcher.GetDelayedCount()
 	if err != nil {
@@ -167,8 +171,7 @@ func (d *DelayedSequencer) enqueueWithoutLockout(ctx context.Context, lastBlockH
 	for pos < dbDelayedCount {
 		msg, acc, parentChainBlockNumber, err := d.delayedMessageFetcher.FinalizedDelayedMessageAtPosition(ctx, finalized, lastDelayedAcc, pos)
 		if errors.Is(err, mel.ErrDelayedMessageNotYetFinalized) {
-			d.waitingForFinalizedBlock.Store(&parentChainBlockNumber)
-			d.waitingForFinalizedBlockFeed.Notify()
+			waitFor = &parentChainBlockNumber
 			break
 		} else if err != nil {
 			return err
