@@ -10,11 +10,17 @@ use crate::runner::bench::BenchResult;
 pub const RECORD_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BenchRecord {
-    pub version: u32,
+pub struct Provenance {
     pub commit: String,
     pub setup: String,
     pub date: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchRecord {
+    pub version: u32,
+    #[serde(flatten)]
+    pub provenance: Provenance,
     pub runs: Vec<StageRun>,
 }
 
@@ -36,9 +42,11 @@ impl BenchRecord {
     pub fn new(commit: String, setup: String, runs: Vec<StageRun>) -> Self {
         Self {
             version: RECORD_VERSION,
-            commit,
-            setup,
-            date: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            provenance: Provenance {
+                commit,
+                setup,
+                date: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            },
             runs,
         }
     }

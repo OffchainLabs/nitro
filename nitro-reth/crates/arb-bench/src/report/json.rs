@@ -5,6 +5,7 @@ use std::path::Path;
 use eyre::ensure;
 
 use crate::{
+    compare::BenchComparison,
     metrics::RunResult,
     record::{BenchRecord, RECORD_VERSION},
     report::compare::ComparisonReport,
@@ -25,6 +26,10 @@ pub fn write_comparison(report: &ComparisonReport, path: &Path) -> eyre::Result<
 
 pub fn write_bench_record(record: &BenchRecord, path: &Path) -> eyre::Result<()> {
     write_json(record, path)
+}
+
+pub fn write_bench_comparison(comparison: &BenchComparison, path: &Path) -> eyre::Result<()> {
+    write_json(comparison, path)
 }
 
 pub fn read_run_result(path: &Path) -> eyre::Result<RunResult> {
