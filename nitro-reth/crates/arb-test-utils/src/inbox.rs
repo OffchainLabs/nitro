@@ -7,11 +7,11 @@ use alloy_consensus::{
     transaction::SignerRecoverable,
 };
 use alloy_eips::eip2718::Encodable2718;
-use alloy_primitives::{Address, B256, TxKind, U256, b256};
+use alloy_primitives::{Address, B256, TxKind, U256, b256, keccak256};
 use arbos::parse_l2::L2_MESSAGE_KIND_SIGNED_TX;
 use arbos_types::{
-    L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage,
-    L1IncomingMessageHeader,
+    L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_L2_MESSAGE,
+    L1IncomingMessage, L1IncomingMessageHeader,
 };
 
 /// A transfer's own gas limit. Comfortably above the 21_000 intrinsic cost.
@@ -100,6 +100,48 @@ pub fn eth_deposit(from: Address, to: Address, value: U256, request_id: B256) ->
         from,
         to,
         value,
+        message,
+    }
+}
+
+/// A batch posting report, and the delayed message carrying it.
+#[derive(Debug, Clone)]
+pub struct BatchPostingReport {
+    pub poster: Address,
+    pub batch_number: u64,
+    pub l1_base_fee: U256,
+    pub message: L1IncomingMessage,
+}
+
+/// One report saying `poster` put `batch` on the parent chain, as a delayed-inbox message.
+pub fn batch_posting_report(
+    poster: Address,
+    batch_number: u64,
+    batch: &[u8],
+    batch_timestamp: u64,
+    l1_base_fee: U256,
+) -> BatchPostingReport {
+    let mut body = Vec::with_capacity(32 + 20 + 32 + 32 + 32);
+    body.extend_from_slice(&U256::from(batch_timestamp).to_be_bytes::<32>());
+    body.extend_from_slice(poster.as_slice());
+    body.extend_from_slice(keccak256(batch).as_slice());
+    body.extend_from_slice(&U256::from(batch_number).to_be_bytes::<32>());
+    body.extend_from_slice(&l1_base_fee.to_be_bytes::<32>());
+
+    let message = L1IncomingMessage {
+        header: L1IncomingMessageHeader {
+            kind: L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
+            poster,
+            ..Default::default()
+        },
+        l2_msg: body.into(),
+        ..Default::default()
+    };
+
+    BatchPostingReport {
+        poster,
+        batch_number,
+        l1_base_fee,
         message,
     }
 }
