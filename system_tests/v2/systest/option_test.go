@@ -165,7 +165,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true})(b)
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
-	WithL1HTTP()(b)
+	WithL1(OverHTTP())(b)
 	WithModuleRoot("mel")(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
@@ -178,7 +178,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 		t.Fatal("WithRPCEndpoints did not set Spec.ExposeRPC")
 	}
 	if !spec.l1HTTP {
-		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")
+		t.Fatal("OverHTTP did not set Spec.l1HTTP")
 	}
 	if spec.moduleRoot != "mel" {
 		t.Fatalf("Spec.moduleRoot = %q, want mel", spec.moduleRoot)
@@ -320,9 +320,6 @@ func TestParentChainOptionsAddTheParentChain(t *testing.T) {
 		name string
 		opt  TestOption
 	}{
-		{"RequireL1Fork", RequireL1Fork(forks.Amsterdam)},
-		{"WithL1GenesisOverrides", WithL1GenesisOverrides(map[string]any{"amsterdamTime": uint64(1)})},
-		{"WithL1HTTP", WithL1HTTP()},
 		{"WithModuleRoot", WithModuleRoot("mel")},
 		{"WithRollupConfigOverride", WithRollupConfigOverride(func(*rollupgen.Config) {})},
 		{"WithValidation", WithValidation()},
@@ -385,7 +382,7 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 	}
 }
 
-func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
+func TestRequireForkSkipsOtherPresets(t *testing.T) {
 	cases := []struct {
 		name     string
 		envFork  string
@@ -399,8 +396,7 @@ func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("NITRO_TEST_L1_FORK", c.envFork)
 			b := newBuilder()
-			WithL1()(b)
-			RequireL1Fork(forks.Amsterdam)(b)
+			WithL1(RequireFork(forks.Amsterdam))(b)
 			if got, optedOut := b.shouldSkip(scheduleParams{AllCategories: true}); (got != "") != c.wantSkip || optedOut {
 				t.Fatalf("shouldSkip = %q, opted out %v, want a skip: %v, not opted out", got, optedOut, c.wantSkip)
 			}

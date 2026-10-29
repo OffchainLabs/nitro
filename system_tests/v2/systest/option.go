@@ -587,11 +587,15 @@ func RequireFork(fork forks.Fork) L1Option {
 }
 
 // WithL1GenesisOverrides is WithL1(GenesisOverrides(overrides)) under its older name.
+//
+// Deprecated: Use WithL1(GenesisOverrides(overrides)).
 func WithL1GenesisOverrides(overrides map[string]any) TestOption {
 	return WithL1(GenesisOverrides(overrides))
 }
 
 // WithL1HTTP is WithL1(OverHTTP()) under its older name.
+//
+// Deprecated: Use WithL1(OverHTTP()).
 func WithL1HTTP() TestOption {
 	return WithL1(OverHTTP())
 }
@@ -612,6 +616,8 @@ func WithModuleRoot(machine string) TestOption {
 }
 
 // RequireL1Fork is WithL1(RequireFork(fork)) under its older name.
+//
+// Deprecated: Use WithL1(RequireFork(fork)).
 func RequireL1Fork(fork forks.Fork) TestOption {
 	return WithL1(RequireFork(fork))
 }
