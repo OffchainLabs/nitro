@@ -35,9 +35,9 @@ jobs:
       rust_changed: ${{ steps.changed.outputs.rust_any_changed == 'true' || steps.gitlinks.outputs.rust_changed == 'true' }}
       changelog_added: ${{ steps.changed.outputs.changelog_added_files }}
       code_changed: ${{ steps.changed.outputs.code_any_changed == 'true' || steps.gitlinks.outputs.any_changed == 'true' }}
-      nitro_reth_changed: ${{ steps.changed.outputs.nitro_reth_any_changed }}
+      nitro_reth_changed: ${{ steps.changed.outputs.nitro_reth_any_changed == 'true' || steps.gitlinks.outputs.nitro_reth_changed == 'true' }}
       reth_only: ${{ steps.changed.outputs.nitro_reth_any_changed == 'true' && steps.changed.outputs.code_any_changed != 'true' && steps.gitlinks.outputs.any_changed != 'true' }}
-      nitro_reth_bench_changed: ${{ steps.changed.outputs.nitro_reth_bench_any_changed }}
+      nitro_reth_bench_changed: ${{ steps.changed.outputs.nitro_reth_bench_any_changed == 'true' || steps.gitlinks.outputs.nitro_reth_changed == 'true' }}
 
     steps:
       - name: Checkout
@@ -66,11 +66,6 @@ jobs:
               - 'nitro-reth/**'
               - '.github/workflows/_nitro-reth*.yml'
               - '.github/workflows/_detect-changes.yml'
-              # Root submodules that nitro-reth symlinks into its tree, so
-              # pin bumps also run the reth suite.
-              - 'brotli'
-              - 'contracts'
-              - 'contracts-local/src/precompiles'
               # Root configs that nitro-reth builds inherit (no local copies),
               # so format bumps also run the reth suite.
               - 'rustfmt.toml'
@@ -79,7 +74,6 @@ jobs:
               - 'crates/brotli/**'
               - 'crates/caller-env/**'
               - 'crates/prover/**'
-              - 'crates/tools/wasmer/**'
               - 'cmd/chaininfo/arbitrum_chain_info.json'
             nitro_reth_bench:
               - 'nitro-reth/crates/**'
@@ -118,10 +112,17 @@ jobs:
             | xargs -r git diff --name-only "$BASE_SHA" "$HEAD_SHA" --)
           any=false
           rust=false
+          reth=false
           while read -r path; do
             [ -n "$path" ] || continue
             any=true
             case "$path" in crates/*|contracts|brotli) rust=true ;; esac
+            # arb-reth builds from these submodules through symlinks, path deps,
+            # and the brotli static libs.
+            case "$path" in brotli|contracts|contracts-local/src/precompiles|crates/tools/wasmer) reth=true ;; esac
           done <<< "$changed"
-          echo "any_changed=$any" >> "$GITHUB_OUTPUT"
-          echo "rust_changed=$rust" >> "$GITHUB_OUTPUT"
+          {
+            echo "any_changed=$any"
+            echo "rust_changed=$rust"
+            echo "nitro_reth_changed=$reth"
+          } >> "$GITHUB_OUTPUT"
