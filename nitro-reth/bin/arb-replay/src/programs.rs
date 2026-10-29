@@ -7,7 +7,7 @@ use alloy_primitives::{Address, B256, U256};
 
 /// The fixture program: loads the storage slot its calldata names and returns
 /// the value, so a run makes exactly one `GetBytes32` request.
-pub const ACTIVATE_FIXTURE_WAT: &str = r#"
+pub const CALLEE_FIXTURE_WAT: &str = r#"
 (module
     (import "vm_hooks" "read_args" (func $read_args (param i32)))
     (import "vm_hooks" "storage_load_bytes32" (func $storage_load_bytes32 (param i32 i32)))
@@ -59,7 +59,7 @@ pub fn stylus_programs() -> [(Address, Vec<u8>, Vec<(B256, U256)>); 3] {
     [
         (
             CALLEE,
-            wasm(ACTIVATE_FIXTURE_WAT),
+            wasm(CALLEE_FIXTURE_WAT),
             vec![(SLOT, SLOT_VALUE.into())],
         ),
         (CALLER, wasm(CALLER_FIXTURE_WAT), vec![]),
