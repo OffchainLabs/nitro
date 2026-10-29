@@ -189,3 +189,17 @@ func TestEnvNamesTheNodeAHookReadsBeforeItStarts(t *testing.T) {
 		t.Errorf("Follower on a run without followers: failures = %q, want one naming WithFollower", errs)
 	}
 }
+
+func TestEnvRunAccessorsReturnAfterTeardown(t *testing.T) {
+	e := envWithBoot(t)
+	e.dead = true
+	returned := make(chan bool, 1)
+	go func() {
+		defer func() { returned <- false }()
+		e.ChainConfig()
+		returned <- true
+	}()
+	if !<-returned {
+		t.Fatal("ChainConfig stopped its goroutine on a dead env whose sequencer exists")
+	}
+}

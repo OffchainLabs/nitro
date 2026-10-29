@@ -558,7 +558,10 @@ const hookScope = "A node's Config and WithNodeConfig hooks run before it starts
 // requireL2 fails the scenario in the sequencer's own hooks, which run before env.L2 is set.
 func (e *Env) requireL2() {
 	e.t.Helper()
-	e.NotNil(e.L2, "env.L2 isn't built yet. "+hookScope)
+	// Not NotNil, because an assertion on a dead env stops the goroutine even when it passes.
+	if e.L2 == nil {
+		e.Fail("env.L2 isn't built yet. " + hookScope)
+	}
 }
 
 // requireL1 fails the scenario with a clear message if it lacks a parent chain.
