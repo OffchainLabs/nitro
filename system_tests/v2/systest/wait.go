@@ -12,11 +12,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 )
 
 // backoff parameterises exponential-backoff polling.
@@ -356,17 +358,20 @@ func (h *L2Handle) batchMatchesParent(source arbnode.ParentChainDataSource, seqN
 	if err != nil {
 		return false, err
 	}
-	at := new(big.Int).SetUint64(head)
-	inbox := h.Consensus.InboxReader.SequencerInbox()
-	parentCount, err := inbox.GetBatchCount(h.e.Ctx, at)
-	if err != nil || parentCount <= seqNum {
+	inbox, err := bridgegen.NewSequencerInboxCaller(h.Consensus.DeployInfo.SequencerInbox, h.parentChain().Client)
+	if err != nil {
+		return false, err
+	}
+	opts := &bind.CallOpts{Context: h.e.Ctx, BlockNumber: new(big.Int).SetUint64(head)}
+	parentCount, err := inbox.BatchCount(opts)
+	if err != nil || parentCount.Uint64() <= seqNum {
 		return false, err
 	}
 	have, err := source.GetBatchAcc(seqNum)
 	if err != nil {
 		return false, ignoreReorgedEntry(err)
 	}
-	want, err := inbox.GetAccumulator(h.e.Ctx, seqNum, at)
+	want, err := inbox.InboxAccs(opts, new(big.Int).SetUint64(seqNum))
 	return err == nil && have == want, err
 }
 
@@ -430,17 +435,20 @@ func (h *L2Handle) delayedMatchesParent(source arbnode.ParentChainDataSource, se
 	if err != nil {
 		return false, err
 	}
-	at := new(big.Int).SetUint64(head)
-	bridge := h.Consensus.InboxReader.DelayedBridge()
-	parentCount, err := bridge.GetMessageCount(h.e.Ctx, at)
-	if err != nil || parentCount <= seqNum {
+	bridge, err := bridgegen.NewBridgeCaller(h.Consensus.DeployInfo.Bridge, h.parentChain().Client)
+	if err != nil {
+		return false, err
+	}
+	opts := &bind.CallOpts{Context: h.e.Ctx, BlockNumber: new(big.Int).SetUint64(head)}
+	parentCount, err := bridge.DelayedMessageCount(opts)
+	if err != nil || parentCount.Uint64() <= seqNum {
 		return false, err
 	}
 	have, err := source.GetDelayedAcc(seqNum)
 	if err != nil {
 		return false, ignoreReorgedEntry(err)
 	}
-	want, err := bridge.GetAccumulator(h.e.Ctx, seqNum, at, common.Hash{})
+	want, err := bridge.DelayedInboxAccs(opts, new(big.Int).SetUint64(seqNum))
 	return err == nil && have == want, err
 }
 
