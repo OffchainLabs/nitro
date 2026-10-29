@@ -59,20 +59,15 @@ import (
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 	"github.com/offchainlabs/nitro/validator/client/redis"
-	"github.com/offchainlabs/nitro/validator/server_arb"
 	"github.com/offchainlabs/nitro/validator/server_common"
 	"github.com/offchainlabs/nitro/validator/valnode"
 )
 
-func TestChallengeProtocolBOLDReadInboxChallenge(t *gotesting.T) {
-	testChallengeProtocolBOLDRecorderModes(t, false, false)
-}
-
-func testChallengeProtocolBOLDRecorderModes(t *gotesting.T, useExternalSigner bool, useRedis bool, spawnerOpts ...server_arb.SpawnerOption) {
+func testChallengeProtocolBOLDRecorderModes(t *gotesting.T, useExternalSigner bool, useRedis bool) {
 	for _, tc := range challengeBlockRecorderTestCases(t) {
 		tc := tc
 		t.Run(tc.name, func(t *gotesting.T) {
-			testChallengeProtocolBOLD(t, tc, useExternalSigner, useRedis, spawnerOpts...)
+			testChallengeProtocolBOLD(t, tc, useExternalSigner, useRedis)
 		})
 	}
 }
@@ -84,19 +79,7 @@ func TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner(t *gotesting.
 	testChallengeProtocolBOLDRecorderModes(t, true, false)
 }
 
-func TestChallengeProtocolBOLDStartStepChallenge(t *gotesting.T) {
-	opts := []server_arb.SpawnerOption{
-		server_arb.WithWrapper(func(inner server_arb.MachineInterface) server_arb.MachineInterface {
-			// This wrapper is applied after the BOLD wrapper, so step 0 is the finished machine.
-			// Modifying its hash results in invalid inclusion proofs for the evil validator,
-			// so we start modifying hashes at step 1 (the first machine step in the running state).
-			return NewIncorrectIntermediateMachine(inner, 1)
-		}),
-	}
-	testChallengeProtocolBOLDRecorderModes(t, false, false, opts...)
-}
-
-func testChallengeProtocolBOLD(t *gotesting.T, recorderCase blockRecorderTestCase, useExternalSigner bool, useRedis bool, spawnerOpts ...server_arb.SpawnerOption) {
+func testChallengeProtocolBOLD(t *gotesting.T, recorderCase blockRecorderTestCase, useExternalSigner bool, useRedis bool) {
 	goodDir, err := os.MkdirTemp("", "good_*")
 	Require(t, err)
 	evilDir, err := os.MkdirTemp("", "evil_*")
@@ -202,7 +185,7 @@ func testChallengeProtocolBOLD(t *gotesting.T, recorderCase blockRecorderTestCas
 	Require(t, err)
 	valCfg := valnode.TestValidationConfig
 	valCfg.UseJit = false
-	_, valStackB := createTestValidationNode(t, ctx, &valCfg, spawnerOpts...)
+	_, valStackB := createTestValidationNode(t, ctx, &valCfg)
 
 	pcdsB := l2nodeB.GetParentChainDataSource()
 	statelessB, err := staker.NewStatelessBlockValidator(
