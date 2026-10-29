@@ -1,10 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use arbutil::evm::{
     EvmData,
@@ -54,10 +51,12 @@ impl CothreadInput {
     }
 }
 
+/// A rendezvous between replay's coroutine and a stylus cothread: the protocol is strict
+/// request/response, so each direction holds at most one message in flight.
 #[derive(Default)]
 pub struct MessageQueue {
-    tx: VecDeque<MessageToCothread>,
-    rx: VecDeque<MessageFromCothread>,
+    to_cothread: Option<MessageToCothread>,
+    from_cothread: Option<MessageFromCothread>,
 }
 
 impl MessageQueue {
@@ -66,24 +65,25 @@ impl MessageQueue {
     }
 
     pub fn send_from_cothread(&mut self, msg: MessageFromCothread) {
-        self.rx.push_back(msg);
+        let previous = self.from_cothread.replace(msg);
+        assert!(previous.is_none(), "cothread message still in flight");
     }
 
     pub fn peek_from_cothread(&self) -> Option<MessageFromCothread> {
-        self.rx.front().cloned()
+        self.from_cothread.clone()
     }
 
     pub fn mark_read_from_cothread(&mut self) {
-        self.rx.pop_front();
-        assert!(self.rx.is_empty());
+        self.from_cothread = None;
     }
 
     pub fn send_to_cothread(&mut self, msg: MessageToCothread) {
-        self.tx.push_back(msg);
+        let previous = self.to_cothread.replace(msg);
+        assert!(previous.is_none(), "replay message still in flight");
     }
 
     pub fn read_to_cothread(&mut self) -> Option<MessageToCothread> {
-        self.tx.pop_front()
+        self.to_cothread.take()
     }
 }
 
@@ -133,6 +133,9 @@ impl RequestHandler<VecReader> for CothreadRequestor {
     }
 }
 
+/// Data attached to a stylus program's wasmer `FunctionEnv`, shared by its host functions.
+/// Provisional: `stylus::WasmEnv` + `HostioInfo` may replace it outright if the `UserHost`
+/// adoption spike (NIT-6137) lands.
 pub struct StylusEnv {
     pub memory: Option<Memory>,
     pub meter: Option<MeterData>,
@@ -217,13 +220,19 @@ mod tests {
     }
 
     #[test]
-    fn queue_is_fifo_towards_the_cothread() {
+    fn read_consumes_the_message() {
+        let mut q = MessageQueue::default();
+        q.send_to_cothread(to_msg(1));
+        assert_eq!(q.read_to_cothread().unwrap().result, vec![1]);
+        assert!(q.read_to_cothread().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "replay message still in flight")]
+    fn double_send_to_cothread_panics() {
         let mut q = MessageQueue::default();
         q.send_to_cothread(to_msg(1));
         q.send_to_cothread(to_msg(2));
-        assert_eq!(q.read_to_cothread().unwrap().result, vec![1]);
-        assert_eq!(q.read_to_cothread().unwrap().result, vec![2]);
-        assert!(q.read_to_cothread().is_none());
     }
 
     #[test]
@@ -240,8 +249,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "assertion failed")]
-    fn rendezvous_allows_a_single_inflight_message() {
+    #[should_panic(expected = "cothread message still in flight")]
+    fn double_send_from_cothread_panics() {
         let mut q = MessageQueue::default();
         q.send_from_cothread(MessageFromCothread {
             req_type: 1,
@@ -251,7 +260,6 @@ mod tests {
             req_type: 2,
             req_data: vec![],
         });
-        q.mark_read_from_cothread();
     }
 
     #[test]
