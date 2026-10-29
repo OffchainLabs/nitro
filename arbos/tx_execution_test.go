@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math/big"
+	"reflect"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -29,7 +30,8 @@ func TestSnapshotIsolatesLiveBlockState(t *testing.T) {
 	}
 	snap := TxExecution{Header: liveHeader, Receipt: live}.Snapshot()
 	cp := snap.Receipt
-	if cp == live || cp.Logs[0] == live.Logs[0] || snap.Header == liveHeader {
+	same := func(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
+	if same(cp, live) || same(cp.Logs[0], live.Logs[0]) || same(snap.Header, liveHeader) {
 		t.Fatal("snapshot shares memory with the live block state")
 	}
 
