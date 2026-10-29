@@ -5,6 +5,7 @@
 use core::{convert::Infallible, fmt::Debug};
 
 use alloy_consensus::Header;
+use alloy_eips::eip2718::Decodable2718;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
@@ -100,7 +101,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         provisional.parent_hash,
         &parent_header.extra_data,
         message.delayed_messages_read,
-        // StartBlock, then the message's own.
+        // StartBlock and the message's own; a drained retry may add more.
         parsed.len() + 1,
     );
 
@@ -147,12 +148,19 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         execute_and_commit_tx(&mut executor, &signed, "message transaction")
             .expect("the message's transactions must execute");
         transactions.push(signed);
-    }
 
-    assert!(
-        executor.redeem_queue.is_empty(),
-        "this block schedules retry transactions, which replay does not drain"
-    );
+        // Step 9: The retries this transaction scheduled, run directly behind it.
+        while let Some(encoded) = executor
+            .next_scheduled_tx()
+            .expect("the executor's queue must hold decodable retries the host can serve")
+        {
+            let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..])
+                .expect("the executor encoded this retry itself");
+            execute_and_commit_tx(&mut executor, &retry, "scheduled retry")
+                .expect("a scheduled retry must execute");
+            transactions.push(retry);
+        }
+    }
 
     let zombie_accounts = executor.zombie_accounts();
     let finalise_deleted = executor.finalise_deleted().clone();
@@ -232,6 +240,11 @@ mod tests {
     /// The fixture whose block is one submit-retryable.
     fn execute_retryable_block() -> (ChainFixture, ExecutedBlock) {
         execute_fixture(ChainFixtureBuilder::retryable().build())
+    }
+
+    /// The fixture whose block is a submit-retryable that pays for its own redeem.
+    fn execute_auto_redeem_block() -> (ChainFixture, ExecutedBlock) {
+        execute_fixture(ChainFixtureBuilder::retryable_auto_redeem().build())
     }
 
     /// The same sequence the guest runs over `chain`.
@@ -457,6 +470,50 @@ mod tests {
             balance(&executed, ticket.from),
             Some(ticket.deposit - ticket.call_value - submission_fee),
             "the sender keeps the deposit less what the ticket escrowed and cost"
+        );
+    }
+
+    #[test]
+    fn the_auto_redeem_block_holds_the_retry_behind_the_submit() {
+        let (_, executed) = execute_auto_redeem_block();
+
+        assert_eq!(
+            executed.transactions.len(),
+            3,
+            "StartBlock, the submit, then the retry it scheduled"
+        );
+        assert_all_succeeded(&executed);
+
+        // Not just "three transactions": the third must be the retry, naming the
+        // ticket rather than merely being some tx the block picked up.
+        let ArbTypedTransaction::Retry(retry) = executed.transactions[2].inner() else {
+            panic!(
+                "expected a retry, got {:?}",
+                executed.transactions[2].inner()
+            );
+        };
+        assert_eq!(
+            retry.ticket_id,
+            *executed.transactions[1].tx_hash(),
+            "the retry must redeem the ticket the submit before it created"
+        );
+    }
+
+    #[test]
+    fn the_retry_pays_the_recipient_out_of_escrow() {
+        let (chain, executed) = execute_auto_redeem_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        let escrow = retryable_escrow_address(*executed.transactions[1].tx_hash());
+        assert_eq!(
+            balance(&executed, escrow),
+            None,
+            "the escrow must be emptied by the redeem"
+        );
+        assert_eq!(
+            balance(&executed, ticket.retry_to),
+            Some(ticket.call_value),
+            "the recipient must hold what the ticket escrowed for it"
         );
     }
 
