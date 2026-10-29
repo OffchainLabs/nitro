@@ -123,8 +123,10 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // Step 7: The StartBlock internal transaction, always first.
     let mut transactions = Vec::with_capacity(parsed.len() + 1);
     let start_block = start_block_tx(chain_id, &message.message.header, derived);
-    execute_and_commit_tx(&mut executor, &start_block, "StartBlock").expect("StartBlock");
-    transactions.push(start_block);
+    match execute_and_commit_tx(&mut executor, &start_block, "StartBlock") {
+        Ok(()) => transactions.push(start_block),
+        Err(err) => println!("arb-replay dropped StartBlock: {err}"),
+    }
 
     // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
@@ -144,18 +146,20 @@ pub fn execute_block<R: PreimageResolver + Debug>(
             other => parsed_tx_to_signed(other, chain_id)
                 .unwrap_or_else(|| panic!("{other:?} is built by the producer, not converted")),
         };
-        execute_and_commit_tx(&mut executor, &signed, "message transaction")
-            .expect("the message's transactions must execute");
-        transactions.push(signed);
+        match execute_and_commit_tx(&mut executor, &signed, "message transaction") {
+            Ok(()) => transactions.push(signed),
+            Err(err) => println!("arb-replay dropped a message transaction: {err}"),
+        }
 
         // Step 9: The retries this transaction scheduled, run directly behind it.
         while let Some(retry) = executor
             .next_scheduled_tx()
             .expect("the executor's queue must hold decodable retries the host can serve")
         {
-            execute_and_commit_tx(&mut executor, &retry, "scheduled retry")
-                .expect("a scheduled retry must execute");
-            transactions.push(retry);
+            match execute_and_commit_tx(&mut executor, &retry, "scheduled retry") {
+                Ok(()) => transactions.push(retry),
+                Err(err) => println!("arb-replay dropped a scheduled retry: {err}"),
+            }
         }
     }
 
@@ -511,6 +515,22 @@ mod tests {
             balance(&executed, ticket.retry_to),
             Some(ticket.call_value),
             "the recipient must hold what the ticket escrowed for it"
+        );
+    }
+
+    #[test]
+    fn a_transaction_the_chain_rejected_is_dropped_rather_than_fatal() {
+        let (_, executed) = execute_fixture(ChainFixtureBuilder::rejected_transfer().build());
+
+        assert_eq!(
+            executed.transactions.len(),
+            1,
+            "StartBlock alone: the transfer was dropped, not run"
+        );
+        assert_eq!(
+            balance(&executed, RECIPIENT),
+            None,
+            "a dropped transfer must move nothing"
         );
     }
 

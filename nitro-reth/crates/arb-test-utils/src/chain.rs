@@ -41,6 +41,9 @@ pub const RECIPIENT: Address = Address::repeat_byte(0xbb);
 pub const TRANSFER_VALUE: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 pub const SENDER_BALANCE: U256 = U256::from_limbs([10_000_000_000_000_000_000, 0, 0, 0]);
 pub const TRANSFER_GAS_PRICE: u128 = 1_000_000_000;
+/// A nonce far ahead of the sender's, so ArbOS refuses the transfer outright
+/// instead of running it and reverting.
+pub const REJECTED_TRANSFER_NONCE: u64 = 7;
 
 /// The sequencer message the fixture's batch occupies.
 pub const BATCH_POSITION: u64 = 0;
@@ -221,7 +224,21 @@ impl ChainFixtureBuilder {
     /// Bootstraps ArbOS, funds the block's sender, and files the lot. The block
     /// is one signed transfer, carried in a sequencer batch.
     pub fn transfer() -> Self {
-        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
+        Self::transfer_with_nonce(0)
+    }
+
+    pub fn rejected_transfer() -> Self {
+        Self::transfer_with_nonce(REJECTED_TRANSFER_NONCE)
+    }
+
+    fn transfer_with_nonce(nonce: u64) -> Self {
+        let transfer = signed_transfer(
+            CHAIN_ID,
+            nonce,
+            RECIPIENT,
+            TRANSFER_VALUE,
+            TRANSFER_GAS_PRICE,
+        );
         let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
         Self {
             block: FixtureBlock::Transfer(transfer),
