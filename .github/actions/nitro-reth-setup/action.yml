@@ -12,7 +12,7 @@ inputs:
     required: true
   toolchain:
     description: Rust toolchain to install
-    default: "1.93"
+    default: "1.95"
   components:
     description: Extra toolchain components (comma-separated)
     default: ""

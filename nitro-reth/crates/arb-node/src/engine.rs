@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crossbeam_channel::Sender;
 use futures::Stream;
+use reth_chain_state::StateTrieOverlayManager;
 use reth_consensus::FullConsensus;
 use reth_engine_primitives::BeaconEngineMessage;
 use reth_engine_tree::{
@@ -57,6 +58,7 @@ pub fn build_arb_engine_orchestrator<N, Client, S, V, C>(
     pruner: PrunerWithFactory<ProviderFactory<N>>,
     payload_builder: PayloadBuilderHandle<N::Payload>,
     payload_validator: V,
+    state_trie_overlays: StateTrieOverlayManager<N::Primitives>,
     tree_config: TreeConfig,
     sync_metrics_tx: MetricEventsSender,
     evm_config: C,
@@ -94,6 +96,7 @@ where
         persistence_handle,
         payload_builder,
         canonical_in_memory_state,
+        state_trie_overlays,
         tree_config,
         engine_kind,
         evm_config,

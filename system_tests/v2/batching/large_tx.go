@@ -6,14 +6,13 @@ package batching
 import (
 	"github.com/ethereum/go-ethereum/common"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func init() {
-	systest.Test(testRunBatchPosterLargeTx, systest.WithMultiNode(),
-		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxTxDataSize = 110000 }))
+	systest.Test(testRunBatchPosterLargeTx, systest.WithL1(), systest.WithFollower(),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.Sequencer.MaxTxDataSize = 110000 }))
 }
 
 func testRunBatchPosterLargeTx(env *systest.Env) {

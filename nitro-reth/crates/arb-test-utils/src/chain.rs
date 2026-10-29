@@ -92,7 +92,7 @@ impl FixtureBlock {
     fn prefunded(&self) -> Option<(Address, U256)> {
         match self {
             Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
-            _ => None,
+            Self::Deposit(_) | Self::Report(_) => None,
         }
     }
 }
@@ -109,76 +109,18 @@ pub struct ChainFixture {
 }
 
 impl ChainFixture {
-    /// Bootstraps ArbOS, funds the block's sender and `accounts`, and files the
-    /// lot. The block is one signed transfer, carried in a sequencer batch.
-    pub fn build(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
-        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
-        let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
-        Self::assemble(
-            accounts,
-            FixtureBlock::Transfer(transfer),
-            sequencer_batch,
-            BTreeMap::new(),
-        )
-    }
-
-    /// The same chain, but the block is one ETH deposit.
-    ///
-    /// A deposit never rides in a sequencer batch: the bridge files it on the
-    /// delayed inbox, and a batch that leaves a higher `after_delayed_messages`
-    /// behind is what makes the multiplexer read it.
-    pub fn build_with_deposit(accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
-        let deposit = eth_deposit(
-            DEPOSIT_FROM,
-            DEPOSIT_RECIPIENT,
-            DEPOSIT_VALUE,
-            DEPOSIT_REQUEST_ID,
-        );
-        // The parent stopped at `PARENT_DELAYED_MESSAGES_READ`, so the batch owes
-        // exactly one more and the guest reads the message filed at that position.
-        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
-        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
-        Self::assemble(
-            accounts,
-            FixtureBlock::Deposit(deposit),
-            sequencer_batch,
-            delayed,
-        )
-    }
-
-    /// The same chain, but the block is one batch posting report.
-    ///
-    /// Like a deposit it comes off the delayed inbox, with one extra twist: the
-    /// report names a batch, and the guest refetches that batch from the sequencer
-    /// inbox to price it.
-    pub fn build_with_batch_posting_report(
-        accounts: impl IntoIterator<Item = (Address, U256)>,
-    ) -> Self {
-        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
-        let report = batch_posting_report(
-            BATCH_POSTER_ADDRESS,
-            BATCH_POSITION,
-            &sequencer_batch,
-            PARENT_TIMESTAMP,
-            REPORT_L1_BASE_FEE,
-        );
-        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, report.message.serialize())]);
-        Self::assemble(
-            accounts,
-            FixtureBlock::Report(report),
-            sequencer_batch,
-            delayed,
-        )
-    }
-
     fn assemble(
         accounts: impl IntoIterator<Item = (Address, U256)>,
         block: FixtureBlock,
         sequencer_batch: Vec<u8>,
         delayed: BTreeMap<u64, Vec<u8>>,
+        chain_config: Vec<u8>,
     ) -> Self {
         // `ArbosHarness` already defaults to ARBOS_VERSION_30.
-        let mut harness = ArbosHarness::new().with_chain_id(CHAIN_ID).initialize();
+        let mut harness = ArbosHarness::new()
+            .with_chain_id(CHAIN_ID)
+            .with_chain_config(chain_config)
+            .initialize();
 
         // `ArbosHarness` builds its `State` with bundle updates on, so the
         // bootstrap writes sit in transitions until merged.
@@ -240,6 +182,97 @@ impl ChainFixture {
             position_within_message: 0,
             send_root: None,
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct ChainFixtureBuilder {
+    block: FixtureBlock,
+    sequencer_batch: Vec<u8>,
+    delayed: BTreeMap<u64, Vec<u8>>,
+    accounts: Vec<(Address, U256)>,
+    chain_config: Vec<u8>,
+}
+
+impl ChainFixtureBuilder {
+    /// Bootstraps ArbOS, funds the block's sender, and files the lot. The block
+    /// is one signed transfer, carried in a sequencer batch.
+    pub fn transfer() -> Self {
+        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
+        let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
+        Self {
+            block: FixtureBlock::Transfer(transfer),
+            sequencer_batch,
+            delayed: BTreeMap::new(),
+            accounts: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// The same chain, but the block is one ETH deposit.
+    ///
+    /// A deposit never rides in a sequencer batch: the bridge files it on the
+    /// delayed inbox, and a batch that leaves a higher `after_delayed_messages`
+    /// behind is what makes the multiplexer read it.
+    pub fn deposit() -> Self {
+        let deposit = eth_deposit(
+            DEPOSIT_FROM,
+            DEPOSIT_RECIPIENT,
+            DEPOSIT_VALUE,
+            DEPOSIT_REQUEST_ID,
+        );
+        // The parent stopped at `PARENT_DELAYED_MESSAGES_READ`, so the batch owes
+        // exactly one more and the guest reads the message filed at that position.
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
+        Self {
+            block: FixtureBlock::Deposit(deposit),
+            sequencer_batch,
+            delayed,
+            accounts: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// The same chain, but the block is one batch posting report.
+    pub fn batch_posting_report() -> Self {
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        let report = batch_posting_report(
+            BATCH_POSTER_ADDRESS,
+            BATCH_POSITION,
+            &sequencer_batch,
+            PARENT_TIMESTAMP,
+            REPORT_L1_BASE_FEE,
+        );
+        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, report.message.serialize())]);
+        Self {
+            block: FixtureBlock::Report(report),
+            sequencer_batch,
+            delayed,
+            accounts: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// Funds `accounts` alongside the block's sender.
+    pub fn accounts(mut self, accounts: impl IntoIterator<Item = (Address, U256)>) -> Self {
+        self.accounts.extend(accounts);
+        self
+    }
+
+    pub fn chain_config(mut self, chain_config: Vec<u8>) -> Self {
+        self.chain_config = chain_config;
+        self
+    }
+
+    pub fn build(self) -> ChainFixture {
+        ChainFixture::assemble(
+            self.accounts,
+            self.block,
+            self.sequencer_batch,
+            self.delayed,
+            self.chain_config,
+        )
     }
 }
 
@@ -346,7 +379,9 @@ mod tests {
     const FUNDING: u64 = 1_000_000_000_000_000_000;
 
     fn fixture() -> ChainFixture {
-        ChainFixture::build([(FUNDED, U256::from(FUNDING))])
+        ChainFixtureBuilder::transfer()
+            .accounts([(FUNDED, U256::from(FUNDING))])
+            .build()
     }
 
     /// The oracle resolves the parent header from its hash alone — the one

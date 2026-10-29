@@ -37,6 +37,7 @@ use arb_rpc::{
     stylus_debug::{StylusDebugHandler, StylusDebugServer},
 };
 pub use error::{GenesisError, LauncherError};
+use eyre::bail;
 use reth_chain_state::CanonicalInMemoryState;
 use reth_node_builder::{
     BuilderContext, FullNodeComponents, FullNodeTypes, Node, NodeAdapter, NodeTypes,
@@ -180,6 +181,9 @@ where
     type EVM = ArbEvmConfig<ArbChainSpec>;
 
     async fn build_evm(self, ctx: &BuilderContext<N>) -> eyre::Result<Self::EVM> {
+        if ctx.config().jit.enabled {
+            bail!("arb-reth does not support JIT compilation (--jit)");
+        }
         let chain_spec = ctx.chain_spec();
         let allow_debug = chain_spec.allow_debug_precompiles();
         Ok(ArbEvmConfig::with_allow_debug_precompiles(
