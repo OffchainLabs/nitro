@@ -57,10 +57,10 @@ jobs:
             HEAD:Cargo.toml HEAD:scripts/build-brotli.sh HEAD:.github/actions/nitro-reth-setup \
             | sha256sum | cut -d' ' -f1)
           echo "key=arb-reth-release-v1-$inputs_hash" >> "$GITHUB_OUTPUT"
-      - name: Cache arb-reth
+      - name: Restore arb-reth from the cache
         id: cache
         if: steps.key.outcome == 'success'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: nitro-reth/target/release/arb-reth
           key: ${{ steps.key.outputs.key }}
@@ -83,6 +83,14 @@ jobs:
               cargo build --locked --release -p arb-bench --bin arbreth-bench
             fi
           fi
+      - name: Save arb-reth to the cache
+        # When rust-cache saves, its post step deletes arb-reth from target/release. A post-step save
+        # here would then find nothing.
+        if: steps.key.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: nitro-reth/target/release/arb-reth
+          key: ${{ steps.key.outputs.key }}
       - name: Upload release binaries
         uses: actions/upload-artifact@v7
         with:
