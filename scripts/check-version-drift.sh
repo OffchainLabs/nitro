@@ -45,7 +45,12 @@ check() {
 
 rust=$(pin rust-toolchain.toml 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p')
 node=$(pin .nvmrc 's/^[[:space:]]*v\{0,1\}\([0-9][0-9]*\).*/\1/p')
-go=$(pin go.mod 's/^toolchain[[:space:]][[:space:]]*go\([0-9][0-9.]*\).*/\1/p')
+# cmd/go drops the toolchain line when it would equal the go line.
+if grep -q '^toolchain[[:space:]]' go.mod; then
+    go=$(pin go.mod 's/^toolchain[[:space:]][[:space:]]*go\([0-9][0-9.]*\).*/\1/p')
+else
+    go=$(pin go.mod 's/^go[[:space:]][[:space:]]*\([0-9][0-9.]*\).*/\1/p')
+fi
 
 check Dockerfile '--default-toolchain[[:space:]]+([0-9.]+)' "$rust" rust-toolchain.toml
 check Dockerfile '^FROM[[:space:]]+rust:([0-9.]+)-' "$rust" rust-toolchain.toml

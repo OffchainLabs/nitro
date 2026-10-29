@@ -57,6 +57,11 @@ expect "golang image minor drifts" fail "has 1.0, but go.mod" \
   Dockerfile 's/^FROM golang:[0-9.]*-/FROM golang:1.0-/'
 expect "rust-toolchain.toml bumped alone" fail "but rust-toolchain.toml pins 99.0.0" \
   rust-toolchain.toml 's/^channel = ".*"/channel = "99.0.0"/'
+toolchain=$(sed -n 's/^toolchain go//p' "$repo/go.mod")
+expect "go.mod's go line stands in for a dropped toolchain line" pass ": $toolchain matches go.mod" \
+  go.mod "/^toolchain /d; s/^go .*/go $toolchain/"
+expect "toolchain line unreadable" fail "Cannot read the version pinned in go.mod" \
+  go.mod 's/^toolchain go/toolchain gox/'
 expect "copy changes form" fail "No line in Makefile matches" \
   Makefile 's/^go_toolchain := /go_toolchain = /'
 expect "pin unreadable" fail "Cannot read the version pinned in .nvmrc" \
