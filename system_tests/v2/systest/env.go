@@ -312,7 +312,7 @@ func (e *Env) StateScheme() StateScheme {
 // fails the scenario when no node validates.
 func (e *Env) ValidatorKind() ValidatorKind {
 	e.t.Helper()
-	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates()")
+	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates() or systest.ValidatesOnRequest()")
 	return e.Spec.validator.Unwrap()
 }
 

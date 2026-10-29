@@ -1409,6 +1409,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-evm",
+ "alloy-genesis",
  "alloy-primitives",
  "arb-chain-state",
  "arb-chainspec",
@@ -1418,6 +1419,7 @@ dependencies = [
  "arb-primitives",
  "arb-replay-abi",
  "arb-state-root",
+ "arb-storage",
  "arb-stylus",
  "arb-test-utils",
  "arb-wavmio",
@@ -1431,6 +1433,8 @@ dependencies = [
  "reth-primitives-traits",
  "reth-trie-common",
  "revm",
+ "serde",
+ "serde_json",
  "wasmer",
  "wat",
 ]
@@ -6131,9 +6135,9 @@ checksum = "0c6639b70a7ce854b79c70d7e83f16b5dc0137cc914f3d7d03803b513ecc67ac"
 
 [[package]]
 name = "libz-sys"
-version = "1.1.24"
+version = "1.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4735e9cbde5aac84a5ce588f6b23a90b9b0b528f6c5a8db8a4aff300463a0839"
+checksum = "ff20308ecabd635a2dc1dd5834a86c462cca20efba1d5d3ddab1f8aea3455cb2"
 dependencies = [
  "cc",
  "libc",
