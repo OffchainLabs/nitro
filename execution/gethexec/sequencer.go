@@ -353,15 +353,15 @@ func (o orderingStrategy) String() string {
 }
 
 // submissionResult is the execution answer of a ProvisionalReceiptAtExecution submission: the
-// execution details, or the error that ended the attempt.
+// marshalled provisional receipt, or the error that ended the attempt.
 type submissionResult struct {
-	Value *arbos.TxExecution
-	Err   error
+	Receipt map[string]interface{}
+	Err     error
 }
 
 // errExecutionNotObserved answers a ProvisionalReceiptAtExecution submission whose terminal
-// result arrived without a local execution result, for example because the transaction was
-// forwarded to another sequencer after being queued here. The terminal path delivers it.
+// result arrived without an execution answer. A drained item forwarded as a sync call brings
+// the target's receipt back, so this is left for a forward that returned none.
 var errExecutionNotObserved = errors.New("transaction completed without a local execution result")
 
 type txQueueItem struct {
@@ -791,10 +791,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		if res.Err != nil {
 			return nil, res.Err
 		}
-		if res.Value == nil {
-			return nil, errors.New("execution result carried no details")
+		if res.Receipt == nil {
+			return nil, errors.New("execution result carried no receipt")
 		}
-		return marshalProvisionalReceipt(res.Value, s.execEngine.bc.Config()), nil
+		return res.Receipt, nil
 	case err := <-resultChan:
 		return nil, err
 	case <-waitCtx.Done():
@@ -1211,12 +1211,13 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 	if item.isAuctionResolution {
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {
-		// A drained item is re-sent as a plain submission whatever it waited for; an execution
-		// waiter then gets errExecutionNotObserved from the terminal result.
-		_, err = forwarder.PublishTransaction(item.ctx, item.tx, arbitrum_types.PublishTxnRequestParams{
-			WaitMode:    arbitrum_types.NoReceiptAtCompletion,
-			Conditional: item.params.Conditional,
-		})
+		// A drained item is re-sent as it was submitted, so a sync waiter gets the target's
+		// provisional receipt; the terminal result below covers everything else.
+		var receipt map[string]interface{}
+		receipt, err = forwarder.PublishTransaction(item.ctx, item.tx, item.params)
+		if err == nil && receipt != nil {
+			item.publishExecution(submissionResult{Receipt: receipt})
+		}
 	}
 	if errors.Is(err, ErrNoSequencer) {
 		return true
@@ -1542,6 +1543,7 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		config.MaxTxDataSize,
 		s,
 		s.execEngine.transactionBroadcaster,
+		s.execEngine.bc.Config(),
 	)
 
 	timestamp := time.Now().Unix()

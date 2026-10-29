@@ -4,6 +4,10 @@
 package gethexec
 
 import (
+	"bytes"
+	"math/big"
+	"slices"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -15,7 +19,9 @@ import (
 // marshalProvisionalReceipt renders the receipt of a transaction that has executed but whose
 // block is not finished: the same fields eth_getTransactionReceipt returns, minus blockHash
 // (at the top level and in each log), which does not exist yet, plus "provisional": true and
-// the sequencer's own facts. The block can still fail afterwards.
+// the sequencer's own facts. The block can still fail afterwards. The block builder keeps
+// modifying the live receipt and header until the block is done, so the map copies every
+// slice and big.Int it embeds and shares no mutable memory with them.
 func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.ChainConfig) map[string]interface{} {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	headerInfo := types.DeserializeHeaderExtraInformation(header)
@@ -30,8 +36,8 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.Chai
 		}
 		logs = append(logs, map[string]interface{}{
 			"address":          l.Address,
-			"topics":           l.Topics,
-			"data":             hexutil.Bytes(l.Data),
+			"topics":           slices.Clone(l.Topics),
+			"data":             hexutil.Bytes(bytes.Clone(l.Data)),
 			"blockNumber":      hexutil.Uint64(l.BlockNumber),
 			"blockTimestamp":   hexutil.Uint64(l.BlockTimestamp),
 			"transactionHash":  tx.Hash(),
@@ -54,13 +60,13 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.Chai
 		"logs":              logs,
 		"logsBloom":         receipt.Bloom,
 		"type":              hexutil.Uint(tx.Type()),
-		"effectiveGasPrice": (*hexutil.Big)(receipt.EffectiveGasPrice),
+		"effectiveGasPrice": (*hexutil.Big)(cloneBig(receipt.EffectiveGasPrice)),
 		"gasUsedForL1":      hexutil.Uint64(receipt.GasUsedForL1),
 		"l1BlockNumber":     hexutil.Uint64(headerInfo.L1BlockNumber),
 		"timeboosted":       exec.Timeboosted,
 	}
 	if len(receipt.PostState) > 0 && tx.Type() != types.ArbitrumLegacyTxType {
-		fields["root"] = hexutil.Bytes(receipt.PostState)
+		fields["root"] = hexutil.Bytes(bytes.Clone(receipt.PostState))
 	} else {
 		fields["status"] = hexutil.Uint(receipt.Status)
 	}
@@ -71,4 +77,11 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.Chai
 		fields["pgaRound"] = hexutil.Uint64(exec.PGARound)
 	}
 	return fields
+}
+
+func cloneBig(b *big.Int) *big.Int {
+	if b == nil {
+		return nil
+	}
+	return new(big.Int).Set(b)
 }

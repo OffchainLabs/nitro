@@ -43,6 +43,9 @@ type FullSequencingHooks struct {
 	blockFilter           arbos.BlockFilter // only used in testing
 	transactionFeedServer transactionBroadcaster
 	ordererStatus         ordererStatus
+	// chainConfig builds the signer for a provisional receipt; nil where no submitter waits
+	// for execution.
+	chainConfig *params.ChainConfig
 }
 
 var _ BlockSequencingHooks = (*FullSequencingHooks)(nil)
@@ -52,12 +55,14 @@ func MakeSequencingHooks(
 	maxSequencedTxsSize int,
 	txFilter arbos.TxFilter,
 	transactionFeedServer transactionBroadcaster,
+	chainConfig *params.ChainConfig,
 ) *FullSequencingHooks {
 	return &FullSequencingHooks{
 		fetcher:               fetcher,
 		maxSequencedTxsSize:   maxSequencedTxsSize,
 		txFilter:              txFilter,
 		transactionFeedServer: transactionFeedServer,
+		chainConfig:           chainConfig,
 	}
 }
 
@@ -74,7 +79,7 @@ func makeZeroTxSizeSequencingHooks(
 	for _, tx := range txes {
 		items = append(items, newBaseTxQueueItem(tx))
 	}
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: items}, math.MaxInt, txFilter, transactionFeedServer)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: items}, math.MaxInt, txFilter, transactionFeedServer, nil)
 	hooks.blockFilter = blockFilter
 	return hooks
 }
@@ -113,13 +118,14 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 		// Only successful txs consume the block's size budget.
 		s.sequencedTxsSizeSoFar += queueItem.txSize
 		// A submitter waiting for execution gets its answer now, before the block is done.
-		// The block builder filled the block facts; the sequencer adds its own, then snapshots,
-		// because the builder keeps modifying the live header and receipt. Nothing is copied
-		// for other submissions.
+		// The block builder filled the block facts; the sequencer adds its own and marshals
+		// the receipt here, which is cheap (the sender is cached on the tx) and copies what it
+		// embeds, because the builder keeps modifying the live receipt. Nothing is done for
+		// other submissions.
 		if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 			exec.PGARound = s.currentPGARound()
 			exec.Timeboosted = queueItem.isTimeboosted
-			queueItem.publishExecution(submissionResult{Value: exec.Snapshot()})
+			queueItem.publishExecution(submissionResult{Receipt: marshalProvisionalReceipt(&exec, s.chainConfig)})
 		}
 	}
 }
