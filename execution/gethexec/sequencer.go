@@ -371,7 +371,6 @@ type txQueueItem struct {
 	resultChan          chan<- error
 	returnedResult      *atomic.Bool
 	executionChan       chan<- submissionResult
-	returnedExecution   *atomic.Bool
 	ctx                 context.Context
 	firstAppearance     time.Time
 	isTimeboosted       bool
@@ -384,11 +383,10 @@ type txQueueItem struct {
 
 func newBaseTxQueueItem(tx *types.Transaction) txQueueItem {
 	return txQueueItem{
-		tx:                tx,
-		PGAState:          &pga.PGAState{},
-		returnedResult:    &atomic.Bool{},
-		returnedExecution: &atomic.Bool{},
-		resultChan:        make(chan error, 1),
+		tx:             tx,
+		PGAState:       &pga.PGAState{},
+		returnedResult: &atomic.Bool{},
+		resultChan:     make(chan error, 1),
 	}
 }
 
@@ -435,11 +433,12 @@ func newAuctionResolutionTxQueueItem(tx *types.Transaction) txQueueItem {
 // outcome, once; later answers are dropped. Other submitters have no execution channel. The
 // channel has capacity one and is closed after the send, so the sequencer never blocks.
 func (i *txQueueItem) publishExecution(res submissionResult) {
-	if i.executionChan == nil || i.returnedExecution.Swap(true) {
-		return
+	select {
+	case i.executionChan <- res:
+		// Sent successfully.
+	default:
+		// Can't send immediately; skip it.
 	}
-	i.executionChan <- res
-	close(i.executionChan)
 }
 
 // returnResultMaybeLog reports the terminal result. This is the one point every path goes
@@ -1215,8 +1214,8 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 		// provisional receipt; the terminal result below covers everything else.
 		var receipt map[string]interface{}
 		receipt, err = forwarder.PublishTransaction(item.ctx, item.tx, item.params)
-		if err == nil && receipt != nil {
-			item.publishExecution(submissionResult{Receipt: receipt})
+		if item.params.WaitMode.ReturnsReceipt() {
+			item.publishExecution(submissionResult{Receipt: receipt, Err: err})
 		}
 	}
 	if errors.Is(err, ErrNoSequencer) {
