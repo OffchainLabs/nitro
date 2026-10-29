@@ -17,9 +17,13 @@ use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_inbox::test_utils::{delayed_message_batch, l2_message_batch};
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
+use arbos_types::BATCH_POSTER_ADDRESS;
 use revm::database::states::bundle_state::BundleRetention;
 
-use crate::{ArbosHarness, EthDeposit, SignedTransfer, eth_deposit, signed_transfer};
+use crate::{
+    ArbosHarness, BatchPostingReport, EthDeposit, SignedTransfer, batch_posting_report,
+    eth_deposit, signed_transfer,
+};
 
 pub const CHAIN_ID: u64 = 412346;
 
@@ -49,34 +53,46 @@ pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 
 pub const DEPOSIT_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
 
+/// What the fixture's report says the parent chain charged for the batch.
+pub const REPORT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
+
 /// The one transaction a [`ChainFixture`]'s block carries.
 #[derive(Debug, Clone)]
 pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
+    Report(BatchPostingReport),
 }
 
 impl FixtureBlock {
     pub fn transfer(&self) -> &SignedTransfer {
         match self {
             Self::Transfer(transfer) => transfer,
-            Self::Deposit(_) => panic!("this fixture's block is a deposit, not a transfer"),
+            other => panic!("this fixture's block is a {other:?}, not a transfer"),
         }
     }
 
     pub fn deposit(&self) -> &EthDeposit {
         match self {
             Self::Deposit(deposit) => deposit,
-            Self::Transfer(_) => panic!("this fixture's block is a transfer, not a deposit"),
+            other => panic!("this fixture's block is a {other:?}, not a deposit"),
         }
     }
 
-    /// The accounts this block needs funded before it can run. A deposit needs
-    /// none — it mints, and its sender lives on the parent chain.
+    pub fn report(&self) -> &BatchPostingReport {
+        match self {
+            Self::Report(report) => report,
+            other => panic!("this fixture's block is a {other:?}, not a report"),
+        }
+    }
+
+    /// The accounts this block needs funded before it can run. Only a transfer
+    /// does: a deposit mints, its sender lives on the parent chain, and a report
+    /// only moves pricing state.
     fn prefunded(&self) -> Option<(Address, U256)> {
         match self {
             Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
-            Self::Deposit(_) => None,
+            Self::Deposit(_) | Self::Report(_) => None,
         }
     }
 }
@@ -211,6 +227,26 @@ impl ChainFixtureBuilder {
         let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
         Self {
             block: FixtureBlock::Deposit(deposit),
+            sequencer_batch,
+            delayed,
+            accounts: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// The same chain, but the block is one batch posting report.
+    pub fn batch_posting_report() -> Self {
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        let report = batch_posting_report(
+            BATCH_POSTER_ADDRESS,
+            BATCH_POSITION,
+            &sequencer_batch,
+            PARENT_TIMESTAMP,
+            REPORT_L1_BASE_FEE,
+        );
+        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, report.message.serialize())]);
+        Self {
+            block: FixtureBlock::Report(report),
             sequencer_batch,
             delayed,
             accounts: Vec::new(),
