@@ -80,7 +80,7 @@ COPY --from=wasm-libs-builder /workspace/ /
 
 FROM wasm-base AS wasm-bin-builder
 RUN apt update && apt install -y wabt
-# pinned go version
+# The Makefile's GOTOOLCHAIN compiles replay.wasm. This Go only downloads that toolchain.
 RUN curl -fL --retry 3 https://golang.org/dl/go1.25.9.linux-`dpkg --print-architecture`.tar.gz | tar -C /usr/local -xzf -
 COPY ./Makefile ./go.mod ./go.sum ./
 COPY ./arbcompress ./arbcompress
