@@ -7,6 +7,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use alloy_consensus::transaction::TransactionMeta;
 use alloy_eip7928::BlockAccessList;
 use alloy_primitives::{Address, B256, StorageKey, U256};
 use alloy_rpc_types_eth::{
@@ -24,11 +25,11 @@ use reth_evm::{
     ConfigureEvm,
     execute::{BlockExecutionError, BlockExecutor},
 };
-use reth_primitives_traits::{BlockTy, RecoveredBlock, WithEncoded};
+use reth_primitives_traits::{BlockTy, Recovered, RecoveredBlock, WithEncoded};
 use reth_rpc::eth::core::EthApiInner;
 use reth_rpc_convert::{RpcConvert, RpcTxReq};
 use reth_rpc_eth_api::{
-    EthApiTypes, FromEvmError, RpcNodeCore, RpcNodeCoreExt,
+    EthApiTypes, FromEvmError, RpcNodeCore, RpcNodeCoreExt, RpcReceipt,
     helpers::{
         Call, EthApiSpec, EthBlocks, EthCall, EthFees, EthSigner, EthState, EthSubscriptions,
         EthTransactions, GetBlockAccessList, LoadBlock, LoadFee, LoadPendingBlock, LoadReceipt,
@@ -40,7 +41,10 @@ use reth_rpc_eth_types::{
     EthApiError, EthStateCache, FeeHistoryCache, GasPriceOracle, PendingBlock, StateCacheDb,
     builder::config::PendingBlockKind,
 };
-use reth_storage_api::{ProviderHeader, StateProviderFactory, TransactionsProvider};
+use reth_storage_api::{
+    ProviderBlock, ProviderHeader, ProviderReceipt, ProviderTx, StateProviderFactory,
+    TransactionsProvider,
+};
 use reth_tasks::{
     Runtime,
     pool::{BlockingTaskGuard, BlockingTaskPool},
@@ -1107,22 +1111,12 @@ where
     /// `l1BlockNumber` on every receipt).
     fn build_transaction_receipt(
         &self,
-        tx: reth_primitives_traits::Recovered<reth_storage_api::ProviderTx<Self::Provider>>,
-        meta: alloy_consensus::transaction::TransactionMeta,
-        receipt: reth_storage_api::ProviderReceipt<Self::Provider>,
-        all_receipts: Option<
-            std::sync::Arc<Vec<reth_storage_api::ProviderReceipt<Self::Provider>>>,
-        >,
-        block: Option<
-            std::sync::Arc<
-                reth_primitives_traits::RecoveredBlock<
-                    reth_storage_api::ProviderBlock<Self::Provider>,
-                >,
-            >,
-        >,
-    ) -> impl std::future::Future<
-        Output = Result<reth_rpc_eth_api::RpcReceipt<Self::NetworkTypes>, Self::Error>,
-    > + Send {
+        tx: Recovered<ProviderTx<Self::Provider>>,
+        meta: TransactionMeta,
+        receipt: ProviderReceipt<Self::Provider>,
+        all_receipts: Option<Arc<Vec<ProviderReceipt<Self::Provider>>>>,
+        block: Option<Arc<RecoveredBlock<ProviderBlock<Self::Provider>>>>,
+    ) -> impl Future<Output = Result<RpcReceipt<Self::NetworkTypes>, Self::Error>> + Send {
         use alloy_consensus::TxReceipt;
         use reth_rpc_convert::transaction::ConvertReceiptInput;
         use reth_rpc_eth_api::RpcNodeCoreExt;
