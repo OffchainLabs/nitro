@@ -39,7 +39,7 @@ impl HostEnv {
             memory: None,
             go_state: GoRuntimeState::default(),
             input: Lazy::new(read_input),
-            yielder: Yielder::<(), YieldRequest>::new(yielder),
+            yielder: Yielder::new(yielder),
         }
     }
 

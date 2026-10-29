@@ -7,7 +7,6 @@ use std::{
     marker::PhantomData,
     mem::MaybeUninit,
     ops::{Deref, DerefMut},
-    ptr::NonNull,
 };
 
 use arbutil::{
@@ -21,10 +20,10 @@ use arbutil::{
 use caller_env::GuestPtr;
 use derivative::Derivative;
 use eyre::{ErrReport, eyre};
+pub use prover::programs::meter::MeterData;
 use prover::programs::{config::PricingParams, meter::OutOfInkError, prelude::*};
 use thiserror::Error;
 use wasmer::{FunctionEnvMut, Memory, MemoryAccessError, MemoryView, Pages, StoreMut};
-pub use prover::programs::meter::MeterData;
 
 pub type WasmEnvMut<'a, D, E> = FunctionEnvMut<'a, WasmEnv<D, E>>;
 

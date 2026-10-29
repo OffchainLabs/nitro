@@ -48,7 +48,6 @@ stylus-compiler-program = { path = "stylus-compiler-program" }
 
 # wasmer
 wasmer = { path = "../tools/wasmer/lib/api" }
-wasmer-types = { path = "../tools/wasmer/lib/types" }
 wasmer-vm = { path = "../tools/wasmer/lib/vm" }
 
 [patch.crates-io]
