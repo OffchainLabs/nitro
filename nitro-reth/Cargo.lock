@@ -1409,6 +1409,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-consensus",
  "alloy-evm",
+ "alloy-genesis",
  "alloy-primitives",
  "arb-chain-state",
  "arb-chainspec",
@@ -1418,6 +1419,7 @@ dependencies = [
  "arb-primitives",
  "arb-replay-abi",
  "arb-state-root",
+ "arb-storage",
  "arb-stylus",
  "arb-test-utils",
  "arb-wavmio",
@@ -1431,6 +1433,8 @@ dependencies = [
  "reth-primitives-traits",
  "reth-trie-common",
  "revm",
+ "serde",
+ "serde_json",
  "wasmer",
  "wat",
 ]

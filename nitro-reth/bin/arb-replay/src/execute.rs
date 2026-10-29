@@ -3,7 +3,6 @@
 //! Executing the derived block over preimage-backed state.
 
 use core::{convert::Infallible, fmt::Debug};
-use std::sync::Arc;
 
 use alloy_consensus::Header;
 use alloy_evm::{
@@ -25,11 +24,12 @@ use arbos::{
     parse_l2::{ParsedL2Message, parse_incoming_transactions, parsed_tx_to_signed},
     types::MessageWithMetadata,
 };
-use reth_chainspec::{Chain, ChainSpec};
 use reth_evm::ConfigureEvm;
 use reth_primitives_traits::SealedHeader;
 use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use revm::database::{BundleState, State, StateBuilder};
+
+use crate::chain_spec::ReplayChainSpec;
 
 /// What executing the block produced: the sealed header and everything under it.
 pub struct ExecutedBlock {
@@ -64,17 +64,14 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     provisional: Header,
     derived: &BlockDerivation,
     message: &MessageWithMetadata,
-    chain_id: u64,
+    chain_spec: &ReplayChainSpec,
 ) -> ExecutedBlock {
-    // Step 1: The chain spec. The node is configured with one; replay has only the chain id it
-    // read out of ArbOS state, so everything else here is a placeholder: the hardforks, the
-    // genesis, and the Arbitrum chain params, `allow_debug_precompiles` among them. ArbOS stores
-    // the real config as JSON under `CHAIN_CONFIG_SUBSPACE`, which Go's replay reads and
-    // cross-checks against the chain id and the genesis block number (NIT-6371).
-    let evm_config = ArbEvmConfig::new(Arc::new(ChainSpec {
-        chain: Chain::from_id(chain_id),
-        ..Default::default()
-    }));
+    // Step 1: The EVM config, built from the chain spec as the node builds it.
+    let evm_config = ArbEvmConfig::with_allow_debug_precompiles(
+        chain_spec.spec.clone(),
+        chain_spec.arbitrum.allow_debug_precompiles,
+    );
+    let chain_id = chain_spec.spec.chain.id();
 
     // Step 2: The EVM environment.
     let evm_env = evm_config
@@ -187,7 +184,7 @@ mod tests {
     use arb_chain_state::OracleResolver;
     use arb_primitives::signed_tx::ArbTypedTransaction;
     use arb_test_utils::{
-        ChainFixture,
+        ChainFixture, ChainFixtureBuilder,
         chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
@@ -198,12 +195,12 @@ mod tests {
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock) {
-        execute_fixture(ChainFixture::build([]))
+        execute_fixture(ChainFixtureBuilder::transfer().build())
     }
 
     /// The fixture whose block is one ETH deposit.
     fn execute_deposit_block() -> (ChainFixture, ExecutedBlock) {
-        execute_fixture(ChainFixture::build_with_deposit([]))
+        execute_fixture(ChainFixtureBuilder::deposit().build())
     }
 
     /// The same sequence the guest runs over `chain`.
@@ -287,7 +284,7 @@ mod tests {
 
     #[test]
     fn an_unset_slot_reads_as_absent_not_as_zero() {
-        let chain = ChainFixture::build([]);
+        let chain = ChainFixtureBuilder::transfer().build();
         let oracle = chain.oracle();
         let db = BlockStateDb::open(
             OracleResolver::new(oracle.clone()),

@@ -80,6 +80,7 @@ jobs:
               - 'crates/caller-env/**'
               - 'crates/prover/**'
               - 'crates/tools/wasmer/**'
+              - 'cmd/chaininfo/arbitrum_chain_info.json'
             nitro_reth_bench:
               - 'nitro-reth/crates/**'
               - 'nitro-reth/bin/**'
