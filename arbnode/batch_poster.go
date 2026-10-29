@@ -121,7 +121,6 @@ type BatchPoster struct {
 	seqInboxABI        *abi.ABI
 	seqInboxAddr       common.Address
 	bridgeAddr         common.Address
-	gasRefunderAddr    common.Address
 	building           *buildingBatch
 	dapWriters         []daprovider.Writer
 	dapReaders         *daprovider.DAProviderRegistry
@@ -440,7 +439,6 @@ func NewBatchPoster(ctx context.Context, opts *BatchPosterOpts) (*BatchPoster, e
 		seqInbox:           seqInbox,
 		seqInboxABI:        seqInboxABI,
 		seqInboxAddr:       opts.DeployInfo.SequencerInbox,
-		gasRefunderAddr:    opts.Config().gasRefunder,
 		bridgeAddr:         opts.DeployInfo.Bridge,
 		dapWriters:         opts.DAPWriters,
 		redisLock:          redisLock,
