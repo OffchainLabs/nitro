@@ -1,6 +1,8 @@
 # AGENTS.md
 
-Guidance for coding agents working in this repository. Names, comments, and function shape follow [STYLE.md](STYLE.md).
+Guidance for coding agents working in this repository. Names, comments, and function shape follow the style rules:
+
+@STYLE.md
 
 ## Common pitfalls
 
