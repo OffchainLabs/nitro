@@ -242,6 +242,11 @@ jobs:
             exit 1
           fi
 
+      - name: change filters cover nitro-reth's Cargo and symlink inputs
+        id: reth-filter-coverage
+        continue-on-error: true
+        run: python3 ../.github/workflows/reth_filter_coverage.py ..
+
       - name: Fail if any guardrail check failed
         # Introspects every id'd step's outcome instead of hand-listing ids here,
         # so a new guardrail step is enforced automatically as long as it has an
