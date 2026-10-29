@@ -359,9 +359,9 @@ type submissionResult struct {
 	Err   error
 }
 
-// errExecutionNotObserved reports a ProvisionalReceiptAtExecution submission that completed
-// without a local execution result, for example because the transaction was forwarded to
-// another sequencer after being queued here.
+// errExecutionNotObserved answers a ProvisionalReceiptAtExecution submission whose terminal
+// result arrived without a local execution result, for example because the transaction was
+// forwarded to another sequencer after being queued here. The terminal path delivers it.
 var errExecutionNotObserved = errors.New("transaction completed without a local execution result")
 
 type txQueueItem struct {
@@ -443,8 +443,9 @@ func (i *txQueueItem) publishExecution(res submissionResult) {
 }
 
 // returnResultMaybeLog reports the terminal result. This is the one point every path goes
-// through (block completion, rejection, queue timeout, forwarding, shutdown). A second
-// terminal call is a bug and is logged when outputLog is set.
+// through (block completion, rejection, queue timeout, forwarding, shutdown). It also answers
+// an execution waiter that nothing answered at execution. A second terminal call is a bug and
+// is logged when outputLog is set.
 func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	if i.returnedResult.Swap(true) {
 		if outputLog {
@@ -459,6 +460,12 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	}
 	i.resultChan <- err
 	close(i.resultChan)
+	// A tx that never reached execution answers its execution waiter here: with the error that
+	// dropped it, or errExecutionNotObserved when it completed where this node could not see it.
+	if err == nil {
+		err = errExecutionNotObserved
+	}
+	i.publishExecution(submissionResult{Err: err})
 }
 
 func (i *txQueueItem) returnResult(err error) {
@@ -757,7 +764,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	defer cancelFunc()
 
 	resultChan := make(chan error, 1)
-	executionChan := make(chan submissionResult, 1)
+	var executionChan chan submissionResult
+	if params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
+		executionChan = make(chan submissionResult, 1)
+	}
 	err := s.publishTransactionToQueue(queueCtx, tx, params, resultChan, executionChan, false /* delay tx if express lane is active */)
 	if err != nil {
 		return nil, err
@@ -771,6 +781,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(parentCtx, params.Timeout)
 	defer cancelWait()
 
+	if executionChan != nil {
+		// We wait on executionChan or resultChan, waiting on both creates a race condition.
+		// Go doesn't have syntax like rust's select! macro, so we nil out resultChan to avoid selecting it.
+		resultChan = nil
+	}
 	select {
 	case res := <-executionChan:
 		if res.Err != nil {
@@ -781,15 +796,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		}
 		return marshalProvisionalReceipt(res.Value, s.execEngine.bc.Config()), nil
 	case err := <-resultChan:
-		if err != nil {
-			return nil, err
-		}
-		switch params.WaitMode {
-		case arbitrum_types.ProvisionalReceiptAtExecution:
-			return nil, errExecutionNotObserved
-		default:
-			return nil, nil
-		}
+		return nil, err
 	case <-waitCtx.Done():
 		return nil, waitCtx.Err()
 	case <-abortCtx.Done():
@@ -1205,7 +1212,7 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {
 		// A drained item is re-sent as a plain submission whatever it waited for; an execution
-		// waiter then gets errExecutionNotObserved from PublishTransaction.
+		// waiter then gets errExecutionNotObserved from the terminal result.
 		_, err = forwarder.PublishTransaction(item.ctx, item.tx, arbitrum_types.PublishTxnRequestParams{
 			WaitMode:    arbitrum_types.NoReceiptAtCompletion,
 			Conditional: item.params.Conditional,
