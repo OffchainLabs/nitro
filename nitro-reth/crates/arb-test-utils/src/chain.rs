@@ -96,7 +96,7 @@ pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
     Report(BatchPostingReport),
-    Stylus { sender: Address, txs: Vec<StylusTx> },
+    Stylus { sender: Address },
 }
 
 impl FixtureBlock {
@@ -316,10 +316,7 @@ impl ChainFixtureBuilder {
             })
             .collect();
         Self {
-            block: FixtureBlock::Stylus {
-                sender,
-                txs: txs.to_vec(),
-            },
+            block: FixtureBlock::Stylus { sender },
             sequencer_batch,
             delayed: BTreeMap::new(),
             accounts: Vec::new(),
