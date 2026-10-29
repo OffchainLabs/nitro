@@ -463,17 +463,14 @@ func ignoreReorgedEntry(err error) error {
 
 // subscribeInbox signals each change trackerSub reports on this node's inbox
 // tracker, and each new parent-chain head, which can bring a message that
-// replaces a stale one. With no tracker under MEL, only the heads signal.
+// replaces a stale one.
 func (h *L2Handle) subscribeInbox(trackerSub func(*arbnode.InboxTracker) (<-chan struct{}, func())) ([]<-chan struct{}, func()) {
 	heads, unsubscribeHeads := h.parentChain().subscribeHeads(h.e.Ctx)
-	if tracker := h.Consensus.InboxTracker; tracker != nil {
-		changes, unsubscribeChanges := trackerSub(tracker)
-		return []<-chan struct{}{heads, changes}, func() {
-			unsubscribeChanges()
-			unsubscribeHeads()
-		}
+	changes, unsubscribeChanges := trackerSub(h.Consensus.InboxTracker)
+	return []<-chan struct{}{heads, changes}, func() {
+		unsubscribeChanges()
+		unsubscribeHeads()
 	}
-	return []<-chan struct{}{heads}, unsubscribeHeads
 }
 
 // WaitForDelayedSequencerHalt blocks until this node's delayed sequencer is halted
