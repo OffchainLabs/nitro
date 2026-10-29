@@ -1,2 +1,2 @@
 ### Ignored
-- Move the batch poster access-list checks to a unit test and system tests v2
+- Test the batch poster's access-list config reload in `arbnode` and system tests v2
