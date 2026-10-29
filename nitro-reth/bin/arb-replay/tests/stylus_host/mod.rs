@@ -39,7 +39,7 @@ type Requestor = EvmApiRequestor<VecReader, ChannelRequestor>;
 
 pub(super) struct StylusHost {
     /// What the validator is handed as its validation input, which the node
-    /// records as it activates programs.
+    /// records as it runs programs.
     modules: HashMap<[u8; 32], Activated>,
     configs: HashMap<u64, StylusConfig>,
     evm_data: HashMap<u64, EvmData>,
