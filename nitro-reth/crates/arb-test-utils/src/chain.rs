@@ -296,10 +296,10 @@ impl ChainFixtureBuilder {
         }
     }
 
-    /// The same chain, with each `(address, wasm)` deployed as Stylus code, and
-    /// a block that runs `txs` in order.
+    /// The same chain, with each `(address, wasm, storage)` deployed as Stylus
+    /// code, and a block that runs `txs` in order.
     pub fn stylus(
-        programs: impl IntoIterator<Item = (Address, Vec<u8>)>,
+        programs: impl IntoIterator<Item = (Address, Vec<u8>, Vec<(B256, U256)>)>,
         txs: &[StylusTx],
     ) -> Self {
         let (senders, calls): (Vec<_>, Vec<_>) =
@@ -310,9 +310,9 @@ impl ChainFixtureBuilder {
         let sequencer_batch = l2_message_batch(&l2_batch(&calls));
         let deployed = programs
             .into_iter()
-            .map(|(address, wasm)| {
+            .map(|(address, wasm, storage)| {
                 let code = compress_classic_program_code(&wasm).expect("compress the program");
-                AccountFixture::with_storage(address, []).with_code(code.into())
+                AccountFixture::with_storage(address, storage).with_code(code.into())
             })
             .collect();
         Self {

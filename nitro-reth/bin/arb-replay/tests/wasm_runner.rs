@@ -35,7 +35,7 @@ use alloy_primitives::{Address, B256, hex, keccak256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_replay::{
     execute::ExecutedBlock,
-    programs::{CALLEE, CALLER, INVALID, SLOT, stylus_programs},
+    programs::{CALLEE, CALLER, INVALID, SLOT, SLOT_VALUE, stylus_programs},
     replay::replay_block,
 };
 use arb_stylus::compress_classic_program_code;
@@ -436,7 +436,7 @@ fn call_chain() -> ChainFixture {
 fn wasm_at(address: Address) -> Vec<u8> {
     stylus_programs()
         .into_iter()
-        .find_map(|(at, wasm)| (at == address).then_some(wasm))
+        .find_map(|(at, wasm, _)| (at == address).then_some(wasm))
         .expect("a fixture program")
 }
 
@@ -691,7 +691,7 @@ fn replay_wasm_runs_the_stylus_request_loop() {
             Call::SetResponse(SetResponseCall {
                 id: load,
                 gas: 0,
-                result: vec![0; 32],
+                result: SLOT_VALUE.to_vec(),
                 raw_data: vec![],
             }),
             Call::SendResponse(load),
@@ -863,7 +863,7 @@ fn replay_wasm_runs_a_nested_stylus_program() {
             Call::SetResponse(SetResponseCall {
                 id: load,
                 gas: 0,
-                result: vec![0; 32],
+                result: SLOT_VALUE.to_vec(),
                 raw_data: vec![],
             }),
             Call::SendResponse(load),
@@ -874,7 +874,7 @@ fn replay_wasm_runs_a_nested_stylus_program() {
                 id: call,
                 gas: 0,
                 result: vec![u8::from(EvmApiStatus::Success)],
-                raw_data: vec![0; 32],
+                raw_data: SLOT_VALUE.to_vec(),
             }),
             Call::SendResponse(call),
             Call::GetRequest(call_done),

@@ -3,7 +3,7 @@
 
 //! Fixtures for the `programs` host imports
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, U256};
 
 /// The fixture program: loads the storage slot its calldata names and returns
 /// the value, so a run makes exactly one `GetBytes32` request.
@@ -50,13 +50,18 @@ pub const CALLEE: Address = Address::repeat_byte(0x5a);
 pub const CALLER: Address = Address::repeat_byte(0x5b);
 pub const INVALID: Address = Address::repeat_byte(0x5c);
 pub const SLOT: B256 = B256::repeat_byte(0x01);
+pub const SLOT_VALUE: B256 = B256::repeat_byte(0x42);
 
 /// Each fixture program as wasm, at its address.
-pub fn stylus_programs() -> [(Address, Vec<u8>); 3] {
+pub fn stylus_programs() -> [(Address, Vec<u8>, Vec<(B256, U256)>); 3] {
     let wasm = |wat| wat::parse_str(wat).expect("compile fixture wat");
     [
-        (CALLEE, wasm(ACTIVATE_FIXTURE_WAT)),
-        (CALLER, wasm(CALLER_FIXTURE_WAT)),
-        (INVALID, wasm(INVALID_FIXTURE_WAT)),
+        (
+            CALLEE,
+            wasm(ACTIVATE_FIXTURE_WAT),
+            vec![(SLOT, SLOT_VALUE.into())],
+        ),
+        (CALLER, wasm(CALLER_FIXTURE_WAT), vec![]),
+        (INVALID, wasm(INVALID_FIXTURE_WAT), vec![]),
     ]
 }
