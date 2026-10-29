@@ -6,15 +6,14 @@ mod requestor;
 
 use arbutil::evm::{EvmData, api::VecReader, req::EvmApiRequestor};
 use caller_env::wasmer_traits::HasMemory;
+pub use message_queue::{MessageFromCothread, MessageQueue, MessageToCothread};
 use prover::programs::{
     config::{CompileConfig, PricingParams, StylusConfig},
     meter::{GasMeteredMachine, MachineMeter, MeterData, MeteredMachine},
 };
+pub use requestor::CothreadRequestor;
 use wasmer::{FunctionEnv, Instance, Memory, Store};
 use wasmer_vm::UnwindReason;
-
-pub use message_queue::{MessageFromCothread, MessageQueue, MessageToCothread};
-pub use requestor::CothreadRequestor;
 
 pub type CothreadYield = Option<UnwindReason>;
 
