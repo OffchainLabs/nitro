@@ -34,7 +34,7 @@ func mustAdmit(t *testing.T, set *pendingTxs, sender common.Address, tx *types.T
 	if err != nil {
 		t.Fatalf("admit(%s) = %v, want nil", tx.Hash(), err)
 	}
-	return hold.release
+	return func() { hold.done.Store(true) }
 }
 
 func TestPendingTxsRejectsSameHash(t *testing.T) {

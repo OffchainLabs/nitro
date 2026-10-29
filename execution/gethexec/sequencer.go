@@ -725,8 +725,9 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 // PublishTransaction forwards while this sequencer is on standby. Locally it queues tx and
 // waits as params.WaitMode names: for the terminal result, or, with
 // ProvisionalReceiptAtExecution, for the first of the execution answer and the terminal
-// result. The queued tx lives as long as this call: returning withdraws it and releases its
-// nonce reservation, so a tx answered at execution is dropped if its block is retried.
+// result. The queued tx lives as long as this call: returning withdraws it, so a tx answered at
+// execution is dropped if its block is retried. Its nonce reservation ends only when the queue
+// item returns its result, not when this call returns.
 // params.Timeout bounds the wait; zero leaves the queue timeout and the abort deadline.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
@@ -738,19 +739,17 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 
 	config := s.config()
+	var returnedResult *atomic.Bool
+	var forget func()
 	if config.RejectNoopReplacements {
 		sender, err := types.Sender(s.currentSigner(), tx)
 		if err != nil {
 			return nil, err
 		}
-		hold, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
+		returnedResult, forget, err = s.admitPending(sender, tx)
 		if err != nil {
 			return nil, err
 		}
-		// Keep this defer above the cancelFunc defer. The item ctx must be canceled before the
-		// nonce is released, or a new submission can be admitted while the drain still sees
-		// the old copy as live.
-		defer s.pendingTxs.forget(hold)
 	}
 
 	queueTimeout := config.QueueTimeout
@@ -762,8 +761,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	if params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 		executionChan = make(chan submissionResult, 1)
 	}
-	err := s.publishTransactionToQueue(queueCtx, tx, params, resultChan, executionChan, false /* delay tx if express lane is active */)
+	err := s.publishTransactionToQueue(queueCtx, tx, params, resultChan, executionChan, false /* delay tx if express lane is active */, returnedResult)
 	if err != nil {
+		if forget != nil {
+			forget() // never queued: free the pair now, on this thread
+		}
 		return nil, err
 	}
 
@@ -803,6 +805,17 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		}
 		return nil, err
 	}
+}
+
+// admitPending takes the (sender, nonce) pair and returns the hold's flag, which the queue item
+// must use as its returnedResult so that returning the result frees the pair, and a forget for
+// a tx that never gets queued, which frees the pair on the caller.
+func (s *Sequencer) admitPending(sender common.Address, tx *types.Transaction) (returnedResult *atomic.Bool, forget func(), err error) {
+	hold, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
+	if err != nil {
+		return nil, nil, err
+	}
+	return hold.done, func() { s.pendingTxs.forget(hold) }, nil
 }
 
 func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {
@@ -884,7 +897,7 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 func (s *Sequencer) PublishTimeboostedTransaction(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	resultChan := make(chan error, 1)
 	params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion, Conditional: options}
-	return s.publishTransactionToQueue(queueCtx, tx, params, resultChan, nil, true)
+	return s.publishTransactionToQueue(queueCtx, tx, params, resultChan, nil, true, nil)
 }
 
 // Must build the same signer as TxPreChecker.PublishTransaction.
@@ -894,7 +907,9 @@ func (s *Sequencer) currentSigner() types.Signer {
 	return types.MakeSigner(s.execEngine.bc.Config(), header.Number, header.Time, arbosVersion)
 }
 
-func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- error, executionChan chan<- submissionResult, isExpressLaneController bool) error {
+// publishTransactionToQueue queues tx; the queue item uses returnedResult as its own flag, or a
+// fresh one if nil.
+func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- error, executionChan chan<- submissionResult, isExpressLaneController bool, returnedResult *atomic.Bool) error {
 	config := s.config()
 	// Only try to acquire Rlock and check for hard threshold if l1reader is not nil
 	// And hard threshold was enabled, this prevents spamming of read locks when not needed
@@ -942,6 +957,9 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 	}
 	queueItem := newRegularTxQueueItem(queueCtx, tx, params, resultChan, isExpressLaneController, blockStamp)
 	queueItem.executionChan = executionChan
+	if returnedResult != nil {
+		queueItem.returnedResult = returnedResult
+	}
 	select {
 	case s.txQueue <- queueItem:
 	case <-queueCtx.Done():

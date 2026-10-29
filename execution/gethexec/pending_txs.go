@@ -24,8 +24,8 @@ var (
 	pendingTxsReplacedCounter           = metrics.NewRegisteredCounter("arb/sequencer/pending/replaced/counter", nil)
 )
 
-// Only the RPC path and the sweep take the mutex; the block-building thread only stores a
-// hold's done flag and must never wait on it. admit reads the flags itself, so a pair is free
+// Only the RPC path and the sweep take the mutex; the block-building thread only sets a
+// hold's done flag (its queue item's returnedResult) and must never wait on it. admit reads the flags itself, so a pair is free
 // the moment its last queue item returns; the sweep only bounds memory and refreshes the gauge.
 type pendingTxs struct {
 	priceBump uint64
@@ -36,13 +36,11 @@ type pendingTxs struct {
 // pendingHold is one submission's claim on its (sender, nonce) pair. It ends only when its
 // queue item returns: a live item may outlast any deadline taken from the current config.
 type pendingHold struct {
-	key  addressAndNonce
-	tx   *types.Transaction
-	done atomic.Bool
-}
-
-func (h *pendingHold) release() {
-	h.done.Store(true)
+	key addressAndNonce
+	tx  *types.Transaction
+	// Shared with the queue item as its returnedResult, so returning the result ends the hold.
+	// The hold owns it because it exists before the item does.
+	done *atomic.Bool
 }
 
 func newPendingTxs(priceBump uint64) *pendingTxs {
@@ -52,10 +50,10 @@ func newPendingTxs(priceBump uint64) *pendingTxs {
 	}
 }
 
-// admit returns the hold the caller must release once its queue item has returned.
+// admit returns the hold whose done flag the queue item must share, or forget if never queued.
 func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strategy orderingStrategy) (*pendingHold, error) {
 	key := addressAndNonce{sender, tx.Nonce()}
-	hold := &pendingHold{key: key, tx: tx}
+	hold := &pendingHold{key: key, tx: tx, done: &atomic.Bool{}}
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	live := f.liveHolds(key)
@@ -107,7 +105,7 @@ func (f *pendingTxs) sweep() {
 
 // forget frees a hold whose tx never got queued, on the caller (the RPC path).
 func (f *pendingTxs) forget(hold *pendingHold) {
-	hold.release()
+	hold.done.Store(true)
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.liveHolds(hold.key)
