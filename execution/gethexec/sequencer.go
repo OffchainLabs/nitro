@@ -359,11 +359,6 @@ type submissionResult struct {
 	Err     error
 }
 
-// errExecutionNotObserved answers a ProvisionalReceiptAtExecution submission whose terminal
-// result arrived without an execution answer. A drained item forwarded as a sync call brings
-// the target's receipt back, so this is left for a forward that returned none.
-var errExecutionNotObserved = errors.New("transaction completed without a local execution result")
-
 type txQueueItem struct {
 	tx                  *types.Transaction
 	txSize              int // size in bytes of the marshalled transaction
@@ -459,10 +454,10 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	}
 	i.resultChan <- err
 	close(i.resultChan)
-	// A tx that never reached execution answers its execution waiter here: with the error that
-	// dropped it, or errExecutionNotObserved when it completed where this node could not see it.
+	// This guards a runtime condition which is not possible in practice. A nil error here indicates
+	// that the tx completed without an execution result, which should not happen.
 	if err == nil {
-		err = errExecutionNotObserved
+		err = sequencerInternalError
 	}
 	i.publishExecution(submissionResult{Err: err})
 }
