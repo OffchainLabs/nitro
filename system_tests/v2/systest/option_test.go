@@ -85,6 +85,8 @@ func TestDoubleAppliedSilentOptionsNowPanic(t *testing.T) {
 		{"WithCategory twice", []TestOption{WithCategory("a"), WithCategory("b")}, "WithCategory applied twice"},
 		{"WithCategory empty", []TestOption{WithCategory("")}, "the default category is implicit"},
 		{"WithCategory default", []TestOption{WithCategory("default")}, "the default category is implicit"},
+		{"MinArbOS twice", []TestOption{MinArbOS(params.ArbosVersion_30), MinArbOS(params.ArbosVersion_40)}, "MinArbOS applied twice"},
+		{"MaxArbOS twice", []TestOption{MaxArbOS(params.ArbosVersion_30), MaxArbOS(params.ArbosVersion_40)}, "MaxArbOS applied twice"},
 		{"WithArbOS above MaxDebug", []TestOption{WithArbOS(params.MaxDebugArbosVersionSupported + 1)}, "is above MaxDebugArbosVersionSupported"},
 		{"MinArbOS above MaxDebug", []TestOption{MinArbOS(params.MaxDebugArbosVersionSupported + 1)}, "is above MaxDebugArbosVersionSupported"},
 		{"WithTimeout twice", []TestOption{WithTimeout(time.Second), WithTimeout(2 * time.Second)}, "WithTimeout applied twice"},

@@ -272,14 +272,6 @@ func TestValidateRejectsDeclaredArbOSOutsideRange(t *testing.T) {
 	}
 }
 
-func TestSecondArbOSBoundNarrowsTheRange(t *testing.T) {
-	b := registered("X", MinArbOS(params.ArbosVersion_30), MinArbOS(params.ArbosVersion_40), MinArbOS(params.ArbosVersion_20),
-		MaxArbOS(params.ArbosVersion_60), MaxArbOS(params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_60))
-	if b.minArbOS != params.ArbosVersion_40 || b.maxArbOS != params.ArbosVersion_50 {
-		t.Fatalf("range [%d, %d], want [40, 50]", b.minArbOS, b.maxArbOS)
-	}
-}
-
 func TestValidateAllowsValidArbOSRange(t *testing.T) {
 	b := newBuilder()
 	MinArbOS(params.ArbosVersion_30)(b)
