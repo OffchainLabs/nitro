@@ -17,11 +17,11 @@ import (
 )
 
 // marshalProvisionalReceipt renders the receipt of a transaction that has executed but whose
-// block is not finished: the same fields eth_getTransactionReceipt returns, minus blockHash
-// (at the top level and in each log), which does not exist yet, plus "provisional": true and
-// the sequencer's own facts. The block can still fail afterwards. The block builder keeps
-// modifying the live receipt and header until the block is done, so the map copies every
-// slice and big.Int it embeds and shares no mutable memory with them.
+// block is not finished: the same fields eth_getTransactionReceipt returns, with an all-zero
+// blockHash (at the top level and in each log), since the real one does not exist yet, plus
+// "provisional": true and the sequencer's own facts. The block can still fail afterwards. The
+// block builder keeps modifying the live receipt and header until the block is done, so the
+// map copies every slice and big.Int it embeds and shares no mutable memory with them.
 func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.ChainConfig) map[string]interface{} {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	headerInfo := types.DeserializeHeaderExtraInformation(header)
@@ -38,6 +38,7 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.Chai
 			"address":          l.Address,
 			"topics":           slices.Clone(l.Topics),
 			"data":             hexutil.Bytes(bytes.Clone(l.Data)),
+			"blockHash":        common.Hash{},
 			"blockNumber":      hexutil.Uint64(l.BlockNumber),
 			"blockTimestamp":   hexutil.Uint64(l.BlockTimestamp),
 			"transactionHash":  tx.Hash(),
@@ -49,6 +50,7 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.Chai
 
 	fields := map[string]interface{}{
 		"provisional":       true,
+		"blockHash":         common.Hash{},
 		"blockNumber":       hexutil.Uint64(header.Number.Uint64()),
 		"transactionHash":   tx.Hash(),
 		"transactionIndex":  txIndex,

@@ -43,17 +43,20 @@ func forwardingFollower(txSyncForward bool) systest.TestOption {
 }
 
 // The follower relays the sequencer's provisional receipt: the same receipt the sequencer
-// later serves, minus the block hash it did not have yet, plus the provisional marker.
+// later serves, with a zero block hash since it did not have one yet, plus the provisional
+// marker.
 func testRunSendRawTransactionSyncForwardReturnsSequencerReceipt(env *systest.Env) {
 	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
 	got, err := sendRawTransactionSync(env, env.Follower().Client, tx, 5000)
 	env.Require(err, "forwarded eth_sendRawTransactionSync")
 	env.Equal("true", string(got["provisional"]), "provisional marker")
+	env.Equal(`"`+common.Hash{}.Hex()+`"`, string(got["blockHash"]), "provisional block hash")
 	env.L2.Succeeds(tx, nil)
 
 	var want map[string]json.RawMessage
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &want, "eth_getTransactionReceipt", tx.Hash()), "sequencer receipt")
 	delete(want, "blockHash")
+	delete(got, "blockHash")
 	for _, provisionalOnly := range []string{"provisional", "timeboosted", "pgaRound"} {
 		delete(got, provisionalOnly)
 	}

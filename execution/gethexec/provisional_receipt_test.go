@@ -59,8 +59,27 @@ func TestMarshalProvisionalReceiptIsolatesLiveBlockState(t *testing.T) {
 			t.Errorf("marshalled receipt %s lacks %s", before, want)
 		}
 	}
-	if _, ok := got["blockHash"]; ok {
-		t.Error("provisional receipt carries a block hash")
+	// The block hash does not exist yet: zero at the top level and in every log, despite the
+	// live receipt's 0xff.
+	var decoded struct {
+		BlockHash *common.Hash `json:"blockHash"`
+		Logs      []struct {
+			BlockHash *common.Hash `json:"blockHash"`
+		} `json:"logs"`
+	}
+	if err := json.Unmarshal(before, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.BlockHash == nil || *decoded.BlockHash != (common.Hash{}) {
+		t.Errorf("receipt blockHash %v, want the zero hash", decoded.BlockHash)
+	}
+	if len(decoded.Logs) != 2 {
+		t.Fatalf("got %d logs, want 2", len(decoded.Logs))
+	}
+	for i, l := range decoded.Logs {
+		if l.BlockHash == nil || *l.BlockHash != (common.Hash{}) {
+			t.Errorf("log %d blockHash %v, want the zero hash", i, l.BlockHash)
+		}
 	}
 	// Clients reject a log whose topics encode as null.
 	if !bytes.Contains(before, []byte(`"topics":[]`)) {
