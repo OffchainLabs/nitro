@@ -275,6 +275,7 @@ impl ChainFixtureBuilder {
             gas_limit: 0,
             request_id: RETRYABLE_REQUEST_ID,
             l1_base_fee: PARENT_L1_BASE_FEE,
+            calldata: [&[0x2e, 0x56, 0x7b, 0x36][..], &[0x11; 32][..]].concat(),
         });
         let delayed_message = retryable.message.serialize();
         Self::from_delayed(FixtureBlock::Retryable(retryable), delayed_message)

@@ -160,6 +160,7 @@ pub struct RetryableTicket {
     pub gas_limit: u64,
     pub request_id: B256,
     pub l1_base_fee: U256,
+    pub calldata: Vec<u8>,
 }
 
 /// A submit-retryable, and the delayed message carrying it.
@@ -189,7 +190,8 @@ pub fn submit_retryable(ticket: RetryableTicket) -> SubmitRetryable {
     // both a cap at or above the base fee and `gas_limit >= TX_MIN_GAS` before it
     // schedules one, so raising the gas limit alone changes nothing here.
     body.extend_from_slice(&word(U256::ZERO));
-    body.extend_from_slice(&word(U256::ZERO)); // no calldata
+    body.extend_from_slice(&word(U256::from(ticket.calldata.len())));
+    body.extend_from_slice(&ticket.calldata);
 
     let message = L1IncomingMessage {
         header: L1IncomingMessageHeader {

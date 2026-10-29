@@ -418,6 +418,7 @@ mod tests {
         assert_eq!(tx.retry_to, Some(ticket.retry_to));
         assert_eq!(tx.retry_value, ticket.call_value);
         assert_eq!(tx.beneficiary, ticket.beneficiary);
+        assert_eq!(tx.retry_data, ticket.calldata);
     }
 
     #[test]
@@ -451,8 +452,7 @@ mod tests {
         let (chain, executed) = execute_retryable_block();
         let ticket = &chain.block.retryable().ticket;
 
-        // The ticket carries no calldata, so the fee is the constant term alone.
-        let submission_fee = retryable_submission_fee(0, PARENT_L1_BASE_FEE);
+        let submission_fee = retryable_submission_fee(ticket.calldata.len(), PARENT_L1_BASE_FEE);
 
         // Exact rather than approximate: the excess-fee refund address is the
         // sender itself, so that refund is a self-transfer and nets out.
