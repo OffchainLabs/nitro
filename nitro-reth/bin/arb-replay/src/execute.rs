@@ -203,9 +203,7 @@ mod tests {
     use arb_storage::ARBOS_STATE_ADDRESS;
     use arb_test_utils::{
         ChainFixture, ChainFixtureBuilder,
-        chain::{
-            CHAIN_ID, DEPOSIT_VALUE, PARENT_L1_BASE_FEE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE,
-        },
+        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
     use arbos::{
@@ -452,7 +450,7 @@ mod tests {
         let (chain, executed) = execute_retryable_block();
         let ticket = &chain.block.retryable().ticket;
 
-        let submission_fee = retryable_submission_fee(ticket.calldata.len(), PARENT_L1_BASE_FEE);
+        let submission_fee = retryable_submission_fee(ticket.calldata.len(), ticket.l1_base_fee);
 
         // Exact rather than approximate: the excess-fee refund address is the
         // sender itself, so that refund is a self-transfer and nets out.
