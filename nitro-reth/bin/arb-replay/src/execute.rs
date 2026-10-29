@@ -129,23 +129,30 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
     for parsed_tx in &parsed {
-        let signed = match parsed_tx {
+        let (signed, built_here) = match parsed_tx {
             // Already in the block: Step 7 built it rather than reading it back.
             ParsedTransaction::InternalStartBlock { .. } => continue,
             // The one kind that is assembled rather than converted, because its gas
             // fields come from the batch it names, not from the message alone.
-            ParsedTransaction::BatchPostingReport(report) => build_batch_posting_report_tx(
-                chain_id,
-                derived.arbos_version,
-                report,
-                &message.message,
-            )
-            .expect("the report must carry the gas data its block was priced with"),
-            other => parsed_tx_to_signed(other, chain_id)
-                .unwrap_or_else(|| panic!("{other:?} is built by the producer, not converted")),
+            ParsedTransaction::BatchPostingReport(report) => (
+                build_batch_posting_report_tx(
+                    chain_id,
+                    derived.arbos_version,
+                    report,
+                    &message.message,
+                )
+                .expect("the report must carry the gas data its block was priced with"),
+                true,
+            ),
+            other => (
+                parsed_tx_to_signed(other, chain_id)
+                    .unwrap_or_else(|| panic!("{other:?} is built by the producer, not converted")),
+                false,
+            ),
         };
         match execute_and_commit_tx(&mut executor, &signed, "message transaction") {
             Ok(()) => transactions.push(signed),
+            Err(err) if built_here => panic!("the batch posting report must apply: {err}"),
             Err(err) => println!("arb-replay dropped a message transaction: {err}"),
         }
 
@@ -167,6 +174,12 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let (_, execution_result) = executor.finish().expect("finish");
     let gas_used = execution_result.gas_used;
     let receipts = execution_result.receipts;
+
+    assert_eq!(
+        receipts.len(),
+        transactions.len(),
+        "every receipt must belong to a transaction the block kept"
+    );
 
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
