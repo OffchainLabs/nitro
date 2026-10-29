@@ -41,7 +41,7 @@ type DelayedSequencer struct {
 	delayedMessageFetcher        DelayedMessageFetcher
 	exec                         execution.ExecutionSequencer
 	coordinator                  *SeqCoordinator
-	waitingForFinalizedBlock     atomic.Pointer[uint64] // short-circuit: skip work until finalized parent chain block advances past this value
+	waitingForFinalizedBlock     atomic.Pointer[uint64] // short-circuit: skip work until finalized parent chain block reaches this value
 	waitingForFinalizedBlockFeed changefeed.Feed
 	config                       DelayedSequencerConfigFetcher
 	mutex                        sync.Mutex
