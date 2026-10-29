@@ -87,7 +87,10 @@ func testRunRecordBlockInputs(env *systest.Env) {
 	env.Len(files, 1, "recorded files")
 	pos, err := arbutil.BlockNumberToMessageIndex(block, env.ChainConfig().ArbitrumChainParams.GenesisBlockNum)
 	env.Require(err)
-	env.True(strings.HasSuffix(files[0], filepath.Join("RecordBlockInputs", fmt.Sprintf("block_inputs_%d.json", pos))), "recorded file %s, want it under the run name", files[0])
+	rel, err := filepath.Rel(dir, files[0])
+	env.Require(err)
+	env.Equal(fmt.Sprintf("block_inputs_%d.json", pos), filepath.Base(rel), "recorded file name")
+	env.True(slices.Contains(strings.Split(filepath.Dir(rel), string(filepath.Separator)), "RecordBlockInputs"), "recorded file %s, want it under the run name", rel)
 	data, err := os.ReadFile(files[0])
 	env.Require(err)
 	var recorded server_api.InputJSON
