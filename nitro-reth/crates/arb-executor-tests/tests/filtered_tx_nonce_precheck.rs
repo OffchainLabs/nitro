@@ -73,8 +73,7 @@ fn filtered_tx_with_stale_nonce_is_rejected_before_the_filter_hook() {
 
     let err = executor
         .execute_transaction_without_commit(recover(tx))
-        .err()
-        .expect("stale-nonce tx must be rejected even when filtered");
+        .expect_err("stale-nonce tx must be rejected even when filtered");
     assert!(
         err.to_string().contains("nonce mismatch"),
         "unexpected error: {err}"

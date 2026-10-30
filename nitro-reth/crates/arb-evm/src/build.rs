@@ -35,14 +35,17 @@ use arbos::{
     internal_tx::{self, InternalTxContext},
     l1_pricing, retryables,
     tx_processor::{
-        EndTxFeeDistribution, EndTxRetryableParams, SubmitRetryableParams, compute_poster_gas,
-        compute_submit_retryable_fees,
+        EndTxFeeDistribution, EndTxRetryableParams, RevertedTxAction, SubmitRetryableParams,
+        compute_poster_gas, compute_submit_retryable_fees,
     },
     util::{self as arb_util, BalanceError, burn_balance, mint_balance, tx_type_has_poster_costs},
 };
 use reth_evm::TransactionEnvMut;
 use revm::{
-    context::{Block, TxEnv, result::ExecutionResult},
+    context::{
+        Block, TxEnv,
+        result::{ExecutionResult, ResultAndState},
+    },
     context_interface::cfg::gas::calculate_initial_tx_gas_for_tx,
     database::State,
     inspector::Inspector,
@@ -2070,13 +2073,9 @@ where
         // --- RevertedTxHook: check for pre-recorded reverted or filtered txs ---
         // Called after gas charging but before EVM execution.
         {
-            use arbos::tx_processor::RevertedTxAction;
-
-            let tx_hash = tx_hash_for_filter;
-
             if let Some(hooks) = self.arb_hooks.as_ref() {
                 let action = hooks.tx_proc.reverted_tx_hook(
-                    Some(tx_hash),
+                    Some(tx_hash_for_filter),
                     None, // pre_recorded_gas: tx_proc looks up its hardcoded table
                     is_filtered,
                 );
@@ -2111,11 +2110,11 @@ where
                             actual_gas_price: self.arb_ctx.basefee,
                         });
                         return Ok(EthTxResult {
-                            result: revm::context::result::ResultAndState {
+                            result: ResultAndState {
                                 result: ExecutionResult::Revert {
                                     gas: synthetic_result_gas(gas_used),
                                     logs: Vec::new(),
-                                    output: alloy_primitives::Bytes::new(),
+                                    output: Bytes::new(),
                                 },
                                 state: Default::default(),
                             },
@@ -2145,13 +2144,11 @@ where
                             actual_gas_price: self.arb_ctx.basefee,
                         });
                         return Ok(EthTxResult {
-                            result: revm::context::result::ResultAndState {
+                            result: ResultAndState {
                                 result: ExecutionResult::Revert {
                                     gas: synthetic_result_gas(gas_used),
                                     logs: Vec::new(),
-                                    output: alloy_primitives::Bytes::from(
-                                        "filtered transaction".as_bytes(),
-                                    ),
+                                    output: Bytes::from("filtered transaction".as_bytes()),
                                 },
                                 state: Default::default(),
                             },
