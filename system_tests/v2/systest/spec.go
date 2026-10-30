@@ -141,7 +141,8 @@ type Spec struct {
 	// `latest` machine.
 	moduleRoot string
 	// Validate requests block validation for this node.
-	Validate bool
+	Validate           bool
+	validatesOnRequest bool
 	// validator is None when no node in the test validates.
 	validator containers.Option[ValidatorKind]
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating

@@ -74,7 +74,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	}
 
 	var valnodeURL string
-	if fp.spec.validates {
+	if fp.spec.usesValnode() {
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "follower validation requires wasm machines")
 	}
 	var feedURL string
@@ -116,7 +116,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 
 // newFollowerConfig returns a follower's config with the roles fp gives it, before any
 // hook runs. A follower given a feedURL reads that feed instead of a parent chain.
-// valnodeURL is unused unless the follower validates.
+// valnodeURL is unused unless the follower uses a valnode.
 func newFollowerConfig(t *testing.T, spec Spec, fp followerParams, rollup *chaininfo.RollupAddresses, feedURL, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	base := arbnode.ConfigDefaultL1NonSequencerTest()
@@ -143,8 +143,8 @@ func newFollowerConfig(t *testing.T, spec Spec, fp followerParams, rollup *chain
 		c.Node.Feed.Input = broadcastclient.DefaultTestConfig
 		c.Node.Feed.Input.URL = []string{feedURL}
 	}
-	if fp.spec.validates {
-		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder); err != nil {
+	if fp.spec.usesValnode() {
+		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder, fp.spec.validates); err != nil {
 			t.Fatal(err)
 		}
 	}
