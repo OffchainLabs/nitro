@@ -145,8 +145,8 @@ func TestL2HandleInternals(t *testing.T) {
 	if got := h.Internals(); got != want {
 		t.Fatalf("Internals = %+v, want the handle's nodes %+v", got, want)
 	}
-	if got := h.Consensus(); got != consensus {
-		t.Fatalf("Consensus = %p, want the handle's node %p", got, consensus)
+	if h.Consensus() != consensus {
+		t.Fatalf("Consensus = %p, want the handle's node %p", h.Consensus(), consensus)
 	}
 }
 
