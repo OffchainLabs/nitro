@@ -22,6 +22,7 @@ import (
 	"github.com/offchainlabs/nitro/pubsub"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/redisutil"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/server_api"
 	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
@@ -109,6 +110,8 @@ func TestValidateMessageNeedsAValnode(t *testing.T) {
 }
 
 func TestRecordBlockInputsNeedsAValnodeWithoutTheFlag(t *testing.T) {
+	defer func(enabled bool) { *testflag.RecordBlockInputsEnable = enabled }(*testflag.RecordBlockInputsEnable)
+	*testflag.RecordBlockInputsEnable = false
 	failures := recordFailures(func(e *Env) {
 		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, Consensus: &arbnode.Node{}}).RecordBlockInputs(1)
 	})
