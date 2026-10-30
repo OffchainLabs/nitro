@@ -62,6 +62,7 @@ use reth_provider::{
 };
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
+use reth_storage_overlay::OverlayManager;
 use reth_tasks::shutdown::GracefulShutdown;
 use reth_trie_common::{
     ComputedTrieData, HashedPostState, HashedPostStateSorted, TrieInputSorted,
@@ -323,6 +324,8 @@ pub struct ArbBlockProducer<Provider> {
     chain_spec: Arc<ArbChainSpec>,
     evm_config: ArbEvmConfig<ArbChainSpec>,
     in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
+    /// Must track every in-memory block: the provider serves their state through it.
+    overlay_manager: OverlayManager<ArbPrimitives>,
     head_block_number: AtomicU64,
     flush: FlushTracker,
     trie_overlay: Mutex<Arc<TrieInputSorted>>,
@@ -346,6 +349,7 @@ where
         chain_spec: Arc<ArbChainSpec>,
         evm_config: ArbEvmConfig<ArbChainSpec>,
         in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
+        overlay_manager: OverlayManager<ArbPrimitives>,
         flush_interval: u64,
         cross_block_cache_size: usize,
         head: BlockNumHash,
@@ -357,6 +361,7 @@ where
             chain_spec,
             evm_config,
             in_memory_state,
+            overlay_manager,
             head_block_number: AtomicU64::new(head.number),
             flush: FlushTracker::new(flush_interval, head.hash),
             trie_overlay: Mutex::new(Arc::new(TrieInputSorted::default())),
@@ -472,8 +477,23 @@ where
     }
 
     fn complete_flush(&self, result: FlushResult) {
+        let persisted: Vec<B256> = self
+            .in_memory_state
+            .head_state()
+            .map(|head| {
+                head.chain()
+                    .filter(|state| state.number() <= result.last_block.number)
+                    .map(|state| state.hash())
+                    .collect()
+            })
+            .unwrap_or_default();
         self.in_memory_state
             .remove_persisted_blocks(result.last_block);
+        self.overlay_manager.remove_blocks(persisted);
+        if let Some(head) = self.in_memory_state.head_state() {
+            self.overlay_manager
+                .precompute_execution_overlay(head.hash(), result.last_block.hash);
+        }
         self.rebuild_trie_overlay();
         self.caches.invalidate_unflushed_contracts();
         let commit_latency_ms = result.duration.as_millis() as u64;
@@ -844,10 +864,15 @@ where
         }
 
         if !old_blocks.is_empty() {
+            let old_hashes: Vec<B256> = old_blocks
+                .iter()
+                .map(|block| block.recovered_block().hash())
+                .collect();
             self.in_memory_state.update_chain(NewCanonicalChain::Reorg {
                 new: Vec::new(),
                 old: old_blocks,
             });
+            self.overlay_manager.remove_blocks(old_hashes);
         }
 
         self.caches.invalidate();
@@ -1280,6 +1305,7 @@ where
                 ComputedTrieData::new(hashed_state, trie_updates),
             );
 
+            self.overlay_manager.insert_block(executed.clone());
             self.in_memory_state
                 .update_chain(NewCanonicalChain::Commit {
                     new: vec![executed],

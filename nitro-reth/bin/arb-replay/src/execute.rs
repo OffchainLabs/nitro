@@ -17,7 +17,7 @@ use arb_evm::{
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
-use arb_state_root::{hashed_post_state, state_root};
+use arb_state_root::{post_state, state_root};
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
     internal_tx::{build_batch_posting_report_tx, start_block_tx},
@@ -164,11 +164,11 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
 
-    let hashed_state = hashed_post_state(&bundle);
+    let post_state = post_state(&bundle);
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
-        &hashed_state,
+        &post_state,
     )
     .expect("the host must serve the trie nodes the new root needs");
 
