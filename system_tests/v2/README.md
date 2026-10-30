@@ -260,6 +260,8 @@ env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "r
 Validation runs on both state schemes. A path cell validates on the chain-tip
 block recorder, though nitro refuses to run a validator on path in production.
 The path cells catch chain-tip regressions before validators move off hashdb.
+`ValidatesOnRequest()` connects a node to the valnode without a block validator,
+and the scenario calls `ValidateMessage` or `ValidationInputsAt` itself.
 
 ### Changing a node's config
 

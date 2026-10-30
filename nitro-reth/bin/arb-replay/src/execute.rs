@@ -3,7 +3,6 @@
 //! Executing the derived block over preimage-backed state.
 
 use core::{convert::Infallible, fmt::Debug};
-use std::sync::Arc;
 
 use alloy_consensus::Header;
 use alloy_evm::{
@@ -18,18 +17,20 @@ use arb_evm::{
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
-use arb_state_root::state_root;
+use arb_state_root::{hashed_post_state, state_root};
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
-    internal_tx::start_block_tx,
-    parse_l2::{ParsedL2Message, parse_incoming_transactions, parsed_tx_to_signed},
+    internal_tx::{build_batch_posting_report_tx, start_block_tx},
+    parse_l2::{
+        ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
+    },
     types::MessageWithMetadata,
 };
-use reth_chainspec::{Chain, ChainSpec};
 use reth_evm::ConfigureEvm;
 use reth_primitives_traits::SealedHeader;
-use reth_trie_common::{HashedPostState, KeccakKeyHasher};
 use revm::database::{BundleState, State, StateBuilder};
+
+use crate::chain_spec::ReplayChainSpec;
 
 /// What executing the block produced: the sealed header and everything under it.
 pub struct ExecutedBlock {
@@ -64,17 +65,14 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     provisional: Header,
     derived: &BlockDerivation,
     message: &MessageWithMetadata,
-    chain_id: u64,
+    chain_spec: &ReplayChainSpec,
 ) -> ExecutedBlock {
-    // Step 1: The chain spec. The node is configured with one; replay has only the chain id it
-    // read out of ArbOS state, so everything else here is a placeholder: the hardforks, the
-    // genesis, and the Arbitrum chain params, `allow_debug_precompiles` among them. ArbOS stores
-    // the real config as JSON under `CHAIN_CONFIG_SUBSPACE`, which Go's replay reads and
-    // cross-checks against the chain id and the genesis block number (NIT-6371).
-    let evm_config = ArbEvmConfig::new(Arc::new(ChainSpec {
-        chain: Chain::from_id(chain_id),
-        ..Default::default()
-    }));
+    // Step 1: The EVM config, built from the chain spec as the node builds it.
+    let evm_config = ArbEvmConfig::with_allow_debug_precompiles(
+        chain_spec.spec.clone(),
+        chain_spec.arbitrum.allow_debug_precompiles,
+    );
+    let chain_id = chain_spec.spec.chain.id();
 
     // Step 2: The EVM environment.
     let evm_env = evm_config
@@ -131,8 +129,21 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
     for parsed_tx in &parsed {
-        let signed = parsed_tx_to_signed(parsed_tx, chain_id)
-            .unwrap_or_else(|| panic!("{parsed_tx:?} is built by the producer, not converted"));
+        let signed = match parsed_tx {
+            // Already in the block: Step 7 built it rather than reading it back.
+            ParsedTransaction::InternalStartBlock { .. } => continue,
+            // The one kind that is assembled rather than converted, because its gas
+            // fields come from the batch it names, not from the message alone.
+            ParsedTransaction::BatchPostingReport(report) => build_batch_posting_report_tx(
+                chain_id,
+                derived.arbos_version,
+                report,
+                &message.message,
+            )
+            .expect("the report must carry the gas data its block was priced with"),
+            other => parsed_tx_to_signed(other, chain_id)
+                .unwrap_or_else(|| panic!("{other:?} is built by the producer, not converted")),
+        };
         execute_and_commit_tx(&mut executor, &signed, "message transaction")
             .expect("the message's transactions must execute");
         transactions.push(signed);
@@ -153,7 +164,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
 
-    let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+    let hashed_state = hashed_post_state(&bundle);
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
@@ -182,28 +193,45 @@ pub fn execute_block<R: PreimageResolver + Debug>(
 
 #[cfg(test)]
 mod tests {
-    use alloy_consensus::TxReceipt;
+    use std::collections::BTreeSet;
+
+    use alloy_consensus::{TxReceipt, transaction::TxHashRef};
     use alloy_primitives::U256;
     use arb_chain_state::OracleResolver;
     use arb_primitives::signed_tx::ArbTypedTransaction;
+    use arb_storage::ARBOS_STATE_ADDRESS;
     use arb_test_utils::{
-        ChainFixture,
+        ChainFixture, ChainFixtureBuilder,
         chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
-    use arbos::header::read_chain_id;
+    use arbos::{
+        header::read_chain_id,
+        internal_tx::INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
+        retryables::{retryable_escrow_address, retryable_submission_fee},
+    };
 
     use super::*;
     use crate::replay::replay_block;
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock) {
-        execute_fixture(ChainFixture::build([]))
+        execute_fixture(ChainFixtureBuilder::transfer().build())
     }
 
     /// The fixture whose block is one ETH deposit.
     fn execute_deposit_block() -> (ChainFixture, ExecutedBlock) {
-        execute_fixture(ChainFixture::build_with_deposit([]))
+        execute_fixture(ChainFixtureBuilder::deposit().build())
+    }
+
+    /// The fixture whose block is one batch posting report.
+    fn execute_report_block() -> (ChainFixture, ExecutedBlock) {
+        execute_fixture(ChainFixtureBuilder::batch_posting_report().build())
+    }
+
+    /// The fixture whose block is one submit-retryable.
+    fn execute_retryable_block() -> (ChainFixture, ExecutedBlock) {
+        execute_fixture(ChainFixtureBuilder::retryable().build())
     }
 
     /// The same sequence the guest runs over `chain`.
@@ -220,6 +248,26 @@ mod tests {
             .get(&address)
             .and_then(|account| account.info.as_ref())
             .map(|info| info.balance)
+    }
+
+    /// What the bundle says an account's nonce is after the block.
+    fn nonce(executed: &ExecutedBlock, address: Address) -> Option<u64> {
+        executed
+            .bundle
+            .state
+            .get(&address)
+            .and_then(|account| account.info.as_ref())
+            .map(|info| info.nonce)
+    }
+
+    /// Which ArbOS state slots the block wrote.
+    fn arbos_slots_written(executed: &ExecutedBlock) -> BTreeSet<U256> {
+        executed
+            .bundle
+            .state
+            .get(&ARBOS_STATE_ADDRESS)
+            .map(|account| account.storage.keys().copied().collect())
+            .unwrap_or_default()
     }
 
     /// Every transaction in the block, StartBlock included, has a receipt and succeeded.
@@ -286,8 +334,135 @@ mod tests {
     }
 
     #[test]
+    fn the_report_block_holds_the_report_and_it_succeeds() {
+        let (chain, executed) = execute_report_block();
+
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the report"
+        );
+        assert_all_succeeded(&executed);
+
+        // A report is assembled into an internal call, not converted from the
+        // message, so check it is the call ArbOS expects rather than just a tx.
+        let ArbTypedTransaction::Internal(tx) = executed.transactions[1].inner() else {
+            panic!(
+                "expected an internal tx, got {:?}",
+                executed.transactions[1].inner()
+            );
+        };
+        assert_eq!(
+            tx.data[..4],
+            INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
+            "the report must be the v1 batchPostingReport call"
+        );
+        assert_eq!(
+            tx.data.len(),
+            4 + 32 * 5,
+            "v1 holds below ArbOS 50, and the fixture bootstraps 30"
+        );
+
+        // And that it is *this* fixture's report, not merely a well-formed one:
+        // the poster is the call's second argument.
+        let report = chain.block.report();
+        assert_eq!(
+            tx.data[4 + 32..4 + 32 * 2],
+            B256::left_padding_from(report.poster.as_slice()).0,
+            "the report must name the fixture's poster"
+        );
+    }
+
+    #[test]
+    fn the_report_writes_pricing_state_an_ordinary_block_never_touches() {
+        let (_, report_block) = execute_report_block();
+        let (_, transfer_block) = execute_fixture_block();
+
+        // A transfer block moves ArbOS state too — it updates L2 pricing out of the
+        // gas it burned — so "ArbOS state changed" would not say much. What only a
+        // report does is write the L1 pricing the batch was charged at.
+        let by_report = arbos_slots_written(&report_block);
+        assert!(!by_report.is_empty(), "the report must move ArbOS state");
+        assert!(
+            by_report
+                .difference(&arbos_slots_written(&transfer_block))
+                .next()
+                .is_some(),
+            "the report must write state a transfer block never writes"
+        );
+    }
+
+    #[test]
+    fn the_retryable_block_holds_the_submit_and_it_succeeds() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the submit"
+        );
+        assert_all_succeeded(&executed);
+
+        // Not just "two transactions": the second must have come off the delayed
+        // inbox as a submit, carrying the ticket the bridge described.
+        let ArbTypedTransaction::SubmitRetryable(tx) = executed.transactions[1].inner() else {
+            panic!(
+                "expected a submit-retryable, got {:?}",
+                executed.transactions[1].inner()
+            );
+        };
+        assert_eq!(tx.retry_to, Some(ticket.retry_to));
+        assert_eq!(tx.retry_value, ticket.call_value);
+        assert_eq!(tx.beneficiary, ticket.beneficiary);
+        assert_eq!(tx.retry_data, ticket.calldata);
+    }
+
+    #[test]
+    fn the_submit_escrows_the_call_value() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        let escrow = retryable_escrow_address(*executed.transactions[1].tx_hash());
+        assert_eq!(balance(&executed, escrow), Some(ticket.call_value));
+        assert_eq!(
+            balance(&executed, ticket.retry_to),
+            None,
+            "an unredeemed ticket must not pay its recipient yet"
+        );
+    }
+
+    #[test]
+    fn the_submit_leaves_the_sender_nonce_alone() {
+        let (chain, executed) = execute_retryable_block();
+        let sender = chain.block.retryable().ticket.from;
+
+        assert_eq!(
+            nonce(&executed, sender),
+            Some(0),
+            "a submit must not bump the sender's nonce"
+        );
+    }
+
+    #[test]
+    fn the_submit_charges_the_sender_a_submission_fee() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        let submission_fee = retryable_submission_fee(ticket.calldata.len(), ticket.l1_base_fee);
+
+        // Exact rather than approximate: the excess-fee refund address is the
+        // sender itself, so that refund is a self-transfer and nets out.
+        assert_eq!(
+            balance(&executed, ticket.from),
+            Some(ticket.deposit - ticket.call_value - submission_fee),
+            "the sender keeps the deposit less what the ticket escrowed and cost"
+        );
+    }
+
+    #[test]
     fn an_unset_slot_reads_as_absent_not_as_zero() {
-        let chain = ChainFixture::build([]);
+        let chain = ChainFixtureBuilder::transfer().build();
         let oracle = chain.oracle();
         let db = BlockStateDb::open(
             OracleResolver::new(oracle.clone()),

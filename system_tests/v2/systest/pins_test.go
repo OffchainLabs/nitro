@@ -33,6 +33,7 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 	plain := &followerParams{name: "follower"}
 	sequencing := &followerParams{name: "follower", spec: nodeSpec{sequences: true}}
 	validating := &followerParams{name: "follower", spec: nodeSpec{validates: true}}
+	onRequest := &followerParams{name: "follower", spec: nodeSpec{validatesOnRequest: true}}
 	filtered := &followerParams{name: "follower", spec: nodeSpec{addressFilter: true}}
 	staking := &followerParams{name: "follower2", spec: nodeSpec{validates: true, stakes: true}}
 	type hook = func(*NodeConfig)
@@ -99,6 +100,14 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 		{
 			name: "block validator on a node that doesn't validate", follower: plain,
 			own: func(c *NodeConfig) { c.Node.BlockValidator.Enable = true }, wantErr: "which a node without Validates() pins to false",
+		},
+		{
+			name: "block validator on a node that validates on request", follower: onRequest,
+			own: func(c *NodeConfig) { c.Node.BlockValidator.Enable = true }, wantErr: "which ValidatesOnRequest() pins to false",
+		},
+		{
+			name: "recorder off on a node that validates on request", follower: onRequest,
+			own: func(c *NodeConfig) { c.Exec.RecordingDatabase.Mode = gethexec.BlockRecorderModeOff }, wantErr: "the test's block recorder pins to",
 		},
 		{
 			name: "path scheme under the legacy recorder", spec: Spec{Validate: true},

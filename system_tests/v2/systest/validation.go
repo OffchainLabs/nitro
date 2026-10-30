@@ -12,13 +12,14 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/pubsub"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
@@ -29,9 +30,9 @@ import (
 	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
 
-// configureValidation enables block validation on a node against the shared
-// valnode. It runs before the config hooks, which can point the node at another valnode.
-func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder bool) error {
+// configureValidation points a node at the shared valnode. It runs before the config hooks,
+// which can point the node at another valnode.
+func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder, blockValidator bool) error {
 	if valnodeURL == "" {
 		return fmt.Errorf("systest: validation requires a valnode URL")
 	}
@@ -44,7 +45,7 @@ func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder bool
 		c.Exec.Caching.StateScheme = string(StateSchemeHash)
 		c.Exec.Caching.Archive = true
 	}
-	c.Node.BlockValidator.Enable = true
+	c.Node.BlockValidator.Enable = blockValidator
 	c.Node.BlockValidator.ValidationServerConfigs[0].URL = valnodeURL
 	return nil
 }
@@ -261,6 +262,71 @@ func validateToHead(e *Env) error {
 			}
 		}
 	}
+	if err := waitValidated(e, bvs); err != nil {
+		return err
+	}
+	if e.Spec.ChainTipRecorder {
+		for _, h := range validating {
+			recorder, ok := h.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+			if !ok {
+				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.ExecNode.Recorder)
+			}
+			if recorder.ServedTipRecordings() == 0 {
+				return fmt.Errorf("the chain-tip block recorder served no recordings")
+			}
+		}
+	}
+	return nil
+}
+
+// WaitForValidation waits until this node's block validator has validated every
+// message the scenario has produced so far. It fails on a node without Validates.
+func (h *L2Handle) WaitForValidation() {
+	h.e.t.Helper()
+	bv := h.Consensus.BlockValidator
+	h.e.NotNil(bv, "%s runs no block validator; give it systest.Validates()", h.name)
+	h.e.Require(waitValidated(h.e, []*staker.BlockValidator{bv}))
+}
+
+// ValidateMessage fails the scenario unless the message at pos validates on this node's
+// valnode. It needs Validates or ValidatesOnRequest.
+func (h *L2Handle) ValidateMessage(pos arbutil.MessageIndex) {
+	h.e.t.Helper()
+	sbv := h.statelessValidator(pos)
+	valid, end, err := sbv.ValidateResult(h.e.Ctx, pos, false, sbv.GetLatestWasmModuleRoot())
+	h.e.Require(err, "validating message %d on %s", pos, h.name)
+	h.e.True(valid, "message %d failed validation on %s, ending at %v", pos, h.name, end)
+}
+
+// ValidationInputsAt returns what a validator reads to validate the message at pos. It
+// needs Validates or ValidatesOnRequest.
+func (h *L2Handle) ValidationInputsAt(pos arbutil.MessageIndex, targets ...rawdb.WasmTarget) server_api.InputJSON {
+	h.e.t.Helper()
+	inputs, err := h.statelessValidator(pos).ValidationInputsAt(h.e.Ctx, pos, targets...)
+	h.e.Require(err, "validation inputs for message %d on %s", pos, h.name)
+	return inputs
+}
+
+// statelessValidator returns h's stateless validator once h has read the batch holding
+// pos, which the validator needs to find the message's position. A follower reads that
+// batch only from parent-chain blocks, which the wait mines.
+func (h *L2Handle) statelessValidator(pos arbutil.MessageIndex) *staker.StatelessBlockValidator {
+	h.e.t.Helper()
+	sbv := h.Consensus.StatelessBlockValidator
+	// The node drops a validator that fails to start and logs "validation not set up".
+	h.e.NotNil(sbv, "%s has no stateless validator; give it systest.ValidatesOnRequest(), or check the log for a failed start", h.name)
+	source := h.Consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
+	h.e.WaitForL1State(fmt.Sprintf("%s to read the batch holding message %d", h.name, pos), func() bool {
+		_, found, err := source.FindInboxBatchContainingMessage(pos)
+		return err == nil && found
+	})
+	return sbv
+}
+
+// waitValidated waits until every one of bvs has validated past the sequencer's last
+// block with a scenario tx.
+func waitValidated(e *Env, bvs []*staker.BlockValidator) error {
 	// Trailing internal-tx-only blocks are never validated on their own; wait
 	// only up to the last block carrying a scenario tx (v1 block_validator_test parity).
 	block, err := e.L2.Client.BlockByNumber(e.Ctx, nil)
@@ -296,17 +362,6 @@ func validateToHead(e *Env) error {
 		drive: e.L1.commitEmptyBlock,
 	}); err != nil {
 		return err
-	}
-	if e.Spec.ChainTipRecorder {
-		for _, h := range validating {
-			recorder, ok := h.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
-			if !ok {
-				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.ExecNode.Recorder)
-			}
-			if recorder.ServedTipRecordings() == 0 {
-				return fmt.Errorf("the chain-tip block recorder served no recordings")
-			}
-		}
 	}
 	return nil
 }
