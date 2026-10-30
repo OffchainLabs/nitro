@@ -406,8 +406,8 @@ func (h *L2Handle) HTTPEndpoint() string {
 
 // Internals returns the node's in-process objects, for what no method covers. A scenario that
 // calls it can only run on the in-process geth client.
-func (h *L2Handle) Internals() *NodeInternals {
-	return &NodeInternals{Stack: h.stack, Exec: h.execNode, Consensus: h.consensus}
+func (h *L2Handle) Internals() NodeInternals {
+	return NodeInternals{Stack: h.stack, Exec: h.execNode, Consensus: h.consensus}
 }
 
 // NodeInternals holds the geth-specific objects behind an L2 node.

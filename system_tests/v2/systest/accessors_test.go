@@ -142,7 +142,7 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 func TestL2HandleInternals(t *testing.T) {
 	want := NodeInternals{Stack: &node.Node{}, Exec: &gethexec.ExecutionNode{}, Consensus: &arbnode.Node{}}
 	h := &L2Handle{stack: want.Stack, execNode: want.Exec, consensus: want.Consensus}
-	if got := *h.Internals(); got != want {
+	if got := h.Internals(); got != want {
 		t.Fatalf("Internals = %+v, want the handle's nodes %+v", got, want)
 	}
 }
