@@ -250,17 +250,6 @@ func TestValidationOptionPanics(t *testing.T) {
 		WithSequencer(Validates())(b)
 		WithSequencer(Validates())(b)
 	})
-	mustPanic(t, "WithChainTipBlockRecorder applied twice", func() {
-		b := newBuilder()
-		WithChainTipBlockRecorder()(b)
-		WithChainTipBlockRecorder()(b)
-	})
-	mustPanic(t, "WithChainTipBlockRecorder requires a validating node", func() {
-		b := newBuilder()
-		WithL1()(b)
-		WithChainTipBlockRecorder()(b)
-		b.validate()
-	})
 }
 
 func TestValidatorStampsSpec(t *testing.T) {
@@ -349,7 +338,6 @@ func TestBlockRecorderPerCell(t *testing.T) {
 		{"follower validation on env-default path", []TestOption{WithFollower(Validates())}, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}, true},
 		{"validation on hash", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{StateScheme: containers.Some(StateSchemeHash)}, false},
 		{"validation on unresolved scheme", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{}, false},
-		{"chain-tip option on hash", []TestOption{WithL1(), WithValidation(), WithChainTipBlockRecorder()}, scheduleParams{StateScheme: containers.Some(StateSchemeHash)}, true},
 		{"no validation on path", []TestOption{WithL1(), WithStateScheme(StateSchemePath)}, scheduleParams{}, false},
 	}
 	for _, c := range tests {
@@ -399,7 +387,6 @@ func TestStakingNodeChecks(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
 		"follower":  {WithFollower(Stakes())},
 		"sequencer": {WithSequencer(Stakes())},
-		"wrapper":   {WithStakingValidation()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBuilder()

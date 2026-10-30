@@ -488,7 +488,7 @@ func TestWithL3Panics(t *testing.T) {
 		want string
 	}{
 		{"WithL3 twice", []TestOption{WithL1(), WithL3(), WithL3()}, "WithL3 applied twice"},
-		{"no parent chain", []TestOption{WithL3()}, "WithL3 requires WithL1, WithMultiNode, or WithStakingValidation"},
+		{"no parent chain", []TestOption{WithL3()}, "WithL3 requires a parent chain"},
 		{"follower without WithL3", []TestOption{WithL1(), WithL3Follower()}, "WithL3Follower requires WithL3"},
 		{"validating L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(Validates())}, "WithL3Follower takes only"},
 		{"sequencing L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(Sequences())}, "WithL3Follower takes only"},

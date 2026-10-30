@@ -147,7 +147,7 @@ func RunScenario(t *testing.T, scenario Scenario) {
 // RunScenarios schedules the registered tests through the same schedule the
 // runner uses, then runs those matching the given scenario funcs. Filters,
 // pins, and category gating are ignored; registered options (matrix,
-// WithValidation, …) are honored; dedupes by func.
+// validation, …) are honored; dedupes by func.
 //
 // Deprecated: register from init and use RunPackage.
 func RunScenarios(t *testing.T, scenarios []Scenario) {

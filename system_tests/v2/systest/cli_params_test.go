@@ -90,7 +90,7 @@ func TestNodesColumn(t *testing.T) {
 		{"late follower", []TestOption{WithL1(), WithFollower(StartsLater())}, scheduleParams{}, "l1 seq follower(starts-later)"},
 		{"staking", []TestOption{WithFollower(Stakes())}, scheduleParams{}, "l1 seq follower(stakes)"},
 		{"staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower()}, scheduleParams{}, "l1 seq(stakes) follower"},
-		{"the Safe's second staker", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, scheduleParams{}, "l1 seq follower(stakes) follower(stakes)"},
+		{"two stakers", []TestOption{WithFollower(Stakes()), WithFollower(Stakes())}, scheduleParams{}, "l1 seq follower(stakes) follower(stakes)"},
 		{"external follower", []TestOption{WithL1()}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external)"},
 		{"L3", []TestOption{WithL1(), WithL3(), WithL3Follower()}, scheduleParams{}, "l1 seq l3 l3-follower"},
 	}

@@ -255,8 +255,8 @@ env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "r
 
 ### Validation
 
-`WithValidation()` runs block validation on the sequencer.
-`FollowerValidates()`, passed to `WithMultiNode`, runs it on that follower.
+`WithSequencer(Validates())` runs block validation on the sequencer.
+`WithFollower(Validates())` runs it on a follower.
 Validation runs on both state schemes. A path cell validates on the chain-tip
 block recorder, though nitro refuses to run a validator on path in production.
 The path cells catch chain-tip regressions before validators move off hashdb.
