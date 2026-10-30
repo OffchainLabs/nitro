@@ -21,8 +21,8 @@ use arbos_types::BATCH_POSTER_ADDRESS;
 use revm::database::states::bundle_state::BundleRetention;
 
 use crate::{
-    ArbosHarness, BatchPostingReport, EthDeposit, SignedTransfer, batch_posting_report,
-    eth_deposit, signed_transfer,
+    ArbosHarness, BatchPostingReport, EthDeposit, RetryableTicket, SignedTransfer, SubmitRetryable,
+    batch_posting_report, eth_deposit, signed_transfer, submit_retryable,
 };
 
 pub const CHAIN_ID: u64 = 412346;
@@ -53,8 +53,20 @@ pub const DEPOSIT_VALUE: U256 = U256::from_limbs([2_000_000_000_000_000_000, 0, 
 pub const DEPOSIT_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d1");
 
-/// What the fixture's report says the parent chain charged for the batch.
-pub const REPORT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
+/// Who the fixture's retryable is from, where it points, and what it locks up.
+pub const RETRYABLE_FROM: Address = Address::repeat_byte(0xa1);
+pub const RETRYABLE_TO: Address = Address::repeat_byte(0xa2);
+pub const RETRYABLE_BENEFICIARY: Address = Address::repeat_byte(0xa3);
+pub const RETRYABLE_CALL_VALUE: U256 = U256::from_limbs([500_000_000_000_000_000, 0, 0, 0]);
+pub const RETRYABLE_DEPOSIT: U256 = U256::from_limbs([3_000_000_000_000_000_000, 0, 0, 0]);
+/// Generous, so the fee ArbOS computes from the message's L1 base fee fits under it.
+pub const RETRYABLE_MAX_SUBMISSION_FEE: U256 =
+    U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
+pub const RETRYABLE_REQUEST_ID: B256 =
+    b256!("0x00000000000000000000000000000000000000000000000000000000000000d2");
+
+/// What the fixture's parent-chain messages report the L1 base fee was.
+pub const PARENT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
 
 /// The one transaction a [`ChainFixture`]'s block carries.
 #[derive(Debug, Clone)]
@@ -62,6 +74,7 @@ pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
     Report(BatchPostingReport),
+    Retryable(SubmitRetryable),
 }
 
 impl FixtureBlock {
@@ -86,13 +99,20 @@ impl FixtureBlock {
         }
     }
 
+    pub fn retryable(&self) -> &SubmitRetryable {
+        match self {
+            Self::Retryable(retryable) => retryable,
+            other => panic!("this fixture's block is a {other:?}, not a retryable"),
+        }
+    }
+
     /// The accounts this block needs funded before it can run. Only a transfer
-    /// does: a deposit mints, its sender lives on the parent chain, and a report
-    /// only moves pricing state.
+    /// does: a deposit and a retryable both mint, their senders live on the parent
+    /// chain, and a report only moves pricing state.
     fn prefunded(&self) -> Option<(Address, U256)> {
         match self {
             Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
-            Self::Deposit(_) | Self::Report(_) => None,
+            Self::Deposit(_) | Self::Report(_) | Self::Retryable(_) => None,
         }
     }
 }
@@ -221,17 +241,8 @@ impl ChainFixtureBuilder {
             DEPOSIT_VALUE,
             DEPOSIT_REQUEST_ID,
         );
-        // The parent stopped at `PARENT_DELAYED_MESSAGES_READ`, so the batch owes
-        // exactly one more and the guest reads the message filed at that position.
-        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
-        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, deposit.message.serialize())]);
-        Self {
-            block: FixtureBlock::Deposit(deposit),
-            sequencer_batch,
-            delayed,
-            accounts: Vec::new(),
-            chain_config: Vec::new(),
-        }
+        let delayed_message = deposit.message.serialize();
+        Self::from_delayed(FixtureBlock::Deposit(deposit), delayed_message)
     }
 
     /// The same chain, but the block is one batch posting report.
@@ -242,13 +253,51 @@ impl ChainFixtureBuilder {
             BATCH_POSITION,
             &sequencer_batch,
             PARENT_TIMESTAMP,
-            REPORT_L1_BASE_FEE,
+            PARENT_L1_BASE_FEE,
         );
-        let delayed = BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, report.message.serialize())]);
-        Self {
-            block: FixtureBlock::Report(report),
+        let delayed_message = report.message.serialize();
+        Self::from_delayed_in_batch(
+            FixtureBlock::Report(report),
+            delayed_message,
             sequencer_batch,
-            delayed,
+        )
+    }
+
+    /// The same chain, but the block is one submit-retryable.
+    pub fn retryable() -> Self {
+        let retryable = submit_retryable(RetryableTicket {
+            from: RETRYABLE_FROM,
+            retry_to: RETRYABLE_TO,
+            beneficiary: RETRYABLE_BENEFICIARY,
+            call_value: RETRYABLE_CALL_VALUE,
+            deposit: RETRYABLE_DEPOSIT,
+            max_submission_fee: RETRYABLE_MAX_SUBMISSION_FEE,
+            gas_limit: 0,
+            request_id: RETRYABLE_REQUEST_ID,
+            l1_base_fee: PARENT_L1_BASE_FEE,
+            calldata: [&[0x2e, 0x56, 0x7b, 0x36][..], &[0x11; 32][..]].concat(),
+        });
+        let delayed_message = retryable.message.serialize();
+        Self::from_delayed(FixtureBlock::Retryable(retryable), delayed_message)
+    }
+
+    /// A chain whose one block arrives on the delayed inbox, behind a batch that
+    /// reads exactly one delayed message.
+    fn from_delayed(block: FixtureBlock, delayed_message: Vec<u8>) -> Self {
+        let sequencer_batch = delayed_message_batch(PARENT_DELAYED_MESSAGES_READ + 1);
+        Self::from_delayed_in_batch(block, delayed_message, sequencer_batch)
+    }
+
+    /// As [`Self::from_delayed`], for a caller that had to build the batch itself.
+    fn from_delayed_in_batch(
+        block: FixtureBlock,
+        delayed_message: Vec<u8>,
+        sequencer_batch: Vec<u8>,
+    ) -> Self {
+        Self {
+            block,
+            sequencer_batch,
+            delayed: BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, delayed_message)]),
             accounts: Vec::new(),
             chain_config: Vec::new(),
         }

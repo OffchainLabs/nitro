@@ -223,13 +223,7 @@ func testRunIpcRpc(env *systest.Env) {
 
 func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 	// The arb_getL1Confirmations RPC reads parent chain headers, so the L1 reader needs one first.
-	headerCh, unsubscribe := env.L2.Consensus.L1Reader.Subscribe(true)
-	defer unsubscribe()
-	select {
-	case <-headerCh:
-	case <-env.Ctx.Done():
-		env.Require(env.Ctx.Err(), "waiting for the L1 reader to read a header")
-	}
+	env.L2.WaitForParentHead(env.L1.BlockNumber())
 
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
 	env.Require(err)
@@ -242,10 +236,10 @@ func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 		"L1 confirmations for genesis are already nodeInterface=%d, rpc=%d, at or over %d", confsNodeInterface, confsRPC, numTransactions)
 
 	env.L1.AdvanceBlocks(numTransactions)
+	env.L2.WaitForParentHead(env.L1.BlockNumber())
 
 	confsNodeInterface, confsRPC = getL1Confirmations(env, nodeInterface, genesisBlock)
-	// Allow a gap of 10 for asynchronicity, just in case
-	env.True(confsNodeInterface+10 >= numTransactions && confsRPC+10 >= numTransactions,
+	env.True(confsNodeInterface >= numTransactions && confsRPC >= numTransactions,
 		"L1 confirmations for genesis are only nodeInterface=%d, rpc=%d, below %d", confsNodeInterface, confsRPC, numTransactions)
 }
 
