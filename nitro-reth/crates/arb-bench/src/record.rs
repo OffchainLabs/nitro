@@ -2,10 +2,13 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! One benchmark run: one commit, one machine setup, every stage that ran.
 
+use std::path::Path;
+
 use chrono::{SecondsFormat, Utc};
+use eyre::ensure;
 use serde::{Deserialize, Serialize};
 
-use crate::runner::bench::BenchResult;
+use crate::{report::json::read_json, runner::bench::BenchResult};
 
 pub const RECORD_VERSION: u32 = 1;
 
@@ -50,11 +53,23 @@ impl BenchRecord {
             runs,
         }
     }
+
+    pub fn read(path: &Path) -> eyre::Result<Self> {
+        let record: Self = read_json(path)?;
+        ensure!(
+            record.version == RECORD_VERSION,
+            "unsupported record version {} in {}",
+            record.version,
+            path.display()
+        );
+        Ok(record)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::report::json::write_json;
 
     #[test]
     fn record_round_trips_through_json() {
@@ -76,5 +91,23 @@ mod tests {
         });
         let record: BenchRecord = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(&record).unwrap(), json);
+    }
+
+    #[test]
+    fn read_rejects_other_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        let record = BenchRecord::new("abc".into(), "local".into(), vec![]);
+        write_json(&record, &path).unwrap();
+        assert_eq!(BenchRecord::read(&path).unwrap(), record);
+
+        let mut other = record.clone();
+        other.version += 1;
+        write_json(&other, &path).unwrap();
+        let err = BenchRecord::read(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("unsupported record version"),
+            "{err}"
+        );
     }
 }

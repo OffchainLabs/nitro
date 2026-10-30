@@ -13,6 +13,7 @@ use arb_bench::{
     report::{
         self,
         compare::{ComparisonReport, Verdict, compare},
+        json::{read_json, write_json},
         markdown,
     },
     runner::{
@@ -279,7 +280,7 @@ fn run_cmd(cmd: RunCommand) -> eyre::Result<()> {
         let json_out = cmd.out.join(format!("{safe_name}.json"));
         let csv_out = cmd.out.join(format!("{safe_name}-blocks.csv"));
         let win_out = cmd.out.join(format!("{safe_name}-windows.csv"));
-        report::json::write_run_result(&result, &json_out)?;
+        write_json(&result, &json_out)?;
         report::csv::write_run_blocks_csv(&result, &csv_out)?;
         report::csv::write_run_windows_csv(&result, &win_out)?;
         let summary = markdown::render_run_summary(&result);
@@ -325,7 +326,7 @@ fn abba_cmd(cmd: AbbaCommand) -> eyre::Result<()> {
         let safe_name = manifest.name.replace('/', "__");
         let json_out = cmd.out.join(format!("{safe_name}-abba.json"));
         let csv_out = cmd.out.join(format!("{safe_name}-abba.csv"));
-        report::json::write_abba_result(&result, &json_out)?;
+        write_json(&result, &json_out)?;
         report::csv::write_abba_deltas_csv(&result, &csv_out)?;
         let md = markdown::render_abba(&result);
         println!("{md}");
@@ -423,8 +424,8 @@ fn run_abba_subprocess(
 }
 
 fn compare_cmd(cmd: CompareCommand) -> eyre::Result<()> {
-    let baseline: RunResult = report::json::read_run_result(&cmd.baseline)?;
-    let feature: RunResult = report::json::read_run_result(&cmd.feature)?;
+    let baseline: RunResult = read_json(&cmd.baseline)?;
+    let feature: RunResult = read_json(&cmd.feature)?;
     let report: ComparisonReport = compare(
         &baseline,
         &feature,
@@ -435,7 +436,7 @@ fn compare_cmd(cmd: CompareCommand) -> eyre::Result<()> {
     let md = markdown::render_comparison(&report);
     println!("{md}");
     if let Some(out) = cmd.out {
-        report::json::write_comparison(&report, &out)?;
+        write_json(&report, &out)?;
     }
     if matches!(report.verdict, Verdict::Regression { .. }) {
         bail!("regression detected");
@@ -482,16 +483,16 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
         runs.push(stage.run(&config)?);
     }
     let record = BenchRecord::new(cmd.commit, cmd.setup, runs);
-    report::json::write_bench_record(&record, &cmd.out)?;
+    write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
     Ok(())
 }
 
 fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
-    let first = report::json::read_bench_record(&cmd.first)?;
-    let second = report::json::read_bench_record(&cmd.second)?;
+    let first = BenchRecord::read(&cmd.first)?;
+    let second = BenchRecord::read(&cmd.second)?;
     let comparison = BenchComparison::new(&first, &second)?;
-    report::json::write_bench_comparison(&comparison, &cmd.out)?;
+    write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
     Ok(())
 }

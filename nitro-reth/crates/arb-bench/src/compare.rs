@@ -12,11 +12,8 @@ use crate::{
     runner::bench::MetricStatistic,
 };
 
-pub const COMPARISON_VERSION: u32 = 1;
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BenchComparison {
-    pub version: u32,
     pub first: Provenance,
     pub second: Provenance,
     pub stages: Vec<StageComparison>,
@@ -100,7 +97,6 @@ impl BenchComparison {
             "no stage in common"
         );
         Ok(Self {
-            version: COMPARISON_VERSION,
             first: first.provenance.clone(),
             second: second.provenance.clone(),
             stages,
@@ -203,7 +199,6 @@ mod tests {
                 },
             )]),
         };
-        assert_eq!(comparison.version, COMPARISON_VERSION);
         assert_eq!(comparison.first, first.provenance);
         assert_eq!(comparison.stages, vec![expected]);
     }
@@ -319,7 +314,6 @@ mod tests {
             max: median,
         };
         let comparison = BenchComparison {
-            version: COMPARISON_VERSION,
             first: provenance("abc"),
             second: provenance("def"),
             stages: vec![
@@ -351,7 +345,6 @@ mod tests {
             ],
         };
         let expected = serde_json::json!({
-            "version": 1,
             "first": { "commit": "abc", "setup": "local", "date": "2026-10-27T10:00:00Z" },
             "second": { "commit": "def", "setup": "local", "date": "2026-10-27T10:00:00Z" },
             "stages": [
