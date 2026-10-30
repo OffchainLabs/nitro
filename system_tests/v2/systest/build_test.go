@@ -273,9 +273,9 @@ func TestNodeConfigRollupPointsOnlyItsOwnNodeAtAPreBuiltInbox(t *testing.T) {
 	}
 	runOne(t, preBuildItem(func(env *Env) {
 		stubInbox, deployedInbox := stub.Get(env).SequencerInbox, env.L1.Info.GetAddress("SequencerInbox")
-		env.Equal(stubInbox, env.L2.RollupAddresses().SequencerInbox, "sequencer's inbox")
-		env.Equal(deployedInbox, env.Followers()[0].RollupAddresses().SequencerInbox, "plain follower's inbox")
-		env.Equal(stubInbox, env.Followers()[1].RollupAddresses().SequencerInbox, "stub follower's inbox")
+		env.Equal(stubInbox, env.L2.consensus.DeployInfo.SequencerInbox, "sequencer's inbox")
+		env.Equal(deployedInbox, env.Followers()[0].consensus.DeployInfo.SequencerInbox, "plain follower's inbox")
+		env.Equal(stubInbox, env.Followers()[1].consensus.DeployInfo.SequencerInbox, "stub follower's inbox")
 	}, WithL1(), WithPreBuild(stub),
 		WithSequencer(Config(readStub)),
 		WithFollower(),
