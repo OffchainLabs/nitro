@@ -3,13 +3,11 @@
 //! Re-execute blocks from the local archive in parallel.
 //!
 //! Mirrors `reth re-execute` (CLI, defaults, work-stealing, validation,
-//! diagnostics). Three structural differences: `BundleRetention::PlainState`
+//! diagnostics, and `--skip-invalid-blocks` resuming from the invalid block's
+//! stored post-state). Two structural differences: `BundleRetention::PlainState`
 //! retains plain state without per-block reverts so memory scales with
-//! unique cells touched; the per-chunk executor lives for the chunk's
-//! full range and is never recreated mid-chunk; and `--skip-invalid-blocks`
-//! abandons the rest of the chunk on the first invalid block instead of
-//! continuing with a now-stale bundle (which otherwise cascades into
-//! receipt divergence on every following block in the chunk).
+//! unique cells touched; and the per-chunk executor lives for the chunk's
+//! full range, recreated only after an invalid block.
 
 use std::{
     sync::{
@@ -21,7 +19,7 @@ use std::{
 
 use alloy_consensus::{BlockHeader, TxReceipt, transaction::TxHashRef};
 use clap::Parser;
-use eyre::{WrapErr, ensure};
+use eyre::{WrapErr, ensure, eyre};
 use reth_chainspec::{EthChainSpec, EthereumHardforks, Hardforks};
 use reth_cli::chainspec::ChainSpecParser;
 use reth_cli_commands::common::{
@@ -33,8 +31,9 @@ use reth_consensus::FullConsensus;
 use reth_evm::{ConfigureEvm, block::BlockExecutor, execute::BlockExecutionError};
 use reth_primitives_traits::{BlockBody, GotExpected, format_gas_throughput};
 use reth_provider::{
-    BlockNumReader, BlockReader, ChainSpecProvider, DBProvider, DatabaseProviderFactory,
-    HeaderProvider, ReceiptProvider, TransactionVariant,
+    BlockHashReader, BlockNumReader, BlockReader, ChainSpecProvider, DBProvider,
+    DatabaseProviderFactory, HeaderProvider, ReceiptProvider, TransactionVariant,
+    providers::BlockchainProvider,
 };
 use reth_revm::database::StateProviderDatabase;
 use revm_database::{State, states::bundle_state::BundleRetention};
@@ -143,6 +142,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
             let cancellation = cancellation.clone();
             let next_block = Arc::clone(&next_block);
             tasks.spawn_blocking(move || -> eyre::Result<()> {
+                let state_provider_factory = BlockchainProvider::new(provider_factory.clone())?;
                 loop {
                     if cancellation.is_cancelled() {
                         break;
@@ -155,17 +155,22 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                     }
                     let chunk_end = (chunk_start + blocks_per_chunk).min(max_block);
 
-                    let state_block = chunk_start - 1;
-                    // A chunk can outlive MDBX's read-transaction timeout; the DB is read-only here.
-                    let provider = DatabaseProviderFactory::database_provider_ro(&provider_factory)?
-                        .disable_long_read_transaction_safety();
-                    let state_provider = provider
-                        .history_by_block_number(state_block)
-                        .wrap_err_with(|| format!("failed to load state at block {state_block}"))?;
-                    let mut state = State::builder()
-                        .with_database(StateProviderDatabase(state_provider))
-                        .with_bundle_update()
-                        .build();
+                    let post_state_at = |block_number: u64| -> eyre::Result<_> {
+                        // A chunk can outlive MDBX's read-transaction timeout; the DB is read-only.
+                        let provider =
+                            DatabaseProviderFactory::database_provider_ro(&provider_factory)?
+                                .disable_long_read_transaction_safety();
+                        let hash = provider.block_hash(block_number)?.ok_or_else(|| {
+                            eyre!("block {block_number} missing from local DB")
+                        })?;
+                        let state_provider =
+                            state_provider_factory.state_provider_from_database(provider, hash);
+                        Ok(State::builder()
+                            .with_database(StateProviderDatabase(state_provider))
+                            .with_bundle_update()
+                            .build())
+                    };
+                    let mut state = post_state_at(chunk_start - 1)?;
 
                     'blocks: for block in chunk_start..chunk_end {
                         if cancellation.is_cancelled() {
@@ -174,7 +179,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
 
                         let block = provider_factory
                             .recovered_block(block.into(), TransactionVariant::NoHash)?
-                            .ok_or_else(|| eyre::eyre!("block {block} missing from local DB"))?;
+                            .ok_or_else(|| eyre!("block {block} missing from local DB"))?;
 
                         let exec_result = evm_config
                             .executor_for_block(&mut state, &block)
@@ -185,8 +190,9 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                             Ok(result) => result,
                             Err(err) => {
                                 if skip_invalid_blocks {
+                                    state = post_state_at(block.number())?;
                                     let _ = info_tx.send((block, eyre::Report::new(err)));
-                                    break 'blocks;
+                                    continue 'blocks;
                                 }
                                 return Err(err.into());
                             }
@@ -206,7 +212,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                             let correct_receipts = provider_factory
                                 .receipts_by_block(block.number().into())?
                                 .ok_or_else(|| {
-                                    eyre::eyre!(
+                                    eyre!(
                                         "receipts for block {} are missing from the local DB",
                                         block.number()
                                     )
@@ -244,8 +250,9 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
 
                                         error!(number=?block.number(), ?mismatch, "Gas usage mismatch");
                                         if skip_invalid_blocks {
+                                            state = post_state_at(block.number())?;
                                             let _ = info_tx.send((block, err));
-                                            break 'blocks;
+                                            continue 'blocks;
                                         }
                                         return Err(err);
                                     }
@@ -255,8 +262,9 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                             }
 
                             if skip_invalid_blocks {
+                                state = post_state_at(block.number())?;
                                 let _ = info_tx.send((block, err));
-                                break 'blocks;
+                                continue 'blocks;
                             }
                             return Err(err);
                         }
@@ -296,7 +304,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                     if let Some(result) = result {
                         if matches!(result, Err(_) | Ok(Err(_))) {
                             error!(?result);
-                            return Err(eyre::eyre!("Re-execution failed: {result:?}"));
+                            return Err(eyre!("Re-execution failed: {result:?}"));
                         }
                     } else {
                         break;
