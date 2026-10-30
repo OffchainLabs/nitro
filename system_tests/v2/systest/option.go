@@ -18,7 +18,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -694,7 +694,9 @@ func WithChainTipBlockRecorder() TestOption {
 	}
 }
 
-// WithStakingValidation adds a staking follower. Use WithFollower(Stakes()).
+// WithStakingValidation adds a staking follower.
+//
+// Deprecated: Use WithFollower(Stakes()).
 func WithStakingValidation() TestOption {
 	return WithFollower(Stakes())
 }
@@ -743,15 +745,18 @@ func SafeConfirms(extraOwners int) FastConfirmer {
 
 // WithSafeFastConfirmation makes a Safe of two staking followers the fast
 // confirmer. It adds the second follower, which only resolves assertions. Another
-// staking node has to post them, such as WithStakingValidation's follower. Use
-// WithFastConfirmation(SafeConfirms(0)) and declare the second staker with
-// WithFollower(Stakes()).
+// staking node has to post them.
+//
+// Deprecated: Use WithFastConfirmation(SafeConfirms(0)), and declare the second
+// staker with WithFollower(Stakes()).
 func WithSafeFastConfirmation() TestOption {
 	return Compose(WithFastConfirmation(SafeConfirms(0)), WithFollower(Stakes(), Config(resolveNodes)))
 }
 
 // WithSafeFastConfirmationWithoutQuorum makes the fast confirmer a Safe with one
-// owner more than the staking nodes. Use WithFastConfirmation(SafeConfirms(1)).
+// owner more than the staking nodes.
+//
+// Deprecated: Use WithFastConfirmation(SafeConfirms(1)).
 func WithSafeFastConfirmationWithoutQuorum() TestOption {
 	return WithFastConfirmation(SafeConfirms(1))
 }

@@ -195,7 +195,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
 mod tests {
     use std::collections::BTreeSet;
 
-    use alloy_consensus::TxReceipt;
+    use alloy_consensus::{TxReceipt, transaction::TxHashRef};
     use alloy_primitives::U256;
     use arb_chain_state::OracleResolver;
     use arb_primitives::signed_tx::ArbTypedTransaction;
@@ -205,7 +205,11 @@ mod tests {
         chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
-    use arbos::{header::read_chain_id, internal_tx::INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID};
+    use arbos::{
+        header::read_chain_id,
+        internal_tx::INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID,
+        retryables::{retryable_escrow_address, retryable_submission_fee},
+    };
 
     use super::*;
     use crate::replay::replay_block;
@@ -225,6 +229,11 @@ mod tests {
         execute_fixture(ChainFixtureBuilder::batch_posting_report().build())
     }
 
+    /// The fixture whose block is one submit-retryable.
+    fn execute_retryable_block() -> (ChainFixture, ExecutedBlock) {
+        execute_fixture(ChainFixtureBuilder::retryable().build())
+    }
+
     /// The same sequence the guest runs over `chain`.
     fn execute_fixture(chain: ChainFixture) -> (ChainFixture, ExecutedBlock) {
         let executed = replay_block(chain.oracle()).executed;
@@ -239,6 +248,16 @@ mod tests {
             .get(&address)
             .and_then(|account| account.info.as_ref())
             .map(|info| info.balance)
+    }
+
+    /// What the bundle says an account's nonce is after the block.
+    fn nonce(executed: &ExecutedBlock, address: Address) -> Option<u64> {
+        executed
+            .bundle
+            .state
+            .get(&address)
+            .and_then(|account| account.info.as_ref())
+            .map(|info| info.nonce)
     }
 
     /// Which ArbOS state slots the block wrote.
@@ -370,6 +389,74 @@ mod tests {
                 .next()
                 .is_some(),
             "the report must write state a transfer block never writes"
+        );
+    }
+
+    #[test]
+    fn the_retryable_block_holds_the_submit_and_it_succeeds() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        assert_eq!(
+            executed.transactions.len(),
+            2,
+            "StartBlock, then the submit"
+        );
+        assert_all_succeeded(&executed);
+
+        // Not just "two transactions": the second must have come off the delayed
+        // inbox as a submit, carrying the ticket the bridge described.
+        let ArbTypedTransaction::SubmitRetryable(tx) = executed.transactions[1].inner() else {
+            panic!(
+                "expected a submit-retryable, got {:?}",
+                executed.transactions[1].inner()
+            );
+        };
+        assert_eq!(tx.retry_to, Some(ticket.retry_to));
+        assert_eq!(tx.retry_value, ticket.call_value);
+        assert_eq!(tx.beneficiary, ticket.beneficiary);
+        assert_eq!(tx.retry_data, ticket.calldata);
+    }
+
+    #[test]
+    fn the_submit_escrows_the_call_value() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        let escrow = retryable_escrow_address(*executed.transactions[1].tx_hash());
+        assert_eq!(balance(&executed, escrow), Some(ticket.call_value));
+        assert_eq!(
+            balance(&executed, ticket.retry_to),
+            None,
+            "an unredeemed ticket must not pay its recipient yet"
+        );
+    }
+
+    #[test]
+    fn the_submit_leaves_the_sender_nonce_alone() {
+        let (chain, executed) = execute_retryable_block();
+        let sender = chain.block.retryable().ticket.from;
+
+        assert_eq!(
+            nonce(&executed, sender),
+            Some(0),
+            "a submit must not bump the sender's nonce"
+        );
+    }
+
+    #[test]
+    fn the_submit_charges_the_sender_a_submission_fee() {
+        let (chain, executed) = execute_retryable_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        let submission_fee = retryable_submission_fee(ticket.calldata.len(), ticket.l1_base_fee);
+
+        // Exact rather than approximate: the excess-fee refund address is the
+        // sender itself, so that refund is a self-transfer and nets out.
+        assert_eq!(
+            balance(&executed, ticket.from),
+            Some(ticket.deposit - ticket.call_value - submission_fee),
+            "the sender keeps the deposit less what the ticket escrowed and cost"
         );
     }
 

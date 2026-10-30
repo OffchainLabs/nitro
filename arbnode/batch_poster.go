@@ -122,7 +122,6 @@ type BatchPoster struct {
 	seqInboxABI        *abi.ABI
 	seqInboxAddr       common.Address
 	bridgeAddr         common.Address
-	gasRefunderAddr    common.Address
 	building           *buildingBatch
 	dapWriters         []daprovider.Writer
 	dapReaders         *daprovider.DAProviderRegistry
@@ -457,7 +456,6 @@ func NewBatchPoster(ctx context.Context, opts *BatchPosterOpts) (*BatchPoster, e
 		seqInbox:           seqInbox,
 		seqInboxABI:        seqInboxABI,
 		seqInboxAddr:       opts.DeployInfo.SequencerInbox,
-		gasRefunderAddr:    opts.Config().gasRefunder,
 		bridgeAddr:         opts.DeployInfo.Bridge,
 		dapWriters:         opts.DAPWriters,
 		redisLock:          redisLock,
@@ -492,22 +490,34 @@ func NewBatchPoster(ctx context.Context, opts *BatchPosterOpts) (*BatchPoster, e
 	}
 	// Dataposter sender may be external signer address, so we should initialize
 	// access list after initializing dataposter.
-	b.accessList = func(SequencerInboxAccs, AfterDelayedMessagesRead uint64) types.AccessList {
-		if !b.config().UseAccessLists || opts.L1Reader.IsParentChainArbitrum() {
+	b.accessList = newBatchPosterAccessList(opts.Config, opts.L1Reader.IsParentChainArbitrum, AccessListOpts{
+		SequencerInboxAddr: opts.DeployInfo.SequencerInbox,
+		BridgeAddr:         opts.DeployInfo.Bridge,
+		DataPosterAddr:     b.dataPoster.Sender(),
+	})
+	return b, nil
+}
+
+// newBatchPosterAccessList returns a function that reads config each time it runs.
+// A hot reload of UseAccessLists or the gas refunder applies from the next batch.
+func newBatchPosterAccessList(
+	config BatchPosterConfigFetcher,
+	parentChainIsArbitrum func() bool,
+	addrs AccessListOpts,
+) func(seqInboxAccs, afterDelayedMessagesRead uint64) types.AccessList {
+	return func(seqInboxAccs, afterDelayedMessagesRead uint64) types.AccessList {
+		cfg := config()
+		if !cfg.UseAccessLists || parentChainIsArbitrum() {
 			// Access lists cost gas instead of saving gas when posting to L2s,
 			// because data is expensive in comparison to computation.
 			return nil
 		}
-		return AccessList(&AccessListOpts{
-			SequencerInboxAddr:       opts.DeployInfo.SequencerInbox,
-			DataPosterAddr:           b.dataPoster.Sender(),
-			BridgeAddr:               opts.DeployInfo.Bridge,
-			GasRefunderAddr:          opts.Config().gasRefunder,
-			SequencerInboxAccs:       SequencerInboxAccs,
-			AfterDelayedMessagesRead: AfterDelayedMessagesRead,
-		})
+		opts := addrs
+		opts.GasRefunderAddr = cfg.gasRefunder
+		opts.SequencerInboxAccs = seqInboxAccs
+		opts.AfterDelayedMessagesRead = afterDelayedMessagesRead
+		return AccessList(&opts)
 	}
-	return b, nil
 }
 
 type simulatedBlobReader struct {
