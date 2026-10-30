@@ -68,7 +68,7 @@ func (p *pgaTxOrderer) CurrentRound() uint64 {
 	return p.schedule.Round()
 }
 
-func (p *pgaTxOrderer) NextQueueItem(header *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+func (p *pgaTxOrderer) NextQueueItem(newHeader *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
 	if blockGasLeft < params.TxGas {
 		p.endRound(pgaRoundsBlockFilledCounter)
 		return txQueueItem{}, blockGasLimitReached
@@ -100,7 +100,7 @@ func (p *pgaTxOrderer) NextQueueItem(header *types.Header, statedb *state.StateD
 		if !ok {
 			continue
 		}
-		if !p.nonces.sequenceable(header, statedb, item) {
+		if !p.nonces.sequenceable(newHeader, statedb, item) {
 			p.mempool.Pop()
 			continue
 		}

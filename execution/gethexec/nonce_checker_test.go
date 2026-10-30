@@ -21,12 +21,12 @@ import (
 )
 
 type nonceCheckerFixture struct {
-	key     *ecdsa.PrivateKey
-	sender  common.Address
-	signer  types.Signer
-	header  *types.Header
-	statedb *state.StateDB
-	checker *nonceChecker
+	key       *ecdsa.PrivateKey
+	sender    common.Address
+	signer    types.Signer
+	newHeader *types.Header
+	statedb   *state.StateDB
+	checker   *nonceChecker
 }
 
 func newNonceCheckerFixture(t *testing.T, stateNonce uint64, nonceCacheSize int) *nonceCheckerFixture {
@@ -44,12 +44,12 @@ func newNonceCheckerFixture(t *testing.T, stateNonce uint64, nonceCacheSize int)
 	signer := types.LatestSignerForChainID(big.NewInt(1))
 	nonceFailures := newNonceFailureCache(16, func() time.Duration { return time.Hour })
 	return &nonceCheckerFixture{
-		key:     key,
-		sender:  sender,
-		signer:  signer,
-		header:  &types.Header{ParentHash: common.Hash{1}},
-		statedb: statedb,
-		checker: newNonceChecker(signer, newNonceCache(nonceCacheSize), nonceFailures),
+		key:       key,
+		sender:    sender,
+		signer:    signer,
+		newHeader: &types.Header{ParentHash: common.Hash{1}},
+		statedb:   statedb,
+		checker:   newNonceChecker(signer, newNonceCache(nonceCacheSize), nonceFailures),
 	}
 }
 
@@ -97,13 +97,13 @@ func TestNonceCheckerSequenceable(t *testing.T) {
 		f := newNonceCheckerFixture(t, 3, cacheSize)
 
 		current, currentChan := f.signedItem(t, 3, 0, 100)
-		if !f.checker.sequenceable(f.header, f.statedb, current) {
+		if !f.checker.sequenceable(f.newHeader, f.statedb, current) {
 			t.Fatal("current nonce rejected")
 		}
 		requireNoResult(t, currentChan, "current-nonce tx")
 
 		gap, gapChan := f.signedItem(t, 5, 0, 100)
-		if f.checker.sequenceable(f.header, f.statedb, gap) {
+		if f.checker.sequenceable(f.newHeader, f.statedb, gap) {
 			t.Fatal("nonce gap accepted")
 		}
 		requireNoResult(t, gapChan, "nonce-gap tx")
@@ -112,13 +112,13 @@ func TestNonceCheckerSequenceable(t *testing.T) {
 		}
 
 		low, lowChan := f.signedItem(t, 2, 0, 100)
-		if f.checker.sequenceable(f.header, f.statedb, low) {
+		if f.checker.sequenceable(f.newHeader, f.statedb, low) {
 			t.Fatal("low nonce accepted")
 		}
 		requireResult(t, lowChan, core.ErrNonceTooLow, "nonce-too-low tx")
 
 		unsigned, unsignedChan := makeTestQueueItem(t, 3, testBaseFee)
-		if f.checker.sequenceable(f.header, f.statedb, unsigned) {
+		if f.checker.sequenceable(f.newHeader, f.statedb, unsigned) {
 			t.Fatal("unsigned tx accepted")
 		}
 		requireResult(t, unsignedChan, types.ErrInvalidChainId, "unsigned tx")
@@ -141,11 +141,11 @@ func TestFIFOTxOrdererChecksNoncesBeforeSize(t *testing.T) {
 		t.Fatal("StartBlock = false, want true")
 	}
 
-	item, status := o.NextQueueItem(f.header, f.statedb, 500, math.MaxUint64)
+	item, status := o.NextQueueItem(f.newHeader, f.statedb, 500, math.MaxUint64)
 	if status != fetchedTx || item.tx.Hash() != fits.tx.Hash() {
 		t.Fatalf("NextQueueItem = (%v, %v), want the fitting tx", item.tx.Nonce(), status)
 	}
-	if _, status := o.NextQueueItem(f.header, f.statedb, 500, math.MaxUint64); status != exhaustedQueue {
+	if _, status := o.NextQueueItem(f.newHeader, f.statedb, 500, math.MaxUint64); status != exhaustedQueue {
 		t.Fatalf("final NextQueueItem = %v, want exhaustedQueue (the gap tx must not count as exhausted)", status)
 	}
 	if f.checker.nonceFailures.Len() != 1 {
@@ -163,7 +163,7 @@ func TestPGATxOrdererChecksNoncesBeforeSize(t *testing.T) {
 		t.Fatal("StartBlock = false, want true")
 	}
 
-	item, status := o.NextQueueItem(f.header, f.statedb, 500, math.MaxUint64)
+	item, status := o.NextQueueItem(f.newHeader, f.statedb, 500, math.MaxUint64)
 	if status != fetchedTx || item.tx.Hash() != fits.tx.Hash() {
 		t.Fatalf("NextQueueItem = (%v, %v), want the fitting tx", item.tx.Nonce(), status)
 	}

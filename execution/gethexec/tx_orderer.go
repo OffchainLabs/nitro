@@ -27,7 +27,7 @@ const (
 // nextTxFetcher supplies a block's tx candidates to the sequencing hooks one at a time.
 type nextTxFetcher interface {
 	// NextQueueItem yields the next block candidate, reporting the finishBlockReason otherwise.
-	NextQueueItem(header *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus)
+	NextQueueItem(newHeader *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus)
 
 	// OnTxInclusion notifies the orderer that the last yielded tx made it into the block.
 	OnTxInclusion(queueItem txQueueItem)
@@ -47,7 +47,7 @@ func newNonceChecker(signer types.Signer, nonceCache *nonceCache, nonceFailures 
 	}
 }
 
-func (c *nonceChecker) sequenceable(header *types.Header, statedb *state.StateDB, item txQueueItem) bool {
+func (c *nonceChecker) sequenceable(newHeader *types.Header, statedb *state.StateDB, item txQueueItem) bool {
 	if c == nil {
 		return true
 	}
@@ -58,7 +58,7 @@ func (c *nonceChecker) sequenceable(header *types.Header, statedb *state.StateDB
 	}
 	var stateNonce uint64
 	if c.nonceCache.Caching() {
-		stateNonce = c.nonceCache.Get(header, statedb, sender)
+		stateNonce = c.nonceCache.Get(newHeader, statedb, sender)
 	} else {
 		stateNonce = statedb.GetNonce(sender)
 	}
@@ -84,7 +84,7 @@ type fixedTxFetcher struct {
 
 var _ nextTxFetcher = (*fixedTxFetcher)(nil)
 
-func (f *fixedTxFetcher) NextQueueItem(header *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+func (f *fixedTxFetcher) NextQueueItem(newHeader *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
 	for {
 		if len(f.items) == 0 {
 			if len(f.exhausted) > 0 {
@@ -101,7 +101,7 @@ func (f *fixedTxFetcher) NextQueueItem(header *types.Header, statedb *state.Stat
 
 		// f.items must still hold the item while the check runs; a panic there would otherwise orphan it.
 		item := f.items[0]
-		sequenceable := f.nonces.sequenceable(header, statedb, item)
+		sequenceable := f.nonces.sequenceable(newHeader, statedb, item)
 		f.items = f.items[1:]
 		if !sequenceable {
 			continue
@@ -200,9 +200,9 @@ func (o *fifoTxOrderer) StartBlock() bool {
 	return o.started
 }
 
-func (o *fifoTxOrderer) NextQueueItem(header *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+func (o *fifoTxOrderer) NextQueueItem(newHeader *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
 	for {
-		item, status := o.fetcher.NextQueueItem(header, statedb, remainingBlockSize, blockGasLeft)
+		item, status := o.fetcher.NextQueueItem(newHeader, statedb, remainingBlockSize, blockGasLeft)
 		switch status {
 		case fetchedTx:
 			if o.sampling.skip(item) {
