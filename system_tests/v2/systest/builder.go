@@ -59,7 +59,7 @@ type builder struct {
 	skipExternalFollower bool
 
 	setups []func(*Env)
-	checks []Hook
+	checks []checkFunc
 	dims   map[axis][]axisVariant
 
 	nodeConfig            []func(*NodeConfig, *Env)
@@ -87,7 +87,7 @@ func (b *builder) clone() *builder {
 		out.setups = append([]func(*Env){}, b.setups...)
 	}
 	if len(b.checks) > 0 {
-		out.checks = append([]Hook{}, b.checks...)
+		out.checks = append([]checkFunc{}, b.checks...)
 	}
 	if len(b.nodeConfig) > 0 {
 		out.nodeConfig = append([]func(*NodeConfig, *Env){}, b.nodeConfig...)
@@ -204,8 +204,8 @@ func (b *builder) usesValnode() bool {
 }
 
 // harnessChecks returns the checks the test's nodes imply, in the order they run.
-func (b *builder) harnessChecks() []Hook {
-	var checks []Hook
+func (b *builder) harnessChecks() []checkFunc {
+	var checks []checkFunc
 	if slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.startsLater }) {
 		checks = append(checks, requireStarted)
 	}

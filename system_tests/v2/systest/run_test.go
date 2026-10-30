@@ -96,7 +96,7 @@ func TestRunOneSuccessRunsHooksAndCleanup(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X"},
 		Scenario: func(*Env) {},
-		Checks:   []Hook{func(*Env) error { hooks++; return nil }},
+		Checks:   []checkFunc{func(*Env) error { hooks++; return nil }},
 	}
 	runOneWith(rt, item, func(context.Context, *Env, overrides) func() {
 		return func() { cleanups++ }
@@ -118,7 +118,7 @@ func TestRunOneScenarioPanicIsolated(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X"},
 		Scenario: func(*Env) { panic("scenario boom") },
-		Checks:   []Hook{func(*Env) error { hooks++; return nil }},
+		Checks:   []checkFunc{func(*Env) error { hooks++; return nil }},
 	}
 	runOneWith(rt, item, func(context.Context, *Env, overrides) func() {
 		return func() { cleanups++ }
@@ -140,7 +140,7 @@ func TestRunOneBuildPanicIsolated(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X"},
 		Scenario: func(*Env) {},
-		Checks:   []Hook{func(*Env) error { hooks++; return nil }},
+		Checks:   []checkFunc{func(*Env) error { hooks++; return nil }},
 	}
 	runOneWith(rt, item, func(context.Context, *Env, overrides) func() {
 		panic("build boom")
@@ -350,7 +350,7 @@ func TestRunOnePostHookSeesLiveCtx(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X", Timeout: time.Minute},
 		Scenario: func(*Env) {},
-		Checks: []Hook{func(e *Env) error {
+		Checks: []checkFunc{func(e *Env) error {
 			hookRan = true
 			ctxErr = e.Ctx.Err()
 			return nil
@@ -387,7 +387,7 @@ func TestScenarioAssertionFailureCleansUp(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X"},
 		Scenario: func(e *Env) { e.Require(errors.New("boom")) },
-		Checks:   []Hook{func(*Env) error { hooks++; return nil }},
+		Checks:   []checkFunc{func(*Env) error { hooks++; return nil }},
 	}
 	done := make(chan struct{})
 	go func() {
@@ -414,7 +414,7 @@ func TestPostHookGoexitStillCleansUp(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X"},
 		Scenario: func(*Env) {},
-		Checks:   []Hook{func(*Env) error { runtime.Goexit(); return nil }},
+		Checks:   []checkFunc{func(*Env) error { runtime.Goexit(); return nil }},
 	}
 	done := make(chan struct{})
 	go func() {
@@ -435,7 +435,7 @@ func TestPostHookErrorAndPanicIsolated(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X"},
 		Scenario: func(*Env) {},
-		Checks: []Hook{
+		Checks: []checkFunc{
 			func(*Env) error { ran++; return errors.New("hook boom") },
 			func(*Env) error { ran++; panic("hook panic") },
 			func(*Env) error { ran++; return nil },
@@ -461,7 +461,7 @@ func TestChecksSkipAfterAScenarioGoroutineFails(t *testing.T) {
 			e.Go(func() error { return errors.New("worker failed") })
 			<-e.Ctx.Done()
 		},
-		Checks: []Hook{func(*Env) error { ran = true; return nil }},
+		Checks: []checkFunc{func(*Env) error { ran = true; return nil }},
 	}
 	runOneWith(rt, item, nodesBuild(func() {}))
 	if ran {
@@ -517,7 +517,7 @@ func TestFailedCheckLeavesCtxLiveForTheNext(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X", Timeout: time.Minute},
 		Scenario: func(*Env) {},
-		Checks: []Hook{
+		Checks: []checkFunc{
 			func(e *Env) error { e.Fail("first check"); return nil },
 			func(e *Env) error { ran, ctxErr = true, e.Ctx.Err(); return nil },
 		},
@@ -909,7 +909,7 @@ func TestEnvCleanupRunsInReverseBeforeTeardown(t *testing.T) {
 				})
 			}
 		},
-		Checks: []Hook{func(*Env) error { order = append(order, "post-hook"); return nil }},
+		Checks: []checkFunc{func(*Env) error { order = append(order, "post-hook"); return nil }},
 	}
 	runOneWith(rt, item, nodesBuild(func() { order = append(order, "nodes") }))
 	want := []string{"post-hook", "third", "second", "first", "nodes"}
@@ -930,7 +930,7 @@ func TestEnvCleanupRunsAfterScenarioFailure(t *testing.T) {
 			e.Cleanup(func() { order = append(order, "cleanup") })
 			e.Require(errors.New("boom"))
 		},
-		Checks: []Hook{func(*Env) error { order = append(order, "post-hook"); return nil }},
+		Checks: []checkFunc{func(*Env) error { order = append(order, "post-hook"); return nil }},
 	}
 	runIsolated(func() {
 		runOneWith(rt, item, nodesBuild(func() { order = append(order, "nodes") }))

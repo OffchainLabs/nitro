@@ -75,7 +75,7 @@ func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
 
 // expandedHooks returns the post-hooks of b's first matrix cell, failing unless
 // validateToHead runs first.
-func expandedHooks(t *testing.T, b *builder) []Hook {
+func expandedHooks(t *testing.T, b *builder) []checkFunc {
 	t.Helper()
 	hooks := expandMatrix(b, scheduleParams{})[0].Checks
 	if len(hooks) == 0 || reflect.ValueOf(hooks[0]).Pointer() != reflect.ValueOf(validateToHead).Pointer() {
@@ -485,7 +485,7 @@ func TestFastConfirmerArgumentsPanic(t *testing.T) {
 func TestValidationHooksRejectAStoppedNode(t *testing.T) {
 	stopped := &L2Handle{ChainHandle: ChainHandle{name: "follower"}}
 	e := &Env{Spec: Spec{Topology: TopologyMultiNode}, L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{stopped}}
-	for name, hook := range map[string]Hook{"validateToHead": validateToHead, "verifyStaked": verifyStaked} {
+	for name, hook := range map[string]checkFunc{"validateToHead": validateToHead, "verifyStaked": verifyStaked} {
 		if err := hook(e); err == nil || !strings.Contains(err.Error(), "left follower stopped") {
 			t.Errorf("%s = %v, want the stopped-node error", name, err)
 		}
