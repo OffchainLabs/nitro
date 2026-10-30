@@ -99,6 +99,13 @@ func testRunRecordBlockInputs(env *systest.Env) {
 	want := []rawdb.WasmTarget{rawdb.TargetWavm, rawdb.TargetWasm, rawdb.LocalTarget()}
 	slices.Sort(want)
 	env.Equal(want, slices.Sorted(maps.Keys(recorded.UserWasms)), "recorded targets")
+
+	env.L2.RecordBlockInputs(block, rawdb.LocalTarget())
+	data, err = os.ReadFile(files[0])
+	env.Require(err)
+	recorded = server_api.InputJSON{}
+	env.Require(json.Unmarshal(data, &recorded))
+	env.Equal([]rawdb.WasmTarget{rawdb.LocalTarget()}, slices.Sorted(maps.Keys(recorded.UserWasms)), "recorded targets when given")
 }
 
 // setFlag sets a process-wide test flag and returns its restore. Only a WithExclusive scenario

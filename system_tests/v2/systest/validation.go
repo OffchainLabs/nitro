@@ -307,10 +307,11 @@ func (h *L2Handle) ValidationInputsAt(pos arbutil.MessageIndex, targets ...rawdb
 	return inputJSON
 }
 
-// RecordBlockInputs writes block's validation inputs for the WAVM, wasm, and local targets to a
-// JSON file the --recordBlockInputs.* flags place, under the run name by default. It writes only
-// when --recordBlockInputs.enable is set. It needs Validates or ValidatesOnRequest either way.
-func (h *L2Handle) RecordBlockInputs(block uint64) {
+// RecordBlockInputs writes block's validation inputs for targets to a JSON file the
+// --recordBlockInputs.* flags place, under the run name by default. No targets means the WAVM, wasm,
+// and local targets. It writes only when --recordBlockInputs.enable is set. It needs Validates or
+// ValidatesOnRequest either way.
+func (h *L2Handle) RecordBlockInputs(block uint64, targets ...rawdb.WasmTarget) {
 	h.e.t.Helper()
 	// Checked before the flag, so a scenario that lacks the role fails in CI and not only when recording.
 	h.requireStatelessValidator()
@@ -333,7 +334,10 @@ func (h *L2Handle) RecordBlockInputs(block uint64) {
 	h.e.Require(err, "validation inputs writer")
 	pos, err := arbutil.BlockNumberToMessageIndex(block, h.Consensus.TxStreamer.ChainConfig().ArbitrumChainParams.GenesisBlockNum)
 	h.e.Require(err, "message index of block %d", block)
-	inputJSON := h.ValidationInputsAt(pos, rawdb.TargetWavm, rawdb.TargetWasm, rawdb.LocalTarget())
+	if len(targets) == 0 {
+		targets = []rawdb.WasmTarget{rawdb.TargetWavm, rawdb.TargetWasm, rawdb.LocalTarget()}
+	}
+	inputJSON := h.ValidationInputsAt(pos, targets...)
 	h.e.Require(writer.Write(&inputJSON), "writing validation inputs for block %d on %s", block, h.name)
 }
 
