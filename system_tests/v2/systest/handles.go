@@ -344,6 +344,8 @@ type L2Handle struct {
 
 	// boot is nil on the external follower.
 	boot *nodeBoot
+	// externalCfg exists because the external follower has no boot to read its config from.
+	externalCfg *NodeConfig
 
 	stopMu sync.Mutex
 	// stop is nil while the node isn't running.
@@ -439,19 +441,19 @@ func (h *L2Handle) FeedURL() string {
 }
 
 // Config returns a copy of the configuration this node runs with, whose Stack
-// shares its slices with the node's. It fails the scenario on the external
-// follower, which runs no Nitro execution config.
+// shares its slices with the node's. Exec is nil on an external execution client.
 func (h *L2Handle) Config() NodeConfig {
-	h.e.t.Helper()
-	h.e.NotNil(h.boot, "%s runs on an external execution client and has no node config", h.name)
-	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
-	stack := *h.boot.stackCfg
-	return NodeConfig{
-		Node:   cloneConfig(h.boot.nodeCfg),
-		Exec:   cloneConfig(h.boot.execCfg),
-		Stack:  &stack,
-		Rollup: cloneRollup(h.boot.addresses),
+	src := h.externalCfg
+	if h.boot != nil {
+		src = &NodeConfig{Node: h.boot.nodeCfg, Exec: h.boot.execCfg, Stack: h.boot.stackCfg, Rollup: h.boot.addresses}
 	}
+	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
+	stack := *src.Stack
+	c := NodeConfig{Node: cloneConfig(src.Node), Stack: &stack, Rollup: cloneRollup(src.Rollup)}
+	if src.Exec != nil {
+		c.Exec = cloneConfig(src.Exec)
+	}
+	return c
 }
 
 // ParentChainFaults returns the injector for this node's parent-chain faults. It
