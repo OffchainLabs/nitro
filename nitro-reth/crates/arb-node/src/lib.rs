@@ -39,6 +39,7 @@ use arb_rpc::{
 pub use error::{GenesisError, LauncherError};
 use eyre::bail;
 use reth_chain_state::CanonicalInMemoryState;
+use reth_engine_primitives::DEFAULT_BACKFILL_RUN_THRESHOLD;
 use reth_node_builder::{
     BuilderContext, FullNodeComponents, FullNodeTypes, Node, NodeAdapter, NodeTypes,
     components::{ComponentsBuilder, ConsensusBuilder, ExecutorBuilder},
@@ -190,10 +191,8 @@ where
                 "--engine.txpool-prewarming is not supported: the block producer bypasses the engine tree that drives it"
             );
         }
-        if ctx.config().engine.backfill_run_threshold
-            != reth_engine_primitives::DEFAULT_BACKFILL_RUN_THRESHOLD
-        {
-            eyre::bail!(
+        if ctx.config().engine.backfill_run_threshold != DEFAULT_BACKFILL_RUN_THRESHOLD {
+            bail!(
                 "--engine.backfill-threshold is not supported: the block producer follows Nitro messages, not the engine tree's sync"
             );
         }

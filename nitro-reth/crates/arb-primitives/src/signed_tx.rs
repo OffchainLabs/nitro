@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 use core::{
     hash::{Hash, Hasher},
+    mem::size_of,
     ops::Deref,
 };
 
@@ -278,14 +279,13 @@ impl PartialEq for ArbTransactionSigned {
 
 impl InMemorySize for ArbTransactionSigned {
     fn size(&self) -> usize {
-        core::mem::size_of::<TxHash>() + core::mem::size_of::<Signature>() + self.transaction.size()
+        size_of::<TxHash>() + size_of::<Signature>() + self.transaction.size()
     }
 }
 
 /// Fields are listed exhaustively so a new one fails to compile until it is counted or ignored.
 impl InMemorySize for ArbTypedTransaction {
     fn size(&self) -> usize {
-        use core::mem::size_of;
         match self {
             Self::Deposit(ArbDepositTx {
                 chain_id: _,
