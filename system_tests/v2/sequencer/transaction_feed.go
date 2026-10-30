@@ -28,7 +28,7 @@ func init() {
 	systest.Test(testRunTransactionFeedOrdering, withTransactionFeed())
 	systest.Test(testRunTransactionFeedManualRetryableRedeem, withTransactionFeed(), systest.WithL1())
 	systest.Test(testRunTransactionFeedCascadingRedeemRollback, withTransactionFeed(), systest.WithL1(),
-		systest.WithArbOS(params.ArbosVersion_60),
+		systest.MinArbOS(params.ArbosVersion_60),
 		systest.WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true}), systest.WithAddressFilter())
 	systest.Test(testRunTransactionFeedDisabled)
 	systest.Test(testRunTransactionFeedMultipleSubscribers, withTransactionFeed())

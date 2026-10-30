@@ -58,7 +58,7 @@ func TestMatrixDACellsRegisterTheirBackend(t *testing.T) {
 	MatrixDA(DAOnchain, DAAnyTrust, DAReferenceDA)(b)
 	for _, cell := range expandMatrix(b, scheduleParams{}) {
 		anyTrust := cell.Spec.DA == DAAnyTrust
-		if got := chainConfigFor(cell.Spec, cell.overrides).ArbitrumChainParams.DataAvailabilityCommittee; got != anyTrust {
+		if got := chainConfigFor(t, cell.Spec, cell.overrides).ArbitrumChainParams.DataAvailabilityCommittee; got != anyTrust {
 			t.Errorf("%s: DataAvailabilityCommittee = %v, want %v", cell.Spec.Name, got, anyTrust)
 		}
 		for mode, backend := range map[DAMode]preBuilder{DAAnyTrust: anyTrustCommittee, DAReferenceDA: referenceDAProvider} {

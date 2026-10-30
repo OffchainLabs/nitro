@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -31,6 +32,17 @@ func TestChainConfigForSpec(t *testing.T) {
 	}
 	if cc := chainConfigForSpec(Spec{ArbOSVersion: containers.Some(params.ArbosVersion_40)}); cc.ArbitrumChainParams.InitialArbOSVersion != params.ArbosVersion_40 {
 		t.Fatalf("pinned ArbOS: got %d, want 40", cc.ArbitrumChainParams.InitialArbOSVersion)
+	}
+}
+
+func TestChainConfigHookCannotChangeArbOS(t *testing.T) {
+	tb := &recordingT{}
+	o := overrides{ChainConfig: []func(*params.ChainConfig){func(c *params.ChainConfig) {
+		c.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_40
+	}}}
+	runIsolated(func() { chainConfigFor(tb, Spec{}, o) })
+	if tb.errCount() != 1 || !strings.Contains(tb.errors[0], "declare the version with WithArbOS") {
+		t.Fatalf("got errors %q, want one naming WithArbOS", tb.errors)
 	}
 }
 

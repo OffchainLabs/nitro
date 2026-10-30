@@ -45,3 +45,11 @@ func TestPublishedReleaseMatchesDownloadTarget(t *testing.T) {
 		t.Fatalf("PublishedRelease = %+v, but make download-published-machine downloads %s", r, got)
 	}
 }
+
+func TestPublishedMachineRunsAtTheReleaseArbOS(t *testing.T) {
+	want := PublishedRelease().ArbOS
+	runs := expandMatrix(registered("X", WithPublishedMachine()), scheduleParams{})
+	if got := runs[0].Spec.ArbOSVersion.UnwrapOr(defaultArbOSVersion()); got != want {
+		t.Fatalf("ArbOS = %d, want %d", got, want)
+	}
+}

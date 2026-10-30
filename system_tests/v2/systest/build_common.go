@@ -104,7 +104,7 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	chainConfig := chainConfigFor(spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, *overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
 	if overrides.coordinator != nil {
@@ -230,10 +230,17 @@ func stackConfigForSpec(t *testing.T, spec Spec) *node.Config {
 }
 
 // chainConfigFor returns the L2 chain config with the test's chain-config overrides applied.
-func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
+// It fails t when an override changes the initial ArbOS version, which the run's spec would
+// then misstate.
+func chainConfigFor(t testing.TB, spec Spec, o overrides) *params.ChainConfig {
+	t.Helper()
 	chainConfig := chainConfigForSpec(spec)
+	version := chainConfig.ArbitrumChainParams.InitialArbOSVersion
 	for _, f := range o.ChainConfig {
 		f(chainConfig)
+	}
+	if got := chainConfig.ArbitrumChainParams.InitialArbOSVersion; got != version {
+		t.Fatalf("a WithChainConfigOverride hook changed InitialArbOSVersion from %d to %d; declare the version with WithArbOS", version, got)
 	}
 	return chainConfig
 }

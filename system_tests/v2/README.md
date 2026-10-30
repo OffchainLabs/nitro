@@ -280,10 +280,16 @@ does, then changes what the closure returns.
 
 ### ArbOS version
 
-A test with no ArbOS option runs on the `arb-dev-test` chain's
-`InitialArbOSVersion` in `cmd/chaininfo/arbitrum_chain_info.json`. The dry
+A test with no ArbOS option runs at `params.MaxDebugArbosVersionSupported`,
+the newest version the node supports, unreleased ones included. The dry
 run's `ARBOS` column shows `-` for that default. `-systest.arbos` overrides it
 for those tests.
+
+`MinArbOS` and `MaxArbOS` bound the versions a test supports. A test with no
+pin and a `MaxArbOS` below the default runs at its ceiling. `WithArbOS` is for
+an assertion that holds at one version only. `-systest.arbos` skips a test
+whose pin or range excludes its version, and a `-systest.matrix.arbos` cell
+outside a test's range skips.
 
 ### Quarantining a flaky test
 
