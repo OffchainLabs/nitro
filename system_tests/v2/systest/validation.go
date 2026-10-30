@@ -265,9 +265,10 @@ func validateToHead(e *Env) error {
 	}
 	if e.Spec.ChainTipRecorder {
 		for _, h := range validating {
-			recorder, ok := h.execNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+			exec := h.gethExec()
+			recorder, ok := exec.Recorder.(*gethexec.ChainTipBlockRecorder)
 			if !ok {
-				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.execNode.Recorder)
+				return fmt.Errorf("validation used %T, want the chain-tip block recorder", exec.Recorder)
 			}
 			if recorder.ServedTipRecordings() == 0 {
 				return fmt.Errorf("the chain-tip block recorder served no recordings")

@@ -442,7 +442,7 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 		return nil
 	}
 	lastMsgIdx := target - 1
-	blockNum := new(big.Int).SetUint64(e.L2.execNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	blockNum := new(big.Int).SetUint64(e.L2.gethExec().ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
 	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
 	if err != nil {
 		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)

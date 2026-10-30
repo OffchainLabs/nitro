@@ -388,14 +388,15 @@ func (h *L2Handle) waitForFilteredTxState(desc string, accept func(hashes []comm
 	h.e.NotNil(h.consensus.DelayedSequencer, "%s runs no delayed sequencer", h.name)
 	// Subscribe before the first read, so a change in between wakes the wait
 	// rather than being missed.
-	changed, unsubscribe := h.execNode.SubscribeWaitingForFilteredTx(nil)
+	exec := h.gethExec()
+	changed, unsubscribe := exec.SubscribeWaitingForFilteredTx(nil)
 	defer unsubscribe()
 	h.e.Require(h.e.await(waitSpec{
 		node:    h.name,
 		desc:    "delayed sequencer to " + desc,
 		signals: []<-chan struct{}{changed},
 		check: func() (bool, string, error) {
-			hashes, waiting := h.execNode.WaitingForFilteredTx(nil)
+			hashes, waiting := exec.WaitingForFilteredTx(nil)
 			return accept(hashes, waiting), fmt.Sprintf("halted %v on %v", waiting, hashes), nil
 		},
 	}))
