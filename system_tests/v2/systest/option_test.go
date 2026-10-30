@@ -5,6 +5,7 @@ package systest
 
 import (
 	"log/slog"
+	"maps"
 	"math/big"
 	"testing"
 	"time"
@@ -33,6 +34,8 @@ func TestDoublePinPanics(t *testing.T) {
 		{"Named twice", []TestOption{Named("A"), Named("B")}, "Named applied twice"},
 		{"WithExclusive twice", []TestOption{WithExclusive(), WithExclusive()}, "WithExclusive applied twice"},
 		{"WithLogCapture twice", []TestOption{WithLogCapture(slog.LevelInfo), WithLogCapture(slog.LevelInfo)}, "WithLogCapture applied twice"},
+		{"RequireFork with two forks across WithL1 calls", []TestOption{WithL1(RequireFork(forks.Amsterdam)), WithL1(RequireFork(forks.Osaka))}, "RequireFork(osaka) conflicts with RequireFork(amsterdam)"},
+		{"RequireFork with two forks in one WithL1", []TestOption{WithL1(RequireFork(forks.Amsterdam), RequireFork(forks.Osaka))}, "RequireFork(osaka) conflicts with RequireFork(amsterdam)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -162,7 +165,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 	WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true})(b)
 	WithoutChainOwner()(b)
 	WithRPCEndpoints()(b)
-	WithL1HTTP()(b)
+	WithL1(OverHTTP())(b)
 	WithModuleRoot("mel")(b)
 	spec := b.freeze("")
 	if spec.arbOSInit == nil || !spec.arbOSInit.TransactionFilteringEnabled {
@@ -175,7 +178,7 @@ func TestOptionsCarryToSpec(t *testing.T) {
 		t.Fatal("WithRPCEndpoints did not set Spec.ExposeRPC")
 	}
 	if !spec.l1HTTP {
-		t.Fatal("WithL1HTTP did not set Spec.l1HTTP")
+		t.Fatal("OverHTTP did not set Spec.l1HTTP")
 	}
 	if spec.moduleRoot != "mel" {
 		t.Fatalf("Spec.moduleRoot = %q, want mel", spec.moduleRoot)
@@ -317,9 +320,6 @@ func TestParentChainOptionsAddTheParentChain(t *testing.T) {
 		name string
 		opt  TestOption
 	}{
-		{"RequireL1Fork", RequireL1Fork(forks.Amsterdam)},
-		{"WithL1GenesisOverrides", WithL1GenesisOverrides(map[string]any{"amsterdamTime": uint64(1)})},
-		{"WithL1HTTP", WithL1HTTP()},
 		{"WithModuleRoot", WithModuleRoot("mel")},
 		{"WithRollupConfigOverride", WithRollupConfigOverride(func(*rollupgen.Config) {})},
 		{"WithValidation", WithValidation()},
@@ -382,7 +382,7 @@ func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
 	}
 }
 
-func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
+func TestRequireForkSkipsOtherPresets(t *testing.T) {
 	cases := []struct {
 		name     string
 		envFork  string
@@ -396,12 +396,42 @@ func TestRequireL1ForkSkipsOtherPresets(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("NITRO_TEST_L1_FORK", c.envFork)
 			b := newBuilder()
-			WithL1()(b)
-			RequireL1Fork(forks.Amsterdam)(b)
+			WithL1(RequireFork(forks.Amsterdam))(b)
 			if got, optedOut := b.shouldSkip(scheduleParams{AllCategories: true}); (got != "") != c.wantSkip || optedOut {
 				t.Fatalf("shouldSkip = %q, opted out %v, want a skip: %v, not opted out", got, optedOut, c.wantSkip)
 			}
 		})
+	}
+}
+
+func TestWithL1Accumulates(t *testing.T) {
+	t.Setenv("NITRO_TEST_L1_FORK", "osaka")
+	b := newBuilder()
+	WithL1(OverHTTP(), GenesisOverrides(map[string]any{"a": 1, "b": 2}))(b)
+	WithL1(GenesisOverrides(map[string]any{"b": 3}), RequireFork(forks.Amsterdam))(b)
+	WithL1(RequireFork(forks.Amsterdam))(b)
+	spec := b.freeze("")
+	if !spec.l1HTTP {
+		t.Fatal("OverHTTP from the first WithL1 call was lost")
+	}
+	if want := map[string]any{"a": 1, "b": 3}; !maps.Equal(spec.l1GenesisOverrides, want) {
+		t.Fatalf("genesis overrides = %v, want %v", spec.l1GenesisOverrides, want)
+	}
+	if got, _ := b.shouldSkip(scheduleParams{AllCategories: true}); got == "" {
+		t.Fatal("RequireFork(Amsterdam) must skip the test on the osaka preset")
+	}
+}
+
+func TestWithL1BesideARoleSetsItsParentChain(t *testing.T) {
+	b := newBuilder()
+	WithSequencer(Validates())(b)
+	WithL1(OverHTTP())(b)
+	b.validate()
+	if got := b.topology(); got != TopologyL1L2 {
+		t.Fatalf("topology = %v, want TopologyL1L2", got)
+	}
+	if !b.freeze("").l1HTTP {
+		t.Fatal("OverHTTP beside Validates did not reach the parent chain")
 	}
 }
 

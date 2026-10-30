@@ -403,7 +403,7 @@ fn stylus_call_trampoline<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
 ) -> SubCallResult
 where
     BlockEnv: BlockEnvironment,
-    TxEnv: revm::context::Transaction,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -722,7 +722,7 @@ fn stylus_create_trampoline<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
 ) -> SubCreateResult
 where
     BlockEnv: BlockEnvironment,
-    TxEnv: revm::context::Transaction,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -948,7 +948,7 @@ fn run_evm_bytecode<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
 ) -> InterpreterResult
 where
     BlockEnv: BlockEnvironment,
-    TxEnv: revm::context::Transaction,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -970,6 +970,8 @@ where
         caller_address: inputs.caller,
         input: inputs.input.clone(),
         call_value,
+        // Both callers take the frame's journal checkpoint first, which bumps the depth.
+        depth: context.journaled_state.inner.depth.saturating_sub(1),
     };
 
     let spec = context.cfg.spec();
@@ -1198,7 +1200,7 @@ fn execute_stylus_program<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
 ) -> InterpreterResult
 where
     BlockEnv: BlockEnvironment,
-    TxEnv: revm::context::Transaction,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -1653,7 +1655,7 @@ fn build_evm_data<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
 ) -> EvmData
 where
     BlockEnv: BlockEnvironment,
-    TxEnv: revm::context::Transaction,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -1768,7 +1770,7 @@ impl<BlockEnv, TxEnv, CfgEnv, DB, Chain>
     for ArbPrecompilesMap
 where
     BlockEnv: BlockEnvironment,
-    TxEnv: revm::context::Transaction,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {

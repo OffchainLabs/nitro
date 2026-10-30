@@ -257,12 +257,14 @@ mod tests {
     use reth_db::mdbx::DatabaseArguments;
     use reth_db_common::init::init_genesis_with_settings;
     use reth_provider::{
-        AccountReader, BlockHashReader, MetadataProvider, ProviderError, StageCheckpointReader,
-        StorageSettings,
+        AccountReader, BlockHashReader, MetadataProvider, ProviderError, PruneCheckpointReader,
+        StageCheckpointReader, StateProviderFactory, StorageSettings,
+        providers::BlockchainProvider,
         test_utils::{
             create_test_provider_factory, create_test_provider_factory_with_chain_spec_and_db_args,
         },
     };
+    use reth_prune::PruneSegment;
     use serde_json::json;
 
     use super::*;
@@ -612,13 +614,20 @@ mod tests {
                 "{segment:?} must reach the import block"
             );
         }
-        let error = provider_factory
+        let error = BlockchainProvider::new(provider_factory.clone())
+            .expect("blockchain provider")
             .history_by_block_number(22_207_816)
             .expect("historical provider")
             .basic_account(&EXPORTED_ACCOUNT)
             .expect_err("Classic-era state must be reported as pruned");
         assert!(
-            matches!(error, ProviderError::StateAtBlockPruned(22_207_817)),
+            matches!(
+                error,
+                ProviderError::InsufficientChangesets {
+                    requested: 22_207_816,
+                    ref available,
+                } if *available == (22_207_817..=22_207_817)
+            ),
             "{error}"
         );
     }
@@ -839,15 +848,16 @@ mod tests {
                 "{segment:?} must reach the import block"
             );
         }
-        let error = factory
-            .history_by_block_number(0)
-            .expect("historical provider")
-            .basic_account(&first)
-            .expect_err("Classic-era state must be reported as pruned");
-        assert!(
-            matches!(error, ProviderError::StateAtBlockPruned(1)),
-            "{error}"
-        );
+        for segment in [PruneSegment::AccountHistory, PruneSegment::StorageHistory] {
+            assert_eq!(
+                provider
+                    .get_prune_checkpoint(segment)
+                    .unwrap()
+                    .and_then(|checkpoint| checkpoint.block_number),
+                Some(1),
+                "{segment:?} history must be sealed at the import block"
+            );
+        }
     }
 
     #[test]

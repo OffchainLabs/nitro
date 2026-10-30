@@ -170,7 +170,7 @@ func TestL1AdvanceBlocksCommitsEmptyBlocks(t *testing.T) {
 }
 
 func TestL1HTTPEndpointServesTheChain(t *testing.T) {
-	h := newTestL1(t, WithL1HTTP())
+	h := newTestL1(t, WithL1(OverHTTP()))
 	client := dialOptional(t, h.HTTPEndpoint())
 	t.Cleanup(client.Close)
 
