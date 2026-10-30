@@ -556,20 +556,6 @@ func RequireFork(fork forks.Fork) L1Option {
 	}
 }
 
-// WithL1GenesisOverrides is WithL1(GenesisOverrides(overrides)) under its older name.
-//
-// Deprecated: Use WithL1(GenesisOverrides(overrides)).
-func WithL1GenesisOverrides(overrides map[string]any) TestOption {
-	return WithL1(GenesisOverrides(overrides))
-}
-
-// WithL1HTTP is WithL1(OverHTTP()) under its older name.
-//
-// Deprecated: Use WithL1(OverHTTP()).
-func WithL1HTTP() TestOption {
-	return WithL1(OverHTTP())
-}
-
 // WithModuleRoot deploys the rollup on the machine in target/machines/<machine>, which every
 // validating node then validates on. The machine has to be built before the test binary starts.
 // Panics if empty or applied twice. Implies WithL1.
@@ -583,13 +569,6 @@ func WithModuleRoot(machine string) TestOption {
 		}
 		b.moduleRoot = machine
 	}
-}
-
-// RequireL1Fork is WithL1(RequireFork(fork)) under its older name.
-//
-// Deprecated: Use WithL1(RequireFork(fork)).
-func RequireL1Fork(fork forks.Fork) TestOption {
-	return WithL1(RequireFork(fork))
 }
 
 // WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
