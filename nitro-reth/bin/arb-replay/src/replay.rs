@@ -1,45 +1,72 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+use core::fmt::Debug;
+
 use alloy_consensus::Header;
-use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
+use arb_chain_state::{BlockStateDb, OracleResolver};
+use arb_inbox::{DaReaderRegistry, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
-use arbos::header::{BlockDerivation, derive_next_block, provisional_header};
+use arbos::header::{BlockDerivation, ParentBlock, derive_block};
 use arbos_types::MessageWithMetadata;
 
-use crate::wavm_inbox::WavmInbox;
+use crate::{
+    chain_spec::ReplayChainSpec,
+    execute::{ExecutedBlock, execute_block, slot_reader},
+    wavm_inbox::WavmInbox,
+};
 
 /// Reads the next message off the sequencer inbox.
-pub fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> MessageWithMetadata {
+fn next_message<O: WavmioOracle>(
+    oracle: O,
+    delayed_messages_read: u64,
+    max_uncompressed_batch_size: usize,
+) -> MessageWithMetadata {
     let readers = DaReaderRegistry::new();
     let mut inbox = InboxMultiplexer::new(
         WavmInbox::new(oracle),
         delayed_messages_read,
         &readers,
-        DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
+        max_uncompressed_batch_size,
     );
     inbox
         .pop()
         .expect("the host must serve a message the multiplexer accepts")
 }
 
-/// The next block's header, as far as the parent and the message decide it.
-///
-/// Everything execution settles — the roots, the gas used, the bloom — is left
-/// at its zero value for [`arbos::header::finalize_header`] to fill in.
-pub fn derive_new_block_header(
-    parent_header: &Header,
-    message: &MessageWithMetadata,
-    l2_base_fee: Option<u64>,
-) -> (BlockDerivation, Header) {
-    let parent = parent_header.into();
-    let derived = derive_next_block(parent, &message.message.header);
-    let header = provisional_header(
-        &parent,
-        &derived,
+/// The block replay produced, and the inputs worth reporting alongside it.
+pub struct ReplayedBlock {
+    pub parent: Header,
+    pub derived: BlockDerivation,
+    pub executed: ExecutedBlock,
+}
+
+/// Produces the block the host is asking about: opens the parent's state, reads
+/// the message, derives the header it implies, and executes it.
+pub fn replay_block<O: WavmioOracle + Clone + Debug>(oracle: O) -> ReplayedBlock {
+    let last_block_hash = oracle.last_block_hash();
+    let db = BlockStateDb::open(OracleResolver::new(oracle.clone()), last_block_hash)
+        .expect("the host must serve the block it pinned in register 0");
+    let parent = db.header().clone();
+    let chain_spec = ReplayChainSpec::read(&db);
+
+    let message = next_message(
+        oracle,
+        u64::from_be_bytes(parent.nonce.0),
+        chain_spec.max_uncompressed_batch_size(),
+    );
+    let (derived, provisional) = derive_block(
+        ParentBlock::with_hash(last_block_hash, &parent),
         &message.message.header,
         message.delayed_messages_read,
-        l2_base_fee,
-    );
-    (derived, header)
+        &slot_reader(&db),
+    )
+    .expect("infallible reads");
+    let executed = execute_block(db, &parent, provisional, &derived, &message, &chain_spec);
+
+    ReplayedBlock {
+        parent,
+        derived,
+        executed,
+    }
 }

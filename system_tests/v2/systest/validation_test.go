@@ -90,6 +90,24 @@ func TestValidateToHead(t *testing.T) {
 	}
 }
 
+func TestWaitForValidationNeedsABlockValidator(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, Consensus: &arbnode.Node{}}).WaitForValidation()
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower runs no block validator") {
+		t.Fatalf("failures = %q, want one naming the missing block validator", failures)
+	}
+}
+
+func TestValidateMessageNeedsAValnode(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, Consensus: &arbnode.Node{}}).ValidateMessage(1)
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower has no stateless validator") {
+		t.Fatalf("failures = %q, want one naming the missing valnode", failures)
+	}
+}
+
 func TestFollowerValidatesAddsOneHook(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
 		"follower only":            {WithMultiNode(FollowerValidates())},
@@ -132,7 +150,26 @@ func TestHasUsefulTx(t *testing.T) {
 }
 
 func TestConfigureValidationRejectsEmptyValidationServerConfigs(t *testing.T) {
-	if err := configureValidation(&NodeConfig{Node: &arbnode.Config{}, Exec: &gethexec.Config{}}, "ws://unused", false); err == nil {
+	if err := configureValidation(&NodeConfig{Node: &arbnode.Config{}, Exec: &gethexec.Config{}}, "ws://unused", false, true); err == nil {
+		t.Fatal("want error, got nil")
+	}
+}
+
+func TestConfigureValidationOnRequestLeavesTheBlockValidatorOff(t *testing.T) {
+	cfg := &NodeConfig{Node: arbnode.ConfigDefaultL1Test(), Exec: &gethexec.Config{RecordingDatabase: gethexec.DefaultBlockRecorderConfig}}
+	if err := configureValidation(cfg, "ws://valnode", false, false); err != nil {
+		t.Fatalf("configureValidation: %v", err)
+	}
+	if cfg.Node.BlockValidator.Enable {
+		t.Error("BlockValidator.Enable set on a node that validates on request")
+	}
+	if got := cfg.Node.BlockValidator.ValidationServerConfigs[0].URL; got != "ws://valnode" {
+		t.Errorf("valnode URL = %q, want ws://valnode", got)
+	}
+}
+
+func TestConfigureValidationRejectsEmptyValnodeURL(t *testing.T) {
+	if err := configureValidation(newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1Test(), nil), "", false, true); err == nil {
 		t.Fatal("want error, got nil")
 	}
 }
@@ -173,7 +210,7 @@ func TestConfigureValidationSetsUpNode(t *testing.T) {
 			execCfg.Caching.StateScheme = string(c.scheme)
 			nodeCfg := arbnode.ConfigDefaultL1Test()
 			cfg := &NodeConfig{Node: nodeCfg, Exec: execCfg}
-			if err := configureValidation(cfg, "ws://valnode", c.chainTip); err != nil {
+			if err := configureValidation(cfg, "ws://valnode", c.chainTip, true); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if got := execCfg.RecordingDatabase.Mode; got != c.wantMode {

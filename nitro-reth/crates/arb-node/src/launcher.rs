@@ -55,17 +55,17 @@ use reth_provider::{
     BlockNumReader, StorageSettingsCache,
     providers::{BlockchainProvider, NodeTypesForProvider},
 };
+use reth_storage_overlay::OverlayManager;
 use reth_tasks::TaskExecutor;
 use reth_tokio_util::EventSender;
 use reth_tracing::tracing::{debug, error, info};
-use reth_trie_db::ChangesetCache;
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     engine::{TreeSender, build_arb_engine_orchestrator},
     persistence::{PersistenceService, shutdown_persistence_worker},
-    state_root::{StateRootComputers, StateRootStrategy},
+    state_root::install_serial_state_root,
 };
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
@@ -177,7 +177,9 @@ impl ArbEngineLauncher {
             ..
         } = hooks;
 
-        let changeset_cache = ChangesetCache::new();
+        let overlay_manager = OverlayManager::<N::Primitives>::new(
+            ctx.task_executor.state_trie_overlay_worker_pool(),
+        );
         let disabled_stages = N::disabled_stages();
 
         let ctx = ctx
@@ -187,7 +189,7 @@ impl ArbEngineLauncher {
             .attach(database.clone())
             .with_adjusted_configs()
             .with_provider_factory::<_, <CB::Components as NodeComponents<T>>::Evm>(
-                changeset_cache.clone(),
+                overlay_manager.clone(),
                 rocksdb_provider,
                 disabled_stages,
             )
@@ -289,10 +291,11 @@ impl ArbEngineLauncher {
             .build_tree_validator(
                 &add_ons_ctx,
                 engine_tree_config.clone(),
-                changeset_cache.clone(),
+                overlay_manager.clone(),
             )
             .await?;
 
+        let reorg_overlay_manager = overlay_manager.clone();
         let consensus_engine_stream = UnboundedReceiverStream::from(consensus_engine_rx)
             .maybe_skip_fcu(node_config.debug.skip_fcu)
             .maybe_skip_new_payload(node_config.debug.skip_new_payload)
@@ -300,9 +303,12 @@ impl ArbEngineLauncher {
                 ctx.blockchain_db().clone(),
                 ctx.components().evm_config().clone(),
                 || async {
-                    let reorg_cache = ChangesetCache::new();
                     validator_builder
-                        .build_tree_validator(&add_ons_ctx, engine_tree_config.clone(), reorg_cache)
+                        .build_tree_validator(
+                            &add_ons_ctx,
+                            engine_tree_config.clone(),
+                            reorg_overlay_manager.clone(),
+                        )
                         .await
                 },
                 node_config.debug.reorg_frequency,
@@ -317,18 +323,8 @@ impl ArbEngineLauncher {
             EngineApiKind::Ethereum
         };
 
-        PersistenceService::new(
-            ctx.provider_factory().clone(),
-            changeset_cache.clone(),
-            StateRootStrategy::from_config(&engine_tree_config) == StateRootStrategy::Streaming,
-        )
-        .spawn()?;
-        StateRootComputers::install(
-            ctx.provider_factory().clone(),
-            ctx.task_executor().clone(),
-            ctx.components().evm_config().clone(),
-            &engine_tree_config,
-        )?;
+        PersistenceService::new(ctx.provider_factory().clone(), overlay_manager.clone()).spawn()?;
+        install_serial_state_root(ctx.provider_factory().clone())?;
 
         let (mut orchestrator, arb_tree_sender) = build_arb_engine_orchestrator(
             engine_kind,
@@ -342,10 +338,10 @@ impl ArbEngineLauncher {
             pruner,
             ctx.components().payload_builder_handle().clone(),
             engine_validator,
+            overlay_manager,
             engine_tree_config,
             ctx.sync_metrics_tx(),
             ctx.components().evm_config().clone(),
-            changeset_cache,
             ctx.task_executor().clone(),
         );
 

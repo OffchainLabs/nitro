@@ -19,8 +19,8 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-var withShortFullRetry = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.TransactionFiltering.FilteredTxFullRetryInterval = 200 * time.Millisecond
+var withShortFullRetry = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.TransactionFiltering.FilteredTxFullRetryInterval = 200 * time.Millisecond
 })
 
 func init() {
@@ -28,7 +28,9 @@ func init() {
 	systest.Test(testRunDelayedMessageFilterHaltDoesNotBlockRegularTxs, withFilteredDelayedSequencing)
 	systest.Test(testRunDelayedMessageFilterBypass, withFilteredDelayedSequencing, withFilterer)
 	systest.Test(testRunDisableDelayedSequencingFilterConfig, withFilteredDelayedSequencing,
-		systest.WithExecConfigOverride(func(c *gethexec.Config) { c.TransactionFiltering.DisableDelayedSequencingFilter = true }))
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Exec.TransactionFiltering.DisableDelayedSequencingFilter = true
+		}))
 	systest.Test(testRunDelayedMessageFilterBlocksSubsequent, withFilteredDelayedSequencing, withFilterer)
 	systest.Test(testRunDelayedMessageFilterBatch, withFilteredDelayedSequencing, withFilterer)
 	systest.Test(testRunDelayedMessageFilterNonFilteredPasses, withFilteredDelayedSequencing)

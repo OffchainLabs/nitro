@@ -5,6 +5,7 @@ package systest
 
 import (
 	"context"
+	"math/big"
 	"testing"
 	"time"
 
@@ -36,7 +37,11 @@ func newTestL1(t *testing.T, opts ...TestOption) *L1Handle {
 func TestL1ReorgToMakesTargetTheHead(t *testing.T) {
 	h := newTestL1(t)
 	target := h.HeaderByNumber(nil)
-	h.AdvanceBlocks(3)
+	// Faucet transfers, unlike empty blocks, leave orphaned transactions for the
+	// pool and nonce counters for ReorgTo to recalibrate.
+	for range 3 {
+		h.Send(h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil))
+	}
 
 	h.ReorgTo(target)
 
@@ -120,6 +125,46 @@ func TestL1MineInOneBlockSealsOneBlock(t *testing.T) {
 	for i, tx := range txs {
 		if got := h.EnsureTxSucceeded(tx).BlockNumber.Uint64(); got != want {
 			t.Fatalf("tx %d is in block %d, want %d", i, got, want)
+		}
+	}
+}
+
+func TestL1CommitEmptyBlockSealsOneEmptyBlock(t *testing.T) {
+	h := newTestL1(t)
+	want := h.HeaderByNumber(nil).Number.Uint64() + 1
+
+	if err := h.commitEmptyBlock(h.e.Ctx); err != nil {
+		t.Fatalf("commitEmptyBlock: %v", err)
+	}
+
+	head, err := h.Client.BlockByNumber(h.e.Ctx, nil)
+	if err != nil {
+		t.Fatalf("reading the head: %v", err)
+	}
+	if head.NumberU64() != want {
+		t.Fatalf("head is block %d, want %d", head.NumberU64(), want)
+	}
+	if n := len(head.Transactions()); n != 0 {
+		t.Fatalf("block %d holds %d txs, want none", want, n)
+	}
+}
+
+func TestL1AdvanceBlocksCommitsEmptyBlocks(t *testing.T) {
+	h := newTestL1(t)
+	start := h.HeaderByNumber(nil).Number.Uint64()
+
+	h.AdvanceBlocks(3)
+
+	if got := h.HeaderByNumber(nil).Number.Uint64(); got != start+3 {
+		t.Fatalf("head is block %d, want %d", got, start+3)
+	}
+	for n := start + 1; n <= start+3; n++ {
+		block, err := h.Client.BlockByNumber(h.e.Ctx, new(big.Int).SetUint64(n))
+		if err != nil {
+			t.Fatalf("reading block %d: %v", n, err)
+		}
+		if txs := len(block.Transactions()); txs != 0 {
+			t.Fatalf("block %d holds %d txs, want none", n, txs)
 		}
 	}
 }

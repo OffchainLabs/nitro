@@ -39,10 +39,10 @@ var (
 
 func init() {
 	systest.Test(testRunAddressFilterEmptyList, systest.WithAddressFilter())
-	systest.Test(testRunAddressFilterStaticList, systest.WithExecConfigOverride(func(c *gethexec.Config) {
-		c.TransactionFiltering.Enable = true
-		c.TransactionFiltering.TransactionFiltererRPCClient.URL = gethexec.TransactionFiltererURLNone
-		c.TransactionFiltering.AddressFilter.StaticList = string(hashListJSON(addressfilter.HashingSchemeRawBytesInput, staticListed))
+	systest.Test(testRunAddressFilterStaticList, systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+		c.Exec.TransactionFiltering.Enable = true
+		c.Exec.TransactionFiltering.TransactionFiltererRPCClient.URL = gethexec.TransactionFiltererURLNone
+		c.Exec.TransactionFiltering.AddressFilter.StaticList = string(hashListJSON(addressfilter.HashingSchemeRawBytesInput, staticListed))
 	}))
 	systest.Test(testRunAddressFilterMultiFile, systest.WithPreBuild(twoFileLists))
 	systest.Test(testRunAddressFilterDirectTransferScheme(plaintextLists), systest.Named("AddressFilterDirectTransferPlaintextScheme"),

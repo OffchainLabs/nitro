@@ -47,7 +47,7 @@ func init() {
 	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1())
 	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed())
 	systest.Test(testRunTransactionFeedInactiveSequencer, withTransactionFeed(), systest.WithRPCEndpoints(),
-		systest.WithMultiNode(systest.FollowerSequences()))
+		systest.WithL1(), systest.WithFollower(systest.Sequences()))
 }
 
 func transferToNewAccount(env *systest.Env, name string, amount *big.Int) (*types.Transaction, *types.Receipt) {

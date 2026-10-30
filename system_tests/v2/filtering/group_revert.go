@@ -10,7 +10,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -30,8 +29,8 @@ func init() {
 }
 
 // withTransferRule filters the ERC-20 Transfer event by the addresses in its topics.
-var withTransferRule = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.TransactionFiltering.EventFilter.Rules = []eventfilter.EventRule{transferEventRule("Transfer(address,address,uint256)", 1, 2)}
+var withTransferRule = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.TransactionFiltering.EventFilter.Rules = []eventfilter.EventRule{transferEventRule("Transfer(address,address,uint256)", 1, 2)}
 })
 
 // cleanBeneficiary creates CleanBeneficiary, for a retryable whose own addresses
