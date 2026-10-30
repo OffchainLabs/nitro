@@ -812,9 +812,9 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 
 // releaseWhenReturned frees a pending pair once its queue item has returned its result, which
 // sends on resultChan and closes it. The item can outlive PublishTransaction (a canceled caller,
-// the abort deadline, an answer at execution), so then a goroutine waits for it. No timeout:
-// any deadline taken from the config can end before the item does. Only items a sequencer
-// stopped without a forwarder leaves queued never return; their goroutines end with the process.
+// the request timeout, the abort deadline, an answer at execution), so then a goroutine waits for
+// it. No timeout: any deadline taken from the config can end before the item does, so the
+// goroutine lives exactly as long as the item.
 func releaseWhenReturned(resultChan <-chan error, release func()) {
 	select {
 	case <-resultChan:

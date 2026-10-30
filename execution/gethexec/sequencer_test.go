@@ -969,6 +969,51 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	}
 }
 
+// An execution waiter returns before its queue item does: the pair stays taken until the item
+// returns its result.
+func TestPublishTransactionKeepsPairAfterExecutionAnswer(t *testing.T) {
+	engine := newTestRecorderEngine(t, 0)
+	config := DefaultSequencerConfig
+	seq, err := NewSequencer(engine, nil, func() *SequencerConfig { return &config }, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := types.LatestSigner(engine.bc.Config())
+	tx := types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
+		ChainID:   engine.bc.Config().ChainID,
+		Nonce:     0,
+		GasTipCap: big.NewInt(10),
+		GasFeeCap: big.NewInt(100),
+		Gas:       21000,
+	})
+	sender, err := types.Sender(signer, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := seq.PublishTransaction(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
+		result <- err
+	}()
+	waitForQueuedTxCount(t, seq, 1)
+	item := <-seq.txQueue
+	item.publishExecution(submissionResult{Receipt: map[string]interface{}{}})
+	if res := awaitResult(t, result, "execution waiter"); res != nil {
+		t.Fatalf("execution waiter = %v, want nil", res)
+	}
+
+	if _, err := seq.pendingTxs.admit(sender, tx, orderingStrategyFIFO); !errors.Is(err, txpool.ErrAlreadyKnown) {
+		t.Errorf("resubmitting while the item is live = %v, want ErrAlreadyKnown", err)
+	}
+	item.returnResult(nil)
+	waitForPendingTxsLen(t, seq, 0)
+}
+
 func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 	ctx := context.Background()
 	engine := newTestRecorderEngine(t, 0)
