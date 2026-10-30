@@ -27,10 +27,10 @@ import (
 	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
 
-func TestWithValidationStampsBuilder(t *testing.T) {
+func TestValidatingSequencerStampsBuilder(t *testing.T) {
 	b := newBuilder()
 	WithL1()(b)
-	WithValidation()(b)
+	WithSequencer(Validates())(b)
 	b.validate()
 	if !b.sequencer.validates {
 		t.Error("validation not set")
@@ -122,10 +122,10 @@ func TestRecordBlockInputsNeedsAValnodeWithoutTheFlag(t *testing.T) {
 
 func TestFollowerValidatesAddsOneHook(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
-		"follower only":            {WithMultiNode(FollowerValidates())},
-		"two validating followers": {WithMultiNode(FollowerValidates()), WithMultiNode(FollowerValidates())},
-		"WithValidation first":     {WithValidation(), WithMultiNode(FollowerValidates())},
-		"WithValidation last":      {WithMultiNode(FollowerValidates()), WithValidation()},
+		"follower only":              {WithFollower(Validates())},
+		"two validating followers":   {WithFollower(Validates()), WithFollower(Validates())},
+		"validating sequencer first": {WithSequencer(Validates()), WithFollower(Validates())},
+		"validating sequencer last":  {WithFollower(Validates()), WithSequencer(Validates())},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBuilder()
@@ -247,8 +247,8 @@ func TestConfigureValidationSetsUpNode(t *testing.T) {
 func TestValidationOptionPanics(t *testing.T) {
 	mustPanic(t, "Validates given twice to one node", func() {
 		b := newBuilder()
-		WithValidation()(b)
-		WithValidation()(b)
+		WithSequencer(Validates())(b)
+		WithSequencer(Validates())(b)
 	})
 	mustPanic(t, "WithChainTipBlockRecorder applied twice", func() {
 		b := newBuilder()
@@ -265,9 +265,9 @@ func TestValidationOptionPanics(t *testing.T) {
 
 func TestValidatorStampsSpec(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
-		"sequencer": {WithL1(), WithValidation()},
-		"follower":  {WithMultiNode(FollowerValidates())},
-		"staker":    {WithStakingValidation()},
+		"sequencer": {WithL1(), WithSequencer(Validates())},
+		"follower":  {WithFollower(Validates())},
+		"staker":    {WithFollower(Stakes())},
 	} {
 		b := newBuilder()
 		WithValidatorKind(ValidatorArbitrator)(b)
@@ -281,7 +281,7 @@ func TestValidatorStampsSpec(t *testing.T) {
 	}
 	jit := newBuilder()
 	WithL1()(jit)
-	WithValidation()(jit)
+	WithSequencer(Validates())(jit)
 	if got := jit.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorJIT {
 		t.Errorf("default validator = %v, want jit", got)
 	}
@@ -305,7 +305,8 @@ func TestValidatorOptionPanics(t *testing.T) {
 	})
 	mustPanic(t, "WithValidatorKind requires a validating node", func() {
 		b := newBuilder()
-		WithMultiNode()(b)
+		WithL1()(b)
+		WithFollower()(b)
 		WithValidatorKind(ValidatorArbitrator)(b)
 		b.validate()
 	})
@@ -319,8 +320,8 @@ func TestValidatorOptionPanics(t *testing.T) {
 
 func TestValidationTopologyOrderIndependent(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
-		"validation first": {WithValidation(), WithMultiNode()},
-		"topology first":   {WithMultiNode(), WithValidation()},
+		"validation first": {WithSequencer(Validates()), WithL1(), WithFollower()},
+		"topology first":   {WithL1(), WithFollower(), WithSequencer(Validates())},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBuilder()
@@ -342,12 +343,12 @@ func TestBlockRecorderPerCell(t *testing.T) {
 		sp           scheduleParams
 		wantChainTip bool
 	}{
-		{"validation on pinned path", []TestOption{WithL1(), WithStateScheme(StateSchemePath), WithValidation()}, scheduleParams{}, true},
-		{"validation on env-default path", []TestOption{WithL1(), WithValidation()}, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}, true},
-		{"staking-validation on forced path", []TestOption{WithStakingValidation()}, scheduleParams{StateScheme: containers.Some(StateSchemePath)}, true},
-		{"follower validation on env-default path", []TestOption{WithMultiNode(FollowerValidates())}, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}, true},
-		{"validation on hash", []TestOption{WithL1(), WithValidation()}, scheduleParams{StateScheme: containers.Some(StateSchemeHash)}, false},
-		{"validation on unresolved scheme", []TestOption{WithL1(), WithValidation()}, scheduleParams{}, false},
+		{"validation on pinned path", []TestOption{WithL1(), WithStateScheme(StateSchemePath), WithSequencer(Validates())}, scheduleParams{}, true},
+		{"validation on env-default path", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}, true},
+		{"staking-validation on forced path", []TestOption{WithFollower(Stakes())}, scheduleParams{StateScheme: containers.Some(StateSchemePath)}, true},
+		{"follower validation on env-default path", []TestOption{WithFollower(Validates())}, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}, true},
+		{"validation on hash", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{StateScheme: containers.Some(StateSchemeHash)}, false},
+		{"validation on unresolved scheme", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{}, false},
 		{"chain-tip option on hash", []TestOption{WithL1(), WithValidation(), WithChainTipBlockRecorder()}, scheduleParams{StateScheme: containers.Some(StateSchemeHash)}, true},
 		{"no validation on path", []TestOption{WithL1(), WithStateScheme(StateSchemePath)}, scheduleParams{}, false},
 	}
@@ -374,7 +375,7 @@ func TestMatrixPathCellValidatesOnChainTip(t *testing.T) {
 	b.name = "M"
 	WithL1()(b)
 	MatrixStateScheme(StateSchemeHash, StateSchemePath)(b)
-	WithValidation()(b)
+	WithSequencer(Validates())(b)
 	dims := b.dims
 	clone := b.clone()
 	clone.dims = dims
@@ -422,9 +423,9 @@ func TestStakingNodeChecks(t *testing.T) {
 
 func TestStakingBesideDeclaredFollowers(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
-		"WithMultiNode then WithStakingValidation": {WithMultiNode(), WithStakingValidation()},
-		"WithStakingValidation then WithMultiNode": {WithStakingValidation(), WithMultiNode()},
-		"two stakers": {WithStakingValidation(), WithStakingValidation()},
+		"a follower then a staker": {WithL1(), WithFollower(), WithFollower(Stakes())},
+		"a staker then a follower": {WithFollower(Stakes()), WithL1(), WithFollower()},
+		"two stakers":              {WithFollower(Stakes()), WithFollower(Stakes())},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBuilder()
@@ -440,10 +441,10 @@ func TestStakingBesideDeclaredFollowers(t *testing.T) {
 }
 
 func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
-	own := func(*Env) error { return nil }
+	own := func(*Env) {}
 	b := newBuilder()
-	WithPostHook(own)(b)
-	WithStakingValidation()(b)
+	WithCheck(own)(b)
+	WithFollower(Stakes())(b)
 	var got []uintptr
 	for _, h := range expandMatrix(b, scheduleParams{})[0].Checks {
 		got = append(got, reflect.ValueOf(h).Pointer())
@@ -455,7 +456,7 @@ func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
 
 	b = newBuilder()
 	WithL1()(b)
-	WithPostHook(own)(b)
+	WithCheck(own)(b)
 	applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
 	checks := expandMatrix(b, scheduleParams{})[0].Checks
 	if len(checks) != 2 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf((*Env).waitFollowersSynced).Pointer() {
@@ -474,7 +475,7 @@ func TestStakesConflicts(t *testing.T) {
 		{"Stakes then Validates", []TestOption{WithSequencer(Stakes()), WithSequencer(Validates())}, "Stakes implies Validates"},
 		{"Stakes with ExecutionClientOnly", []TestOption{WithFollower(Stakes(), ExecutionClientOnly())}, "Stakes conflicts with ExecutionClientOnly"},
 		{"fast confirmation without a staker", []TestOption{WithL1(), WithFastConfirmation()}, "requires a staking node"},
-		{"two fast confirmers", []TestOption{WithStakingValidation(), WithFastConfirmation(), WithSafeFastConfirmationWithoutQuorum()}, "fast confirmation given twice"},
+		{"two fast confirmers", []TestOption{WithFollower(Stakes()), WithFastConfirmation(), WithFastConfirmation(SafeConfirms(1))}, "fast confirmation given twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

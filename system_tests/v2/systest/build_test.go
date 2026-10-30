@@ -332,9 +332,9 @@ func TestSafeConfirmsOwnsEveryStakerAndItsExtraOwners(t *testing.T) {
 		opts []TestOption
 		want []string
 	}{
-		{"validator", []TestOption{WithStakingValidation(), WithFastConfirmation(ValidatorConfirms())}, []string{"Validator"}},
-		{"Safe of two stakers", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"Validator", "Validator2"}},
-		{"Safe without quorum", []TestOption{WithStakingValidation(), WithSafeFastConfirmationWithoutQuorum()}, []string{"Validator", "Validator2"}},
+		{"validator", []TestOption{WithFollower(Stakes()), WithFastConfirmation(ValidatorConfirms())}, []string{"Validator"}},
+		{"Safe of two stakers", []TestOption{WithFollower(Stakes()), WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(0))}, []string{"Validator", "Validator2"}},
+		{"Safe without quorum", []TestOption{WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(1))}, []string{"Validator", "Validator2"}},
 		{"Safe with a staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(2))},
 			[]string{"Validator", "Validator2", "Validator3", "Validator4"}},
 	}
