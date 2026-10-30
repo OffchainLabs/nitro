@@ -257,10 +257,6 @@ func (r *InboxReader) DelayedBridge() *DelayedBridge {
 	return r.delayedBridge
 }
 
-func (r *InboxReader) SequencerInbox() *SequencerInbox {
-	return r.sequencerInbox
-}
-
 func (r *InboxReader) CaughtUp() chan struct{} {
 	return r.caughtUpChan
 }

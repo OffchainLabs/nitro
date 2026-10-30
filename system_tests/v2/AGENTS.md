@@ -32,10 +32,13 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | A node has read at least n delayed messages, the last one matching the parent chain | `WaitForDelayedCount(n)` |
 | A node has stored at least n messages | `WaitForMessageCount(n)`. After a parent-chain reorg, wait on `WaitForBatchCount` first. |
 | A node has read the batch holding message i | `WaitForBatchContaining(i)` |
+| A node has read parent-chain block n, before reading its parent-chain state | `WaitForParentHead(n)` |
 | Followers caught up | `env.WaitForFollowersSync()` |
 | A sequencer holds the coordinator's lockout | `env.WaitForChosenSequencer(h)` |
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
+| L1 blocks | `env.L1.AdvanceBlocks(n)` commits n empty blocks |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
+| The wall clock passes t, for a component no control reaches | `env.WaitForWallClock(t)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
 | A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
 

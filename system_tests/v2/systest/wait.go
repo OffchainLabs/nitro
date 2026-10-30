@@ -12,11 +12,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 )
 
 // backoff parameterises exponential-backoff polling.
@@ -348,6 +350,31 @@ func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 	return batchNum
 }
 
+// WaitForParentHead blocks until this node's parent-chain reader has read block
+// n or later. Node-side reads such as L1 confirmations lag the parent until then.
+func (h *L2Handle) WaitForParentHead(n uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	reader := h.Consensus.L1Reader
+	h.e.NotNil(reader, "%s reads no parent chain headers", h.name)
+	h.e.Require(h.e.await(waitSpec{
+		node: h.name,
+		desc: fmt.Sprintf("parent-chain head at least %d", n),
+		check: func() (bool, string, error) {
+			header, err := reader.LastHeaderWithError()
+			// A failed poll leaves no header. The reader retries it on its own.
+			if header == nil {
+				last := "no header yet"
+				if err != nil {
+					last = err.Error()
+				}
+				return false, last, nil
+			}
+			return header.Number.Uint64() >= n, header.Number.String(), nil
+		},
+	}))
+}
+
 // batchMatchesParent reports whether this node's batch seqNum has the
 // accumulator the parent chain's inbox holds at its head. A parent chain with no
 // batch seqNum is a mismatch, because the inbox reverts a read past its end.
@@ -356,17 +383,20 @@ func (h *L2Handle) batchMatchesParent(source arbnode.ParentChainDataSource, seqN
 	if err != nil {
 		return false, err
 	}
-	at := new(big.Int).SetUint64(head)
-	inbox := h.Consensus.InboxReader.SequencerInbox()
-	parentCount, err := inbox.GetBatchCount(h.e.Ctx, at)
-	if err != nil || parentCount <= seqNum {
+	inbox, err := bridgegen.NewSequencerInboxCaller(h.Consensus.DeployInfo.SequencerInbox, h.parentChain().Client)
+	if err != nil {
+		return false, err
+	}
+	opts := &bind.CallOpts{Context: h.e.Ctx, BlockNumber: new(big.Int).SetUint64(head)}
+	parentCount, err := inbox.BatchCount(opts)
+	if err != nil || parentCount.Uint64() <= seqNum {
 		return false, err
 	}
 	have, err := source.GetBatchAcc(seqNum)
 	if err != nil {
 		return false, ignoreReorgedEntry(err)
 	}
-	want, err := inbox.GetAccumulator(h.e.Ctx, seqNum, at)
+	want, err := inbox.InboxAccs(opts, new(big.Int).SetUint64(seqNum))
 	return err == nil && have == want, err
 }
 
@@ -430,17 +460,20 @@ func (h *L2Handle) delayedMatchesParent(source arbnode.ParentChainDataSource, se
 	if err != nil {
 		return false, err
 	}
-	at := new(big.Int).SetUint64(head)
-	bridge := h.Consensus.InboxReader.DelayedBridge()
-	parentCount, err := bridge.GetMessageCount(h.e.Ctx, at)
-	if err != nil || parentCount <= seqNum {
+	bridge, err := bridgegen.NewBridgeCaller(h.Consensus.DeployInfo.Bridge, h.parentChain().Client)
+	if err != nil {
+		return false, err
+	}
+	opts := &bind.CallOpts{Context: h.e.Ctx, BlockNumber: new(big.Int).SetUint64(head)}
+	parentCount, err := bridge.DelayedMessageCount(opts)
+	if err != nil || parentCount.Uint64() <= seqNum {
 		return false, err
 	}
 	have, err := source.GetDelayedAcc(seqNum)
 	if err != nil {
 		return false, ignoreReorgedEntry(err)
 	}
-	want, err := bridge.GetAccumulator(h.e.Ctx, seqNum, at, common.Hash{})
+	want, err := bridge.DelayedInboxAccs(opts, new(big.Int).SetUint64(seqNum))
 	return err == nil && have == want, err
 }
 
@@ -455,17 +488,14 @@ func ignoreReorgedEntry(err error) error {
 
 // subscribeInbox signals each change trackerSub reports on this node's inbox
 // tracker, and each new parent-chain head, which can bring a message that
-// replaces a stale one. With no tracker under MEL, only the heads signal.
+// replaces a stale one.
 func (h *L2Handle) subscribeInbox(trackerSub func(*arbnode.InboxTracker) (<-chan struct{}, func())) ([]<-chan struct{}, func()) {
 	heads, unsubscribeHeads := h.parentChain().subscribeHeads(h.e.Ctx)
-	if tracker := h.Consensus.InboxTracker; tracker != nil {
-		changes, unsubscribeChanges := trackerSub(tracker)
-		return []<-chan struct{}{heads, changes}, func() {
-			unsubscribeChanges()
-			unsubscribeHeads()
-		}
+	changes, unsubscribeChanges := trackerSub(h.Consensus.InboxTracker)
+	return []<-chan struct{}{heads, changes}, func() {
+		unsubscribeChanges()
+		unsubscribeHeads()
 	}
-	return []<-chan struct{}{heads}, unsubscribeHeads
 }
 
 // WaitForDelayedSequencerHalt blocks until this node's delayed sequencer is halted

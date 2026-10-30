@@ -244,6 +244,26 @@ func (e *Env) Never(desc string, d time.Duration, cond func() bool) {
 	}
 }
 
+// WaitForWallClock blocks until the wall clock passes t. A scenario uses it,
+// not a timer, for a component that reads the wall clock where no control
+// reaches. Fails the test at once if t is past Ctx's deadline.
+func (e *Env) WaitForWallClock(t time.Time) {
+	e.t.Helper()
+	if deadline, ok := e.Ctx.Deadline(); ok && t.After(deadline) {
+		e.Fail("the wall clock can't pass %v before the scenario deadline %v", t, deadline)
+	}
+	// The timer runs on the monotonic clock, so a wall-clock step can fire it early.
+	for wait := time.Until(t); wait > 0; wait = time.Until(t) {
+		timer := time.NewTimer(wait) //nolint:forbidigo // waiting on the wall clock is the point
+		select {
+		case <-timer.C:
+		case <-e.Ctx.Done():
+			timer.Stop()
+			e.Require(e.Ctx.Err(), "waiting for the wall clock to pass %v", t)
+		}
+	}
+}
+
 // TempDir returns a directory removed when the scenario's test ends, after node teardown.
 func (e *Env) TempDir() string {
 	e.t.Helper()
@@ -274,14 +294,7 @@ func (e *Env) WaitForL1State(desc string, fn func() bool) {
 		desc:    desc,
 		signals: []<-chan struct{}{heads},
 		check:   func() (bool, string, error) { return fn(), "", nil },
-		drive: func(ctx context.Context) error {
-			for range l1BlocksPerPoll {
-				if err := e.L1.commitEmptyBlock(ctx); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
+		drive:   func(ctx context.Context) error { return e.L1.commitEmptyBlocks(ctx, l1BlocksPerPoll) },
 	}))
 }
 
@@ -313,7 +326,7 @@ func (e *Env) StateScheme() StateScheme {
 // fails the scenario when no node validates.
 func (e *Env) ValidatorKind() ValidatorKind {
 	e.t.Helper()
-	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates()")
+	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates() or systest.ValidatesOnRequest()")
 	return e.Spec.validator.Unwrap()
 }
 

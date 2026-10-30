@@ -5,24 +5,29 @@ use core::fmt::Debug;
 
 use alloy_consensus::Header;
 use arb_chain_state::{BlockStateDb, OracleResolver};
-use arb_inbox::{DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, mux::InboxMultiplexer};
+use arb_inbox::{DaReaderRegistry, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
-use arbos::header::{BlockDerivation, ParentBlock, derive_block, read_chain_id};
+use arbos::header::{BlockDerivation, ParentBlock, derive_block};
 use arbos_types::MessageWithMetadata;
 
 use crate::{
+    chain_spec::ReplayChainSpec,
     execute::{ExecutedBlock, execute_block, slot_reader},
     wavm_inbox::WavmInbox,
 };
 
 /// Reads the next message off the sequencer inbox.
-fn next_message<O: WavmioOracle>(oracle: O, delayed_messages_read: u64) -> MessageWithMetadata {
+fn next_message<O: WavmioOracle>(
+    oracle: O,
+    delayed_messages_read: u64,
+    max_uncompressed_batch_size: usize,
+) -> MessageWithMetadata {
     let readers = DaReaderRegistry::new();
     let mut inbox = InboxMultiplexer::new(
         WavmInbox::new(oracle),
         delayed_messages_read,
         &readers,
-        DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE,
+        max_uncompressed_batch_size,
     );
     inbox
         .pop()
@@ -43,23 +48,21 @@ pub fn replay_block<O: WavmioOracle + Clone + Debug>(oracle: O) -> ReplayedBlock
     let db = BlockStateDb::open(OracleResolver::new(oracle.clone()), last_block_hash)
         .expect("the host must serve the block it pinned in register 0");
     let parent = db.header().clone();
+    let chain_spec = ReplayChainSpec::read(&db);
 
-    let message = next_message(oracle, u64::from_be_bytes(parent.nonce.0));
-    let (derived, provisional, chain_id) = {
-        let reader = slot_reader(&db);
-        let (derived, provisional) = derive_block(
-            ParentBlock::with_hash(last_block_hash, &parent),
-            &message.message.header,
-            message.delayed_messages_read,
-            &reader,
-        )
-        .expect("infallible reads");
-        let chain_id = read_chain_id(&reader)
-            .expect("infallible reads")
-            .expect("ArbOS state must carry a chain id");
-        (derived, provisional, chain_id)
-    };
-    let executed = execute_block(db, &parent, provisional, &derived, &message, chain_id);
+    let message = next_message(
+        oracle,
+        u64::from_be_bytes(parent.nonce.0),
+        chain_spec.max_uncompressed_batch_size(),
+    );
+    let (derived, provisional) = derive_block(
+        ParentBlock::with_hash(last_block_hash, &parent),
+        &message.message.header,
+        message.delayed_messages_read,
+        &slot_reader(&db),
+    )
+    .expect("infallible reads");
+    let executed = execute_block(db, &parent, provisional, &derived, &message, &chain_spec);
 
     ReplayedBlock {
         parent,

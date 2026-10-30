@@ -171,7 +171,7 @@ func effectiveAxes(base *builder, sp scheduleParams) [][]axisVariant {
 	if len(sp.MatrixDBs) > 0 && base.dbEngine.IsNone() {
 		replaceAxis(axisDBEngine, "db-engine", mkDBEngineAxis(sp.MatrixDBs))
 	}
-	if len(sp.MatrixValidators) > 0 && base.validator.IsNone() && base.validates() {
+	if len(sp.MatrixValidators) > 0 && base.validator.IsNone() && base.usesValnode() {
 		replaceAxis(axisValidator, "validator", mkValidatorAxis(sp.MatrixValidators))
 	}
 	var out [][]axisVariant
