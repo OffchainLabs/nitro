@@ -128,7 +128,7 @@ func testRunManualRedeemGroupRevert(env *systest.Env) {
 
 	requireTicketExists(env, ticketId)
 	env.EqualBig(targetBefore, env.L2.BalanceAt(target), "the group revert should leave the target untouched")
-	env.Zero(redeemCleanly(env, "CleanRedeemer", ticketId), "the dropped redeem's try should be rolled back")
+	env.Zero(redeemCleanly(env, "CleanRedeemer", ticketId, 0), "the dropped redeem's try should be rolled back")
 }
 
 // testRunDelayedManualRedeemGroupRevert checks a redeem sent as a delayed signed tx.
@@ -154,7 +154,7 @@ func testRunDelayedManualRedeemGroupRevert(env *systest.Env) {
 	requireTicketExists(env, ticketId)
 	requireBeneficiary(env, ticketId, beneficiary, "the submission was in an earlier block, so its beneficiary stays")
 	env.EqualBig(targetBefore, env.L2.BalanceAt(target), "the filtered target should be untouched")
-	env.Zero(redeemCleanly(env, "CleanRedeemer", ticketId), "the filtered redeem's try should be rolled back")
+	env.Zero(redeemCleanly(env, "CleanRedeemer", ticketId, 0), "the filtered redeem's try should be rolled back")
 }
 
 // testRunRetryableGroupRevertDoesNotAffectCleanRetryable checks that a dirty
@@ -245,5 +245,5 @@ func testRunRetryableGroupRevertWithChainedRedeems(env *systest.Env) {
 	verifyCascadingRedeemFiltered(env, ticketA, recipient)
 
 	requireTicketExists(env, ticketB)
-	env.Zero(redeemCleanly(env, "Redeemer", ticketB), "the chained redeem's try on B should be rolled back")
+	env.Zero(redeemCleanly(env, "Redeemer", ticketB, 0), "the chained redeem's try on B should be rolled back")
 }

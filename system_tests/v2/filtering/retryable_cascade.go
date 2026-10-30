@@ -136,7 +136,7 @@ func testRunRetryableFiltering(c cascade) systest.Scenario {
 		for _, ticket := range tickets {
 			requireTicketExists(env, ticket)
 		}
-		redeemCleanly(env, "CleanRedeemer", tickets[len(tickets)-1])
+		redeemCleanly(env, "CleanRedeemer", tickets[len(tickets)-1], redeemGas)
 	}
 }
 
@@ -185,7 +185,7 @@ func testRunRetryableFilteringFanoutAutoRedeem(dirtyFirst bool) systest.Scenario
 
 		requireTicketExists(env, clean)
 		requireTicketExists(env, dirty)
-		redeemCleanly(env, "CleanRedeemer", ticketA)
+		redeemCleanly(env, "CleanRedeemer", ticketA, redeemGas)
 	}
 }
 
@@ -205,7 +205,7 @@ func testRunRetryableFilteringAutoRedeemFilteredDepth1_Create2(env *systest.Env)
 	verifyCascadingRedeemFiltered(env, ticketA, recipient)
 	env.Empty(env.L2.CodeAt(created, nil), "the reverted redeem should deploy no contract")
 
-	redeemCleanly(env, "CleanRedeemer", ticketA)
+	redeemCleanly(env, "CleanRedeemer", ticketA, 0)
 	env.NotEmpty(env.L2.CodeAt(created, nil), "the clean redeem should deploy the contract")
 }
 
@@ -228,7 +228,7 @@ func testRunRetryableFilteringAutoRedeemCascadeWithCallValue(env *systest.Env) {
 
 	env.EqualBig(callValue, env.L2.BalanceAt(escrowB), "B's escrow should keep the call value")
 	requireTicketExists(env, ticketB)
-	redeemCleanly(env, "CleanRedeemer", ticketA)
+	redeemCleanly(env, "CleanRedeemer", ticketA, redeemGas)
 	env.Zero(env.L2.BalanceAt(escrowB).Sign(), "the clean redeem should drain B's escrow")
 }
 
@@ -253,7 +253,7 @@ func testRunRetryableFilteringL2ManualRedeemCascadeWithCallValue(env *systest.En
 
 	env.EqualBig(callValue, env.L2.BalanceAt(escrowB), "B's escrow should keep the call value")
 	requireTicketExists(env, ticketB)
-	redeemCleanly(env, "CleanRedeemer", ticketA)
+	redeemCleanly(env, "CleanRedeemer", ticketA, redeemGas)
 	env.Zero(env.L2.BalanceAt(escrowB).Sign(), "the clean redeem should drain B's escrow")
 }
 
@@ -357,7 +357,7 @@ func testRunRetryableFilteringAutoRedeemCascadeDepth3_NumTriesReset(env *systest
 
 	requireTicketExists(env, ticketB)
 	requireTicketExists(env, ticketC)
-	env.Equal(uint64(1), redeemCleanly(env, "CleanRedeemer", ticketC), "C's try count should be back to its one failed try")
+	env.Equal(uint64(1), redeemCleanly(env, "CleanRedeemer", ticketC, 0), "C's try count should be back to its one failed try")
 	requireTicketDeleted(env, ticketC)
 }
 
@@ -383,7 +383,7 @@ func testRunRetryableFilteringL2ContractChainToRedeemFiltered(env *systest.Env) 
 	env.ErrorContains(err, "cascading redeem filtered", "a redeem behind two contract calls")
 
 	requireTicketExists(env, ticketId)
-	redeemCleanly(env, "CleanRedeemer", ticketId)
+	redeemCleanly(env, "CleanRedeemer", ticketId, redeemGas)
 }
 
 // testRunRetryableFilteringFanoutL2ManualRedeemDirtyLast checks a manual redeem of A,
@@ -410,5 +410,5 @@ func testRunRetryableFilteringFanoutL2ManualRedeemDirtyLast(env *systest.Env) {
 	for _, ticket := range []common.Hash{ticketA, clean, dirty} {
 		requireTicketExists(env, ticket)
 	}
-	redeemCleanly(env, "CleanRedeemer", ticketA)
+	redeemCleanly(env, "CleanRedeemer", ticketA, redeemGas)
 }

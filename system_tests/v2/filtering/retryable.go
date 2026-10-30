@@ -73,12 +73,13 @@ func submitRetryableWithoutAutoRedeem(env *systest.Env, to common.Address, callV
 
 // redeemCleanly clears the filter and redeems ticketId from a new account, then
 // returns the redeem's sequence number, which counts the ticket's earlier tries.
-func redeemCleanly(env *systest.Env, redeemer string, ticketId common.Hash) uint64 {
+// A zero gasLimit estimates it, and estimation fails if the retry fails.
+func redeemCleanly(env *systest.Env, redeemer string, ticketId common.Hash, gasLimit uint64) uint64 {
 	env.L2.SetFilteredAddresses()
 	env.L2.Info.GenerateAccount(redeemer)
 	env.L2.TransferBalance("Owner", redeemer, big.NewInt(1e18))
 	opts := env.L2.TransactOpts(redeemer)
-	opts.GasLimit = redeemGas
+	opts.GasLimit = gasLimit
 	return redeemScheduledSeqNum(env, env.L2.Succeeds(arbRetryableTx(env).Redeem(&opts, ticketId)))
 }
 
