@@ -18,6 +18,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 )
 
@@ -496,6 +497,61 @@ func (h *L2Handle) subscribeInbox(trackerSub func(*arbnode.InboxTracker) (<-chan
 		unsubscribeChanges()
 		unsubscribeHeads()
 	}
+}
+
+// WaitForSequencerQueue blocks until at least n txs sit in this paused sequencer's incoming queue.
+// It fails at once on an active sequencer, whose turns drain the queue as it fills.
+func (h *L2Handle) WaitForSequencerQueue(n int) {
+	h.e.t.Helper()
+	seq := h.sequencer()
+	h.e.Require(h.e.await(waitSpec{
+		node: h.name,
+		desc: fmt.Sprintf("at least %d txs in the paused sequencer's queue", n),
+		check: func() (bool, string, error) {
+			if seq.IsActive() {
+				return false, "", errors.New("the sequencer is active")
+			}
+			count := seq.QueuedTxCount()
+			return count >= n, fmt.Sprint(count), nil
+		},
+	}))
+}
+
+// WaitForSequencerQuiescent blocks until this sequencer has no regular tx queued, apart from parked
+// nonce failures, and no sequencing turn running or waiting for EndSequencing. It fails at once on
+// a paused sequencer that forwards, and on one that holds queued txs with no forwarder.
+func (h *L2Handle) WaitForSequencerQuiescent() {
+	h.e.t.Helper()
+	seq := h.sequencer()
+	h.e.Require(h.e.await(waitSpec{
+		node: h.name,
+		desc: "the sequencer to go quiescent",
+		check: func() (bool, string, error) {
+			// A forwarding sequencer's txs are sequenced on its forward target, which this wait doesn't watch.
+			if !seq.IsActive() && seq.ForwardTarget() != "" {
+				return false, "", errors.New("the sequencer is paused and forwarding")
+			}
+			if seq.QuiescentForTesting() {
+				return true, "", nil
+			}
+			pending := seq.PendingRegularTxCountForTesting()
+			if pending > 0 && !seq.IsActive() {
+				return false, "", fmt.Errorf("%d txs are queued on a paused sequencer with no forwarder", pending)
+			}
+			if pending == 0 {
+				return false, "a sequencing turn or forwarding pass still open", nil
+			}
+			return false, fmt.Sprintf("%d regular txs queued", pending), nil
+		},
+	}))
+}
+
+// sequencer returns this node's in-process sequencer, and fails the scenario when it has none.
+func (h *L2Handle) sequencer() *gethexec.Sequencer {
+	h.e.t.Helper()
+	h.e.NotNil(h.ExecNode, "%s runs on an external execution client, whose sequencer the harness can't read", h.name)
+	h.e.NotNil(h.ExecNode.Sequencer, "%s doesn't sequence", h.name)
+	return h.ExecNode.Sequencer
 }
 
 // WaitForDelayedSequencerHalt blocks until this node's delayed sequencer is halted

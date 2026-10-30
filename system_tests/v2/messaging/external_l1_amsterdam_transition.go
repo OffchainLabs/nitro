@@ -22,9 +22,10 @@ var amsterdamTime = uint64(time.Now().Unix()) + 30000 // #nosec G115 -- current 
 
 func init() {
 	systest.Test(testRunExternalL1AmsterdamTransition,
-		systest.WithL1(),
-		systest.RequireL1Fork(forks.Amsterdam),
-		systest.WithL1GenesisOverrides(map[string]any{"amsterdamTime": amsterdamTime}),
+		systest.WithL1(
+			systest.RequireFork(forks.Amsterdam),
+			systest.GenesisOverrides(map[string]any{"amsterdamTime": amsterdamTime}),
+		),
 		// The time jump puts the L1 head ~8h ahead of the wall clock; the
 		// sequencer refuses to sequence when the L1 timestamp is more than
 		// max-acceptable-timestamp-delta ahead of local time.

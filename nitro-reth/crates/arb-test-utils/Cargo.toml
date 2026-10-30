@@ -16,6 +16,7 @@ arb-chain-state = { workspace = true, features = ["test-utils"] }
 arb-chainspec = { workspace = true }
 arb-inbox = { workspace = true, features = ["test-utils"] }
 arb-storage = { workspace = true }
+arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }

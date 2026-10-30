@@ -82,6 +82,7 @@ fn run() -> eyre::Result<()> {
     }
 
     DefaultEngineValues::default()
+        .with_num_state_masking_blocks(0)
         .with_storage_worker_count(Some(DEFAULT_STORAGE_PROOF_WORKERS))
         .with_account_worker_count(Some(DEFAULT_ACCOUNT_PROOF_WORKERS))
         .try_init()

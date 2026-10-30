@@ -26,6 +26,8 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` |
 | Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
 | Tx never included | `RequireNoReceipt` |
+| The sequencer finished with every tx it received, before a negative assertion | `WaitForSequencerQuiescent()` |
+| n txs in a paused sequencer's queue | `WaitForSequencerQueue(n)` |
 | State no other wait in this table covers | `env.WaitFor(desc, fn, wake...)`. Pass a `changefeed.Feed` channel the test's own component notifies. |
 | Needs L1 blocks (confirmations, one contract's storage) | `env.WaitForL1State(desc, fn)`. It wakes on each L1 head and mines five empty L1 blocks on every backoff tick after the first. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
 | A node has read at least n batches, the last one matching the parent chain | `WaitForBatchCount(n)` |
