@@ -46,12 +46,16 @@ COPY contracts-legacy/package.json contracts-legacy/yarn.lock contracts-legacy/
 RUN cd contracts-legacy && yarn install
 COPY contracts/package.json contracts/yarn.lock contracts/
 RUN cd contracts && yarn install
+COPY contracts-mel0/package.json contracts-mel0/yarn.lock contracts-mel0/
+RUN cd contracts-mel0 && yarn install
 COPY contracts-legacy contracts-legacy/
 COPY contracts-local contracts-local/
 COPY contracts contracts/
+COPY contracts-mel0 contracts-mel0/
 COPY safe-smart-account safe-smart-account/
 RUN cd safe-smart-account && npm install
 COPY scripts/npm-ci-bounded.sh scripts/
+COPY solgen/generations.json solgen/
 COPY Makefile .
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-solidity
 
@@ -103,14 +107,15 @@ COPY ./contracts-legacy/package.json ./contracts-legacy/yarn.lock ./contracts-le
 COPY ./contracts-legacy/src/precompiles/ ./contracts-legacy/src/precompiles/
 COPY ./contracts-local/src/precompiles/ ./contracts-local/src/precompiles/
 COPY ./contracts-local/lib/ ./contracts-local/lib/
-COPY ./contracts/src/precompiles/ ./contracts/src/precompiles/
 COPY ./contracts/package.json ./contracts/yarn.lock ./contracts/
 COPY ./safe-smart-account ./safe-smart-account
-COPY ./solgen/gen.go ./solgen/
+COPY ./solgen/gen.go ./solgen/generations.json ./solgen/
 COPY ./go-ethereum ./go-ethereum
 COPY scripts/remove_reference_types.sh scripts/
 COPY --from=brotli-wasm-export / target/
 COPY --from=contracts-builder workspace/contracts-local/out/precompiles/ contracts-local/out/precompiles/
+COPY --from=contracts-builder workspace/contracts/build/contracts/src/ contracts/build/contracts/src/
+COPY --from=contracts-builder workspace/contracts-mel0/build/contracts/src/ contracts-mel0/build/contracts/src/
 COPY --from=contracts-builder workspace/contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/UpgradeExecutor.json contracts/
 COPY --from=contracts-builder workspace/contracts-legacy/build/contracts/src/precompiles/ contracts-legacy/build/contracts/src/precompiles/
 COPY --from=contracts-builder workspace/.make/ .make/
@@ -184,7 +189,6 @@ COPY --from=wasm-libs-builder /workspace/crates/caller-env crates/caller-env
 COPY --from=wasm-libs-builder /workspace/.make/ .make/
 COPY ./Makefile ./
 COPY ./solgen ./solgen
-COPY ./contracts ./contracts
 COPY ./contracts-legacy ./contracts-legacy
 COPY ./contracts-local ./contracts-local
 COPY ./safe-smart-account ./safe-smart-account
@@ -245,6 +249,9 @@ RUN go mod download
 COPY . ./
 COPY --from=contracts-builder workspace/contracts/build/ contracts/build/
 COPY --from=contracts-builder workspace/contracts/out/ contracts/out/
+COPY --from=contracts-builder workspace/contracts-mel0/build/ contracts-mel0/build/
+COPY --from=contracts-builder workspace/contracts-mel0/out/ contracts-mel0/out/
+# Must come from the current generation named in solgen/generations.json
 COPY --from=contracts-builder workspace/contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/UpgradeExecutor.json contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/
 COPY --from=contracts-builder workspace/contracts-legacy/build/ contracts-legacy/build/
 COPY --from=contracts-builder workspace/contracts-legacy/out/ contracts-legacy/out/
