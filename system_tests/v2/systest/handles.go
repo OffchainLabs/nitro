@@ -404,16 +404,24 @@ func (h *L2Handle) HTTPEndpoint() string {
 	return h.stack.HTTPEndpoint()
 }
 
-// Internals returns the node's in-process objects, for what no method covers. A scenario that
-// calls it can only run on the in-process geth client.
+// Internals returns the node's in-process objects, for what no method covers. On any client but
+// the in-process geth one, it fails the scenario naming the node.
 func (h *L2Handle) Internals() NodeInternals {
-	return NodeInternals{Stack: h.stack, Exec: h.execNode}
+	h.e.t.Helper()
+	return NodeInternals{Stack: h.stack, Exec: h.gethExec()}
 }
 
 // NodeInternals holds the geth-specific objects behind an L2 node.
 type NodeInternals struct {
 	Stack *node.Node
-	Exec  *gethexec.ExecutionNode // nil on the external execution client
+	Exec  *gethexec.ExecutionNode
+}
+
+// gethExec fails the scenario on an external execution client, which has no in-process execution node.
+func (h *L2Handle) gethExec() *gethexec.ExecutionNode {
+	h.e.t.Helper()
+	h.e.NotNil(h.boot, "%s runs on an external execution client, not the in-process geth client", h.name)
+	return h.execNode
 }
 
 // Consensus returns the node's in-process consensus node, for what no method covers. Unlike

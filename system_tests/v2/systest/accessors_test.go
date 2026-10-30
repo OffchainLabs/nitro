@@ -141,12 +141,21 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 func TestL2HandleInternals(t *testing.T) {
 	want := NodeInternals{Stack: &node.Node{}, Exec: &gethexec.ExecutionNode{}}
 	consensus := &arbnode.Node{}
-	h := &L2Handle{stack: want.Stack, execNode: want.Exec, consensus: consensus}
+	h := &L2Handle{
+		ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{}), name: "l2"},
+		stack:       want.Stack, execNode: want.Exec, consensus: consensus, boot: &nodeBoot{},
+	}
 	if got := h.Internals(); got != want {
 		t.Fatalf("Internals = %+v, want the handle's nodes %+v", got, want)
 	}
 	if h.Consensus() != consensus {
 		t.Fatalf("Consensus = %p, want the handle's node %p", h.Consensus(), consensus)
+	}
+
+	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, stack: want.Stack, consensus: consensus}
+	errs := recordFailures(func(e *Env) { external.e = e; external.Internals() })
+	if len(errs) != 1 || !strings.Contains(errs[0], "follower runs on an external execution client") {
+		t.Fatalf("Internals on an external follower recorded %q, want one failure naming the follower", errs)
 	}
 }
 
