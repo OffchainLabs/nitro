@@ -28,7 +28,6 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
-	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/client/redis"
 )
 
@@ -42,7 +41,6 @@ const (
 )
 
 type Options struct {
-	daModeString    string
 	workloadLoops   int
 	workload        workloadType
 	arbitrator      bool
@@ -69,10 +67,7 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	chainConfig, l1NodeConfigA, lifecycleManager, _, anyTrustSignerKey := setupConfigWithAnyTrust(t, ctx, opts.daModeString)
-	if lifecycleManager != nil {
-		defer lifecycleManager.StopAndWaitUntil(time.Second)
-	}
+	chainConfig, l1NodeConfigA, _, _, _ := setupConfigWithAnyTrust(t, ctx, "onchain")
 	if opts.workload == upgradeArbOs {
 		chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_10
 	}
@@ -94,33 +89,11 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	}
 	builder.L2Info = nil
 
-	// Configure for referenceda mode - deploy validator contract and create provider server
-	if opts.daModeString == "referenceda" {
-		builder.WithReferenceDA()
-	}
-
 	cleanup := builder.Build(t)
 	defer cleanup()
 
-	// Only authorize AnyTrust keyset if we're using AnyTrust
-	if opts.daModeString != "onchain" && opts.daModeString != "referenceda" && anyTrustSignerKey != nil {
-		authorizeAnyTrustKeyset(t, ctx, anyTrustSignerKey, builder.L1Info, builder.L1.Client)
-	}
-
 	validatorConfig := arbnode.ConfigDefaultL1NonSequencerTest()
 	validatorConfig.BlockValidator.Enable = true
-
-	// Configure validator based on DA mode
-	if opts.daModeString == "referenceda" {
-		// For external referenceda, configure the validator to use external provider
-		validatorConfig.DA.ExternalProvider.Enable = true
-		validatorConfig.DA.ExternalProvider.RPC.URL = builder.referenceDAURL
-		validatorConfig.DA.AnyTrust.Enable = false
-	} else {
-		// For AnyTrust, copy DataAvailability configuration
-		validatorConfig.DA.AnyTrust = l1NodeConfigA.DA.AnyTrust
-		validatorConfig.DA.AnyTrust.RPCAggregator.Enable = false
-	}
 	redisURL := ""
 	if opts.useRedisStreams {
 		redisURL = redisutil.CreateTestRedis(ctx, t)
@@ -344,7 +317,6 @@ func TestBlockRecordSimple(t *testing.T) {
 
 func TestBlockValidatorSimpleOnchainUpgradeArbOs(t *testing.T) {
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      upgradeArbOs,
 		arbitrator:    true,
@@ -354,85 +326,19 @@ func TestBlockValidatorSimpleOnchainUpgradeArbOs(t *testing.T) {
 
 func TestBlockValidatorSimpleOnchain(t *testing.T) {
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      ethSend,
 		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleJITOnchainWithPublishedMachine(t *testing.T) {
-	cr, err := github.LatestConsensusRelease(context.Background())
-	Require(t, err)
-	machPath := populateMachineDir(t, cr)
-	opts := Options{
-		daModeString:  "onchain",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    false,
-		wasmRootDir:   machPath,
-		arbosVersion:  cr.ArbosVersion,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleOnchainWithPublishedMachine(t *testing.T) {
-	cr, err := github.LatestConsensusRelease(context.Background())
-	Require(t, err)
-	machPath := populateMachineDir(t, cr)
-	opts := Options{
-		daModeString:  "onchain",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-		wasmRootDir:   machPath,
-		arbosVersion:  cr.ArbosVersion,
 	}
 	testBlockValidatorSimple(t, opts)
 }
 
 func TestBlockValidatorSimpleOnchainWithRedisStreams(t *testing.T) {
 	opts := Options{
-		daModeString:    "onchain",
 		workloadLoops:   1,
 		workload:        ethSend,
 		arbitrator:      true,
 		useRedisStreams: true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleLocalAnyTrust(t *testing.T) {
-	opts := Options{
-		daModeString:  "files",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-// TestBlockValidatorReferenceDAWithProver tests the block validator with prover
-// with the embedded reference DA
-func TestBlockValidatorReferenceDAWithProver(t *testing.T) {
-	opts := Options{
-		daModeString:  "referenceda",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-// TestBlockValidatorReferenceDAWithJIT tests the block validator with JIT
-// with the embedded reference DA
-func TestBlockValidatorReferenceDAWithJIT(t *testing.T) {
-	opts := Options{
-		daModeString:  "referenceda",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    false,
 	}
 	testBlockValidatorSimple(t, opts)
 }

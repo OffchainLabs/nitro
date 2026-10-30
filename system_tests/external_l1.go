@@ -47,9 +47,6 @@ type ExternalL1Params struct {
 	GethBinary string
 	// Fork selects the L1 fork preset the external geth runs with.
 	Fork forks.Fork
-	// WithClientWrapper wraps the returned client so tests can intercept and
-	// stall L1 RPC traffic.
-	WithClientWrapper bool
 	// GenesisOverrides is layered on top of the fork preset's
 	// forkScheduleOverrides from l1-forks.json and merged into the genesis
 	// chain config. The caller wins per key; a nil value deletes the key.
@@ -57,12 +54,11 @@ type ExternalL1Params struct {
 }
 
 type ExternalL1 struct {
-	Info          *BlockchainTestInfo
-	Client        *ethclient.Client
-	GethClient    *gethclient.Client
-	ClientWrapper *ClientWrapper // nil unless WithClientWrapper was set
-	MiningClient  *externall1.MiningClient
-	BlobReader    containers.Option[daprovider.BlobReader]
+	Info         *BlockchainTestInfo
+	Client       *ethclient.Client
+	GethClient   *gethclient.Client
+	MiningClient *externall1.MiningClient
+	BlobReader   containers.Option[daprovider.BlobReader]
 	// Close shuts down the geth process. It is idempotent and also registered
 	// via t.Cleanup.
 	Close func()
@@ -127,18 +123,12 @@ func CreateExternalL1(t *testing.T, ctx context.Context, params ExternalL1Params
 	}
 	SendWaitTestTransactions(t, ctx, client, fundingTxs)
 
-	var clientWrapper *ClientWrapper
-	if params.WithClientWrapper {
-		clientWrapper = NewClientWrapper(l1.MiningClient, l1info)
-		client = ethclient.NewClient(clientWrapper)
-	}
 	return &ExternalL1{
-		Info:          l1info,
-		Client:        client,
-		GethClient:    l1.GethClient,
-		ClientWrapper: clientWrapper,
-		MiningClient:  l1.MiningClient,
-		BlobReader:    containers.Some[daprovider.BlobReader](l1.BlobReader),
-		Close:         l1.Close,
+		Info:         l1info,
+		Client:       client,
+		GethClient:   l1.GethClient,
+		MiningClient: l1.MiningClient,
+		BlobReader:   containers.Some[daprovider.BlobReader](l1.BlobReader),
+		Close:        l1.Close,
 	}
 }

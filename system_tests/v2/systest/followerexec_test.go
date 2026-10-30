@@ -33,6 +33,9 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"L2-only", func(b *builder) {}, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"with L1", func(b *builder) { WithL1()(b) }, scheduleParams{}, ""},
 		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
+		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, scheduleParams{}, ""},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "pinned ArbOS version changes the genesis"},
@@ -51,10 +54,14 @@ func TestFollowerExecEligibility(t *testing.T) {
 		}, scheduleParams{}, "configured or extra followers run in-process"},
 		{"sequencing follower", func(b *builder) { WithMultiNode(FollowerSequences())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"execution-client-only follower", func(b *builder) { WithMultiNode(FollowerExecutionClientOnly())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"two followers", func(b *builder) { WithMultiNode()(b); WithMultiNode()(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, scheduleParams{}, ""},
+		{"onchain DA", func(b *builder) { WithDA(DAOnchain)(b) }, scheduleParams{}, ""},
+		{"AnyTrust", func(b *builder) { WithDA(DAAnyTrust)(b) }, scheduleParams{}, "chain config override changes the genesis"},
+		{"DA matrix", func(b *builder) { MatrixDA(DAOnchain, DAAnyTrust)(b) }, scheduleParams{}, "DA matrix can change the genesis"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
@@ -71,7 +78,7 @@ func TestApplyFollowerExec(t *testing.T) {
 	t.Run("no params value is a no-op", func(t *testing.T) {
 		b := newBuilder()
 		applyFollowerExec(b, scheduleParams{})
-		if b.followerExec != "" || len(b.postHooks) != 0 || b.topology() != TopologyL2Only {
+		if b.followerExec != "" || len(b.harnessChecks()) != 0 || b.topology() != TopologyL2Only {
 			t.Fatalf("builder mutated without params value: %+v", b)
 		}
 	})
@@ -90,8 +97,8 @@ func TestApplyFollowerExec(t *testing.T) {
 				if b.topology() != TopologyMultiNode {
 					t.Fatalf("topology = %v, want TopologyMultiNode", b.topology())
 				}
-				if len(b.postHooks) != 1 {
-					t.Fatalf("postHooks = %d, want 1 (waitFollowersSynced)", len(b.postHooks))
+				if checks := b.harnessChecks(); len(checks) != 1 {
+					t.Fatalf("harnessChecks = %d, want 1 (waitFollowersSynced)", len(checks))
 				}
 			})
 		}
@@ -99,9 +106,9 @@ func TestApplyFollowerExec(t *testing.T) {
 	t.Run("ineligible test runs unchanged", func(t *testing.T) {
 		b := newBuilder()
 		WithStakingValidation()(b)
-		hooks := len(b.postHooks)
+		checks := len(b.harnessChecks())
 		applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-		if b.followerExec != "" || len(b.postHooks) != hooks || len(b.followers) != 1 {
+		if b.followerExec != "" || len(b.harnessChecks()) != checks || len(b.followers) != 1 {
 			t.Fatalf("ineligible builder mutated: %+v", b)
 		}
 	})

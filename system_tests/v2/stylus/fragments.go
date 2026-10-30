@@ -19,7 +19,6 @@ import (
 
 	"github.com/offchainlabs/nitro/arbcompress"
 	"github.com/offchainlabs/nitro/arbos/programs"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -27,12 +26,12 @@ import (
 var (
 	withContractLimitArbOS = systest.WithArbOS(params.ArbosVersion_StylusContractLimit)
 	beforeContractLimit    = systest.WithArbOS(params.ArbosVersion_StylusContractLimit - 1)
-	withAllWasmTargets     = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-		c.StylusTarget.ExtraArchs = []string{string(rawdb.TargetWavm), string(rawdb.TargetArm64), string(rawdb.TargetAmd64), string(rawdb.TargetHost)}
+	withAllWasmTargets     = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+		c.Exec.StylusTarget.ExtraArchs = []string{string(rawdb.TargetWavm), string(rawdb.TargetArm64), string(rawdb.TargetAmd64), string(rawdb.TargetHost)}
 	})
 	withFragmentedPrograms = systest.Compose(withContractLimitArbOS, withAllWasmTargets)
 	// The sequencer would otherwise refuse a cheap revert instead of mining it.
-	withMinedReverts = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.Sequencer.MaxRevertGasReject = 0 })
+	withMinedReverts = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.Sequencer.MaxRevertGasReject = 0 })
 )
 
 func init() {

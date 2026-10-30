@@ -33,7 +33,7 @@ func batchSizeLimitOptions() []systest.TestOption {
 		systest.WithL1(),
 		// The owner step would sequence a block of its own, which waitForBatchExecuted mistakes for the batch's.
 		systest.WithoutChainOwner(),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.BatchPoster.Enable = false }),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }),
 		systest.WithGenesisAccount(senderAccount, big.NewInt(1e18)),
 	}
 }

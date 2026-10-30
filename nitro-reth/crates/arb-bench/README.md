@@ -39,15 +39,17 @@ Writes `bench/baselines/local/synthetic__precompile-fanout__short.json`
 ### Bench: K fresh nodes, node-reported metrics
 
 ```bash
-arbreth-bench bench bench/corpus/synthetic/thousand-tx-block/short.json \
+arbreth-bench bench --commit $(git rev-parse HEAD) --setup local \
+  --synthetic bench/corpus/synthetic/thousand-tx-block/short.json \
   -k 3 --arbreth-binary target/release/arb-reth
 ```
 
-Runs the manifest `-k` times, each on a freshly spawned `arb-reth` with an
-empty data dir and a metrics endpoint, scrapes the node after the last block
-and writes `report_bench_synthetic.json`: every sample plus median/min/max per
-metric. Metric definitions live in `bench/metrics/synthetic.json`. A node crash
-fails the command and writes nothing.
+Runs every `--synthetic` manifest (file or directory, repeatable) `-k` times,
+each on a fresh `arb-reth`, and writes `record.json`: commit, setup, date, and
+per manifest the workload digest, the node command line and every sample with
+median/min/max per metric. `<datadir>/genesis.json` in the command line is
+`--genesis` plus the workload's accounts and contracts. Metrics come from
+`bench/metrics/synthetic.json`. A node crash fails the command and writes nothing.
 
 ### Compare two saved runs
 

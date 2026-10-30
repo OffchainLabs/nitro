@@ -1,15 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::U256;
+use arb_chainspec::arbos_version::{ARBOS_VERSION_30, ARBOS_VERSION_60};
 use arb_test_utils::ArbosHarness;
-
-const ARBOS_V30: u64 = 30;
-const ARBOS_V60: u64 = 60;
 
 #[test]
 fn legacy_pricing_model_steady_state_and_escalation() {
     let mut h = ArbosHarness::new()
-        .with_arbos_version(ARBOS_V30)
+        .with_arbos_version(ARBOS_VERSION_30)
         .initialize();
     let state_ptr = h.state_ptr();
     let p = h.l2_pricing_state();
@@ -23,7 +21,8 @@ fn legacy_pricing_model_steady_state_and_escalation() {
         let prev = p.gas_backlog(b).unwrap();
         p.set_gas_backlog(b, prev.saturating_add(seconds.saturating_mul(limit)))
             .unwrap();
-        p.update_pricing_model(b, seconds, ARBOS_V30).unwrap();
+        p.update_pricing_model(b, seconds, ARBOS_VERSION_30)
+            .unwrap();
         assert_eq!(p.base_fee_wei(b).unwrap(), min_price);
     }
 
@@ -33,7 +32,7 @@ fn legacy_pricing_model_steady_state_and_escalation() {
         let prev = p.gas_backlog(b).unwrap();
         p.set_gas_backlog(b, prev.saturating_add(8 * limit))
             .unwrap();
-        p.update_pricing_model(b, 1, ARBOS_V30).unwrap();
+        p.update_pricing_model(b, 1, ARBOS_VERSION_30).unwrap();
         let new_price = p.base_fee_wei(b).unwrap();
         assert!(new_price >= last);
         if new_price > last {
@@ -46,15 +45,15 @@ fn legacy_pricing_model_steady_state_and_escalation() {
 
     let baseline = p.base_fee_wei(b).unwrap();
     p.set_gas_backlog(b, limit.saturating_mul(1000)).unwrap();
-    p.update_pricing_model(b, 0, ARBOS_V30).unwrap();
-    p.update_pricing_model(b, 1, ARBOS_V30).unwrap();
+    p.update_pricing_model(b, 0, ARBOS_VERSION_30).unwrap();
+    p.update_pricing_model(b, 1, ARBOS_VERSION_30).unwrap();
     assert!(p.base_fee_wei(b).unwrap() > baseline);
 }
 
 #[test]
 fn gas_constraints_add_open_clear() {
     let mut h = ArbosHarness::new()
-        .with_arbos_version(ARBOS_V60)
+        .with_arbos_version(ARBOS_VERSION_60)
         .initialize();
     let state_ptr = h.state_ptr();
     let p = h.l2_pricing_state();

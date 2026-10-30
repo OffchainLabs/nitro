@@ -4,8 +4,8 @@
 package systest
 
 // WithSequencer configures env.L2, the sequencer every test has. Its options
-// accumulate across calls. Panics on Sequences or ExecutionClientOnly, which only
-// a follower takes.
+// accumulate across calls. Panics on Sequences, ExecutionClientOnly, or StartsLater,
+// which only a follower takes.
 func WithSequencer(opts ...NodeOption) TestOption {
 	return func(b *builder) {
 		for _, o := range opts {
@@ -17,12 +17,15 @@ func WithSequencer(opts ...NodeOption) TestOption {
 		if b.sequencer.execClientOnly {
 			panic("systest: ExecutionClientOnly is for followers")
 		}
+		if b.sequencer.startsLater {
+			panic("systest: StartsLater is for followers")
+		}
 	}
 }
 
-// WithFollower adds a follower, an L2 node that syncs the sequencer's chain from the
-// parent chain's inbox, in env.Followers order. Panics unless the test passes WithL1
-// or an option that implies it.
+// WithFollower adds a follower, an L2 node that syncs the sequencer's chain, in
+// env.Followers order. The follower reads the parent chain's inbox, or the
+// sequencer's feed when the test has no parent chain. A Config hook can change the feed URL.
 func WithFollower(opts ...NodeOption) TestOption {
 	return func(b *builder) {
 		var f nodeSpec
@@ -41,15 +44,22 @@ type NodeOption func(*nodeSpec)
 type nodeSpec struct {
 	config []func(*NodeConfig, *Env)
 
-	execClientOnly    bool
-	validates         bool
-	stakes            bool
-	sequences         bool
-	parentChainFaults bool
+	execClientOnly     bool
+	validates          bool
+	validatesOnRequest bool
+	stakes             bool
+	sequences          bool
+	startsLater        bool
+	addressFilter      bool
+	parentChainFaults  bool
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.config) > 0 || s.execClientOnly || s.validates || s.sequences || s.parentChainFaults
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.validatesOnRequest || s.sequences || s.startsLater || s.addressFilter || s.parentChainFaults
+}
+
+func (s nodeSpec) usesValnode() bool {
+	return s.validates || s.validatesOnRequest
 }
 
 // Validates runs a block validator on this node against the test binary's shared
@@ -62,6 +72,13 @@ func Validates() NodeOption {
 		}
 		setRole(&s.validates, "Validates")
 	}
+}
+
+// ValidatesOnRequest connects this node to the shared valnode without running a block
+// validator. The scenario validates chosen messages with ValidateMessage or reads
+// ValidationInputsAt. The harness checks nothing after the scenario. Implies WithL1.
+func ValidatesOnRequest() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.validatesOnRequest, "ValidatesOnRequest") }
 }
 
 // Stakes runs a BOLD staker on this node, which also validates, so Validates beside
@@ -89,9 +106,24 @@ func Sequences() NodeOption {
 
 // ExecutionClientOnly connects a follower's consensus node to its execution node
 // through the plain ExecutionClient interface. Followers only. Conflicts with
-// Validates and Sequences, because that interface can't record blocks or sequence.
+// Validates, ValidatesOnRequest, and Sequences, because that interface can't record
+// blocks or sequence.
 func ExecutionClientOnly() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.execClientOnly, "ExecutionClientOnly") }
+}
+
+// StartsLater leaves a follower stopped until the scenario calls its Start, which the
+// scenario has to do before returning. The follower counts toward the test's weight
+// throughout. Until Start, its handle's clients and nodes are nil, including in the
+// Config of a follower declared after it. Followers only.
+func StartsLater() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.startsLater, "StartsLater") }
+}
+
+// AddressFilter turns on transaction filtering on this node, starting from an
+// empty list that the node's SetFilteredAddresses replaces.
+func AddressFilter() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.addressFilter, "AddressFilter") }
 }
 
 // ParentChainFaults lets the scenario inject faults into this node's parent-chain

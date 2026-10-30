@@ -5,7 +5,7 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 ## Layout
 
 - `systest/`: the harness. Registry `register.go`, options `option.go`, matrix `matrix.go`, pool `pool.go`, node builds `build_*.go`, `Env` and handles `env.go` and `handles.go`, polling `wait.go`, validation `validation.go`, Stylus helpers `stylus.go`, package doc `doc.go`.
-- Other directories are suite packages: scenarios in plain `.go` files (never `_test.go`) plus one `ide_test.go`.
+- Other directories are suite packages: scenarios in plain `.go` files (never `_test.go`), registered from `init`, plus one `ide_test.go` whose `TestScenarios` calls `RunPackage`.
 - `systest/runner_test.go` (package `systest_test`, tag `systest`) defines `TestRunner`. `systest/suites_test.go` blank-imports every suite package and defines `TestCIRunsEveryScenario`.
 - `system_tests/test_info.go` is v1 code that v2 uses for `Info`. Changes there affect v1.
 
@@ -13,7 +13,8 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 
 - `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
 - `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
-- `RunScenarios(t, slice)`, `RunScenario(t, fn)`: IDE wrappers. They use the runner's schedule, run sequentially, and skip when `CI` is set. The README says which settings still apply.
+- `systest.TestCase`: registers one case of a parameterized scenario, named after its factory plus the case name.
+- `RunPackage(t)`: the IDE entry point in each `ide_test.go`. It uses the runner's schedule, runs the package's tests sequentially, and skips when `CI` is set. The README says which settings still apply. `RunScenarios` and `RunScenario` are deprecated.
 - `RunTestMain(m)`: required `TestMain` body. Shuts down the follower processes and the shared validation nodes. It leaves the validation nodes and the follower process running after an abandoned teardown, which may still use them.
 
 ## Waiting
@@ -26,13 +27,16 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
 | Tx never included | `RequireNoReceipt` |
 | L2 state | `env.WaitFor(desc, fn)` |
-| Needs L1 blocks (batches, confirmations) | `env.WaitForL1State(desc, fn)`. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
+| Needs L1 blocks (confirmations, one contract's storage) | `env.WaitForL1State(desc, fn)`. It wakes on each L1 head and mines five empty L1 blocks on every backoff tick after the first. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
 | A node has read n batches | `WaitForBatchCount(n)` |
 | A node has read the batch holding message i | `WaitForBatchContaining(i)` |
+| A node has read parent-chain block n, before reading its parent-chain state | `WaitForParentHead(n)` |
 | Followers caught up | `env.WaitForFollowersSync()` |
 | A sequencer holds the coordinator's lockout | `env.WaitForChosenSequencer(h)` |
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
+| L1 blocks | `env.L1.AdvanceBlocks(n)` commits n empty blocks |
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
+| The wall clock passes t, for a component no control reaches | `env.WaitForWallClock(t)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
 | A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
 
@@ -41,7 +45,7 @@ A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` 
 - Asserting that nothing happens over an interval.
 - A delay the test injects as its input, such as the jitter in `testRunSequencerParallelNonces` that interleaves concurrent senders. Never one that waits for something to happen.
 - In harness code and its unit tests, a bound or grace period, such as a deadline that fails a hung unit test.
-- In harness code, polling a condition that has no signal. Build harness waits on `waitFor`, `defaultBackoff.until`, or `waitForNotified` in `wait.go`.
+- In harness code, polling a condition that has no signal. Build harness waits on `Env.await` in `wait.go`, or on `waitFor` and `defaultBackoff.until` where no `Env` exists.
 
 ## Conventions
 

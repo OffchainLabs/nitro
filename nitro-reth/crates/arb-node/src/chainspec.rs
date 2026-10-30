@@ -20,8 +20,26 @@ use reth_network_peers::NodeRecord;
 use reth_primitives_traits::SealedHeader;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use strum::{EnumString, IntoStaticStr, VariantNames};
 
-use crate::genesis::{self, NitroGenesis, build_genesis, chain_spec_from_nitro_genesis};
+use crate::genesis::{
+    self, NitroGenesis, build_genesis, chain_spec_from_nitro_genesis, dev_chain_spec,
+};
+
+const SEPOLIA_CHAIN_INFO_NAME: &str = "sepolia-rollup";
+const DEV_CHAIN_INFO_NAME: &str = "arb-dev-test";
+const ARBITRUM_CHAIN_INFO: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../cmd/chaininfo/arbitrum_chain_info.json"
+));
+const ROBINHOOD_MAINNET: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../genesis/robinhood-mainnet.json"
+));
+const ROBINHOOD_TESTNET: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../genesis/robinhood-testnet-chain-info.json"
+));
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArbChainSpec {
@@ -147,8 +165,6 @@ pub(crate) fn ensure_chain_config_compatible(
 
     let existing_ubt = extra_fork_time(existing, "ubtTime")?;
     let new_ubt = extra_fork_time(new, "ubtTime")?;
-    let existing_bogota = extra_fork_time(existing, "bogotaTime")?;
-    let new_bogota = extra_fork_time(new, "bogotaTime")?;
     for (name, existing_fork, new_fork) in [
         ("Shanghai", existing.shanghai_time, new.shanghai_time),
         ("Cancun", existing.cancun_time, new.cancun_time),
@@ -161,7 +177,7 @@ pub(crate) fn ensure_chain_config_compatible(
         ("BPO4", existing.bpo4_time, new.bpo4_time),
         ("BPO5", existing.bpo5_time, new.bpo5_time),
         ("Amsterdam", existing.amsterdam_time, new.amsterdam_time),
-        ("Bogota", existing_bogota, new_bogota),
+        ("Bogota", existing.bogota_time, new.bogota_time),
     ] {
         ensure_fork_compatible(name, existing_fork, new_fork, head_timestamp)?;
     }
@@ -434,6 +450,17 @@ impl ArbitrumChainSpec for ArbChainSpec {
 #[non_exhaustive]
 pub struct ArbChainSpecParser;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, IntoStaticStr, VariantNames)]
+#[strum(serialize_all = "kebab-case")]
+enum BuiltinChain {
+    Arb1,
+    Nova,
+    Sepolia,
+    Robinhood,
+    RobinhoodTestnet,
+    Dev,
+}
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ChainInfo {
@@ -479,18 +506,29 @@ pub struct RollupAddresses {
 impl ChainSpecParser for ArbChainSpecParser {
     type ChainSpec = ArbChainSpec;
 
-    // TODO(NIT-5780): add builtin chain specs (arb1, sepolia, etc).
-    const SUPPORTED_CHAINS: &'static [&'static str] = &[];
+    const SUPPORTED_CHAINS: &'static [&'static str] = BuiltinChain::VARIANTS;
+
+    fn default_value() -> Option<&'static str> {
+        None
+    }
 
     fn parse(s: &str) -> eyre::Result<Arc<ArbChainSpec>> {
-        // TODO(NIT-5779): support `--dev`, which clap passes through as `--chain dev`.
-        if s == "dev" {
-            bail!("--dev is not supported yet, pass an Arbitrum chain spec file with --chain");
-        }
-        let raw = if matches!(s.trim_start().as_bytes().first(), Some(b'{' | b'[')) {
-            s.to_owned()
-        } else {
-            std::fs::read_to_string(s).map_err(|err| eyre!("read chain spec {s}: {err}"))?
+        let raw = match s.parse::<BuiltinChain>().ok() {
+            Some(BuiltinChain::Dev) => {
+                return dev_chain_spec(builtin_chain_info(DEV_CHAIN_INFO_NAME)?.chain_config);
+            }
+            Some(BuiltinChain::Arb1 | BuiltinChain::Nova) => {
+                return chain_spec_from_chain_info(builtin_chain_info(s)?);
+            }
+            Some(BuiltinChain::Sepolia) => {
+                return chain_spec_from_chain_info(builtin_chain_info(SEPOLIA_CHAIN_INFO_NAME)?);
+            }
+            Some(BuiltinChain::Robinhood) => ROBINHOOD_MAINNET.to_owned(),
+            Some(BuiltinChain::RobinhoodTestnet) => ROBINHOOD_TESTNET.to_owned(),
+            None if matches!(s.trim_start().as_bytes().first(), Some(b'{' | b'[')) => s.to_owned(),
+            None => {
+                std::fs::read_to_string(s).map_err(|err| eyre!("read chain spec {s}: {err}"))?
+            }
         };
 
         let value: Value = serde_json::from_str(&raw)
@@ -519,19 +557,7 @@ impl ChainSpecParser for ArbChainSpecParser {
         };
 
         if let Some(chain_info) = chain_info {
-            return match chain_info.genesis {
-                Some(genesis) => chain_spec_from_nitro_genesis(chain_info.chain_config, genesis),
-                None => ArbChainSpec::pending(
-                    chain_info.chain_config,
-                    ParentChainGenesis {
-                        parent_chain_id: chain_info.parent_chain_id,
-                        bridge: chain_info.rollup.bridge,
-                        deployed_at: chain_info.rollup.deployed_at,
-                        has_genesis_state: chain_info.has_genesis_state,
-                    },
-                )
-                .map(Arc::new),
-            };
+            return chain_spec_from_chain_info(chain_info);
         }
 
         if value.pointer("/config/arbitrum").is_some() {
@@ -544,10 +570,36 @@ impl ChainSpecParser for ArbChainSpecParser {
     }
 }
 
+fn builtin_chain_info(chain_name: &str) -> eyre::Result<ChainInfo> {
+    let entries: Vec<ChainInfo> = serde_json::from_str(ARBITRUM_CHAIN_INFO)
+        .map_err(|err| eyre!("parse builtin chain info JSON: {err}"))?;
+    entries
+        .into_iter()
+        .find(|entry| entry.chain_name == chain_name)
+        .ok_or_else(|| eyre!("builtin chain info has no {chain_name} entry"))
+}
+
+fn chain_spec_from_chain_info(chain_info: ChainInfo) -> eyre::Result<Arc<ArbChainSpec>> {
+    match chain_info.genesis {
+        Some(genesis) => chain_spec_from_nitro_genesis(chain_info.chain_config, genesis),
+        None => ArbChainSpec::pending(
+            chain_info.chain_config,
+            ParentChainGenesis {
+                parent_chain_id: chain_info.parent_chain_id,
+                bridge: chain_info.rollup.bridge,
+                deployed_at: chain_info.rollup.deployed_at,
+                has_genesis_state: chain_info.has_genesis_state,
+            },
+        )
+        .map(Arc::new),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
+    use alloy_primitives::{address, b256};
     use serde_json::json;
 
     use super::*;
@@ -650,6 +702,89 @@ mod tests {
         assert_eq!(source.parent_chain_id, 1);
         assert_eq!(source.bridge, Address::repeat_byte(0x11));
         assert_eq!(source.deployed_at, 1);
+    }
+
+    #[test]
+    fn builtin_chains_without_embedded_genesis_are_pending() {
+        for (chain, chain_id, parent_chain_id, bridge, deployed_at, has_genesis_state) in [
+            (
+                BuiltinChain::Arb1,
+                42161,
+                1,
+                address!("0x8315177ab297ba92a06054ce80a67ed4dbd7ed3a"),
+                15411056,
+                true,
+            ),
+            (
+                BuiltinChain::Nova,
+                42170,
+                1,
+                address!("0xc1ebd02f738644983b6c4b2d440b8e77dde276bd"),
+                15016829,
+                false,
+            ),
+            (
+                BuiltinChain::Sepolia,
+                421614,
+                11155111,
+                address!("0x38f918D0E9F1b721EDaA41302E399fa1B79333a9"),
+                4139226,
+                false,
+            ),
+            (
+                BuiltinChain::RobinhoodTestnet,
+                46630,
+                11155111,
+                address!("0x96295BDad104eaD97cC08797b3dC68efF59CcF30"),
+                10204516,
+                false,
+            ),
+        ] {
+            let name: &str = chain.into();
+            let spec = ArbChainSpecParser::parse(name).expect("parse builtin chain");
+            assert!(spec.is_pending(), "{name}");
+            assert_eq!(spec.chain(), chain_id, "{name}");
+            let source = spec.parent_chain_genesis().expect("parent-chain metadata");
+            assert_eq!(source.parent_chain_id, parent_chain_id, "{name}");
+            assert_eq!(source.bridge, bridge, "{name}");
+            assert_eq!(source.deployed_at, deployed_at, "{name}");
+            assert_eq!(source.has_genesis_state, has_genesis_state, "{name}");
+        }
+    }
+
+    #[test]
+    fn builtin_robinhood_resolves_embedded_genesis() {
+        let spec = ArbChainSpecParser::parse(BuiltinChain::Robinhood.into())
+            .expect("parse builtin robinhood");
+        assert!(!spec.is_pending());
+        assert_eq!(spec.chain(), 4663);
+        assert_eq!(
+            spec.genesis_hash(),
+            b256!("0xaad15f3d702aaea00caf3e9bb56395efe9127bc3b31b24921abf1eee3409305c")
+        );
+    }
+
+    #[test]
+    fn builtin_dev_matches_nitro_geth_dev_genesis() {
+        let spec = ArbChainSpecParser::parse(BuiltinChain::Dev.into()).expect("parse builtin dev");
+        assert!(!spec.is_pending());
+        assert_eq!(spec.chain(), 412346);
+        assert_eq!(
+            spec.genesis_header().state_root,
+            b256!("0xb8e0247c3a44642d574f91f8e2493863d8268d7c85cac07d6ebb3dca61c30a2f")
+        );
+        assert_eq!(
+            spec.genesis_hash(),
+            b256!("0x91d25fc61240927ab960347f3ede23305bcea43d9123601d6d0534df47170daa")
+        );
+    }
+
+    #[test]
+    fn every_supported_chain_parses() {
+        for name in ArbChainSpecParser::SUPPORTED_CHAINS {
+            ArbChainSpecParser::parse(name).expect("parse supported chain");
+        }
+        assert_eq!(ArbChainSpecParser::default_value(), None);
     }
 
     #[test]
