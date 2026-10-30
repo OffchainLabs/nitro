@@ -314,9 +314,6 @@ func ParseNodeWithVersion(ctx context.Context, args []string, version nitroversi
 		nodeConfig.Execution.TxIndexer.Enable = true
 		nodeConfig.Execution.TxIndexer.TxLookupLimit = 0
 	}
-	if err = nodeConfig.Persistent.Pebble.ResolveWithStateScheme(nodeConfig.Execution.Caching.StateScheme); err != nil {
-		return nil, nil, err
-	}
 	err = nodeConfig.Validate()
 	if err != nil {
 		return nil, nil, err

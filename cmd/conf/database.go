@@ -164,7 +164,6 @@ func PebbleConfigAddOptions(prefix string, f *pflag.FlagSet, defaultConfig *Pebb
 func (c *PebbleConfig) ResolveWithStateScheme(stateScheme string) error {
 	if c.Experimental.ReadSamplingMultiplier == UninitializedReadSamplingMultiplier {
 		switch stateScheme {
-		case "": // resolved from the database by nitroinit.ResolvePersistentConfig
 		case rawdb.HashScheme:
 			c.Experimental.ReadSamplingMultiplier = HashdbReadSamplingMultiplier
 		case rawdb.PathScheme:

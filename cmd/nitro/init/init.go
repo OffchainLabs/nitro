@@ -788,6 +788,12 @@ func OpenInitializeExecutionDB(ctx context.Context, stack *node.Node, config *co
 		}
 		if downloaded {
 			dbFreshlyCreated = false
+			// The snapshot may use a scheme the pre-download probe could not see.
+			resolved, err := ResolvePersistentConfig(stack, config)
+			if err != nil {
+				return nil, nil, nil, false, err
+			}
+			*persistentConfig = *resolved
 		}
 
 		executionDB, wasmDB, err = openDownloadedExecutionDB(stack, config, cacheConfig, persistentConfig)
@@ -1216,7 +1222,12 @@ func ResolvePersistentConfig(stack *node.Node, config *config.NodeConfig) (*conf
 	scheme := config.Execution.Caching.StateScheme
 	if scheme == "" {
 		scheme = rawdb.HashScheme
-		readOnlyDb, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", ReadOnly: true, NoFreezer: true, PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("l2chaindata")})
+		// Read-only pebble never compacts; hash keeps the sentinel out of geth.
+		probe := persistentConfig.Pebble
+		if err := probe.ResolveWithStateScheme(rawdb.HashScheme); err != nil {
+			return nil, err
+		}
+		readOnlyDb, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", ReadOnly: true, NoFreezer: true, PebbleExtraOptions: probe.ExtraOptions("l2chaindata")})
 		if err == nil {
 			if rawdb.ReadStateScheme(readOnlyDb) == rawdb.PathScheme {
 				scheme = rawdb.PathScheme
