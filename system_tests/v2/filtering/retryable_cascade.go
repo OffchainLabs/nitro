@@ -137,6 +137,9 @@ func testRunRetryableFiltering(c cascade) systest.Scenario {
 			requireTicketExists(env, ticket)
 		}
 		redeemCleanly(env, "CleanRedeemer", tickets[len(tickets)-1], redeemGas)
+		for _, ticket := range tickets {
+			requireTicketDeleted(env, ticket)
+		}
 	}
 }
 
@@ -186,6 +189,9 @@ func testRunRetryableFilteringFanoutAutoRedeem(dirtyFirst bool) systest.Scenario
 		requireTicketExists(env, clean)
 		requireTicketExists(env, dirty)
 		redeemCleanly(env, "CleanRedeemer", ticketA, redeemGas)
+		for _, ticket := range []common.Hash{ticketA, clean, dirty} {
+			requireTicketDeleted(env, ticket)
+		}
 	}
 }
 
@@ -384,6 +390,7 @@ func testRunRetryableFilteringL2ContractChainToRedeemFiltered(env *systest.Env) 
 
 	requireTicketExists(env, ticketId)
 	redeemCleanly(env, "CleanRedeemer", ticketId, redeemGas)
+	requireTicketDeleted(env, ticketId)
 }
 
 // testRunRetryableFilteringFanoutL2ManualRedeemDirtyLast checks a manual redeem of A,
@@ -411,4 +418,7 @@ func testRunRetryableFilteringFanoutL2ManualRedeemDirtyLast(env *systest.Env) {
 		requireTicketExists(env, ticket)
 	}
 	redeemCleanly(env, "CleanRedeemer", ticketA, redeemGas)
+	for _, ticket := range []common.Hash{ticketA, clean, dirty} {
+		requireTicketDeleted(env, ticket)
+	}
 }
