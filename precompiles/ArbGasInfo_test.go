@@ -183,6 +183,9 @@ func TestMultiGasPrecompileStubs(t *testing.T) {
 
 		nonEmpty := []MultiGasConstraint{{TargetPerSec: 1, AdjustmentWindowSecs: 1}}
 		require.Error(t, arbOwner.SetMultiGasPricingConstraints(callCtx, evm, nonEmpty))
+		// ArbOS 60 and 61 ignore the error of their second count read, so clearing
+		// succeeds with gas for just one read.
+		callCtx.gasSupplied = callCtx.gasUsed + storage.StorageReadCost
 		require.NoError(t, arbOwner.SetMultiGasPricingConstraints(callCtx, evm, nil))
 	}
 }
