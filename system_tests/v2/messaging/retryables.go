@@ -151,14 +151,14 @@ func warpTime(env *systest.Env, current, advance uint64) uint64 {
 	tx := env.L2.Info.PrepareTx("Faucet", "User2", gas, common.Big1, nil)
 	hooks := gethexec.MakeZeroTxSizeSequencingHooksForTesting(types.Transactions{tx}, nil, nil)
 	in := env.L2.Internals()
-	in.Consensus.TxStreamer.RunAsSequencingTurnForTest(nil, func() {
+	env.L2.Consensus().TxStreamer.RunAsSequencingTurnForTest(nil, func() {
 		msg, _, err := in.Exec.ExecEngine.SequenceTransactions(header, hooks)
 		env.Require(err, "SequenceTransactions")
 		for _, res := range hooks.SequencedTxes() {
 			env.Require(res.Err, "sequencing the time-warp tx")
 		}
 		env.NotNil(msg, "SequenceTransactions sequenced no message")
-		env.Require(in.Consensus.TxStreamer.WriteSequencedMsg(msg), "WriteSequencedMsg")
+		env.Require(env.L2.Consensus().TxStreamer.WriteSequencedMsg(msg), "WriteSequencedMsg")
 		env.Require(in.Exec.AppendLastSequencedBlock(), "AppendLastSequencedBlock")
 	})
 	return timestamp

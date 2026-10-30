@@ -36,7 +36,7 @@ func testRunFollowerValidatesOnRequest(env *systest.Env) {
 }
 
 func testRunValidatesOnRequest(env *systest.Env) {
-	env.True(env.L2.Internals().Consensus.BlockValidator == nil, "sequencer runs a block validator")
+	env.True(env.L2.Consensus().BlockValidator == nil, "sequencer runs a block validator")
 	env.L2.Info.GenerateAccount("User2")
 	_, receipt := env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 	pos := arbutil.MessageIndex(receipt.BlockNumber.Uint64())
@@ -63,12 +63,12 @@ func testRunBlockValidatorEthSend(env *systest.Env) {
 	env.SendSignedTxViaL1(env.L2.Info.PrepareTx("Owner", "User2", 30002, perTransfer, nil))
 	env.WaitForFollowersSync()
 	env.EqualBig(new(big.Int).Mul(perTransfer, big.NewInt(2)), env.Follower().BalanceAt(env.L2.Info.GetAddress("User2")), "follower balance")
-	env.Equal([]common.Hash{common.HexToHash(systest.PublishedRelease().Machine)}, env.Follower().Internals().Consensus.BlockValidator.GetModuleRootsToValidate(), "validated module roots")
+	env.Equal([]common.Hash{common.HexToHash(systest.PublishedRelease().Machine)}, env.Follower().Consensus().BlockValidator.GetModuleRootsToValidate(), "validated module roots")
 }
 
 func testRunFollowerValidates(env *systest.Env) {
-	env.True(env.L2.Internals().Consensus.BlockValidator == nil, "sequencer runs a block validator")
-	env.NotNil(env.Follower().Internals().Consensus.BlockValidator, "follower block validator")
+	env.True(env.L2.Consensus().BlockValidator == nil, "sequencer runs a block validator")
+	env.NotNil(env.Follower().Consensus().BlockValidator, "follower block validator")
 	env.L2.Info.GenerateAccount("User2")
 	env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 	env.WaitForFollowersSync()

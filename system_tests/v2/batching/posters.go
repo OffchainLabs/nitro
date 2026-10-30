@@ -35,14 +35,13 @@ func posterConfigForL1(env *systest.Env, cfg arbnode.BatchPosterConfig) arbnode.
 
 // newBatchPosterReading is newBatchPoster for a scenario that changes the poster's config between posts.
 func newBatchPosterReading(env *systest.Env, fetch arbnode.BatchPosterConfigFetcher) *arbnode.BatchPoster {
-	in := env.L2.Internals()
-	node := in.Consensus
+	node := env.L2.Consensus()
 	txOpts := env.L1.TransactOpts("Sequencer")
 	poster, err := arbnode.NewBatchPoster(env.Ctx, &arbnode.BatchPosterOpts{
 		L1Reader:             node.L1Reader,
 		BatchMetadataFetcher: node.GetParentChainDataSource(),
 		Streamer:             node.TxStreamer,
-		VersionGetter:        in.Exec,
+		VersionGetter:        env.L2.Internals().Exec,
 		SyncMonitor:          node.SyncMonitor,
 		Config:               fetch,
 		DeployInfo:           node.DeployInfo,

@@ -75,7 +75,7 @@ func testRunBatchPosterRereadsUseAccessLists(env *systest.Env) {
 
 // findBatchTxHash returns the hash of the L1 tx that posted batchNum. The node must already have read that batch.
 func findBatchTxHash(env *systest.Env, batchNum uint64) common.Hash {
-	batchBlock, err := env.L2.Internals().Consensus.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
+	batchBlock, err := env.L2.Consensus().GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
 	env.Require(err)
 	// One query is enough, because the node found the batch by reading this log.
 	it, err := env.L1.SequencerInbox().FilterSequencerBatchDelivered(&bind.FilterOpts{Context: env.Ctx, Start: batchBlock, End: &batchBlock}, []*big.Int{new(big.Int).SetUint64(batchNum)}, nil, nil)
@@ -147,7 +147,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 }
 
 func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.Env) {
-	poster := env.L2.Internals().Consensus.BatchPoster
+	poster := env.L2.Consensus().BatchPoster
 	// Stopping the posting loop keeps it from racing the manual posts below.
 	poster.StopAndWait()
 

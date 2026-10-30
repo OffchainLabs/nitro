@@ -335,7 +335,7 @@ type L2Handle struct {
 	HTTPClient *ethclient.Client
 	WSClient   *ethclient.Client
 
-	// Scenarios reach these only through Internals. A geth-specific read is then searchable.
+	// Scenarios reach stack and execNode only through Internals, so a geth-specific read is searchable.
 	stack     *node.Node
 	execNode  *gethexec.ExecutionNode
 	consensus *arbnode.Node
@@ -407,14 +407,19 @@ func (h *L2Handle) HTTPEndpoint() string {
 // Internals returns the node's in-process objects, for what no method covers. A scenario that
 // calls it can only run on the in-process geth client.
 func (h *L2Handle) Internals() NodeInternals {
-	return NodeInternals{Stack: h.stack, Exec: h.execNode, Consensus: h.consensus}
+	return NodeInternals{Stack: h.stack, Exec: h.execNode}
 }
 
 // NodeInternals holds the geth-specific objects behind an L2 node.
 type NodeInternals struct {
-	Stack     *node.Node
-	Exec      *gethexec.ExecutionNode // nil on the external execution client
-	Consensus *arbnode.Node
+	Stack *node.Node
+	Exec  *gethexec.ExecutionNode // nil on the external execution client
+}
+
+// Consensus returns the node's in-process consensus node, for what no method covers. Unlike
+// Internals, Consensus works on every execution client.
+func (h *L2Handle) Consensus() *arbnode.Node {
+	return h.consensus
 }
 
 // RollupAddresses returns a copy of the rollup contract addresses this node reads. It fails the

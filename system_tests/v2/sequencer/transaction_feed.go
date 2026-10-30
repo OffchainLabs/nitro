@@ -402,7 +402,7 @@ func testRunTransactionFeedReorgRebroadcast(env *systest.Env) {
 	env.True(headIdx > 0, "head message index is 0, so there is nothing to reorg")
 
 	// Resequencing the message the reorg removes broadcasts its tx a second time.
-	env.Require(env.L2.Internals().Consensus.TxStreamer.ReorgAt(headIdx))
+	env.Require(env.L2.Consensus().TxStreamer.ReorgAt(headIdx))
 	second := feed.await(tx.Hash(), 2)[1]
 	env.True(second.TimestampMs >= first.TimestampMs,
 		"second broadcast timestamp %d is earlier than the first, %d", second.TimestampMs, first.TimestampMs)
