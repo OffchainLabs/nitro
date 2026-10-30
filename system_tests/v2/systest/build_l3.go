@@ -83,5 +83,5 @@ func fundL3ParentAccounts(l2 *L2Handle) {
 		l2.Info.GenerateAccount(name)
 		txs = append(txs, l2.Info.PrepareTx("Faucet", name, l2.Info.TransferGas, big.NewInt(math.MaxInt64), nil))
 	}
-	l2.SendWaitTestTransactions(txs)
+	l2.SendAll(txs)
 }
