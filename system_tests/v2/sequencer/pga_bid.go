@@ -207,20 +207,12 @@ func enqueueParked(env *systest.Env, bids []*pgaBid, wg *sync.WaitGroup) {
 			defer close(done)
 			bid.seqResult = env.L2.Client.SendTransaction(env.Ctx, bid.tx)
 		})
-		isDone := func() bool {
-			select {
-			case <-done:
-				return true
-			default:
-				return false
-			}
-		}
 		// Wait for each tx to reach the queue before sending the next, pinning the queue order.
-		env.WaitFor(fmt.Sprintf("%d txs in the sequencer queue", i+1), func() bool {
-			return isDone() || sequencer.QueuedTxCount() >= i+1
-		})
-		if isDone() {
+		env.L2.WaitForSequencerQueue(i + 1)
+		select {
+		case <-done:
 			env.True(false, "bid %s left the paused sequencer with result %v instead of staying in the queue", bid.label, bid.seqResult)
+		default:
 		}
 	}
 }

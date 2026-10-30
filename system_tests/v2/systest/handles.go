@@ -479,10 +479,10 @@ type L1Handle struct {
 }
 
 // HTTPEndpoint returns the parent chain's HTTP RPC URL. It fails the scenario
-// unless the test registered with WithL1HTTP.
+// unless the test registered with WithL1(OverHTTP()).
 func (h *L1Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
-	h.e.True(h.httpURL != "", "L1 HTTP endpoint requested; register the test with systest.WithL1HTTP()")
+	h.e.True(h.httpURL != "", "L1 HTTP endpoint requested; register the test with systest.WithL1(systest.OverHTTP())")
 	return h.httpURL
 }
 

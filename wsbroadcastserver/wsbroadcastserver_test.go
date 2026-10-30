@@ -4,7 +4,10 @@
 package wsbroadcastserver
 
 import (
+	"log/slog"
 	"testing"
+
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func TestParseClientIPHeader(t *testing.T) {
@@ -60,5 +63,31 @@ func TestBroadcasterConfigValidateClientIP(t *testing.T) {
 		} else {
 			Require(t, err, "unexpected Validate error for", tc.name)
 		}
+	}
+}
+
+func TestBroadcasterConfigValidateDeprecatedCatchup(t *testing.T) {
+	logHandler := testhelpers.InitTestLog(t, slog.LevelWarn)
+	for _, tc := range []struct {
+		name          string
+		limitCatchup  bool
+		maxCatchup    int
+		wantLimitWarn bool
+		wantMaxWarn   bool
+	}{
+		{name: "defaults", limitCatchup: false, maxCatchup: -1},
+		{name: "limit-catchup set", limitCatchup: true, maxCatchup: -1, wantLimitWarn: true},
+		{name: "max-catchup set", limitCatchup: false, maxCatchup: 100, wantMaxWarn: true},
+		{name: "both set", limitCatchup: true, maxCatchup: 0, wantLimitWarn: true, wantMaxWarn: true},
+	} {
+		logHandler.Clear()
+		config := DefaultBroadcasterConfig
+		config.LimitCatchup = tc.limitCatchup
+		config.MaxCatchup = tc.maxCatchup
+		Require(t, config.Validate(), "unexpected Validate error for", tc.name)
+		gotLimitWarn := logHandler.WasLoggedAtLevel("limit-catchup is deprecated", slog.LevelWarn)
+		gotMaxWarn := logHandler.WasLoggedAtLevel("max-catchup is deprecated", slog.LevelWarn)
+		Expect(t, gotLimitWarn == tc.wantLimitWarn, tc.name, "limit-catchup warning: got", gotLimitWarn, "want", tc.wantLimitWarn)
+		Expect(t, gotMaxWarn == tc.wantMaxWarn, tc.name, "max-catchup warning: got", gotMaxWarn, "want", tc.wantMaxWarn)
 	}
 }

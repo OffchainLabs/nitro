@@ -64,7 +64,8 @@ type Env struct {
 	// L3Followers are the WithL3Follower handles.
 	L3Followers []*L2Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
-	// unless the test, a flag, or a matrix cell sets them, and None means the default.
+	// unless the test, a flag, a matrix cell, or a MaxArbOS below the default sets them,
+	// and None means the default.
 	//
 	// Deprecated: Use InitialArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
 	Spec Spec
@@ -215,15 +216,17 @@ func (e *Env) Logf(format string, args ...any) {
 	e.guarded(func() { e.t.Logf(format, args...) })
 }
 
-// WaitFor polls fn until true or env.Ctx cancels. Fails the test with a
-// descriptive message on timeout. Use WaitForL1State for a condition that needs
-// new L1 blocks, because the dev L1 mines only on demand and WaitFor times out.
-func (e *Env) WaitFor(desc string, fn func() bool) {
+// WaitFor checks fn on a backoff and on each receive from wake, such as a
+// changefeed.Feed subscription, until fn returns true. Use it only when no
+// dedicated wait such as WaitForBatchCount fits. A condition that needs new
+// parent-chain blocks takes WaitForL1State.
+func (e *Env) WaitFor(desc string, fn func() bool, wake ...<-chan struct{}) {
 	e.t.Helper()
 	e.Require(e.await(waitSpec{
-		desc:   desc,
-		check:  func() (bool, string, error) { return fn(), "", nil },
-		hintL1: true,
+		desc:    desc,
+		signals: wake,
+		check:   func() (bool, string, error) { return fn(), "", nil },
+		hintL1:  true,
 	}))
 }
 
