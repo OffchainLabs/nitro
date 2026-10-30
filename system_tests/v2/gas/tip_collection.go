@@ -20,15 +20,19 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
+// networkFeeArbOS keeps a run at ArbOS 60, the only version that refunds multi-gas out of the
+// network fee account these tests read.
+var networkFeeArbOS = systest.MatrixArbOS(params.ArbosVersion_60, params.MaxDebugArbosVersionSupported)
+
 func init() {
 	systest.Test(testRunTipCollectionDefault, systest.MinArbOS(params.ArbosVersion_60))
 	systest.Test(testRunTipCollectionEnabled, systest.MinArbOS(params.ArbosVersion_60))
 	systest.Test(testRunTipCollectionPreV60, systest.MatrixArbOS(params.ArbosVersion_9, params.ArbosVersion_51))
 	systest.Test(testRunTipCollectionDisableAfterEnable, systest.MinArbOS(params.ArbosVersion_60))
-	systest.Test(testRunTipCollectionDelayedInboxDropsTips, systest.MinArbOS(params.ArbosVersion_60), systest.WithL1())
+	systest.Test(testRunTipCollectionDelayedInboxDropsTips, networkFeeArbOS, systest.WithL1())
 	systest.Test(testRunTipCollectionGetPaidGasPrice, systest.MinArbOS(params.ArbosVersion_60))
 	systest.Test(testRunTipCollectionPrecompileVersionGating, systest.WithArbOS(params.ArbosVersion_51))
-	systest.Test(testRunTipCollectionCallTracing, systest.MinArbOS(params.ArbosVersion_60))
+	systest.Test(testRunTipCollectionCallTracing, networkFeeArbOS)
 }
 
 // testRunTipCollectionDefault verifies that by default (collect=false), tips are dropped on v60.

@@ -132,7 +132,10 @@ func init() {
 		after := env.L2.BalanceAtBlock(feeAccount, block)
 		env.EqualBig(wantCredit, new(big.Int).Sub(after, before), "network fee account credit")
 	}
-	systest.Test(scenario, systest.Named(name), withPGA)
+	// The credit check also runs at ArbOS 60, the only version that refunds multi-gas out of the
+	// network fee account.
+	systest.Test(scenario, systest.Named(name), withPGA,
+		systest.MatrixArbOS(params.ArbosVersion_60, params.MaxDebugArbosVersionSupported))
 }
 
 func init() {
