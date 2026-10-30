@@ -33,6 +33,7 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"L2-only", func(b *builder) {}, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"with L1", func(b *builder) { WithL1()(b) }, scheduleParams{}, ""},
 		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
+		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, scheduleParams{}, "configured or extra followers run in-process"},

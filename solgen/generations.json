@@ -1,0 +1,7 @@
+{
+  "current": "v3_2_0",
+  "generations": [
+    { "name": "v3_2_0", "checkout": "contracts" },
+    { "name": "mel0", "checkout": "contracts-mel0" }
+  ]
+}
