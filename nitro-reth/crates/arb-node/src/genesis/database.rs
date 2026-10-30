@@ -19,8 +19,8 @@ use reth_node_core::dirs::{ChainPath, DataDirPath};
 use reth_node_types::NodeTypesWithDBAdapter;
 use reth_primitives_traits::SealedHeader;
 use reth_provider::{
-    HeaderProvider, MetadataProvider,
-    providers::{ProviderFactory, RocksDBBuilder, StaticFileProviderBuilder},
+    HeaderProvider, MetadataProvider, StateProviderFactory,
+    providers::{BlockchainProvider, ProviderFactory, RocksDBBuilder, StaticFileProviderBuilder},
 };
 use reth_prune::PruneSegment;
 use reth_stages_api::StageId;
@@ -181,7 +181,8 @@ pub(super) fn resolve_chain_spec_from_database(
                     "cannot read the ArbOS chain config at block {block_number}: state history before block {pruned_before} is pruned"
                 );
             }
-            let state = provider.history_by_block_number(block_number)?;
+            let state =
+                BlockchainProvider::new(provider.clone())?.history_by_block_number(block_number)?;
             let mut backend = StateProviderBackend(state.as_ref());
             let chain_id =
                 StorageBackedBigUint::new(B256::ZERO, CHAIN_ID_OFFSET).get(&mut backend)?;

@@ -17,7 +17,7 @@ use arb_evm::{
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
-use arb_state_root::{hashed_post_state, state_root};
+use arb_state_root::{post_state, state_root};
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
     internal_tx::{build_batch_posting_report_tx, start_block_tx},
@@ -164,11 +164,11 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
 
-    let hashed_state = hashed_post_state(&bundle);
+    let post_state = post_state(&bundle);
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
-        &hashed_state,
+        &post_state,
     )
     .expect("the host must serve the trie nodes the new root needs");
 
@@ -202,7 +202,7 @@ mod tests {
     use arb_storage::ARBOS_STATE_ADDRESS;
     use arb_test_utils::{
         ChainFixture, ChainFixtureBuilder,
-        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
+        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, StylusTx, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
     use arbos::{
@@ -212,7 +212,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::replay::replay_block;
+    use crate::{
+        programs::{CALLEE, CALLER, INVALID, SLOT, stylus_programs},
+        replay::replay_block,
+    };
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock) {
@@ -530,5 +533,39 @@ mod tests {
             U256::from(executed.header.gas_used) * U256::from(base_fee),
             "the fee must be exactly gas used times the L2 base fee"
         );
+    }
+
+    fn execute_stylus_block(txs: &[StylusTx]) -> ExecutedBlock {
+        execute_fixture(ChainFixtureBuilder::stylus(stylus_programs(), txs).build()).1
+    }
+
+    fn statuses(executed: &ExecutedBlock) -> Vec<bool> {
+        executed.receipts.iter().map(TxReceipt::status).collect()
+    }
+
+    #[test]
+    fn stylus_call() {
+        let executed = execute_stylus_block(&[
+            StylusTx::Activate(CALLEE),
+            StylusTx::Call(CALLEE, SLOT.into()),
+        ]);
+        assert_eq!(statuses(&executed), [true; 3]);
+    }
+
+    #[test]
+    fn stylus_nested_call() {
+        let calldata = [SLOT.as_slice(), CALLEE.as_slice()].concat();
+        let executed = execute_stylus_block(&[
+            StylusTx::Activate(CALLEE),
+            StylusTx::Activate(CALLER),
+            StylusTx::Call(CALLER, calldata.into()),
+        ]);
+        assert_eq!(statuses(&executed), [true; 4]);
+    }
+
+    #[test]
+    fn stylus_invalid_activation() {
+        let executed = execute_stylus_block(&[StylusTx::Activate(INVALID)]);
+        assert_eq!(statuses(&executed), [true, false]);
     }
 }

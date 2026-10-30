@@ -18,8 +18,7 @@ var ErrNotSequenced = errors.New("not sequenced: block size or gas limit reached
 func (h *L2Handle) SequenceInOneBlock(txs ...*types.Transaction) (*types.Block, []error) {
 	h.e.t.Helper()
 	exec := h.gethExec()
-	h.e.True(exec != nil && exec.Sequencer != nil, "%s doesn't sequence in process", h.name)
-	seq := exec.Sequencer
+	seq := h.sequencer()
 	// The deferred Activate would turn a standby or forwarding node into a second sequencer.
 	h.e.True(seq.IsActive(), "%s isn't the active sequencer", h.name)
 	seq.Pause()
