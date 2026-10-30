@@ -13,11 +13,11 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use eyre::eyre;
 use reth_chain_state::ExecutedBlock;
 use reth_provider::{
-    DatabaseProviderFactory, ProviderFactory, SaveBlocksMode, providers::ProviderNodeTypes,
+    DatabaseProviderFactory, ProviderFactory, SaveBlocksInput, providers::ProviderNodeTypes,
 };
 use reth_storage_api::{BlockExecutionWriter, DBProvider};
+use reth_storage_overlay::OverlayManager;
 use reth_tracing::tracing::{error, info};
-use reth_trie_db::ChangesetCache;
 use tokio::time::sleep;
 
 use crate::error::LauncherError;
@@ -135,7 +135,7 @@ fn shutdown_persistence_handle(handle: &FlushHandle) -> Result<(), String> {
 
 pub struct PersistenceService<N: ProviderNodeTypes> {
     provider_factory: ProviderFactory<N>,
-    changeset_cache: ChangesetCache,
+    overlay_manager: OverlayManager<ArbPrimitives>,
 }
 
 impl<N> PersistenceService<N>
@@ -144,11 +144,11 @@ where
 {
     pub const fn new(
         provider_factory: ProviderFactory<N>,
-        changeset_cache: ChangesetCache,
+        overlay_manager: OverlayManager<ArbPrimitives>,
     ) -> Self {
         Self {
             provider_factory,
-            changeset_cache,
+            overlay_manager,
         }
     }
 
@@ -224,15 +224,24 @@ where
     }
 
     fn flush(&self, blocks: Vec<ExecutedBlock<ArbPrimitives>>) -> Result<(), LauncherError> {
+        let (Some(first_block), Some(last_block)) = (blocks.first(), blocks.last()) else {
+            return Ok(());
+        };
+        let first_flushed_block_number = first_block.recovered_block().number();
+        let last_flushed_block_number = last_block.recovered_block().number();
+        let db_tip = first_flushed_block_number.saturating_sub(1);
+        let input = SaveBlocksInput::new(
+            blocks,
+            db_tip,
+            db_tip,
+            last_flushed_block_number,
+            last_flushed_block_number,
+        );
         let provider_rw = self.provider_factory.database_provider_rw()?;
-        let first_flushed_block_number =
-            blocks.first().map(|block| block.recovered_block().number());
-        provider_rw.save_blocks(blocks, SaveBlocksMode::Full)?;
+        provider_rw.save_blocks(&input)?;
         provider_rw.commit()?;
-        if let Some(first_flushed_block_number) = first_flushed_block_number {
-            self.changeset_cache
-                .evict(first_flushed_block_number.saturating_sub(64));
-        }
+        self.overlay_manager
+            .evict_cached_changesets(first_flushed_block_number.saturating_sub(64));
         Ok(())
     }
 
