@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/txpool"
@@ -24,45 +23,35 @@ var (
 	pendingTxsReplacedCounter           = metrics.NewRegisteredCounter("arb/sequencer/pending/replaced/counter", nil)
 )
 
-// Only the RPC path and the sweep take the mutex; the block-building thread only sets a
-// hold's done flag (its queue item's returnedResult) and must never wait on it. admit reads the flags itself, so a pair is free
-// the moment its last queue item returns; the sweep only bounds memory and refreshes the gauge.
+// Only the RPC path takes the mutex, from the handler or the goroutine that waits for its queue
+// item; the block-building thread must never wait on it.
 type pendingTxs struct {
 	priceBump uint64
 	mutex     sync.Mutex
-	entries   map[addressAndNonce][]*pendingHold // oldest first; the last live one is the latest tx
-}
-
-// pendingHold is one submission's claim on its (sender, nonce) pair. It ends only when its
-// queue item returns: a live item may outlast any deadline taken from the current config.
-type pendingHold struct {
-	key addressAndNonce
-	tx  *types.Transaction
-	// Shared with the queue item as its returnedResult, so returning the result ends the hold.
-	// The hold owns it because it exists before the item does.
-	done *atomic.Bool
+	entries   map[addressAndNonce][]*types.Transaction // one per held submission, oldest first; the last is the latest
 }
 
 func newPendingTxs(priceBump uint64) *pendingTxs {
 	return &pendingTxs{
 		priceBump: priceBump,
-		entries:   make(map[addressAndNonce][]*pendingHold),
+		entries:   make(map[addressAndNonce][]*types.Transaction),
 	}
 }
 
-// admit returns the hold whose done flag the queue item must share, or forget if never queued.
-func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strategy orderingStrategy) (*pendingHold, error) {
+// admit returns the release func the caller must run once its queue item has returned its
+// result, or at once if the tx never got queued.
+func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strategy orderingStrategy) (func(), error) {
 	key := addressAndNonce{sender, tx.Nonce()}
-	hold := &pendingHold{key: key, tx: tx, done: &atomic.Bool{}}
+	release := func() { f.release(key, tx) }
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	live := f.liveHolds(key)
-	if len(live) == 0 {
-		f.entries[key] = []*pendingHold{hold}
+	held := f.entries[key]
+	if len(held) == 0 {
+		f.entries[key] = []*types.Transaction{tx}
 		f.updateCountMetrics()
-		return hold, nil
+		return release, nil
 	}
-	latest := live[len(live)-1].tx
+	latest := held[len(held)-1]
 	if latest.Hash() == tx.Hash() {
 		pendingTxsAlreadyKnownCounter.Inc(1)
 		return nil, txpool.ErrAlreadyKnown
@@ -76,39 +65,27 @@ func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strateg
 		pendingTxsReplaceUnderpricedCounter.Inc(1)
 		return nil, txpool.ErrReplaceUnderpriced
 	}
-	// The replaced tx stays queued, so its hold must keep the entry alive until it returns.
+	// The replaced tx stays queued, so its submission must keep the entry alive until it returns.
 	pendingTxsReplacedCounter.Inc(1)
-	f.entries[key] = append(live, hold)
-	return hold, nil
+	f.entries[key] = append(held, tx)
+	return release, nil
 }
 
-// liveHolds drops the ended holds of key and returns the rest. Runs under the mutex.
-func (f *pendingTxs) liveHolds(key addressAndNonce) []*pendingHold {
-	live := slices.DeleteFunc(f.entries[key], func(h *pendingHold) bool { return h.done.Load() })
-	if len(live) == 0 {
-		delete(f.entries, key)
-	} else {
-		f.entries[key] = live
-	}
-	return live
-}
-
-// sweep drops the pairs nobody resubmitted since their holds ended.
-func (f *pendingTxs) sweep() {
+// release drops one held submission of tx; the one before it becomes the latest again.
+func (f *pendingTxs) release(key addressAndNonce, tx *types.Transaction) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	for key := range f.entries {
-		f.liveHolds(key)
+	held := f.entries[key]
+	i := slices.Index(held, tx)
+	if i < 0 {
+		return
 	}
-	f.updateCountMetrics()
-}
-
-// forget frees a hold whose tx never got queued, on the caller (the RPC path).
-func (f *pendingTxs) forget(hold *pendingHold) {
-	hold.done.Store(true)
-	f.mutex.Lock()
-	defer f.mutex.Unlock()
-	f.liveHolds(hold.key)
+	held = slices.Delete(held, i, i+1)
+	if len(held) > 0 {
+		f.entries[key] = held
+		return
+	}
+	delete(f.entries, key)
 	f.updateCountMetrics()
 }
 

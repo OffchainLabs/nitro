@@ -30,11 +30,11 @@ func newTestPendingTxs() *pendingTxs {
 
 func mustAdmit(t *testing.T, set *pendingTxs, sender common.Address, tx *types.Transaction, strategy orderingStrategy) func() {
 	t.Helper()
-	hold, err := set.admit(sender, tx, strategy)
+	release, err := set.admit(sender, tx, strategy)
 	if err != nil {
 		t.Fatalf("admit(%s) = %v, want nil", tx.Hash(), err)
 	}
-	return func() { hold.done.Store(true) }
+	return release
 }
 
 func TestPendingTxsRejectsSameHash(t *testing.T) {
@@ -86,7 +86,6 @@ func TestPendingTxsReplacesWithFeeBump(t *testing.T) {
 		t.Errorf("admit(second again) = %v, want ErrAlreadyKnown", err)
 	}
 	releaseSecond()
-	set.sweep()
 	if set.len() != 0 {
 		t.Errorf("len() after releasing the replacement = %d, want 0", set.len())
 	}
@@ -120,7 +119,6 @@ func TestPendingTxsReplacementReleasedBeforeReplaced(t *testing.T) {
 		t.Fatalf("len() after releasing the replaced tx = %d, want 1", set.len())
 	}
 	releaseThird()
-	set.sweep()
 	if set.len() != 0 {
 		t.Errorf("len() after releasing every holder = %d, want 0", set.len())
 	}
@@ -174,35 +172,6 @@ func TestIsFeeBumped(t *testing.T) {
 	}
 }
 
-func TestPendingTxsAdmitFreesPairOnceEveryHoldIsReleased(t *testing.T) {
-	set := newTestPendingTxs()
-	tx := makePendingTx(0, 1, 100)
-	release := mustAdmit(t, set, testPendingSender, tx, orderingStrategyFIFO)
-	release()
-	// No sweep in between: admit sees the released hold itself.
-	mustAdmit(t, set, testPendingSender, tx, orderingStrategyFIFO)
-	if set.len() != 1 {
-		t.Errorf("len() = %d, want 1", set.len())
-	}
-}
-
-func TestPendingTxsSweepDropsEndedPairsAndRefreshesGauge(t *testing.T) {
-	set := newTestPendingTxs()
-	releaseFirst := mustAdmit(t, set, testPendingSender, makePendingTx(0, 1, 100), orderingStrategyFIFO)
-	mustAdmit(t, set, testPendingSender, makePendingTx(1, 1, 100), orderingStrategyFIFO)
-	releaseFirst()
-	if set.len() != 2 {
-		t.Fatalf("len() before sweep = %d, want 2 (the released pair lingers until swept)", set.len())
-	}
-	set.sweep()
-	if set.len() != 1 {
-		t.Fatalf("len() after sweep = %d, want 1", set.len())
-	}
-	if got := pendingTxsCountGauge.Snapshot().Value(); got != 1 {
-		t.Errorf("count gauge after sweep = %d, want 1", got)
-	}
-}
-
 func TestPendingTxsReplacementHoldsEndIndependently(t *testing.T) {
 	set := newTestPendingTxs()
 	first := makePendingTx(0, 10, 100)
@@ -224,18 +193,4 @@ func TestPendingTxsReplacementHoldsEndIndependently(t *testing.T) {
 	if set.len() != 1 {
 		t.Errorf("len() = %d, want 1", set.len())
 	}
-}
-
-func TestPendingTxsForgetFreesPairWithoutSweep(t *testing.T) {
-	set := newTestPendingTxs()
-	tx := makePendingTx(0, 1, 100)
-	hold, err := set.admit(testPendingSender, tx, orderingStrategyFIFO)
-	if err != nil {
-		t.Fatal(err)
-	}
-	set.forget(hold)
-	if set.len() != 0 {
-		t.Fatalf("len() after forget = %d, want 0", set.len())
-	}
-	mustAdmit(t, set, testPendingSender, tx, orderingStrategyFIFO)
 }
