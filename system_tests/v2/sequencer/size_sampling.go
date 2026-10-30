@@ -10,7 +10,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -20,11 +19,11 @@ const (
 	sizeSamplingBigTxCount    = 6
 )
 
-var withSizeSampling = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.Sequencer.MaxTxDataSize = sizeSamplingMaxTxDataSize
-	c.Sequencer.FIFO.SizeSamplingMaxExponent = 10
-	c.Sequencer.FIFO.SizeSamplingGraceBlocks = 0
-	c.Sequencer.FIFO.SizeSamplingMinTxSize = sizeSamplingMinTxSize
+var withSizeSampling = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Sequencer.MaxTxDataSize = sizeSamplingMaxTxDataSize
+	c.Exec.Sequencer.FIFO.SizeSamplingMaxExponent = 10
+	c.Exec.Sequencer.FIFO.SizeSamplingGraceBlocks = 0
+	c.Exec.Sequencer.FIFO.SizeSamplingMinTxSize = sizeSamplingMinTxSize
 })
 
 func init() {

@@ -9,17 +9,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/pubsub"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
@@ -29,13 +29,12 @@ import (
 	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
 
-// validationBackstop bounds a harness wait on validation or parent-chain state
-// when e.Ctx has no deadline.
-const validationBackstop = time.Hour
-
-// configureValidation enables block validation on a node against the shared
-// valnode. It runs before the config hooks, which can point the node at another valnode.
-func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder bool) error {
+// configureValidation points a node at the shared valnode. It runs before the config hooks,
+// which can point the node at another valnode.
+func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder, blockValidator bool) error {
+	if valnodeURL == "" {
+		return fmt.Errorf("systest: validation requires a valnode URL")
+	}
 	if len(c.Node.BlockValidator.ValidationServerConfigs) == 0 {
 		return fmt.Errorf("systest: validation requires a ValidationServerConfigs entry")
 	}
@@ -45,7 +44,7 @@ func configureValidation(c *NodeConfig, valnodeURL string, chainTipRecorder bool
 		c.Exec.Caching.StateScheme = string(StateSchemeHash)
 		c.Exec.Caching.Archive = true
 	}
-	c.Node.BlockValidator.Enable = true
+	c.Node.BlockValidator.Enable = blockValidator
 	c.Node.BlockValidator.ValidationServerConfigs[0].URL = valnodeURL
 	return nil
 }
@@ -121,7 +120,7 @@ func machinesAvailable() (bool, error) {
 	return len(locator.ModuleRoots()) > 0, nil
 }
 
-func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chainTipRecorder bool, missingMsg string) {
+func mustValnodeURL(t *testing.T, kind ValidatorKind, missingMsg string) string {
 	t.Helper()
 	ok, err := machinesAvailable()
 	if err != nil {
@@ -134,9 +133,7 @@ func mustEnableValidation(t *testing.T, kind ValidatorKind, c *NodeConfig, chain
 	if err != nil {
 		t.Fatalf("systest: start %s valnode: %v", kind, err)
 	}
-	if err := configureValidation(c, url, chainTipRecorder); err != nil {
-		t.Fatal(err)
-	}
+	return url
 }
 
 // Valnode is a validation node a test starts for itself with StartValnode.
@@ -263,49 +260,8 @@ func validateToHead(e *Env) error {
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
-	defer cancel()
-	// Trailing internal-tx-only blocks are never validated on their own; wait
-	// only up to the last block carrying a scenario tx (v1 block_validator_test parity).
-	block, err := e.L2.Client.BlockByNumber(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("validation head: %w", err)
-	}
-	for !hasUsefulTx(block) {
-		if block.NumberU64() == 0 {
-			return fmt.Errorf("validation requested but the chain produced no messages")
-		}
-		block, err = e.L2.Client.BlockByHash(ctx, block.ParentHash())
-		if err != nil {
-			return fmt.Errorf("validation walk-back: %w", err)
-		}
-	}
-	// Block number equals message index on these chains (genesis = message 0).
-	pos := arbutil.MessageIndex(block.NumberU64())
-	// Subscribe before the first read, so a change in between wakes the wait
-	// rather than being missed.
-	validated, unsubscribe := subscribeValidatedAll(bvs)
-	defer unsubscribe()
-	// Every validator has to be past pos in the same round, because a reorg
-	// can drop one back below it while another is still catching up.
-	last, started := arbutil.MessageIndex(0), false
-	if werr := defaultBackoff.untilNotified(ctx, validated, func() (bool, error) {
-		lowest := lowestValidated(bvs)
-		progressed := started && lowest != last
-		last, started = lowest, true
-		if lowest > pos {
-			return true, nil
-		}
-		// Followers validate only what they sync from the L1 inbox, and the
-		// simulated L1 only mines on demand. A round that moved needs no nudge.
-		if !progressed {
-			if err := e.advanceL1ForPoll(ctx); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
-	}); werr != nil {
-		return fmt.Errorf("block validation stalled at %d, want %d: %w", lowestValidated(bvs), pos, werr)
+	if err := waitValidated(e, bvs); err != nil {
+		return err
 	}
 	if e.Spec.ChainTipRecorder {
 		for _, h := range validating {
@@ -321,35 +277,106 @@ func validateToHead(e *Env) error {
 	return nil
 }
 
+// WaitForValidation waits until this node's block validator has validated every
+// message the scenario has produced so far. It fails on a node without Validates.
+func (h *L2Handle) WaitForValidation() {
+	h.e.t.Helper()
+	bv := h.Consensus.BlockValidator
+	h.e.NotNil(bv, "%s runs no block validator; give it systest.Validates()", h.name)
+	h.e.Require(waitValidated(h.e, []*staker.BlockValidator{bv}))
+}
+
+// ValidateMessage fails the scenario unless the message at pos validates on this node's
+// valnode. It needs Validates or ValidatesOnRequest.
+func (h *L2Handle) ValidateMessage(pos arbutil.MessageIndex) {
+	h.e.t.Helper()
+	sbv := h.statelessValidator(pos)
+	valid, end, err := sbv.ValidateResult(h.e.Ctx, pos, false, sbv.GetLatestWasmModuleRoot())
+	h.e.Require(err, "validating message %d on %s", pos, h.name)
+	h.e.True(valid, "message %d failed validation on %s, ending at %v", pos, h.name, end)
+}
+
+// ValidationInputsAt returns what a validator reads to validate the message at pos. It
+// needs Validates or ValidatesOnRequest.
+func (h *L2Handle) ValidationInputsAt(pos arbutil.MessageIndex, targets ...rawdb.WasmTarget) server_api.InputJSON {
+	h.e.t.Helper()
+	inputs, err := h.statelessValidator(pos).ValidationInputsAt(h.e.Ctx, pos, targets...)
+	h.e.Require(err, "validation inputs for message %d on %s", pos, h.name)
+	return inputs
+}
+
+// statelessValidator returns h's stateless validator once h has read the batch holding
+// pos, which the validator needs to find the message's position. A follower reads that
+// batch only from parent-chain blocks, which the wait mines.
+func (h *L2Handle) statelessValidator(pos arbutil.MessageIndex) *staker.StatelessBlockValidator {
+	h.e.t.Helper()
+	sbv := h.Consensus.StatelessBlockValidator
+	// The node drops a validator that fails to start and logs "validation not set up".
+	h.e.NotNil(sbv, "%s has no stateless validator; give it systest.ValidatesOnRequest(), or check the log for a failed start", h.name)
+	source := h.Consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
+	h.e.WaitForL1State(fmt.Sprintf("%s to read the batch holding message %d", h.name, pos), func() bool {
+		_, found, err := source.FindInboxBatchContainingMessage(pos)
+		return err == nil && found
+	})
+	return sbv
+}
+
+// waitValidated waits until every one of bvs has validated past the sequencer's last
+// block with a scenario tx.
+func waitValidated(e *Env, bvs []*staker.BlockValidator) error {
+	// Trailing internal-tx-only blocks are never validated on their own; wait
+	// only up to the last block carrying a scenario tx (v1 block_validator_test parity).
+	block, err := e.L2.Client.BlockByNumber(e.Ctx, nil)
+	if err != nil {
+		return fmt.Errorf("validation head: %w", err)
+	}
+	for !hasUsefulTx(block) {
+		if block.NumberU64() == 0 {
+			return fmt.Errorf("validation requested but the chain produced no messages")
+		}
+		block, err = e.L2.Client.BlockByHash(e.Ctx, block.ParentHash())
+		if err != nil {
+			return fmt.Errorf("validation walk-back: %w", err)
+		}
+	}
+	// Block number equals message index on these chains (genesis = message 0).
+	pos := arbutil.MessageIndex(block.NumberU64())
+	// Subscribe before the first read, so a change in between wakes the wait
+	// rather than being missed.
+	validated, unsubscribe := subscribeValidatedAll(bvs)
+	defer unsubscribe()
+	// Every validator has to be past pos in the same round, because a reorg
+	// can drop one back below it while another is still catching up.
+	if err := e.await(waitSpec{
+		desc:    fmt.Sprintf("block validation past message %d", pos),
+		signals: []<-chan struct{}{validated},
+		check: func() (bool, string, error) {
+			lowest := lowestValidated(bvs)
+			return lowest > pos, fmt.Sprint(lowest), nil
+		},
+		// Followers validate only what they sync from the L1 inbox, and the
+		// simulated L1 only mines on demand.
+		drive: e.L1.commitEmptyBlock,
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
 // subscribeValidatedAll merges every validator's signal into one channel, so
 // one wait can watch them all.
 func subscribeValidatedAll(bvs []*staker.BlockValidator) (<-chan struct{}, func()) {
-	merged := make(chan struct{}, 1)
-	done := make(chan struct{})
-	var forwarders sync.WaitGroup
+	signals := make([]<-chan struct{}, 0, len(bvs))
 	stops := make([]func(), 0, len(bvs))
 	for _, bv := range bvs {
 		validated, unsubscribe := bv.SubscribeValidated()
+		signals = append(signals, validated)
 		stops = append(stops, unsubscribe)
-		forwarders.Add(1)
-		go func() {
-			defer forwarders.Done()
-			for {
-				select {
-				case <-validated:
-					select {
-					case merged <- struct{}{}:
-					default:
-					}
-				case <-done:
-					return
-				}
-			}
-		}()
 	}
+	merged, stopMerge := mergeSignals(signals...)
 	return merged, func() {
-		close(done)
-		forwarders.Wait()
+		stopMerge()
 		for _, stop := range stops {
 			stop()
 		}
@@ -380,28 +407,26 @@ func verifyStaked(e *Env) error {
 	if err != nil {
 		return fmt.Errorf("NewRollupUserLogicFilterer: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
-	defer cancel()
-	opts := &bind.CallOpts{Context: ctx}
-	var lastStakers, lastAssertions uint64
-	if werr := defaultBackoff.until(ctx, func() (bool, error) {
-		if err := e.advanceL1ForPoll(ctx); err != nil {
-			return false, err
-		}
-		stakers, err := rollup.StakerCount(opts)
-		if err != nil {
-			return false, fmt.Errorf("StakerCount: %w", err)
-		}
-		assertions, err := assertionsBeyondGenesis(ctx, filterer, deployInfo.DeployedAt)
-		if err != nil {
-			return false, err
-		}
-		lastStakers, lastAssertions = stakers, assertions
-		return stakers >= 1 && assertions >= 1, nil
-	}); werr != nil {
-		return fmt.Errorf("waiting for a staked assertion on the rollup (stakers=%d, assertions beyond genesis=%d): %w", lastStakers, lastAssertions, werr)
-	}
-	return nil
+	opts := &bind.CallOpts{Context: e.Ctx}
+	heads, unsubscribe := e.L1.subscribeHeads(e.Ctx)
+	defer unsubscribe()
+	return e.await(waitSpec{
+		desc:    "a staked assertion on the rollup",
+		signals: []<-chan struct{}{heads},
+		check: func() (bool, string, error) {
+			stakers, err := rollup.StakerCount(opts)
+			if err != nil {
+				return false, "", fmt.Errorf("StakerCount: %w", err)
+			}
+			assertions, err := assertionsBeyondGenesis(e.Ctx, filterer, deployInfo.DeployedAt)
+			if err != nil {
+				return false, "", err
+			}
+			last := fmt.Sprintf("stakers=%d, assertions beyond genesis=%d", stakers, assertions)
+			return stakers >= 1 && assertions >= 1, last, nil
+		},
+		drive: e.L1.commitEmptyBlock,
+	})
 }
 
 // assertionsBeyondGenesis counts posted assertions, excluding the genesis assertion,
@@ -422,15 +447,6 @@ func assertionsBeyondGenesis(ctx context.Context, filterer *rollupgen.RollupUser
 		return 0, fmt.Errorf("AssertionCreated logs: %w", err)
 	}
 	return count, nil
-}
-
-// advanceL1ForPoll mines one L1 block for a poll iteration; deadline errors
-// are swallowed so the poll's own timeout message wins.
-func (e *Env) advanceL1ForPoll(ctx context.Context) error {
-	if err := e.L1.advanceBlock(ctx); err != nil && ctx.Err() == nil {
-		return fmt.Errorf("advance L1: %w", err)
-	}
-	return nil
 }
 
 // hasUsefulTx reports whether the block carries any non-internal transaction.

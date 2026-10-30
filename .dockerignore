@@ -9,6 +9,8 @@ go-ethereum/tests
 **/*.yml
 contracts/build
 contracts/cache/
+contracts-mel0/build
+contracts-mel0/cache/
 safe-smart-account/build/
 solgen/go
 **/node_modules

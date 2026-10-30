@@ -125,6 +125,7 @@ pub(crate) fn chain_spec_from_nitro_genesis(
             native_token_supply_management_enabled: arbos_init
                 .native_token_supply_management_enabled,
             transaction_filtering_enabled: arbos_init.transaction_filtering_enabled,
+            additional_chain_owner: None,
         },
     )
 }

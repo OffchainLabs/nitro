@@ -20,7 +20,6 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 
@@ -29,7 +28,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -46,28 +44,30 @@ var hungListener = sync.OnceValues(testhelpers.FreeTCPPortListener)
 
 func init() {
 	systest.Test(testRunClassicRedirectURLNotLeaked, systest.WithStateScheme(systest.StateSchemeHash),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			listener, err := hungListener()
 			if err != nil {
 				panic(fmt.Sprintf("classic redirect listener: %v", err))
 			}
-			cfg.RPC.ClassicRedirect = "http://" + listener.Addr().String()
-			cfg.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
+			cfg.Exec.RPC.ClassicRedirect = "http://" + listener.Addr().String()
+			cfg.Exec.RPC.ClassicRedirectTimeout = 100 * time.Millisecond
 		}))
 	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70))
 	systest.Test(testRunEthSyncing,
-		systest.WithMultiNode(systest.FollowerExecConfig(func(cfg *gethexec.Config, _ *systest.Env) {
-			cfg.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
+		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Exec.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
 		})))
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithStackConfigOverride(func(cfg *node.Config) { cfg.IPCPath = ipcPath }))
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath }))
 	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
 	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,
-		systest.WithNodeConfigOverride(func(cfg *arbnode.Config) { cfg.TransactionStreamer.TrackBlockMetadataFrom = 1 }),
-		systest.WithExecConfigOverride(func(cfg *gethexec.Config) { cfg.BlockMetadataApiCacheSize = 0 }))
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Node.TransactionStreamer.TrackBlockMetadataFrom = 1
+			cfg.Exec.BlockMetadataApiCacheSize = 0
+		}))
 }
 
 func testRunClassicRedirectURLNotLeaked(env *systest.Env) {
@@ -223,13 +223,7 @@ func testRunIpcRpc(env *systest.Env) {
 
 func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 	// The arb_getL1Confirmations RPC reads parent chain headers, so the L1 reader needs one first.
-	headerCh, unsubscribe := env.L2.Consensus.L1Reader.Subscribe(true)
-	defer unsubscribe()
-	select {
-	case <-headerCh:
-	case <-env.Ctx.Done():
-		env.Require(env.Ctx.Err(), "waiting for the L1 reader to read a header")
-	}
+	env.L2.WaitForParentHead(env.L1.BlockNumber())
 
 	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
 	env.Require(err)
@@ -242,10 +236,10 @@ func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 		"L1 confirmations for genesis are already nodeInterface=%d, rpc=%d, at or over %d", confsNodeInterface, confsRPC, numTransactions)
 
 	env.L1.AdvanceBlocks(numTransactions)
+	env.L2.WaitForParentHead(env.L1.BlockNumber())
 
 	confsNodeInterface, confsRPC = getL1Confirmations(env, nodeInterface, genesisBlock)
-	// Allow a gap of 10 for asynchronicity, just in case
-	env.True(confsNodeInterface+10 >= numTransactions && confsRPC+10 >= numTransactions,
+	env.True(confsNodeInterface >= numTransactions && confsRPC >= numTransactions,
 		"L1 confirmations for genesis are only nodeInterface=%d, rpc=%d, below %d", confsNodeInterface, confsRPC, numTransactions)
 }
 

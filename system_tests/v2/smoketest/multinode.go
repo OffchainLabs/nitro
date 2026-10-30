@@ -6,23 +6,23 @@ package smoketest
 import (
 	"math/big"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
 func init() {
-	systest.Test(testRunMultiNodeSync, systest.WithMultiNode())
+	systest.Test(testRunMultiNodeSync, systest.WithL1(), systest.WithFollower())
+	systest.Test(testRunFollowerStartsLater, systest.WithL1(), systest.WithFollower(systest.StartsLater()))
 	systest.Test(testRunFollowersWithOwnConfig,
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) {
-			c.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
-			c.Feed.Output.Enable = true
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
+			c.Node.Feed.Output.Enable = true
 		}),
-		systest.WithMultiNode(),
-		systest.WithMultiNode(systest.FollowerNodeConfig(func(c *arbnode.Config, env *systest.Env) {
-			c.Feed.Input = broadcastclient.DefaultTestConfig
-			c.Feed.Input.URL = []string{env.L2.FeedURL()}
+		systest.WithL1(), systest.WithFollower(),
+		systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
+			c.Node.Feed.Input = broadcastclient.DefaultTestConfig
+			c.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
 		})))
 }
 
@@ -36,6 +36,15 @@ func testRunMultiNodeSync(env *systest.Env) {
 
 	bal := env.Follower().BalanceAt(env.L2.Info.GetAddress("User2"))
 	env.EqualBig(big.NewInt(1e12), bal, "follower balance")
+}
+
+func testRunFollowerStartsLater(env *systest.Env) {
+	env.L2.Info.GenerateAccount("User2")
+	env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
+
+	env.Follower().Start()
+	env.WaitForFollowersSync()
+	env.EqualBig(big.NewInt(1e12), env.Follower().BalanceAt(env.L2.Info.GetAddress("User2")), "follower balance")
 }
 
 func testRunFollowersWithOwnConfig(env *systest.Env) {

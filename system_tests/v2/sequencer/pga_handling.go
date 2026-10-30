@@ -19,7 +19,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -113,8 +112,8 @@ func init() {
 
 const shortNonceFailureExpiry = 2 * time.Second
 
-var withShortNonceFailureExpiry = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.Sequencer.NonceFailureCacheExpiry = shortNonceFailureExpiry
+var withShortNonceFailureExpiry = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Sequencer.NonceFailureCacheExpiry = shortNonceFailureExpiry
 })
 
 func init() {

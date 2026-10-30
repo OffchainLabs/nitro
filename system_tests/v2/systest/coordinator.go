@@ -26,7 +26,7 @@ func CoordinatorSwitchTo(r *PreBuild[*Redis]) CoordinatorOption {
 	return func(c *coordinatorSpec) { c.switchTo = r }
 }
 
-// WithSeqCoordinator puts env.L2 and every FollowerSequences follower behind a
+// WithSeqCoordinator puts env.L2 and every Sequences follower behind a
 // sequencer coordinator on r's instance. Priorities follow build order, with
 // env.L2 first. The build returns once env.L2 is chosen.
 //
@@ -68,7 +68,13 @@ func (e *Env) WaitForChosenSequencer(h *L2Handle) {
 	e.t.Helper()
 	e.NotNil(h.Consensus, "%s has no consensus node", h.name)
 	e.NotNil(h.Consensus.SeqCoordinator, "%s has no sequencer coordinator; register the test with WithSeqCoordinator", h.name)
-	e.WaitFor(h.name+" to become the chosen sequencer", h.Consensus.SeqCoordinator.CurrentlyChosen)
+	e.Require(e.await(waitSpec{
+		node: h.name,
+		desc: "to become the chosen sequencer",
+		check: func() (bool, string, error) {
+			return h.Consensus.SeqCoordinator.CurrentlyChosen(), "", nil
+		},
+	}))
 }
 
 // coordinatorURL is the MyUrl of the node named name. A standby creates its

@@ -32,7 +32,7 @@ use std::{
 use alloy_primitives::{Address, B256, hex, keccak256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_test_utils::{
-    ChainFixture,
+    ChainFixture, ChainFixtureBuilder,
     chain::{PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
 };
 use arb_wavmio::{
@@ -526,7 +526,7 @@ struct WavmioState {
 /// unconditionally, so a run without it would trap on the first preimage.
 fn served_chain() -> &'static ChainFixture {
     static CHAIN: OnceLock<ChainFixture> = OnceLock::new();
-    CHAIN.get_or_init(|| ChainFixture::build([]))
+    CHAIN.get_or_init(|| ChainFixtureBuilder::transfer().build())
 }
 
 fn serve_bytes32(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, out_ptr: GuestPtr) {

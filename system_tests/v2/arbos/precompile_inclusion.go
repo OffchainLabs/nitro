@@ -21,12 +21,12 @@ func init() {
 	systest.Test(testRunPrecompileInclusion,
 		systest.WithExclusive(),
 		systest.MatrixArbOS(params.ArbosVersion_11, params.ArbosVersion_30, params.ArbosVersion_40, params.ArbosVersion_50, params.ArbosVersion_60, params.ArbosVersion_70),
-		systest.WithExecConfigOverride(precompileInclusionOverride))
+		systest.WithNodeConfig(precompileInclusionOverride))
 }
 
-func precompileInclusionOverride(cfg *gethexec.Config) {
-	cfg.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessLikelyCompatible
-	cfg.RPC.RPCEVMTimeout = 30 * time.Second
+func precompileInclusionOverride(cfg *systest.NodeConfig, _ *systest.Env) {
+	cfg.Exec.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessLikelyCompatible
+	cfg.Exec.RPC.RPCEVMTimeout = 30 * time.Second
 }
 
 var (

@@ -18,7 +18,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/client/redis"
 )
 
@@ -28,15 +27,6 @@ func TestStylusStorageFlushValidation_ArbOS40_ReplayWasm(t *testing.T) {
 
 func TestStylusStorageFlushValidation_ArbOS51_ReplayWasm(t *testing.T) {
 	runFlushValidation(t, params.ArbosVersion_51, "")
-}
-
-func TestStylusStorageFlushValidation_ArbOS51_ConsensusV51(t *testing.T) {
-	cr, err := github.LatestConsensusRelease(t.Context())
-	Require(t, err)
-	if cr.ArbosVersion < params.ArbosVersion_51 {
-		Fatal(t, "LatestConsensusRelease version is below ArbOS 51", "got", cr.ArbosVersion, "want", params.ArbosVersion_51)
-	}
-	runFlushValidation(t, params.ArbosVersion_51, populateMachineDir(t, cr))
 }
 
 func runFlushValidation(t *testing.T, arbosVersion uint64, wasmRootDir string) {

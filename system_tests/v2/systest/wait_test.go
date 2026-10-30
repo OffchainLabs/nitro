@@ -6,6 +6,8 @@ package systest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,22 +52,127 @@ func TestBackoffUntilReturnsCtxErrOnCancel(t *testing.T) {
 	}
 }
 
-func TestBackoffUntilNotifiedWakesOnSignal(t *testing.T) {
+func TestAwaitWakesOnSignal(t *testing.T) {
 	signal := make(chan struct{}, 1)
-	// With an hour-long delay, only the signal can cause a second call.
-	b := backoff{initial: time.Hour, max: time.Hour, factor: 1}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
 	calls := 0
-	err := b.untilNotified(ctx, signal, func() (bool, error) {
-		calls++
-		if calls == 1 {
-			signal <- struct{}{}
-			return false, nil
-		}
-		return true, nil
+	// With an hour-long delay, only the signal can cause a second check.
+	err := e.awaitWith(backoff{initial: time.Hour, max: time.Hour, factor: 1}, waitSpec{
+		desc:    "a condition that a signal reports",
+		signals: []<-chan struct{}{signal},
+		check: func() (bool, string, error) {
+			calls++
+			if calls == 1 {
+				signal <- struct{}{}
+				return false, "", nil
+			}
+			return true, "", nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+}
+
+func TestAwaitDrivesOnlyWithoutProgress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
+	checks, drives := 0, 0
+	err := e.await(waitSpec{
+		desc: "a value that moves for three rounds, then stalls",
+		check: func() (bool, string, error) {
+			checks++
+			return drives == 2, fmt.Sprint(min(checks, 3)), nil
+		},
+		drive: func(context.Context) error {
+			if checks < 4 {
+				t.Errorf("drove after %d checks, while the value was still moving", checks)
+			}
+			drives++
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("await: %v", err)
+	}
+}
+
+func TestAwaitFailureNamesNodeTargetAndLastValue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
+	err := e.await(waitSpec{
+		node:  "follower1",
+		desc:  "batch count at least 6",
+		check: func() (bool, string, error) { return false, "4", nil },
+	})
+	want := "waiting for follower1 batch count at least 6 (last 4, after "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want a deadline error starting %q", err, want)
+	}
+}
+
+func TestAwaitCheckErrorKeepsTheLastValue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx}
+	sentinel := errors.New("boom")
+	checks := 0
+	err := e.await(waitSpec{
+		desc: "a staked assertion on the rollup",
+		check: func() (bool, string, error) {
+			checks++
+			if checks == 1 {
+				return false, "stakers=0", nil
+			}
+			return false, "", sentinel
+		},
+	})
+	want := "waiting for a staked assertion on the rollup (last stakers=0, after "
+	if err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, sentinel) {
+		t.Fatalf("got %v, want the check error starting %q", err, want)
+	}
+}
+
+func TestAwaitHintsAtAStillL1(t *testing.T) {
+	h := newTestL1(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	e := &Env{t: &recordingT{}, Ctx: ctx, L1: h}
+	err := e.await(waitSpec{
+		desc:   "a condition that needs parent-chain blocks",
+		check:  func() (bool, string, error) { return false, "", nil },
+		hintL1: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "use WaitForL1State") {
+		t.Fatalf("got %v, want the WaitForL1State hint", err)
+	}
+}
+
+func TestMergeSignalsForwardsEachChannel(t *testing.T) {
+	a, b := make(chan struct{}, 1), make(chan struct{}, 1)
+	merged, stop := mergeSignals(a, nil, b)
+	defer stop()
+	for _, ch := range []chan struct{}{a, b} {
+		ch <- struct{}{}
+		select {
+		case <-merged:
+		case <-time.After(10 * time.Second): //nolint:forbidigo // hang backstop
+			t.Fatal("no merged signal")
+		}
+	}
+}
+
+func TestWaitForParentHeadReachesTheL1Head(t *testing.T) {
+	runOne(t, preBuildItem(func(env *Env) {
+		env.L1.AdvanceBlocks(20)
+		head := env.L1.BlockNumber()
+		env.L2.WaitForParentHead(head)
+		header, err := env.L2.Consensus.L1Reader.LastHeaderWithError()
+		env.Require(err)
+		env.True(header.Number.Uint64() >= head, "L1 reader at block %d, want at least %d", header.Number, head)
+	}, WithL1()))
 }

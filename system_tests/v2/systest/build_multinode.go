@@ -109,36 +109,15 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
 	}
 
-	baseNodeConfig := arbnode.ConfigDefaultL1NonSequencerTest()
-	switch {
-	case parentInfo == nil:
-		baseNodeConfig = arbnode.ConfigDefaultL2Test()
-	case fp.spec.sequences:
-		baseNodeConfig = arbnode.ConfigDefaultL1Test()
+	var valnodeURL string
+	if fp.spec.usesValnode() {
+		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "follower validation requires wasm machines")
 	}
-	cfg := newNodeConfig(t, spec, baseNodeConfig, rollup)
-	var addressFilter gofakes3.Backend
-	if fp.spec.addressFilter {
-		addressFilter = newAddressFilter(t, cfg.Exec)
-	}
-	if fp.spec.sequences {
-		// The sequencer's batch poster already signs with the same L1 key.
-		cfg.Node.BatchPoster.Enable = false
-	} else {
-		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
-		// silently forking the chain.
-		cfg.Exec.Sequencer.Enable = false
-	}
+	var feedURL string
 	if parentInfo == nil {
-		cfg.Node.Feed.Input = broadcastclient.DefaultTestConfig
-		cfg.Node.Feed.Input.URL = []string{seq.FeedURL()}
+		feedURL = seq.FeedURL()
 	}
-	if fp.spec.validates {
-		mustEnableValidation(t, spec.validator.Unwrap(), cfg, spec.ChainTipRecorder, "follower validation requires wasm machines")
-	}
-	if fp.spec.stakes {
-		enableStaker(cfg, spec, fp.name, fp.stakerIndex)
-	}
+	cfg, addressFilter := newFollowerConfig(t, spec, fp, rollup, feedURL, valnodeURL)
 	if err := applyHooks(cfg, env, fp.name, followerPins(spec, fp), overrides.NodeConfig, fp.spec.config); err != nil {
 		t.Fatal(err)
 	}
@@ -160,12 +139,55 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
+		unstarted: fp.spec.startsLater,
 	}
 	if fp.spec.parentChainFaults {
 		h.boot.injectParentChainFaults()
 	}
-	bootNode(h)
+	if !h.unstarted {
+		bootNode(h)
+	}
 	return h
+}
+
+// newFollowerConfig returns a follower's config with the roles fp gives it, before any
+// hook runs. A follower given a feedURL reads that feed instead of a parent chain.
+// valnodeURL is unused unless the follower uses a valnode.
+func newFollowerConfig(t *testing.T, spec Spec, fp followerParams, rollup *chaininfo.RollupAddresses, feedURL, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
+	t.Helper()
+	base := arbnode.ConfigDefaultL1NonSequencerTest()
+	switch {
+	case feedURL != "":
+		base = arbnode.ConfigDefaultL2Test()
+	case fp.spec.sequences:
+		base = arbnode.ConfigDefaultL1Test()
+	}
+	c := newNodeConfig(t, spec, base, rollup)
+	var addressFilter gofakes3.Backend
+	if fp.spec.addressFilter {
+		addressFilter = newAddressFilter(t, c.Exec)
+	}
+	if fp.spec.sequences {
+		// The sequencer's batch poster already signs with the same L1 key.
+		c.Node.BatchPoster.Enable = false
+	} else {
+		// ForwardingTarget "null" makes sends to a non-sequencing follower fail loudly instead of
+		// silently forking the chain.
+		c.Exec.Sequencer.Enable = false
+	}
+	if feedURL != "" {
+		c.Node.Feed.Input = broadcastclient.DefaultTestConfig
+		c.Node.Feed.Input.URL = []string{feedURL}
+	}
+	if fp.spec.usesValnode() {
+		if err := configureValidation(c, valnodeURL, spec.ChainTipRecorder, fp.spec.validates); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fp.spec.stakes {
+		enableStaker(c, spec, fp.name, fp.stakerIndex)
+	}
+	return c, addressFilter
 }
 
 // enableStaker turns on a node's staker with the harness's default strategy, which
