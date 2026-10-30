@@ -90,7 +90,8 @@ func testRunRecordBlockInputs(env *systest.Env) {
 	rel, err := filepath.Rel(dir, files[0])
 	env.Require(err)
 	env.Equal(fmt.Sprintf("block_inputs_%d.json", pos), filepath.Base(rel), "recorded file name")
-	env.True(slices.Contains(strings.Split(filepath.Dir(rel), string(filepath.Separator)), "RecordBlockInputs"), "recorded file %s, want it under the run name", rel)
+	runDir := filepath.Dir(rel)
+	env.True(strings.Contains(runDir, "_RecordBlockInputs") && !strings.ContainsRune(runDir, filepath.Separator), "recorded file %s, want it one level under the run name", rel)
 	data, err := os.ReadFile(files[0])
 	env.Require(err)
 	var recorded server_api.InputJSON

@@ -320,7 +320,8 @@ func (h *L2Handle) RecordBlockInputs(block uint64, targets ...rawdb.WasmTarget) 
 	}
 	slug := *testflag.RecordBlockInputsWithSlug
 	if slug == "" {
-		slug = h.e.t.Name()
+		// A flat slug keeps a recording one level under the base dir whatever matrix cells the run name adds.
+		slug = strings.ReplaceAll(h.e.t.Name(), "/", "_")
 	}
 	options := []inputs.WriterOption{
 		inputs.WithSlug(slug),
