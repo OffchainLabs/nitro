@@ -24,9 +24,9 @@ import (
 	"github.com/offchainlabs/nitro/bold/commitment/history"
 	"github.com/offchainlabs/nitro/bold/containers"
 	"github.com/offchainlabs/nitro/bold/protocol"
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
-	"github.com/offchainlabs/nitro/solgen/go/ospgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/ospgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	util_containers "github.com/offchainlabs/nitro/util/containers"
 )
 
