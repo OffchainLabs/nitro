@@ -331,7 +331,7 @@ func (h *L2Handle) RecordBlockInputs(block uint64) {
 	}
 	writer, err := inputs.NewWriter(options...)
 	h.e.Require(err, "validation inputs writer")
-	pos, err := arbutil.BlockNumberToMessageIndex(block, h.e.ChainConfig().ArbitrumChainParams.GenesisBlockNum)
+	pos, err := arbutil.BlockNumberToMessageIndex(block, h.Consensus.TxStreamer.ChainConfig().ArbitrumChainParams.GenesisBlockNum)
 	h.e.Require(err, "message index of block %d", block)
 	inputJSON := h.ValidationInputsAt(pos, rawdb.TargetWavm, rawdb.TargetWasm, rawdb.LocalTarget())
 	h.e.Require(writer.Write(&inputJSON), "writing validation inputs for block %d on %s", block, h.name)
