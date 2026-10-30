@@ -66,7 +66,6 @@ jobs:
               - 'nitro-reth/**'
               - '.github/workflows/_nitro-reth*.yml'
               - '.github/workflows/_detect-changes.yml'
-              - '.github/workflows/reth_filter_coverage.py'
               # Root configs that nitro-reth builds inherit (no local copies),
               # so format bumps also run the reth suite.
               - 'rustfmt.toml'
@@ -111,7 +110,6 @@ jobs:
               - '!changelog/**'
               - '!nitro-reth/**'
               - '!.github/workflows/_nitro-reth*.yml'
-              - '!.github/workflows/reth_filter_coverage*.py'
 
       - name: Detect submodule pointer changes
         id: gitlinks
