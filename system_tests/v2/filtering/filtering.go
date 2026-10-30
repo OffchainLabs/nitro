@@ -5,6 +5,7 @@
 package filtering
 
 import (
+	"math/big"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -40,6 +41,13 @@ func requireFilteredError(env *systest.Env, err error, what string) {
 // filter it. The sender's nonce in Info is given back.
 func requireFilteredSend(env *systest.Env, tx *types.Transaction, what string) {
 	requireFilteredError(env, env.L2.TrySend(tx), what)
+}
+
+// addFilterer creates Filterer, funds it and lets it add hashes to the onchain filter.
+func addFilterer(env *systest.Env) {
+	env.L2.Info.GenerateAccount("Filterer")
+	env.L2.TransferBalance("Owner", "Filterer", big.NewInt(1e18))
+	env.L2.AddTransactionFilterer("Filterer")
 }
 
 func deployAddressFilterTest(env *systest.Env, auth *bind.TransactOpts) (common.Address, *localgen.AddressFilterTest) {

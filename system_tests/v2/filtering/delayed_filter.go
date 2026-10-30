@@ -43,13 +43,6 @@ func init() {
 	systest.Test(testRunDelayedMessageFilterAliasedSender, withFilteredDelayedSequencing)
 }
 
-// addFilterer creates Filterer, funds it and lets it add hashes to the onchain filter.
-func addFilterer(env *systest.Env) {
-	env.L2.Info.GenerateAccount("Filterer")
-	env.L2.TransferBalance("Owner", "Filterer", big.NewInt(1e18))
-	env.L2.AddTransactionFilterer("Filterer")
-}
-
 // postDelayedBatch posts txes as one delayed message and leaves it queued.
 func postDelayedBatch(env *systest.Env, txes ...*types.Transaction) {
 	data, err := gethexec.L2MessageBatchDataFromTxes(txes)
