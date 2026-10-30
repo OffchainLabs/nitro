@@ -84,66 +84,27 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 	return &opts, signature.DataSignerFromPrivateKey(parentInfo.GetInfoWithPrivKey("Sequencer").PrivateKey)
 }
 
-// buildL1L2Node brings up an L1 parent chain, deploys the rollup, and starts a
-// sequencer L2 wired to it, filling e.L1 and e.L2. r.o gains the pre-builds'
-// config mutators, which the followers apply too.
-func buildL1L2Node(r *buildRun) {
+func startL1(r *buildRun) {
+	r.t.Helper()
+	l1 := createL1Chain(r.t, r.ctx, r.e.Spec)
+	r.l1 = &l1
+	r.onStop(l1.close)
+}
+
+// deployL2Rollup deploys the rollup on the parent chain and fills e.L1, which the
+// pre-builds read.
+func deployL2Rollup(r *buildRun) {
 	t, ctx, e := r.t, r.ctx, r.e
 	t.Helper()
-	spec := e.Spec
-
-	chainConfig := chainConfigFor(spec, r.o)
-
-	l1 := createL1Chain(t, ctx, spec)
-	r.onStop(l1.close)
-
-	wasmModuleRoot := moduleRootFor(t, spec)
-	if wasmModuleRoot == (common.Hash{}) {
+	r.wasmRoot = moduleRootFor(t, e.Spec)
+	if r.wasmRoot == (common.Hash{}) {
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
-
-	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, r.o.RollupConfig)
-
-	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
-	e.L1 = l1.handle(e)
+	deployParams := rollupDeployParamsFor(t, ctx, e.Spec, r.l1.info, r.l1.client)
+	addresses, initMsg := deployRollup(t, ctx, r.l1.info, r.l1.client, r.chainConfig, r.wasmRoot, deployParams, true, r.o.RollupConfig)
+	r.initMsg = initMsg
+	e.L1 = r.l1.handle(e)
 	e.L1.rollup = addresses
-	l2Info := newL2Info(t, chainConfig, r.o.InitData)
-	r.o = e.startPreBuilds(ctx, r.o, l2Info)
-	if r.o.coordinator != nil {
-		r.o.coordinator.writePriorities(e, coordinatorMembers(r.o))
-	}
-	cfg, addressFilter := configureSequencer(t, e, spec, r.o, arbnode.ConfigDefaultL1Test(), addresses)
-	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
-	// unreliable on Amsterdam.
-	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
-		cfg.Node.BatchPoster.ParentChainEip7623 = "yes"
-	}
-	var validatorTxOpts *bind.TransactOpts
-	if r.o.Sequencer.stakes {
-		validatorTxOpts = stakerTxOpts(ctx, l1.info, 0)
-	}
-	l2Handle := &L2Handle{
-		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
-		addressFilter: addressFilter,
-		boot: &nodeBoot{
-			t: t, ctx: ctx,
-			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
-			initData: l2Info.ArbInitData, initMsg: initMsg, l1Client: l1.client, addresses: cfg.Rollup,
-			validatorTxOpts: validatorTxOpts, posterTxOpts: seqTxOpts, dataSigner: dataSigner, blobReader: l1.blobReader, wasmRoot: wasmModuleRoot,
-		},
-	}
-	if r.o.Sequencer.parentChainFaults {
-		l2Handle.boot.injectParentChainFaults()
-	}
-	bootNode(l2Handle)
-	r.onStop(l2Handle.stopNode)
-	if r.o.coordinator != nil {
-		e.WaitForChosenSequencer(l2Handle)
-	}
-	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
-
-	e.L2 = l2Handle
 }
 
 // newParentChain builds the parent chain an L2 node's exec and consensus nodes
