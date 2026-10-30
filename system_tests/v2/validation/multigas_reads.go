@@ -74,9 +74,9 @@ func testRunMultiGasValidationReads(env *systest.Env) {
 // preimages alone, the ArbOS 60/61 multi-gas slots the deployed replay reads.
 func requireMultiGasReadsRecorded(env *systest.Env, blockNum uint64, withFees bool) {
 	pos := arbutil.MessageIndex(blockNum)
-	msg, err := env.L2.Consensus.TxStreamer.GetMessage(pos)
+	msg, err := env.L2.Consensus().TxStreamer.GetMessage(pos)
 	env.Require(err)
-	result, err := env.L2.ExecNode.Recorder.RecordBlockCreation(env.Ctx, pos, msg, nil)
+	result, err := env.L2.Internals().Exec.Recorder.RecordBlockCreation(env.Ctx, pos, msg, nil)
 	env.Require(err)
 	prevHeader, err := env.L2.Client.HeaderByNumber(env.Ctx, new(big.Int).SetUint64(blockNum-1))
 	env.Require(err)

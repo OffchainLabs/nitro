@@ -357,7 +357,7 @@ func (e *Env) waitFollowersSynced() error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
-	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
+	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return err
 	}
@@ -368,7 +368,7 @@ func (e *Env) waitFollowersSynced() error {
 	for _, f := range e.L2Followers {
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
-		ingested, unsubscribe := f.Consensus.TxStreamer.SubscribeMessageCount()
+		ingested, unsubscribe := f.consensus.TxStreamer.SubscribeMessageCount()
 		behind := false
 		// An external follower reads its head over RPC, so a failed read is
 		// reported at the deadline rather than failing the wait.
@@ -429,11 +429,11 @@ func (e *Env) waitFollowersSynced() error {
 }
 
 func readFollowerCounts(ctx context.Context, f *L2Handle) (ingested, processed arbutil.MessageIndex, err error) {
-	ingested, err = f.Consensus.TxStreamer.GetMessageCount()
+	ingested, err = f.consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return 0, 0, err
 	}
-	processed, err = f.Consensus.TxStreamer.GetProcessedMessageCount(ctx)
+	processed, err = f.consensus.TxStreamer.GetProcessedMessageCount(ctx)
 	return ingested, processed, err
 }
 
@@ -445,7 +445,7 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 		return nil
 	}
 	lastMsgIdx := target - 1
-	blockNum := new(big.Int).SetUint64(e.L2.ExecNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	blockNum := new(big.Int).SetUint64(e.L2.execNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
 	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
 	if err != nil {
 		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
@@ -465,7 +465,7 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 // ever finishes early, while one the poster never reaches hangs.
 func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
 	for target > 0 {
-		msg, err := e.L2.Consensus.TxStreamer.GetMessage(target - 1)
+		msg, err := e.L2.consensus.TxStreamer.GetMessage(target - 1)
 		if err != nil {
 			return 0, err
 		}

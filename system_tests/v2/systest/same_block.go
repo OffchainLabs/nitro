@@ -26,13 +26,13 @@ func (h *L2Handle) SequenceInOneBlock(txs ...*types.Transaction) (*types.Block, 
 	header, hooks := seq.MakeSameBlockSequencingHooksAndHeaderForTest(nil, txs)
 	header.Timestamp = h.HeaderByNumber(nil).Time
 	var block *types.Block
-	h.Consensus.TxStreamer.RunAsSequencingTurnForTest(nil, func() {
-		msg, sequencedBlock, err := h.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
+	h.consensus.TxStreamer.RunAsSequencingTurnForTest(nil, func() {
+		msg, sequencedBlock, err := h.execNode.ExecEngine.SequenceTransactions(header, hooks)
 		h.e.Require(err, "%s SequenceTransactions", h.name)
 		block = sequencedBlock
 		if msg != nil {
-			h.e.Require(h.Consensus.TxStreamer.WriteSequencedMsg(msg), "%s WriteSequencedMsg", h.name)
-			h.e.Require(h.ExecNode.AppendLastSequencedBlock(), "%s AppendLastSequencedBlock", h.name)
+			h.e.Require(h.consensus.TxStreamer.WriteSequencedMsg(msg), "%s WriteSequencedMsg", h.name)
+			h.e.Require(h.execNode.AppendLastSequencedBlock(), "%s AppendLastSequencedBlock", h.name)
 		}
 	})
 	seq.DispatchPendingFilteredTxReportsForTest(nil)
