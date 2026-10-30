@@ -10,7 +10,7 @@ import (
 
 	"github.com/offchainlabs/nitro/bold/protocol"
 	nitroinit "github.com/offchainlabs/nitro/cmd/nitro/init"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )

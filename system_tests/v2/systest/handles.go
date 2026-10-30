@@ -509,8 +509,8 @@ func (h *L1Handle) SequencerInbox() *bridgegen.SequencerInbox {
 	return seqInbox
 }
 
-// WaitForDelayBlocks mines enough blocks to release pending delayed-inbox
-// messages.
+// WaitForDelayBlocks commits enough empty blocks to release pending
+// delayed-inbox messages.
 func (h *L1Handle) WaitForDelayBlocks() {
 	h.e.t.Helper()
 	h.AdvanceBlocks(l1DelayBlocks)
