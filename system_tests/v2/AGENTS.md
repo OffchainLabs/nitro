@@ -23,8 +23,8 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 
 | Condition | Use |
 |---|---|
-| Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` |
-| Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
+| Tx succeeded / reverted | `Send`, `Succeeds`, `Reverts` |
+| Receipt without checks | `WaitForReceipt(tx.Hash())` |
 | Tx never included | `RequireNoReceipt` |
 | The sequencer finished with every tx it received, before a negative assertion | `WaitForSequencerQuiescent()` |
 | n txs in a paused sequencer's queue | `WaitForSequencerQueue(n)` |
