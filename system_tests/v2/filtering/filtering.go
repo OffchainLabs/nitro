@@ -5,13 +5,31 @@
 package filtering
 
 import (
+	"time"
+
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+)
+
+// withFilteredDelayedSequencing runs a sequencer whose delayed sequencer halts on
+// a delayed tx that touches a filtered address, until its hash is in the onchain filter.
+var withFilteredDelayedSequencing = systest.Compose(
+	systest.WithL1(),
+	systest.WithArbOS(params.ArbosVersion_TransactionFiltering),
+	systest.WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true}),
+	systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.DelayedSequencer.FinalizeDistance = 1 }),
+	// v1's test config. The default 30s full retry is also how long a halted
+	// sequencer takes to ask a late transaction-filterer service again.
+	systest.WithExecConfigOverride(func(c *gethexec.Config) { c.TransactionFiltering.FilteredTxFullRetryInterval = time.Second }),
+	systest.WithAddressFilter(),
 )
 
 func requireFilteredError(env *systest.Env, err error, what string) {
