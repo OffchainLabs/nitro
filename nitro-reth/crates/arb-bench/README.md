@@ -51,6 +51,17 @@ median/min/max per metric. `<datadir>/genesis.json` in the command line is
 `--genesis` plus the workload's accounts and contracts. Metrics come from
 `bench/metrics/synthetic.json`. A node crash fails the command and writes nothing.
 
+### Compare two bench records
+
+```bash
+arbreth-bench bench-compare first.json second.json --out compare.json
+```
+
+Writes both records' provenance and one entry per stage: the metric statistics
+side by side when both records ran it, or which record it is only in. Metrics
+present in one record only are listed the same way. Different `setup`, a stage
+run twice in one record, or no stage in common fails the command.
+
 ### Compare two saved runs
 
 ```bash

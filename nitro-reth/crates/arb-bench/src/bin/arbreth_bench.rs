@@ -6,6 +6,7 @@ use std::{num::NonZeroUsize, path::PathBuf};
 
 use arb_bench::{
     capture::synthetic::generate,
+    compare::BenchComparison,
     corpus::manifest::{Manifest, MessageSource},
     metrics::RunResult,
     record::BenchRecord,
@@ -55,6 +56,8 @@ enum Commands {
     Profile(ProfileCommand),
     /// Run a manifest K times, each on a fresh `arb-reth`, and record the node's metrics.
     Bench(BenchCommand),
+    /// Compare two bench records.
+    BenchCompare(BenchCompareCommand),
 }
 
 #[derive(Parser, Debug)]
@@ -174,6 +177,14 @@ struct BenchCommand {
     out: PathBuf,
 }
 
+#[derive(Parser, Debug)]
+struct BenchCompareCommand {
+    first: PathBuf,
+    second: PathBuf,
+    #[arg(long, default_value = "compare.json")]
+    out: PathBuf,
+}
+
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum Preset {
     /// PR-gate slice: 6 categories × short × default.
@@ -224,6 +235,7 @@ fn main() -> eyre::Result<()> {
         Commands::Compare(c) => compare_cmd(c),
         Commands::Profile(c) => profile_cmd(c),
         Commands::Bench(c) => bench_cmd(c),
+        Commands::BenchCompare(c) => bench_compare_cmd(c),
     }
 }
 
@@ -475,6 +487,15 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     Ok(())
 }
 
+fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
+    let first = report::json::read_bench_record(&cmd.first)?;
+    let second = report::json::read_bench_record(&cmd.second)?;
+    let comparison = BenchComparison::new(&first, &second)?;
+    report::json::write_bench_comparison(&comparison, &cmd.out)?;
+    println!("{}", cmd.out.display());
+    Ok(())
+}
+
 fn expand_manifests(paths: &[PathBuf]) -> eyre::Result<Vec<(PathBuf, Manifest)>> {
     let mut out = Vec::new();
     for p in paths {
@@ -542,5 +563,13 @@ mod tests {
         assert!(Cli::try_parse_from(base).is_err());
         let with_stage = base.into_iter().chain(["--synthetic", "bench/corpus"]);
         assert!(Cli::try_parse_from(with_stage).is_ok());
+    }
+
+    #[test]
+    fn bench_compare_takes_two_records() {
+        let base = ["arbreth-bench", "bench-compare", "a.json"];
+        assert!(Cli::try_parse_from(base).is_err());
+        let two = base.into_iter().chain(["b.json"]);
+        assert!(Cli::try_parse_from(two).is_ok());
     }
 }
