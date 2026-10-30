@@ -165,8 +165,6 @@ pub(crate) fn ensure_chain_config_compatible(
 
     let existing_ubt = extra_fork_time(existing, "ubtTime")?;
     let new_ubt = extra_fork_time(new, "ubtTime")?;
-    let existing_bogota = extra_fork_time(existing, "bogotaTime")?;
-    let new_bogota = extra_fork_time(new, "bogotaTime")?;
     for (name, existing_fork, new_fork) in [
         ("Shanghai", existing.shanghai_time, new.shanghai_time),
         ("Cancun", existing.cancun_time, new.cancun_time),
@@ -179,7 +177,7 @@ pub(crate) fn ensure_chain_config_compatible(
         ("BPO4", existing.bpo4_time, new.bpo4_time),
         ("BPO5", existing.bpo5_time, new.bpo5_time),
         ("Amsterdam", existing.amsterdam_time, new.amsterdam_time),
-        ("Bogota", existing_bogota, new_bogota),
+        ("Bogota", existing.bogota_time, new.bogota_time),
     ] {
         ensure_fork_compatible(name, existing_fork, new_fork, head_timestamp)?;
     }

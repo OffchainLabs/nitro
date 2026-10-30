@@ -64,7 +64,7 @@ use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{StateProvider, StateProviderBox};
 use reth_tasks::shutdown::GracefulShutdown;
 use reth_trie_common::{
-    ComputedTrieData, HashedPostState, HashedPostStateSorted, KeccakKeyHasher, TrieInputSorted,
+    ComputedTrieData, HashedPostState, HashedPostStateSorted, TrieInputSorted,
     prefix_set::TriePrefixSets,
     updates::{TrieUpdates, TrieUpdatesSorted},
 };
@@ -996,7 +996,7 @@ where
             .record(bundle_processing_start.elapsed().as_secs_f64());
 
         let state_hashing_start = Instant::now();
-        let hashed_state = HashedPostState::from_bundle_state::<KeccakKeyHasher>(bundle.state());
+        let hashed_state = hash_block_state(state_provider.as_ref(), &bundle)?;
         self.metrics
             .state_hashing_duration_seconds
             .record(state_hashing_start.elapsed().as_secs_f64());
@@ -1450,6 +1450,16 @@ where
 // Helper functions
 // ---------------------------------------------------------------------------
 
+/// Hashes through the provider so a destroyed account's parent storage is zeroed.
+fn hash_block_state(
+    state_provider: &dyn StateProvider,
+    bundle: &BundleState,
+) -> Result<HashedPostState, BlockProducerError> {
+    state_provider
+        .hashed_post_state(bundle)
+        .map_err(|err| BlockProducerError::StateAccess(err.to_string()))
+}
+
 /// Runs the retry transactions queued by the previous transaction in the same block. Retries
 /// queued by a retry run after the ones already waiting.
 fn drain_scheduled_txs(
@@ -1516,8 +1526,16 @@ fn drain_scheduled_txs(
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::{Bytes, map::B256Map};
-    use revm::{Database, bytecode::Bytecode, database::EmptyDB};
+    use alloy_primitives::{Bytes, U256, keccak256, map::B256Map};
+    use reth_db::{tables, transaction::DbTxMut};
+    use reth_primitives_traits::StorageEntry;
+    use reth_provider::test_utils::create_test_provider_factory;
+    use revm::{
+        Database,
+        bytecode::Bytecode,
+        database::{AccountStatus, BundleAccount, EmptyDB},
+        state::AccountInfo,
+    };
     use revm_database::states::bundle_state::BundleRetention;
 
     use super::*;
@@ -1528,6 +1546,48 @@ mod tests {
         let mut contracts = B256Map::default();
         contracts.insert(hash, code.clone());
         (contracts, code, hash)
+    }
+
+    #[test]
+    fn destroyed_account_storage_is_zeroed_in_block_hashed_state() {
+        let factory = create_test_provider_factory();
+        let address = Address::repeat_byte(0x11);
+        let hashed_address = keccak256(address);
+        let hashed_slot = keccak256(B256::from(U256::from(7)));
+        let provider_rw = factory.provider_rw().expect("provider");
+        provider_rw
+            .tx_ref()
+            .put::<tables::HashedStorages>(
+                hashed_address,
+                StorageEntry {
+                    key: hashed_slot,
+                    value: U256::from(1),
+                },
+            )
+            .expect("write storage");
+        provider_rw.commit().expect("commit");
+
+        let mut bundle = BundleState::default();
+        bundle.state.insert(
+            address,
+            BundleAccount::new(
+                Some(AccountInfo::default()),
+                None,
+                Default::default(),
+                AccountStatus::Destroyed,
+            ),
+        );
+        let state_provider = factory.latest().expect("latest state");
+
+        let hashed_state =
+            hash_block_state(state_provider.as_ref(), &bundle).expect("hash block state");
+
+        assert_eq!(
+            hashed_state.storages[&hashed_address]
+                .storage
+                .get(&hashed_slot),
+            Some(&U256::ZERO)
+        );
     }
 
     #[test]

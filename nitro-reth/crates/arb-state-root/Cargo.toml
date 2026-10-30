@@ -16,6 +16,9 @@ alloy-primitives = { workspace = true }
 alloy-rlp = { workspace = true }
 alloy-trie = { workspace = true, features = ["ethereum"] }
 
+# Revm
+revm = { workspace = true }
+
 # Reth
 reth-trie-common = { workspace = true }
 reth-trie-sparse = { workspace = true, features = ["std"] }
