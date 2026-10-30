@@ -6,9 +6,9 @@ use alloy_primitives::B256;
 use eyre::eyre;
 use reth_provider::{
     DBProvider, DatabaseProviderFactory, DatabaseProviderROFactory, ProviderFactory,
-    ProviderResult, StorageSettingsCache,
-    providers::{OverlayStateProvider, ProviderNodeTypes},
+    ProviderResult, StorageSettingsCache, providers::ProviderNodeTypes,
 };
+use reth_storage_overlay::{Overlay, OverlayStateProvider};
 use reth_trie::StateRoot;
 use reth_trie_common::{TrieInputSorted, prefix_set::TriePrefixSets, updates::TrieUpdates};
 
@@ -68,8 +68,10 @@ where
         let is_v2 = provider.cached_storage_settings().is_v2();
         Ok(OverlayStateProvider::new(
             provider,
-            Arc::clone(&self.overlay.nodes),
-            Arc::clone(&self.overlay.state),
+            Overlay {
+                trie_updates: Arc::clone(&self.overlay.nodes),
+                hashed_post_state: Arc::clone(&self.overlay.state),
+            },
             is_v2,
         ))
     }

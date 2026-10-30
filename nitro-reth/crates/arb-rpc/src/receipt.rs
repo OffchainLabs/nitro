@@ -4,11 +4,11 @@
 
 use alloy_consensus::{Receipt, ReceiptEnvelope, ReceiptWithBloom, TxReceipt, Typed2718};
 use alloy_primitives::{Address, Bloom, TxKind};
-use alloy_rpc_types_eth::TransactionReceipt;
+use alloy_rpc_types_eth::{Log, TransactionReceipt};
 use alloy_serde::WithOtherFields;
-use arb_primitives::ArbPrimitives;
+use arb_primitives::{ArbPrimitives, ArbReceipt};
 use arbos::header::extract_l1_block_number_from_mix_hash;
-use reth_primitives_traits::SealedBlock;
+use reth_primitives_traits::{SealedBlock, SealedHeaderFor};
 use reth_rpc_convert::transaction::{ConvertReceiptInput, ReceiptConverter};
 use reth_rpc_eth_types::EthApiError;
 
@@ -18,7 +18,17 @@ pub struct ArbReceiptConverter;
 
 impl ReceiptConverter<ArbPrimitives> for ArbReceiptConverter {
     type RpcReceipt = WithOtherFields<TransactionReceipt>;
+    type RpcLog = Log;
     type Error = EthApiError;
+
+    fn convert_log(
+        &self,
+        log: Log,
+        _receipt: &ArbReceipt,
+        _header: &SealedHeaderFor<ArbPrimitives>,
+    ) -> Result<Log, EthApiError> {
+        Ok(log)
+    }
 
     fn convert_receipts(
         &self,

@@ -245,6 +245,8 @@ func validationRoles(s nodeSpec) []string {
 		return []string{"stakes"}
 	case s.validates:
 		return []string{"validates"}
+	case s.validatesOnRequest:
+		return []string{"validates-on-request"}
 	}
 	return nil
 }

@@ -41,3 +41,7 @@
 [submodule "contracts-local/src/precompiles"]
 	path = contracts-local/src/precompiles
 	url = https://github.com/OffchainLabs/nitro-precompile-interfaces.git
+[submodule "contracts-mel0"]
+	path = contracts-mel0
+	url = https://github.com/OffchainLabs/nitro-contracts.git
+	branch = feat/mel-0-melconfig-contract
