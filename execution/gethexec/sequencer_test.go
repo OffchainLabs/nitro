@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -330,6 +330,33 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 	})
 }
 
+func TestEndSequencingReturnsNonceTooLow(t *testing.T) {
+	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+	seq, err := NewSequencer(&ExecutionEngine{}, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, resultChan := makeTestQueueItem(t, 1, testBaseFee)
+	tooLow := NonceError{sender: common.Address{1}, txNonce: 1, stateNonce: 3}
+	seq.pendingQueueItemsResults = &pendingQueueItemsResults{
+		hooks: &FullSequencingHooks{sequencedTxs: []sequencedTx{{queueItem: item, err: tooLow}}},
+	}
+
+	seq.EndSequencing(context.Background(), nil)
+
+	select {
+	case res := <-resultChan:
+		if !errors.Is(res, core.ErrNonceTooLow) {
+			t.Errorf("nonce-too-low tx got %v, want ErrNonceTooLow", res)
+		}
+	default:
+		t.Error("nonce-too-low tx was never resolved")
+	}
+	if n := seq.txRetryQueue.Len(); n != 0 {
+		t.Errorf("txRetryQueue.Len() = %d, want 0", n)
+	}
+}
+
 func TestCheckHealthChosenSequencerDeadline(t *testing.T) {
 	past := time.Now().Add(-time.Second)
 	future := time.Now().Add(time.Hour)
@@ -373,7 +400,7 @@ func TestCheckHealthChosenSequencerDeadline(t *testing.T) {
 // A block-creation turn that exits after the orderer is armed must leave the never-attempted
 // txs in txRetryQueue via the deferred sweep, not fail them back to their submitters.
 func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
-	engine := newTestRecorderEngine(t, 0) // genesis-only chain so the pre-StartBlock state fetch succeeds
+	engine := newTestRecorderEngine(t, 0)
 	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
 	// A non-nil l1Reader with no known L1 block forces the early exit after StartBlock.
 	seq, err := NewSequencer(engine, &headerreader.HeaderReader{}, configFetcher, nil, nil, nil)
@@ -390,11 +417,7 @@ func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
 	}
 	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultFIFOConfig, DefaultSequencerConfig.PollInterval, 0)
 
-	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader.Root, ordererConfig.latestHeader.Number, ordererConfig.latestHeader.Time)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sequencedMsg, _ := seq.createBlockWithTxOrderer(context.Background(), orderer, statedb)
+	sequencedMsg, _ := seq.createBlockWithTxOrderer(context.Background(), orderer)
 
 	if sequencedMsg != nil {
 		t.Fatal("expected no block to be sequenced")
@@ -413,8 +436,8 @@ func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
 // panic anywhere in block creation while the orderer still holds txs.
 type panicAfterArmOrderer struct{ *fifoTxOrderer }
 
-func (p panicAfterArmOrderer) StartBlock(statedb *state.StateDB) bool {
-	p.fifoTxOrderer.StartBlock(statedb)
+func (p panicAfterArmOrderer) StartBlock() bool {
+	p.fifoTxOrderer.StartBlock()
 	panic("test-injected block creation panic")
 }
 
@@ -437,11 +460,7 @@ func TestCreateBlockPanicFailsTxsInsteadOfRequeueing(t *testing.T) {
 	}
 	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultFIFOConfig, DefaultSequencerConfig.PollInterval, 0)
 
-	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader.Root, ordererConfig.latestHeader.Number, ordererConfig.latestHeader.Time)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sequencedMsg, throttle := seq.createBlockWithTxOrderer(context.Background(), panicAfterArmOrderer{orderer}, statedb)
+	sequencedMsg, throttle := seq.createBlockWithTxOrderer(context.Background(), panicAfterArmOrderer{orderer})
 
 	if sequencedMsg != nil {
 		t.Fatal("expected no block to be sequenced")
