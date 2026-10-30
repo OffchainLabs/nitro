@@ -1857,7 +1857,8 @@ where
             && !hooks.is_eth_call
         {
             let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-            let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_total_gas();
+            let intrinsic_gas =
+                calculate_initial_tx_gas_for_tx(&tx_env, spec, None).initial_total_gas();
             let gas_after_intrinsic = tx_gas_limit.saturating_sub(intrinsic_gas);
             let gas_after_poster = gas_after_intrinsic.saturating_sub(poster_gas);
 
@@ -1935,8 +1936,8 @@ where
                         // runs on this path, so add intrinsic manually:
                         // gasUsed = intrinsic + adjustedGas + posterGas.
                         let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-                        let intrinsic_gas =
-                            calculate_initial_tx_gas_for_tx(&tx_env, spec).initial_total_gas();
+                        let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec, None)
+                            .initial_total_gas();
                         let gas_used = intrinsic_gas
                             .saturating_add(gas_to_consume)
                             .saturating_add(poster_gas);

@@ -350,6 +350,31 @@ func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 	return batchNum
 }
 
+// WaitForParentHead blocks until this node's parent-chain reader has read block
+// n or later. Node-side reads such as L1 confirmations lag the parent until then.
+func (h *L2Handle) WaitForParentHead(n uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	reader := h.Consensus.L1Reader
+	h.e.NotNil(reader, "%s reads no parent chain headers", h.name)
+	h.e.Require(h.e.await(waitSpec{
+		node: h.name,
+		desc: fmt.Sprintf("parent-chain head at least %d", n),
+		check: func() (bool, string, error) {
+			header, err := reader.LastHeaderWithError()
+			// A failed poll leaves no header. The reader retries it on its own.
+			if header == nil {
+				last := "no header yet"
+				if err != nil {
+					last = err.Error()
+				}
+				return false, last, nil
+			}
+			return header.Number.Uint64() >= n, header.Number.String(), nil
+		},
+	}))
+}
+
 // batchMatchesParent reports whether this node's batch seqNum has the
 // accumulator the parent chain's inbox holds at its head. A parent chain with no
 // batch seqNum is a mismatch, because the inbox reverts a read past its end.
