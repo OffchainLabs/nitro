@@ -155,8 +155,11 @@ func (b *BatchPoster) now() time.Time {
 }
 
 // AdvanceClockForTest moves the clock the MaxDelay and MaxEmptyBatchDelay checks read forward by d,
-// because a test parent chain stamps its blocks ahead of wall clock.
+// because a test parent chain stamps its blocks ahead of wall clock. The method panics outside a test binary.
 func (b *BatchPoster) AdvanceClockForTest(_ *testing.T, d time.Duration) {
+	if !testing.Testing() {
+		panic("AdvanceClockForTest called outside a test binary")
+	}
 	if d < 0 {
 		panic(fmt.Sprintf("AdvanceClockForTest can't move the clock back by %v", -d))
 	}
