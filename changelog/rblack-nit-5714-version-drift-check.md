@@ -1,2 +1,2 @@
 ### Ignored
-- CI fails when a Rust, Node, or Go version in the Dockerfile or Makefile drifts from its pin
+- CI fails when the Dockerfile's Node image drifts from `.nvmrc`
