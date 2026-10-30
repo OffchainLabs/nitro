@@ -135,6 +135,7 @@ jobs:
           declare -Ar exceptions=(
             [contracts]=develop
             [contracts-legacy]=v2-main
+            [contracts-mel0]=feat/mel-0-melconfig-contract
             [nitro-testnode]=master
             [bold]=main
             [safe-smart-account]=release/v1.5.0

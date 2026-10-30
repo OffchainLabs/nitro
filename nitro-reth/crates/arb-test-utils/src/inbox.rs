@@ -11,7 +11,7 @@ use alloy_primitives::{Address, B256, Bytes, TxKind, U256, b256, keccak256};
 use arbos::parse_l2::{L2_MESSAGE_KIND_BATCH, L2_MESSAGE_KIND_SIGNED_TX};
 use arbos_types::{
     L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_L2_MESSAGE,
-    L1IncomingMessage, L1IncomingMessageHeader,
+    L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, L1IncomingMessage, L1IncomingMessageHeader,
 };
 
 /// A transfer's own gas limit. Comfortably above the 21_000 intrinsic cost.
@@ -176,6 +176,68 @@ pub fn batch_posting_report(
         l1_base_fee,
         message,
     }
+}
+
+/// What a submit-retryable asks for. Named fields rather than nine positional
+/// arguments, three of them `Address` and three `U256`: transposing two would
+/// compile, and the test would then assert the wrong money.
+#[derive(Debug, Clone)]
+pub struct RetryableTicket {
+    pub from: Address,
+    pub retry_to: Address,
+    pub beneficiary: Address,
+    pub call_value: U256,
+    pub deposit: U256,
+    pub max_submission_fee: U256,
+    pub gas_limit: u64,
+    pub request_id: B256,
+    pub l1_base_fee: U256,
+    pub calldata: Vec<u8>,
+}
+
+/// A submit-retryable, and the delayed message carrying it.
+#[derive(Debug, Clone)]
+pub struct SubmitRetryable {
+    pub ticket: RetryableTicket,
+    pub message: L1IncomingMessage,
+}
+
+/// One submit-retryable creating a ticket for `ticket.retry_to`, as a
+/// delayed-inbox message.
+pub fn submit_retryable(ticket: RetryableTicket) -> SubmitRetryable {
+    let word = |value: U256| value.to_be_bytes::<32>();
+    let address_word = |address: Address| B256::left_padding_from(address.as_slice()).0;
+
+    let mut body = Vec::with_capacity(32 * 9);
+    body.extend_from_slice(&address_word(ticket.retry_to));
+    body.extend_from_slice(&word(ticket.call_value));
+    body.extend_from_slice(&word(ticket.deposit));
+    body.extend_from_slice(&word(ticket.max_submission_fee));
+    // Excess fee refund goes to the sender itself, so that refund is a
+    // self-transfer and the sender's closing balance comes out exact.
+    body.extend_from_slice(&address_word(ticket.from));
+    body.extend_from_slice(&address_word(ticket.beneficiary));
+    body.extend_from_slice(&word(U256::from(ticket.gas_limit)));
+    // No fee cap, which is what actually suppresses the auto-redeem: ArbOS needs
+    // both a cap at or above the base fee and `gas_limit >= TX_MIN_GAS` before it
+    // schedules one, so raising the gas limit alone changes nothing here.
+    body.extend_from_slice(&word(U256::ZERO));
+    body.extend_from_slice(&word(U256::from(ticket.calldata.len())));
+    body.extend_from_slice(&ticket.calldata);
+
+    let message = L1IncomingMessage {
+        header: L1IncomingMessageHeader {
+            kind: L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
+            poster: ticket.from,
+            request_id: Some(ticket.request_id),
+            l1_base_fee: Some(ticket.l1_base_fee),
+            ..Default::default()
+        },
+        l2_msg: body.into(),
+        ..Default::default()
+    };
+
+    SubmitRetryable { ticket, message }
 }
 
 #[cfg(test)]
