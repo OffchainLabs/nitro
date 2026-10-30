@@ -19,7 +19,7 @@ use std::{
 
 use alloy_consensus::{BlockHeader, TxReceipt, transaction::TxHashRef};
 use clap::Parser;
-use eyre::{WrapErr, ensure};
+use eyre::{WrapErr, ensure, eyre};
 use reth_chainspec::{EthChainSpec, EthereumHardforks, Hardforks};
 use reth_cli::chainspec::ChainSpecParser;
 use reth_cli_commands::common::{
@@ -161,7 +161,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                             DatabaseProviderFactory::database_provider_ro(&provider_factory)?
                                 .disable_long_read_transaction_safety();
                         let hash = provider.block_hash(block_number)?.ok_or_else(|| {
-                            eyre::eyre!("block {block_number} missing from local DB")
+                            eyre!("block {block_number} missing from local DB")
                         })?;
                         let state_provider =
                             state_provider_factory.state_provider_from_database(provider, hash);
@@ -179,7 +179,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
 
                         let block = provider_factory
                             .recovered_block(block.into(), TransactionVariant::NoHash)?
-                            .ok_or_else(|| eyre::eyre!("block {block} missing from local DB"))?;
+                            .ok_or_else(|| eyre!("block {block} missing from local DB"))?;
 
                         let exec_result = evm_config
                             .executor_for_block(&mut state, &block)
@@ -212,7 +212,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                             let correct_receipts = provider_factory
                                 .receipts_by_block(block.number().into())?
                                 .ok_or_else(|| {
-                                    eyre::eyre!(
+                                    eyre!(
                                         "receipts for block {} are missing from the local DB",
                                         block.number()
                                     )
@@ -304,7 +304,7 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                     if let Some(result) = result {
                         if matches!(result, Err(_) | Ok(Err(_))) {
                             error!(?result);
-                            return Err(eyre::eyre!("Re-execution failed: {result:?}"));
+                            return Err(eyre!("Re-execution failed: {result:?}"));
                         }
                     } else {
                         break;
