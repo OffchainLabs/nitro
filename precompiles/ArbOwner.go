@@ -642,6 +642,12 @@ func (con ArbOwner) SetMultiGasPricingConstraints(
 	if len(constraints) > 0 {
 		return errors.New("multi-gas pricing constraints are not supported")
 	}
+	// ArbOS 60 and 61 read the count when clearing and again when computing exponents.
+	for range 2 {
+		if err := c.State.L2PricingState().ReadMultiGasConstraintsLength(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
