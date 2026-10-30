@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	filterTypes "github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -21,7 +20,6 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
-	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
@@ -234,64 +232,6 @@ func addTxHashToOnChainFilter(t *testing.T, ctx context.Context, builder *NodeBu
 	require.NoError(t, err)
 	_, err = builder.L2.EnsureTxSucceeded(tx)
 	require.NoError(t, err)
-}
-
-// verifyCascadingRedeemFiltered verifies the checkpoint-and-revert behavior for
-// a cascading redeem filter. The delayed sequencer halts because the auto-redeem
-// touched a filtered address. After the operator adds the tx hash to the onchain
-// filter, the submission re-processes as filtered (no auto-redeem). Asserts:
-//  1. Delayed sequencer halts on the ticketId hash.
-//  2. After onchain filter entry, sequencer resumes.
-//  3. Submission receipt has failed status (retryable created with redirected beneficiary, auto-redeem skipped).
-//  4. Retryable ticket exists with the expected beneficiary.
-//  5. No ArbitrumRetryTx in the submission block.
-func verifyCascadingRedeemFiltered(t *testing.T, ctx context.Context, builder *NodeBuilder, ticketId common.Hash, filtererName string, expectedBeneficiary common.Address) *types.Receipt {
-	t.Helper()
-
-	waitForDelayedSequencerHaltOnHashes(t, ctx, builder, []common.Hash{ticketId}, 10*time.Second)
-	addTxHashToOnChainFilter(t, ctx, builder, ticketId, filtererName)
-	waitForDelayedSequencerResume(t, ctx, builder, 10*time.Second)
-	advanceL1ForDelayed(t, ctx, builder)
-
-	submissionReceipt, err := WaitForTx(ctx, builder.L2.Client, ticketId, time.Second*10)
-	require.NoError(t, err)
-	require.Equal(t, types.ReceiptStatusFailed, submissionReceipt.Status)
-
-	arbRetryable, err := precompilesgen.NewArbRetryableTx(common.HexToAddress("6e"), builder.L2.Client)
-	Require(t, err)
-	_, err = arbRetryable.GetTimeout(&bind.CallOpts{}, ticketId)
-	require.NoError(t, err, "retryable ticket should still exist")
-
-	beneficiary, err := arbRetryable.GetBeneficiary(&bind.CallOpts{}, ticketId)
-	require.NoError(t, err)
-	require.Equal(t, expectedBeneficiary, beneficiary, "beneficiary should be redirected to filteredFundsRecipient")
-
-	block, err := builder.L2.Client.BlockByNumber(ctx, submissionReceipt.BlockNumber)
-	Require(t, err)
-	redeemCount := 0
-	for _, btx := range block.Transactions() {
-		if btx.Type() == types.ArbitrumRetryTxType {
-			redeemCount++
-		}
-	}
-	require.Equal(t, 0, redeemCount, "no redeem should exist - submission was filtered on retry")
-
-	blockNumber := rpc.BlockNumber(submissionReceipt.BlockNumber.Int64())
-	receipts, err := builder.L2.Client.BlockReceipts(ctx, rpc.BlockNumberOrHash{BlockNumber: &blockNumber})
-	Require(t, err)
-	redeemCount = 0
-	var gasFromReceipts uint64
-	for _, receipt := range receipts {
-		if receipt.Type == types.ArbitrumRetryTxType {
-			redeemCount++
-		}
-		gasFromReceipts += receipt.GasUsed
-	}
-	require.Equal(t, 0, redeemCount, "no receipt for redeem should exist")
-
-	blockGas := block.GasUsed()
-	require.Equal(t, blockGas, gasFromReceipts, "gas from receipts doesn't match gas used in the block")
-	return submissionReceipt
 }
 
 func getDelayedCount(t *testing.T, node *arbnode.Node) uint64 {

@@ -20,6 +20,11 @@ import (
 // autoRedeemGas is a retryable's gas limit when the scenario wants its auto-redeem.
 const autoRedeemGas = 100_000
 
+// redeemGas is a manual redeem's fixed gas limit. Gas estimation of nested
+// redeems, as in a fanout, processes the scheduled txs twice: they share one log
+// context, so ScheduledTxes() rereads the RedeemScheduled events already handled.
+const redeemGas = 10_000_000
+
 // setupRetryableFiltering adds Filterer and makes FundsRecipient the chain's
 // filtered funds recipient. FundsRecipient starts unfunded, so any balance it
 // ends with came from a redirect.
@@ -54,6 +59,27 @@ func submitUnsafeRetryable(env *systest.Env, l1Sender string, to common.Address,
 	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().UnsafeCreateRetryableTicket(&opts, to, callValue,
 		maxSubmissionCost, feeRefund, beneficiary, big.NewInt(autoRedeemGas), big.NewInt(l2pricing.InitialBaseFeeWei*2), nil))
 	return env.LookupL2Tx(l1Receipt).Hash()
+}
+
+// submitRetryableWithoutAutoRedeem submits a clean retryable with a zero gas limit and
+// waits for its ticket, which survives for a manual redeem.
+func submitRetryableWithoutAutoRedeem(env *systest.Env, to common.Address, callValue *big.Int, beneficiary common.Address, data []byte) common.Hash {
+	ticketId := submitRetryable(env, "Faucet", to, callValue, beneficiary, beneficiary, data, 0)
+	env.L1.WaitForDelayBlocks()
+	env.Equal(types.ReceiptStatusSuccessful, env.L2.WaitForReceipt(ticketId).Status, "the clean submission should succeed")
+	requireTicketExists(env, ticketId)
+	return ticketId
+}
+
+// redeemCleanly clears the filter and redeems ticketId from a new account, then
+// returns the redeem's sequence number, which counts the ticket's earlier tries.
+func redeemCleanly(env *systest.Env, redeemer string, ticketId common.Hash) uint64 {
+	env.L2.SetFilteredAddresses()
+	env.L2.Info.GenerateAccount(redeemer)
+	env.L2.TransferBalance("Owner", redeemer, big.NewInt(1e18))
+	opts := env.L2.TransactOpts(redeemer)
+	opts.GasLimit = redeemGas
+	return redeemScheduledSeqNum(env, env.L2.Succeeds(arbRetryableTx(env).Redeem(&opts, ticketId)))
 }
 
 // bypassHalt waits for the delayed sequencer to halt on exactly hash, adds hash
@@ -125,6 +151,15 @@ func redeemScheduledSeqNum(env *systest.Env, receipt *types.Receipt) uint64 {
 	}
 	env.Fail("the redeem should emit RedeemScheduled")
 	return 0
+}
+
+// packRedeem is calldata for ArbRetryableTx.redeem(ticketId).
+func packRedeem(env *systest.Env, ticketId common.Hash) []byte {
+	retryableABI, err := precompilesgen.ArbRetryableTxMetaData.GetAbi()
+	env.Require(err)
+	data, err := retryableABI.Pack("redeem", ticketId)
+	env.Require(err)
+	return data
 }
 
 // packAddressFilterTest is calldata for method on an AddressFilterTest contract.

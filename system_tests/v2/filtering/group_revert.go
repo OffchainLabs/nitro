@@ -12,7 +12,6 @@ import (
 
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
-	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -111,26 +110,6 @@ func testRunRetryableAutoRedeemEmitsTransferToFilteredAddress(env *systest.Env) 
 	requireAutoRedeemGroupReverted(env, recipient, beneficiary, contract, common.Big0, packAddressFilterTest(env, "emitTransfer", beneficiary, filtered))
 }
 
-// submitRetryableWithoutAutoRedeem submits a clean retryable with a zero gas limit and
-// waits for its ticket, which survives for a manual redeem.
-func submitRetryableWithoutAutoRedeem(env *systest.Env, to, beneficiary common.Address, data []byte) common.Hash {
-	ticketId := submitRetryable(env, "Faucet", to, common.Big0, beneficiary, beneficiary, data, 0)
-	env.L1.WaitForDelayBlocks()
-	env.Equal(types.ReceiptStatusSuccessful, env.L2.WaitForReceipt(ticketId).Status, "the clean submission should succeed")
-	requireTicketExists(env, ticketId)
-	return ticketId
-}
-
-// redeemCleanly clears the filter and redeems ticketId from a new account, then
-// returns the redeem's sequence number, which counts the ticket's earlier tries.
-func redeemCleanly(env *systest.Env, redeemer string, ticketId common.Hash) uint64 {
-	env.L2.SetFilteredAddresses()
-	env.L2.Info.GenerateAccount(redeemer)
-	env.L2.TransferBalance("Owner", redeemer, big.NewInt(1e18))
-	opts := env.L2.TransactOpts(redeemer)
-	return redeemScheduledSeqNum(env, env.L2.Succeeds(arbRetryableTx(env).Redeem(&opts, ticketId)))
-}
-
 // testRunManualRedeemGroupRevert checks that an L2 redeem whose execution touches a
 // filtered address is dropped as a group, and its try is rolled back.
 func testRunManualRedeemGroupRevert(env *systest.Env) {
@@ -140,7 +119,7 @@ func testRunManualRedeemGroupRevert(env *systest.Env) {
 	auth := env.L2.TransactOpts("Owner")
 	caller, _ := deployAddressFilterTest(env, &auth)
 	target, _ := deployAddressFilterTest(env, &auth)
-	ticketId := submitRetryableWithoutAutoRedeem(env, caller, cleanBeneficiary(env), packAddressFilterTest(env, "callTarget", target))
+	ticketId := submitRetryableWithoutAutoRedeem(env, caller, common.Big0, cleanBeneficiary(env), packAddressFilterTest(env, "callTarget", target))
 	targetBefore := env.L2.BalanceAt(target)
 
 	env.L2.SetFilteredAddresses(target)
@@ -163,15 +142,11 @@ func testRunDelayedManualRedeemGroupRevert(env *systest.Env) {
 	caller, _ := deployAddressFilterTest(env, &auth)
 	target, _ := deployAddressFilterTest(env, &auth)
 	beneficiary := cleanBeneficiary(env)
-	ticketId := submitRetryableWithoutAutoRedeem(env, caller, beneficiary, packAddressFilterTest(env, "callTarget", target))
+	ticketId := submitRetryableWithoutAutoRedeem(env, caller, common.Big0, beneficiary, packAddressFilterTest(env, "callTarget", target))
 	targetBefore := env.L2.BalanceAt(target)
 
 	env.L2.SetFilteredAddresses(target)
-	retryableABI, err := precompilesgen.ArbRetryableTxMetaData.GetAbi()
-	env.Require(err)
-	redeemData, err := retryableABI.Pack("redeem", ticketId)
-	env.Require(err)
-	redeemTx := env.L2.Info.PrepareTxTo("ManualRedeemer", &types.ArbRetryableTxAddress, 500_000, common.Big0, redeemData)
+	redeemTx := env.L2.Info.PrepareTxTo("ManualRedeemer", &types.ArbRetryableTxAddress, 500_000, common.Big0, packRedeem(env, ticketId))
 	env.True(redeemTx.Hash() != ticketId, "the redeem tx's hash should differ from the ticket id")
 	env.PostSignedTxToDelayedInbox(redeemTx)
 	env.L1.WaitForDelayBlocks()
@@ -265,12 +240,8 @@ func testRunRetryableGroupRevertWithChainedRedeems(env *systest.Env) {
 	filtered, _ := deployAddressFilterTest(env, &auth)
 	env.L2.SetFilteredAddresses(filtered)
 
-	ticketB := submitRetryableWithoutAutoRedeem(env, innerTarget, beneficiary, packAddressFilterTest(env, "callTarget", filtered))
-	retryableABI, err := precompilesgen.ArbRetryableTxMetaData.GetAbi()
-	env.Require(err)
-	redeemB, err := retryableABI.Pack("redeem", ticketB)
-	env.Require(err)
-	ticketA := submitRetryable(env, "Faucet", types.ArbRetryableTxAddress, common.Big0, beneficiary, beneficiary, redeemB, autoRedeemGas)
+	ticketB := submitRetryableWithoutAutoRedeem(env, innerTarget, common.Big0, beneficiary, packAddressFilterTest(env, "callTarget", filtered))
+	ticketA := submitRetryable(env, "Faucet", types.ArbRetryableTxAddress, common.Big0, beneficiary, beneficiary, packRedeem(env, ticketB), autoRedeemGas)
 	env.L1.WaitForDelayBlocks()
 	verifyCascadingRedeemFiltered(env, ticketA, recipient)
 
