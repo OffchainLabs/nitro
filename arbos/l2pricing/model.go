@@ -37,7 +37,7 @@ const (
 // GasModelToUse returns the active gas-pricing model based on ArbOS version
 // and whether the corresponding constraints are currently configured.
 func (ps *L2PricingState) GasModelToUse() (GasModel, error) {
-	if ps.ArbosVersion == params.ArbosVersion_60 || ps.ArbosVersion == params.ArbosVersion_61 {
+	if ps.ArbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion && ps.ArbosVersion < params.ArbosVersion_70 {
 		if err := ps.ReadMultiGasConstraintsLength(); err != nil {
 			return GasModelUnknown, err
 		}

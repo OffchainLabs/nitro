@@ -728,8 +728,8 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, gasUsedBeforeRefund uint64, gasR
 	arbosVersion := p.state.L2PricingState().ArbosVersion
 	if arbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion && arbosVersion < params.ArbosVersion_MultiGasRefundFix {
 		multiGasRefundCost = p.multiGasRefundCost(gasUsed, gasUsedBeforeRefund, gasRefund)
-	} else if arbosVersion == params.ArbosVersion_MultiGasRefundFix {
-		// ArbOS 61 read the gas model to decide on the multi-gas refund.
+	} else if arbosVersion >= params.ArbosVersion_MultiGasRefundFix && arbosVersion < params.ArbosVersion_70 {
+		// From ArbOS 61, multi-gas replays read the gas model to decide on the refund.
 		_, err := p.state.L2PricingState().GasModelToUse()
 		p.state.Restrict(err)
 	}

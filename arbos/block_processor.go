@@ -376,10 +376,6 @@ func ProduceBlockAdvanced(
 	chainConfig := chainContext.Config()
 
 	l2Pricing := arbState.L2PricingState()
-	// ArbOS 60 and 61 committed multi-gas fees here, which reads the gas model.
-	if _, err := l2Pricing.GasModelToUse(); err != nil {
-		return nil, nil, nil, err
-	}
 	baseFee, err := l2Pricing.BaseFeeWei()
 	if err != nil {
 		return nil, nil, nil, err

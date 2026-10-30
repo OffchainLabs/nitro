@@ -9,9 +9,10 @@ import (
 	"github.com/offchainlabs/nitro/arbos/storage"
 )
 
-// The deployed ArbOS 60 and 61 replay binaries still read the removed multi-gas
-// pricing state, so the node reads the same slots only to record them as
-// validation inputs. Nonzero values can no longer be priced and are reported.
+// Replay binaries for ArbOS 60 up to 70 may predate the removal of multi-gas pricing
+// and still read its state: the deployed ArbOS 60 and 61 ones do, and so may Orbit
+// chains' custom versions 62 to 69. The node reads the same slots only to record them
+// as validation inputs. Nonzero values can no longer be priced and are reported.
 var (
 	multiGasConstraintsKey = []byte{1}
 	multiGasFeesKey        = []byte{2}
