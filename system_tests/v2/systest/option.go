@@ -636,21 +636,13 @@ func WithValidatorKind(k ValidatorKind) TestOption {
 
 // WithFastConfirmation deploys the rollup with by as its AnyTrustFastConfirmer and
 // the confirmation period out of reach, so only fast confirmation can move the
-// confirmed assertion. Panics unless a node stakes. The no-argument form is the
-// old one and means ValidatorConfirms, until by becomes a single parameter.
-func WithFastConfirmation(by ...FastConfirmer) TestOption {
-	if len(by) > 1 {
-		panic("systest: WithFastConfirmation takes one FastConfirmer")
-	}
-	confirmer := ValidatorConfirms()
-	if len(by) == 1 {
-		confirmer = by[0]
-	}
+// confirmed assertion. Panics unless a node stakes.
+func WithFastConfirmation(by FastConfirmer) TestOption {
 	return func(b *builder) {
 		if b.fastConfirm.IsSome() {
 			panic("systest: fast confirmation given twice")
 		}
-		b.fastConfirm = containers.Some(confirmer)
+		b.fastConfirm = containers.Some(by)
 	}
 }
 

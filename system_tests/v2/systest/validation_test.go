@@ -461,8 +461,8 @@ func TestStakesConflicts(t *testing.T) {
 		{"Validates then Stakes", []TestOption{WithFollower(Validates(), Stakes())}, "Stakes implies Validates"},
 		{"Stakes then Validates", []TestOption{WithSequencer(Stakes()), WithSequencer(Validates())}, "Stakes implies Validates"},
 		{"Stakes with ExecutionClientOnly", []TestOption{WithFollower(Stakes(), ExecutionClientOnly())}, "Stakes conflicts with ExecutionClientOnly"},
-		{"fast confirmation without a staker", []TestOption{WithL1(), WithFastConfirmation()}, "requires a staking node"},
-		{"two fast confirmers", []TestOption{WithFollower(Stakes()), WithFastConfirmation(), WithFastConfirmation(SafeConfirms(1))}, "fast confirmation given twice"},
+		{"fast confirmation without a staker", []TestOption{WithL1(), WithFastConfirmation(ValidatorConfirms())}, "requires a staking node"},
+		{"two fast confirmers", []TestOption{WithFollower(Stakes()), WithFastConfirmation(ValidatorConfirms()), WithFastConfirmation(SafeConfirms(1))}, "fast confirmation given twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -477,8 +477,7 @@ func TestStakesConflicts(t *testing.T) {
 	}
 }
 
-func TestFastConfirmerArgumentsPanic(t *testing.T) {
-	mustPanic(t, "takes one FastConfirmer", func() { WithFastConfirmation(ValidatorConfirms(), SafeConfirms(0)) })
+func TestSafeConfirmsRejectsNegativeExtraOwners(t *testing.T) {
 	mustPanic(t, "zero or more extra owners", func() { SafeConfirms(-1) })
 }
 
