@@ -1099,9 +1099,11 @@ where
         if is_filtered {
             Ok(EthTxResult {
                 result: revm::context::result::ResultAndState {
+                    // The ticket was created, so its log stands: a filtered
+                    // submit-retryable sets only the receipt status to 0.
                     result: ExecutionResult::Revert {
                         gas: synthetic_result_gas(gas_used),
-                        logs: Vec::new(),
+                        logs: receipt_logs,
                         output: ticket_bytes,
                     },
                     state: Default::default(),
