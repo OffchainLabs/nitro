@@ -586,6 +586,9 @@ type Sequencer struct {
 
 	pendingDelayedMsgCommit bool
 
+	// forwardingPass is set while backgroundForwarder runs, when txs it drained may sit in no queue.
+	forwardingPass atomic.Bool
+
 	eventFilter *eventfilter.EventFilter
 	// Set once at construction; atomic only so the test-only setter can swap
 	// it while background readers (e.g. the filter-set reporting loop) run.
@@ -1783,6 +1786,10 @@ func (s *Sequencer) backgroundForwarder(_ context.Context) time.Duration {
 	sequencerQueueGauge.Update(txQueueLen)
 	sequencerQueueHistogram.Update(txQueueLen)
 
+	// Set before reading the forwarder, because an Activate between that read and the drain still
+	// leaves the drained txs outside every queue until the disabled forwarder hands them back.
+	s.forwardingPass.Store(true)
+	defer s.forwardingPass.Store(false)
 	forwarder := s.getForwarder()
 	if forwarder != nil {
 		queueItems := s.drainQueueItems(math.MaxInt)
@@ -1913,10 +1920,22 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
-// WaitForSequencingPassForTesting blocks until any in-flight sequencing turn has finished, so a
-// test can assert on what that turn did. Tests do not need it after Pause, which waits already.
-func (s *Sequencer) WaitForSequencingPassForTesting() {
-	s.waitForInFlightSequencingTurn()
+// QuiescentForTesting reports whether no regular tx is queued or being forwarded, and no sequencing
+// turn is running or waiting for EndSequencing. Parked nonce failures wait for their predecessor
+// and don't count.
+func (s *Sequencer) QuiescentForTesting() bool {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs() &&
+		!s.forwardingPass.Load()
+}
+
+// PendingRegularTxCountForTesting returns how many regular txs wait in the incoming, retry, and
+// auction resolution queues. Parked nonce failures don't count.
+func (s *Sequencer) PendingRegularTxCountForTesting() int {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.pendingRegularTxCount()
 }
 
 func (s *Sequencer) OrderingStrategyForTesting() string {
@@ -1941,9 +1960,11 @@ func (s *Sequencer) TakeBlockThrottlesForTesting() map[common.Hash]time.Duration
 }
 
 func (s *Sequencer) hasPendingRegularTxs() bool {
-	return s.txRetryQueue.Len() > 0 ||
-		len(s.txQueue) > 0 ||
-		len(s.timeboostAuctionResolutionTxQueue) > 0
+	return s.pendingRegularTxCount() > 0
+}
+
+func (s *Sequencer) pendingRegularTxCount() int {
+	return s.txRetryQueue.Len() + len(s.txQueue) + len(s.timeboostAuctionResolutionTxQueue)
 }
 
 // DigestMessage ensures the engine call doesn't race with sequencing.
