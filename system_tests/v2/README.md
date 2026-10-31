@@ -28,10 +28,11 @@ upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
 `make test-go-deps` builds it. `NITRO_TEST_L1_FORK` picks the preset and
 `NITRO_TEST_L1_GETH` a binary of your own, as
 [system_tests/README.md](../README.md) describes.
-`WithL1GenesisOverrides` changes the external L1's genesis chain config, such
-as a fork time, and `RequireL1Fork` skips a test on every other preset.
-`WithL1HTTP` also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a
-process the test starts.
+`WithL1` takes the parent chain's own settings as options.
+`GenesisOverrides` changes the external L1's genesis chain config, such as a
+fork time, and `RequireFork` skips a test on every other preset. `OverHTTP`
+also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a process the
+test starts.
 The node option `ParentChainFaults` lets a scenario hold one node's
 parent-chain transactions or fail its blob reads, through `h.ParentChainFaults()`.
 
@@ -262,6 +263,8 @@ block recorder, though nitro refuses to run a validator on path in production.
 The path cells catch chain-tip regressions before validators move off hashdb.
 `ValidatesOnRequest()` connects a node to the valnode without a block validator,
 and the scenario calls `ValidateMessage` or `ValidationInputsAt` itself.
+`RecordBlockInputs` writes a block's validation inputs to a file when
+`--recordBlockInputs.enable` is set after `--`.
 
 ### Changing a node's config
 
@@ -280,10 +283,16 @@ does, then changes what the closure returns.
 
 ### ArbOS version
 
-A test with no ArbOS option runs on the `arb-dev-test` chain's
-`InitialArbOSVersion` in `cmd/chaininfo/arbitrum_chain_info.json`. The dry
+A test with no ArbOS option runs at `params.MaxDebugArbosVersionSupported`,
+the newest version the node supports, unreleased ones included. The dry
 run's `ARBOS` column shows `-` for that default. `-systest.arbos` overrides it
 for those tests.
+
+`MinArbOS` and `MaxArbOS` bound the versions a test supports. A test with no
+pin and a `MaxArbOS` below the default runs at its ceiling. `WithArbOS` is for
+an assertion that holds at one version only. `-systest.arbos` skips a test
+whose pin or range excludes its version, and a `-systest.matrix.arbos` cell
+outside a test's range skips.
 
 ### Quarantining a flaky test
 

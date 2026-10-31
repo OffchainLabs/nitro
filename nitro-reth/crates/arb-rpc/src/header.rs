@@ -24,7 +24,7 @@ impl HeaderConverter<Header, WithOtherFields<RpcHeader<Header>>> for ArbHeaderCo
     fn convert_header(
         &self,
         header: SealedHeader<Header>,
-        block_size: usize,
+        block_size: Option<usize>,
     ) -> Result<WithOtherFields<RpcHeader<Header>>, Self::Err> {
         let mix = header.mix_hash().unwrap_or_default();
         let extra = header.extra_data();
@@ -41,7 +41,7 @@ impl HeaderConverter<Header, WithOtherFields<RpcHeader<Header>>> for ArbHeaderCo
         };
 
         let base_header =
-            RpcHeader::from_consensus(header.into(), None, Some(U256::from(block_size)));
+            RpcHeader::from_consensus(header.into(), None, block_size.map(U256::from));
 
         let mut other = std::collections::BTreeMap::new();
         other.insert(

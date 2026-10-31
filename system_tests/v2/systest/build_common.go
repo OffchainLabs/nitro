@@ -104,7 +104,7 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	chainConfig := chainConfigFor(spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, *overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
 	if overrides.coordinator != nil {
@@ -230,10 +230,17 @@ func stackConfigForSpec(t *testing.T, spec Spec) *node.Config {
 }
 
 // chainConfigFor returns the L2 chain config with the test's chain-config overrides applied.
-func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
+// It fails t when an override changes the initial ArbOS version, which the run's spec would
+// then misstate.
+func chainConfigFor(t testing.TB, spec Spec, o overrides) *params.ChainConfig {
+	t.Helper()
 	chainConfig := chainConfigForSpec(spec)
+	version := chainConfig.ArbitrumChainParams.InitialArbOSVersion
 	for _, f := range o.ChainConfig {
 		f(chainConfig)
+	}
+	if got := chainConfig.ArbitrumChainParams.InitialArbOSVersion; got != version {
+		t.Fatalf("a WithChainConfigOverride hook changed InitialArbOSVersion from %d to %d; declare the version with WithArbOS", version, got)
 	}
 	return chainConfig
 }
@@ -464,10 +471,10 @@ func namedModuleRoot(locator *server_common.MachineLocator, machine string) (com
 // watcher and clients.
 func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb *rollbackGuard, h *L2Handle, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error) {
 	t.Helper()
-	h.Stack = stack
-	h.ExecNode = execNode
-	h.Consensus = consensusNode
-	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.Stack, h.ExecNode, h.Consensus)
+	h.stack = stack
+	h.execNode = execNode
+	h.consensus = consensusNode
+	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.stack, h.execNode, h.consensus)
 	if err != nil {
 		rb.stage(cancel)
 		for len(fatalCh) > 0 {
@@ -481,7 +488,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
-	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.Stack, h.e.Spec.ExposeRPC)
+	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.stack, h.e.Spec.ExposeRPC)
 	// Stop nodes (joins fatalCh senders) → drain watcher → close clients.
 	h.stopMu.Lock()
 	h.stop = func() {

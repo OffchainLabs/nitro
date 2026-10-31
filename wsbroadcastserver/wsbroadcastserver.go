@@ -71,14 +71,20 @@ type BroadcasterConfig struct {
 	LogDisconnect      bool                    `koanf:"log-disconnect"`
 	EnableCompression  bool                    `koanf:"enable-compression" reload:"hot"`  // if reloaded to false will cause disconnection of clients with enabled compression on next broadcast
 	RequireCompression bool                    `koanf:"require-compression" reload:"hot"` // if reloaded to true will cause disconnection of clients with disabled compression on next broadcast
-	LimitCatchup       bool                    `koanf:"limit-catchup" reload:"hot"`
-	MaxCatchup         int                     `koanf:"max-catchup" reload:"hot"`
+	LimitCatchup       bool                    `koanf:"limit-catchup" reload:"hot"`       // Deprecated: unread; kept decodable so existing configs keep starting
+	MaxCatchup         int                     `koanf:"max-catchup" reload:"hot"`         // Deprecated: unread; kept decodable so existing configs keep starting
 	ConnectionLimits   ConnectionLimiterConfig `koanf:"connection-limits" reload:"hot"`
 	ClientDelay        time.Duration           `koanf:"client-delay" reload:"hot"`
 	Backlog            backlog.Config          `koanf:"backlog" reload:"hot"`
 }
 
 func (bc *BroadcasterConfig) Validate() error {
+	if bc.LimitCatchup != DefaultBroadcasterConfig.LimitCatchup {
+		log.Warn("limit-catchup is deprecated and has no effect; it will be removed in a future release")
+	}
+	if bc.MaxCatchup != DefaultBroadcasterConfig.MaxCatchup {
+		log.Warn("max-catchup is deprecated and has no effect; it will be removed in a future release")
+	}
 	if !bc.EnableCompression && bc.RequireCompression {
 		return errors.New("require-compression cannot be true while enable-compression is false")
 	}
@@ -134,8 +140,8 @@ func BroadcasterConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".log-disconnect", DefaultBroadcasterConfig.LogDisconnect, "log every client disconnect")
 	f.Bool(prefix+".enable-compression", DefaultBroadcasterConfig.EnableCompression, "enable per message deflate compression support")
 	f.Bool(prefix+".require-compression", DefaultBroadcasterConfig.RequireCompression, "require clients to use compression")
-	f.Bool(prefix+".limit-catchup", DefaultBroadcasterConfig.LimitCatchup, "only supply catchup buffer if requested sequence number is reasonable")
-	f.Int(prefix+".max-catchup", DefaultBroadcasterConfig.MaxCatchup, "the maximum size of the catchup buffer (-1 means unlimited)")
+	f.Bool(prefix+".limit-catchup", DefaultBroadcasterConfig.LimitCatchup, "DEPRECATED: has no effect and will be removed in a future release")
+	f.Int(prefix+".max-catchup", DefaultBroadcasterConfig.MaxCatchup, "DEPRECATED: has no effect and will be removed in a future release")
 	ConnectionLimiterConfigAddOptions(prefix+".connection-limits", f)
 	f.Duration(prefix+".client-delay", DefaultBroadcasterConfig.ClientDelay, "delay the first messages sent to each client by this amount")
 	backlog.AddOptions(prefix+".backlog", f)

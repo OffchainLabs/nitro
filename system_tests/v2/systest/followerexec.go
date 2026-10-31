@@ -447,6 +447,8 @@ func (b *builder) followerExecEligible(sp scheduleParams) string {
 		return "pinned ArbOS version changes the genesis"
 	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
 		return "ArbOS matrix changes the genesis"
+	case sp.ArbOS.IsNone() && b.ceilingBelowDefault():
+		return "an ArbOS range that moves the version changes the genesis"
 	case b.arbOSInit != nil:
 		return "custom ArbOS init changes the genesis"
 	case len(b.initDataOverrides) > 0:
