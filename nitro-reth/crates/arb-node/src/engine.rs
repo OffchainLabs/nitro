@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Custom engine orchestrator builder that exposes the tree sender.
 //!
-//! This is a thin wrapper around reth's `build_engine_orchestrator` pattern
+//! This is a thin wrapper around reth's `EngineOrchestratorBuilder::build` pattern
 //! that also returns a clone of the tree sender channel, allowing our
 //! block producer to send `InsertExecutedBlock` and `ForkchoiceUpdated`
 //! directly to the engine tree for persistence.
@@ -40,7 +40,7 @@ pub type TreeSender<T, N> =
 
 /// Builds the engine orchestrator AND returns a clone of the tree sender.
 ///
-/// This is identical to reth's `build_engine_orchestrator` but clones
+/// This is identical to reth's `EngineOrchestratorBuilder::build` but clones
 /// `to_tree_tx` before passing it to the request handler, allowing
 /// external code (our block producer) to send `InsertExecutedBlock`
 /// and `ForkchoiceUpdated` directly.

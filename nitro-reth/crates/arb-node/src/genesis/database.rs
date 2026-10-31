@@ -560,7 +560,9 @@ mod tests {
         let bundle = {
             let latest = provider_factory.latest().expect("latest state");
             let mut state = State::builder()
-                .with_database(StateProviderDatabase::new(latest.as_ref()))
+                .with_database(StateProviderDatabase::new(
+                    latest.as_ref().into_evm_state_provider(),
+                ))
                 .with_bundle_update()
                 .build();
             StorageBackedBytes::new(keccak256(CHAIN_CONFIG_SUBSPACE))

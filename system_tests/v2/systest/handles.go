@@ -281,8 +281,8 @@ func (c *ChainHandle) TransferBalance(from, to string, amount *big.Int) (*types.
 	return tx, c.Send(tx)
 }
 
-// L2Handle is the live L2 client plus low-level escape hatches for tests
-// needing raw stack or exec-node access.
+// L2Handle is the live L2 client. Internals reaches the node's geth objects
+// for a test that needs them.
 type L2Handle struct {
 	ChainHandle
 
@@ -291,14 +291,10 @@ type L2Handle struct {
 	HTTPClient *ethclient.Client
 	WSClient   *ethclient.Client
 
-	// Read-only escape hatches; geth-only. Prefer Client (eth JSON-RPC) for
-	// client-agnostic access.
-	Stack    *node.Node
-	ExecNode *gethexec.ExecutionNode
-
-	// Consensus is the L2 consensus node. Exposed so scenarios can reach the
-	// parent-chain data source (batch counts/metadata) on L1 topologies.
-	Consensus *arbnode.Node
+	// Scenarios reach stack and execNode only through Internals, so a geth-specific read is searchable.
+	stack     *node.Node
+	execNode  *gethexec.ExecutionNode
+	consensus *arbnode.Node
 
 	addressFilter gofakes3.Backend
 
@@ -361,15 +357,33 @@ func (h *L2Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
 	h.e.True(h.e.Spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
 	h.e.NotNil(h.boot, "%s runs on an external execution client, whose HTTP endpoint the harness doesn't expose", h.name)
-	return h.Stack.HTTPEndpoint()
+	return h.stack.HTTPEndpoint()
+}
+
+// Internals returns the node's in-process objects, for what no method covers. A scenario that
+// calls it can only run on the in-process geth client.
+func (h *L2Handle) Internals() NodeInternals {
+	return NodeInternals{Stack: h.stack, Exec: h.execNode}
+}
+
+// NodeInternals holds the geth-specific objects behind an L2 node.
+type NodeInternals struct {
+	Stack *node.Node
+	Exec  *gethexec.ExecutionNode // nil on the external execution client
+}
+
+// Consensus returns the node's in-process consensus node, for what no method covers. Unlike
+// Internals, Consensus works on every execution client.
+func (h *L2Handle) Consensus() *arbnode.Node {
+	return h.consensus
 }
 
 // FeedURL returns the URL of this node's sequencer feed. It fails the scenario
 // when the node's feed output is off.
 func (h *L2Handle) FeedURL() string {
 	h.e.t.Helper()
-	h.e.NotNil(h.Consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
-	return fmt.Sprintf("ws://%s/feed", h.Consensus.BroadcastServer.ListenerAddr())
+	h.e.NotNil(h.consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
+	return fmt.Sprintf("ws://%s/feed", h.consensus.BroadcastServer.ListenerAddr())
 }
 
 // Config returns a copy of the configuration this node runs with, whose Stack
@@ -421,10 +435,10 @@ type L1Handle struct {
 }
 
 // HTTPEndpoint returns the parent chain's HTTP RPC URL. It fails the scenario
-// unless the test registered with WithL1HTTP.
+// unless the test registered with WithL1(OverHTTP()).
 func (h *L1Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
-	h.e.True(h.httpURL != "", "L1 HTTP endpoint requested; register the test with systest.WithL1HTTP()")
+	h.e.True(h.httpURL != "", "L1 HTTP endpoint requested; register the test with systest.WithL1(systest.OverHTTP())")
 	return h.httpURL
 }
 

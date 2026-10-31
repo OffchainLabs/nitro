@@ -172,7 +172,7 @@ fn collect(nodes: &mut HashMap<B256, Vec<u8>>, list: &[Bytes]) {
 #[cfg(test)]
 mod tests {
     use alloy_rlp::Decodable;
-    use alloy_trie::{Nibbles, TrieAccount, proof::verify_proof};
+    use alloy_trie::TrieAccount;
     use arb_chain_state::TrieWalkError;
     use mel_chain_storage::{
         BRIDGE_DELAYED_INBOX_ACCS_LEN_SLOT, BRIDGE_SEQUENCER_INBOX_ACCS_LEN_SLOT,
@@ -406,7 +406,6 @@ mod tests {
         assert_eq!(slot_to_u64(values[0]), SEQUENCER_ACCS.len() as u64);
     }
 
-    /// `verify_proof` accepts exactly this, which is why we do not use it.
     #[test]
     fn a_truncated_proof_is_not_read_as_an_empty_slot() {
         let fixture = bridge_fixture();
@@ -417,15 +416,6 @@ mod tests {
         assert!(honest.len() > 1, "need a node below the root to drop");
         resp.storage_proof[0].value = U256::ZERO;
         resp.storage_proof[0].proof = honest[..honest.len() - 1].to_vec();
-
-        // alloy-trie is satisfied: stopping early looks like absence to it.
-        verify_proof(
-            fixture.storage_root(BRIDGE),
-            Nibbles::unpack(keccak256(slots[0])),
-            None,
-            resp.storage_proof[0].proof.iter(),
-        )
-        .expect("verify_proof accepts the truncated proof, which is why we do not use it");
 
         let mut preimages = Preimages::new();
         let err =

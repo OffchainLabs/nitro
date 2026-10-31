@@ -81,7 +81,7 @@ func TestNodesColumn(t *testing.T) {
 	}{
 		{"sequencer alone", nil, scheduleParams{}, "seq"},
 		{"parent chain", []TestOption{WithL1()}, scheduleParams{}, "l1 seq"},
-		{"implied parent chain", []TestOption{WithL1HTTP()}, scheduleParams{}, "l1 seq"},
+		{"implied parent chain", []TestOption{WithModuleRoot("mel")}, scheduleParams{}, "l1 seq"},
 		{"validating nodes", []TestOption{WithSequencer(Validates()), WithFollower(Validates())}, scheduleParams{}, "l1 seq(validates) follower(validates)"},
 		{"follower without a parent chain", []TestOption{WithFollower()}, scheduleParams{}, "seq follower"},
 		{"parent-chain faults", []TestOption{WithSequencer(ParentChainFaults()), WithFollower(ParentChainFaults())}, scheduleParams{}, "l1 seq(parent-chain-faults) follower(parent-chain-faults)"},

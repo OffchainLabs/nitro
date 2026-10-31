@@ -12,7 +12,6 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/l1pricing"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -101,7 +100,7 @@ func testRunArbOwnerDoesntRevert(env *systest.Env) {
 	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
 	env.Require(err)
 
-	chainConfig := chaininfo.CopyChainConfig(env.L2.ExecNode.Backend.BlockChain().Config())
+	chainConfig := env.ChainConfig()
 	chainConfig.ArbitrumChainParams.MaxCodeSize = 100
 	serializedChainConfig, err := json.Marshal(chainConfig)
 	env.Require(err)

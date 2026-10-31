@@ -22,6 +22,7 @@ import (
 	"github.com/offchainlabs/nitro/pubsub"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/redisutil"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/server_api"
 	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
@@ -92,7 +93,7 @@ func TestValidateToHead(t *testing.T) {
 
 func TestWaitForValidationNeedsABlockValidator(t *testing.T) {
 	failures := recordFailures(func(e *Env) {
-		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, Consensus: &arbnode.Node{}}).WaitForValidation()
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, consensus: &arbnode.Node{}}).WaitForValidation()
 	})
 	if len(failures) != 1 || !strings.Contains(failures[0], "follower runs no block validator") {
 		t.Fatalf("failures = %q, want one naming the missing block validator", failures)
@@ -101,7 +102,18 @@ func TestWaitForValidationNeedsABlockValidator(t *testing.T) {
 
 func TestValidateMessageNeedsAValnode(t *testing.T) {
 	failures := recordFailures(func(e *Env) {
-		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, Consensus: &arbnode.Node{}}).ValidateMessage(1)
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, consensus: &arbnode.Node{}}).ValidateMessage(1)
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower has no stateless validator") {
+		t.Fatalf("failures = %q, want one naming the missing valnode", failures)
+	}
+}
+
+func TestRecordBlockInputsNeedsAValnodeWithoutTheFlag(t *testing.T) {
+	defer func(enabled bool) { *testflag.RecordBlockInputsEnable = enabled }(*testflag.RecordBlockInputsEnable)
+	*testflag.RecordBlockInputsEnable = false
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, consensus: &arbnode.Node{}}).RecordBlockInputs(1)
 	})
 	if len(failures) != 1 || !strings.Contains(failures[0], "follower has no stateless validator") {
 		t.Fatalf("failures = %q, want one naming the missing valnode", failures)
