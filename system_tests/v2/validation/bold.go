@@ -68,7 +68,7 @@ func postBoldBatch(env *systest.Env, inbox common.Address, messages, divergeAt i
 func startChallengeStack(env *systest.Env, h *systest.L2Handle, name string, rollup common.Address) {
 	env.L1.Info.GenerateAccount(name)
 	env.L1.TransferBalance("Faucet", name, new(big.Int).Mul(big.NewInt(100), big.NewInt(params.Ether)))
-	n := h.Consensus
+	n := h.Consensus()
 	opts := env.L1.TransactOpts(name)
 	dp, err := arbnode.StakerDataposter(env.Ctx, rawdb.NewTable(n.ConsensusDB, storage.StakerPrefix), n.L1Reader, &opts,
 		staticNodeConfig{h.Config().Node}, n.SyncMonitor, parent.NewParentChain(env.Ctx, env.L1.ChainID(), n.L1Reader))

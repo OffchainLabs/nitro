@@ -73,7 +73,7 @@ func challengeOptions(evilValnode *systest.PreBuild[*systest.Valnode]) []systest
 
 func testRunChallengeProtocolBOLD(env *systest.Env) {
 	honest, evil := env.L2, env.Follower()
-	honestInbox, evilInbox := honest.Consensus.DeployInfo.SequencerInbox, evilRollup.Get(env).SequencerInbox
+	honestInbox, evilInbox := honest.Config().Rollup.SequencerInbox, evilRollup.Get(env).SequencerInbox
 	env.L2.Info.GenerateAccount("Destination")
 	owner := env.L2.Info.GetInfoWithPrivKey("Owner")
 	env.Equal(honest.HeaderByNumber(common.Big0).Hash(), evil.HeaderByNumber(common.Big0).Hash(), "genesis block hash")
@@ -89,15 +89,15 @@ func testRunChallengeProtocolBOLD(env *systest.Env) {
 		return honest.BlockNumber() == 15 && evil.BlockNumber() == 15
 	})
 	env.True(honest.HeaderByNumber(nil).Hash() != evil.HeaderByNumber(nil).Hash(), "evil chain matches the honest chain")
-	batches, err := honest.Consensus.InboxTracker.GetBatchCount()
+	batches, err := honest.Consensus().InboxTracker.GetBatchCount()
 	env.Require(err)
 	validated := func(h *systest.L2Handle) bool {
-		info, err := h.Consensus.BlockValidator.ReadLastValidatedInfo()
+		info, err := h.Consensus().BlockValidator.ReadLastValidatedInfo()
 		return err == nil && info != nil && info.GlobalState.Batch >= batches-1
 	}
 	env.WaitForL1State("both nodes validate every batch", func() bool { return validated(honest) && validated(evil) })
 
-	rollup := honest.Consensus.DeployInfo.Rollup
+	rollup := honest.Config().Rollup.Rollup
 	startChallengeStack(env, honest, "honest", rollup)
 	startChallengeStack(env, evil, "evil", rollup)
 	waitForOneStepProofWin(env, rollup, "honest")

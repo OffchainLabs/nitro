@@ -302,11 +302,11 @@ func TestDeployRollupGivesAFollowerItsOwnRollup(t *testing.T) {
 	}
 	runOne(t, preBuildItem(func(env *Env) {
 		rollup, follower := second.Get(env), env.Followers()[0]
-		env.Equal(rollup.SequencerInbox, follower.Consensus.DeployInfo.SequencerInbox, "follower's inbox")
-		env.True(rollup.Rollup != env.L2.Consensus.DeployInfo.Rollup, "second rollup reuses the run's address")
-		env.Equal(env.L2.Consensus.DeployInfo.SequencerInbox, env.L1.Info.GetAddress("SequencerInbox"), "L1 info's inbox")
+		env.Equal(rollup.SequencerInbox, follower.Consensus().DeployInfo.SequencerInbox, "follower's inbox")
+		env.True(rollup.Rollup != env.L2.Config().Rollup.Rollup, "second rollup reuses the run's address")
+		env.Equal(env.L2.Config().Rollup.SequencerInbox, env.L1.Info.GetAddress("SequencerInbox"), "L1 info's inbox")
 		env.WaitForL1State("follower reads the second rollup's init message", func() bool {
-			count, err := follower.Consensus.InboxTracker.GetDelayedCount()
+			count, err := follower.Consensus().InboxTracker.GetDelayedCount()
 			env.Require(err)
 			return count > 0
 		})
