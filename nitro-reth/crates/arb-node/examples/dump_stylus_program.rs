@@ -37,7 +37,10 @@ use arbos::{arbos_state::arbos_from_input, burn::SystemBurner, programs::Program
 use clap::Parser;
 use eyre::Context;
 use reth_cli::chainspec::ChainSpecParser;
-use reth_provider::providers::{ProviderFactoryBuilder, ReadOnlyConfig};
+use reth_provider::{
+    StateProviderFactory,
+    providers::{BlockchainProvider, ProviderFactoryBuilder, ReadOnlyConfig},
+};
 use reth_storage_api::StateProvider;
 
 #[derive(Parser, Debug)]
@@ -271,7 +274,8 @@ fn main() -> eyre::Result<()> {
         .open_read_only(chainspec, config, runtime)
         .wrap_err("open_read_only")?;
 
-    let state = pf
+    let state = BlockchainProvider::new(pf)
+        .wrap_err("blockchain provider")?
         .history_by_block_number(args.block)
         .wrap_err("history_by_block_number")?;
 

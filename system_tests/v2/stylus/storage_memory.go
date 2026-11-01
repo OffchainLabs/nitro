@@ -95,7 +95,7 @@ func testRunProgramSdkStorage(env *systest.Env) {
 		env.L2.Succeeds(tx, err)
 		rustTx := env.L2.Info.PrepareTxTo("Owner", &rust, 1e9, nil, tx.Data())
 		env.L2.Send(rustTx)
-		statedb, err := env.L2.ExecNode.Backend.BlockChain().State()
+		statedb, err := env.L2.Internals().Exec.Backend.BlockChain().State()
 		env.Require(err)
 		env.Equal(statedb.GetStorageRoot(solidity), statedb.GetStorageRoot(rust), "storage roots")
 	}

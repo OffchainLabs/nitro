@@ -40,9 +40,9 @@ func anchorGenesisAssertion(cfg *rollupgen.Config) {
 // so validation is skipped only once the rollup confirms it belongs to this chain.
 func testRunGenesisAssertionMigratedChainWrongRollup(env *systest.Env) {
 	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
-	l2BlockChain := env.L2.ExecNode.Backend.ArbInterface().BlockChain()
+	l2BlockChain := env.L2.Internals().Exec.Backend.ArbInterface().BlockChain()
 
-	wrongBridge := *env.L2.Consensus.DeployInfo
+	wrongBridge := *env.L2.Config().Rollup
 	wrongBridge.Bridge = common.HexToAddress("0x000000000000000000000000000000000000dEaD")
 	err := nitroinit.GetAndValidateGenesisAssertion(env.Ctx, l2BlockChain, initDataReader, &wrongBridge, env.L1.Client, true)
 	env.ErrorContains(err, "reports bridge", "expected the error to name the bridge mismatch")

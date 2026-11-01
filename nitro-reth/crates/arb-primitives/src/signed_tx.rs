@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 use core::{
     hash::{Hash, Hasher},
+    mem::size_of,
     ops::Deref,
 };
 
@@ -278,7 +279,79 @@ impl PartialEq for ArbTransactionSigned {
 
 impl InMemorySize for ArbTransactionSigned {
     fn size(&self) -> usize {
-        core::mem::size_of::<TxHash>() + core::mem::size_of::<Signature>()
+        size_of::<TxHash>() + size_of::<Signature>() + self.transaction.size()
+    }
+}
+
+/// Fields are listed exhaustively so a new one fails to compile until it is counted or ignored.
+impl InMemorySize for ArbTypedTransaction {
+    fn size(&self) -> usize {
+        match self {
+            Self::Deposit(ArbDepositTx {
+                chain_id: _,
+                l1_request_id: _,
+                from: _,
+                to: _,
+                value: _,
+            }) => size_of::<ArbDepositTx>(),
+            Self::Unsigned(ArbUnsignedTx {
+                chain_id: _,
+                from: _,
+                nonce: _,
+                gas_fee_cap: _,
+                gas: _,
+                to: _,
+                value: _,
+                data,
+            }) => size_of::<ArbUnsignedTx>() + data.len(),
+            Self::Contract(ArbContractTx {
+                chain_id: _,
+                request_id: _,
+                from: _,
+                gas_fee_cap: _,
+                gas: _,
+                to: _,
+                value: _,
+                data,
+            }) => size_of::<ArbContractTx>() + data.len(),
+            Self::Retry(ArbRetryTx {
+                chain_id: _,
+                nonce: _,
+                from: _,
+                gas_fee_cap: _,
+                gas: _,
+                to: _,
+                value: _,
+                data,
+                ticket_id: _,
+                refund_to: _,
+                max_refund: _,
+                submission_fee_refund: _,
+            }) => size_of::<ArbRetryTx>() + data.len(),
+            Self::SubmitRetryable(ArbSubmitRetryableTx {
+                chain_id: _,
+                request_id: _,
+                from: _,
+                l1_base_fee: _,
+                deposit_value: _,
+                gas_fee_cap: _,
+                gas: _,
+                retry_to: _,
+                retry_value: _,
+                beneficiary: _,
+                max_submission_fee: _,
+                fee_refund_addr: _,
+                retry_data,
+            }) => size_of::<ArbSubmitRetryableTx>() + retry_data.len(),
+            Self::Internal(ArbInternalTx { chain_id: _, data }) => {
+                size_of::<ArbInternalTx>() + data.len()
+            }
+            Self::Legacy(tx) => tx.size(),
+            Self::Eip2930(tx) => tx.size(),
+            Self::Eip1559(tx) => tx.size(),
+            Self::Eip4844(tx) => tx.size(),
+            Self::Eip7702(tx) => tx.size(),
+        }
     }
 }
 
@@ -1107,5 +1180,23 @@ mod tests {
         assert_eq!(signed.gas_limit(), 0);
         assert_eq!(signed.nonce(), 0);
         assert_eq!(signed.tx_type(), ArbTxTypeLocal::Deposit);
+    }
+
+    #[test]
+    fn size_counts_calldata() {
+        let signed = |data: Vec<u8>| {
+            ArbTransactionSigned::new_unhashed(
+                ArbTypedTransaction::Internal(ArbInternalTx {
+                    chain_id: U256::from(42161u64),
+                    data: data.into(),
+                }),
+                ArbTransactionSigned::zero_sig(),
+            )
+        };
+
+        assert_eq!(
+            signed(vec![0; 1000]).size() - signed(Vec::new()).size(),
+            1000
+        );
     }
 }

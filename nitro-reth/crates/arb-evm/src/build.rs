@@ -46,6 +46,7 @@ use revm::{
     context_interface::cfg::gas::calculate_initial_tx_gas_for_tx,
     database::State,
     inspector::Inspector,
+    primitives::hardfork::SpecId,
 };
 use revm_database::{TransitionAccount, states::CacheAccount};
 use tracing::{trace, warn};
@@ -202,6 +203,7 @@ where
         > + 'static,
     Spec: EthExecutorSpec + Clone + 'static,
     EvmF: EvmFactory<
+            Spec: Into<SpecId> + Clone,
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
@@ -585,6 +587,7 @@ where
     DB: Database + 'db,
     E: Evm<
             DB = &'db mut State<DB>,
+            Spec: Into<SpecId> + Clone,
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
@@ -1132,6 +1135,7 @@ where
     DB: Database + 'db,
     E: Evm<
             DB = &'db mut State<DB>,
+            Spec: Into<SpecId> + Clone,
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
@@ -2450,6 +2454,7 @@ where
     DB: Database + 'db,
     E: Evm<
             DB = &'db mut State<DB>,
+            Spec: Into<SpecId> + Clone,
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,

@@ -48,7 +48,7 @@ func testRunStopFollower(env *systest.Env) {
 // requireDataDirReleased fails unless h's stack has closed, which is when it
 // gives up the lock node.New takes on the data directory.
 func requireDataDirReleased(env *systest.Env, h *systest.L2Handle) {
-	stack, err := node.New(h.Stack.Config())
+	stack, err := node.New(h.Config().Stack)
 	env.Require(err, "reopen the stopped node's data directory")
 	env.Require(stack.Close(), "close the reopened stack")
 }
@@ -60,7 +60,7 @@ func testRunRestartL2Only(env *systest.Env) {
 	head := env.L2.HeaderByNumber(nil)
 
 	env.L2.Stop()
-	stack, err := node.New(env.L2.Stack.Config())
+	stack, err := node.New(env.L2.Config().Stack)
 	env.Require(err, "reopen stopped stack")
 	db, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{ReadOnly: true})
 	env.Require(err, "open l2chaindata")
