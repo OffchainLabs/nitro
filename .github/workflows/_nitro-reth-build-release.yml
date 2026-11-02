@@ -20,6 +20,10 @@ on:
         description: "Git ref to check out (defaults to the triggering ref)"
         type: string
         default: ""
+      cache-binary:
+        description: "Restore arb-reth from the Actions cache, keyed by its build inputs, and save it after a build. Ignored when workspace or include-bench-driver is set, because only arb-reth is cached."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,13 +43,39 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
-      - uses: ./.github/actions/nitro-reth-setup
+      - name: Compute arb-reth cache key
+        id: key
+        if: inputs.cache-binary && !inputs.workspace && !inputs.include-bench-driver
+        # A base branch without one of the hashed paths gets no key. The job then builds uncached.
+        continue-on-error: true
+        # The hashed paths must cover every input to the arb-reth build. A PR run checks out the base
+        # but runs this workflow from $GITHUB_SHA. Hashing the workflow at $GITHUB_SHA covers the
+        # cargo command.
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags --depth=1 origin "$GITHUB_SHA"
+          inputs_hash=$(git rev-parse HEAD:nitro-reth HEAD:crates HEAD:brotli HEAD:contracts \
+            HEAD:contracts-local/src/precompiles HEAD:cmd/chaininfo/arbitrum_chain_info.json \
+            HEAD:Cargo.toml HEAD:scripts/build-brotli.sh HEAD:.github/actions/nitro-reth-setup \
+            "$GITHUB_SHA:.github/workflows/_nitro-reth-build-release.yml" \
+            | sha256sum | cut -d' ' -f1)
+          echo "key=arb-reth-release-$inputs_hash" >> "$GITHUB_OUTPUT"
+      - name: Restore arb-reth from the cache
+        id: cache
+        if: steps.key.outcome == 'success'
+        uses: actions/cache/restore@v5
+        with:
+          path: nitro-reth/target/release/arb-reth
+          key: ${{ steps.key.outputs.key }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/nitro-reth-setup
         with:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
           brotli: "true"
           cache-shared-key: arbreth-release-build
       - name: Cargo build
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           if [[ "${{ inputs.workspace }}" == "true" ]]; then
@@ -56,6 +86,14 @@ jobs:
               cargo build --locked --release -p arb-bench --bin arbreth-bench
             fi
           fi
+      - name: Save arb-reth to the cache
+        # When rust-cache saves, its post step deletes arb-reth from target/release. A post-step save
+        # here would then find nothing.
+        if: steps.key.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: nitro-reth/target/release/arb-reth
+          key: ${{ steps.key.outputs.key }}
       - name: Upload release binaries
         uses: actions/upload-artifact@v7
         with:
