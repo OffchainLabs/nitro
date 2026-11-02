@@ -41,6 +41,11 @@ pub enum BenchStage {
     Synthetic { corpus: String, digest: String },
 }
 
+#[derive(Deserialize)]
+struct RecordVersion {
+    version: u32,
+}
+
 impl BenchRecord {
     pub fn new(commit: String, setup: String, runs: Vec<StageRun>) -> Self {
         Self {
@@ -55,19 +60,20 @@ impl BenchRecord {
     }
 
     pub fn read(path: &Path) -> eyre::Result<Self> {
-        let record: Self = read_json(path)?;
+        let RecordVersion { version } = read_json(path)?;
         ensure!(
-            record.version == RECORD_VERSION,
-            "unsupported record version {} in {}",
-            record.version,
+            version == RECORD_VERSION,
+            "unsupported record version {version} in {}",
             path.display()
         );
-        Ok(record)
+        read_json(path)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::report::json::write_json;
 
@@ -101,12 +107,10 @@ mod tests {
         write_json(&record, &path).unwrap();
         assert_eq!(BenchRecord::read(&path).unwrap(), record);
 
-        let mut other = record.clone();
-        other.version += 1;
-        write_json(&other, &path).unwrap();
+        fs::write(&path, r#"{ "version": 2 }"#).unwrap();
         let err = BenchRecord::read(&path).unwrap_err();
         assert!(
-            err.to_string().contains("unsupported record version"),
+            err.to_string().contains("unsupported record version 2"),
             "{err}"
         );
     }

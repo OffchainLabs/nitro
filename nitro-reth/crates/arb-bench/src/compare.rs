@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Two bench records side by side: stages matched by their inputs, metrics by name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eyre::ensure;
 use serde::Serialize;
@@ -54,6 +54,11 @@ pub enum MetricComparison {
     Compared {
         first: MetricStatistic,
         second: MetricStatistic,
+    },
+    /// Dropped by `aggregate` on a side whose samples still carry it.
+    Partial {
+        first_samples: usize,
+        second_samples: usize,
     },
 }
 
@@ -116,36 +121,60 @@ fn unique_stages(runs: &[StageRun]) -> bool {
 
 impl StageComparison {
     fn compared(first: &StageRun, second: &StageRun) -> Self {
-        let matched = first.result.metrics.iter().map(|(name, statistic)| {
-            let comparison = match second.result.metrics.get(name) {
-                Some(other) => MetricComparison::Compared {
-                    first: statistic.clone(),
-                    second: other.clone(),
-                },
-                None => MetricComparison::OnlyInFirst {
-                    statistic: statistic.clone(),
-                },
-            };
-            (name.clone(), comparison)
-        });
-        let unmatched = second
+        let names: BTreeSet<&String> = first
             .result
-            .metrics
+            .samples
             .iter()
-            .filter(|(name, _)| !first.result.metrics.contains_key(*name))
-            .map(|(name, statistic)| {
-                let statistic = statistic.clone();
-                (name.clone(), MetricComparison::OnlyInSecond { statistic })
-            });
+            .chain(&second.result.samples)
+            .flat_map(|sample| sample.keys())
+            .collect();
+        let metrics = names
+            .into_iter()
+            .map(|name| (name.clone(), MetricComparison::new(first, second, name)))
+            .collect();
         Self::Compared {
             stage: first.stage.clone(),
             first_repetitions: first.result.samples.len(),
             second_repetitions: second.result.samples.len(),
             first_command: first.command.clone(),
             second_command: second.command.clone(),
-            metrics: matched.chain(unmatched).collect(),
+            metrics,
         }
     }
+}
+
+impl MetricComparison {
+    fn new(first: &StageRun, second: &StageRun, name: &str) -> Self {
+        let first_samples = samples_with(first, name);
+        let second_samples = samples_with(second, name);
+        match (
+            first.result.metrics.get(name),
+            second.result.metrics.get(name),
+        ) {
+            (Some(first_statistic), Some(second_statistic)) => Self::Compared {
+                first: first_statistic.clone(),
+                second: second_statistic.clone(),
+            },
+            (Some(statistic), None) if second_samples == 0 => Self::OnlyInFirst {
+                statistic: statistic.clone(),
+            },
+            (None, Some(statistic)) if first_samples == 0 => Self::OnlyInSecond {
+                statistic: statistic.clone(),
+            },
+            _ => Self::Partial {
+                first_samples,
+                second_samples,
+            },
+        }
+    }
+}
+
+fn samples_with(run: &StageRun, name: &str) -> usize {
+    run.result
+        .samples
+        .iter()
+        .filter(|sample| sample.contains_key(name))
+        .count()
 }
 
 #[cfg(test)]
@@ -298,6 +327,33 @@ mod tests {
     }
 
     #[test]
+    fn metric_missing_in_some_repetitions_is_partial() {
+        let first = record(
+            "local",
+            vec![run("x", &[&[("gas", 1.0), ("cpu", 2.0)], &[("gas", 1.0)]])],
+        );
+        let second = record(
+            "local",
+            vec![run(
+                "x",
+                &[&[("gas", 1.0), ("cpu", 2.0)], &[("gas", 1.0), ("cpu", 2.0)]],
+            )],
+        );
+        let comparison = BenchComparison::new(&first, &second).unwrap();
+        let StageComparison::Compared { metrics, .. } = &comparison.stages[0] else {
+            panic!("not compared: {:?}", comparison.stages[0]);
+        };
+        assert_eq!(
+            metrics["cpu"],
+            MetricComparison::Partial {
+                first_samples: 1,
+                second_samples: 2,
+            }
+        );
+        assert!(matches!(metrics["gas"], MetricComparison::Compared { .. }));
+    }
+
+    #[test]
     fn comparison_serializes_to_json() {
         let provenance = |commit: &str| Provenance {
             commit: commit.into(),
@@ -337,6 +393,13 @@ mod tests {
                                 statistic: statistic(0.0),
                             },
                         ),
+                        (
+                            "flush_commit_max".to_string(),
+                            MetricComparison::Partial {
+                                first_samples: 1,
+                                second_samples: 1,
+                            },
+                        ),
                     ]),
                 },
                 StageComparison::OnlyInSecond {
@@ -362,6 +425,10 @@ mod tests {
                         "stall_seconds": {
                             "result": "only_in_first",
                             "statistic": { "median": 0.0, "min": 0.0, "max": 0.0 }
+                        },
+                        "flush_commit_max": {
+                            "result": "partial",
+                            "first_samples": 1, "second_samples": 1
                         }
                     }
                 },
