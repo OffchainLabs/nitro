@@ -63,10 +63,10 @@ golangci_lint := target/bin/golangci-lint
 # The external geth builds with the repo's Go, as on CI's runners, rather than
 # whatever Go is installed, unless geth's go.mod requires a newer one.
 upstream_geth_toolchain ?= $(go_toolchain)+auto
-# External L1 fork presets, read from l1-forks.json — the single source
-# also feeding CI's fork matrix, the nightly pin-freshness check, and the
-# system-test harness. The file is an ordered list; its first entry is the
-# default preset. Each entry's geth pin is looked up by name in the
+# External L1 fork presets, read from l1-forks.json — also read by the
+# system-test harness and checked by CI, whose workflows name the presets they
+# run. The file is an ordered list; its first entry is the local default
+# preset. Each entry's geth pin is looked up by name in the
 # $(output_root)/bin/l1-%/geth pattern rule below. Amsterdam is the fork under
 # development and the preset CI runs; osaka stays for the parent-chain tests
 # that skip once the parent chain reaches Amsterdam.

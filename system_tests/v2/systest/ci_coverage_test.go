@@ -324,8 +324,8 @@ func joinReasons(reasons []string) string {
 // exported for suites_test.go, which imports every suite package and so registers every scenario.
 func CheckCICoverage(t *testing.T, dir string) {
 	t.Helper()
-	// CI runs only the default L1 preset (see _l1-forks.yml), never one exported locally.
-	t.Setenv("NITRO_TEST_L1_FORK", "")
+	// CI runs only the amsterdam L1 preset (named in the workflows), never one exported locally.
+	t.Setenv("NITRO_TEST_L1_FORK", "amsterdam")
 	jobs, err := ciJobs(dir)
 	if err != nil {
 		t.Fatal(err)

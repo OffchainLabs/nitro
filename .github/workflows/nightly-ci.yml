@@ -12,21 +12,14 @@ permissions:
   contents: read
 
 jobs:
-  # --- Read the tested external L1 forks (single source: l1-forks.json) ---
-  l1-forks:
-    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
-    uses: ./.github/workflows/_l1-forks.yml
-    secrets: inherit
-
   # Only run on schedule
   tests-scheduled:
     name: tests-scheduled (l1-fork=${{ matrix.l1-fork }})
-    needs: l1-forks
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
+        l1-fork: [amsterdam]
     uses: ./.github/workflows/_nightly-go-test-suite.yml
     secrets: inherit
     with:
@@ -34,21 +27,20 @@ jobs:
 
   # The spec suite runs against a dockerized nitro-devnode (`--dev`, no L1
   # listener) and never starts the external L1, so it sits outside the fork
-  # matrix and runs once. The leaf still requires an l1-fork, so pass the
-  # default preset (first entry of l1-forks.json); it is inert for this mode.
+  # matrix and runs once. The leaf still requires an l1-fork; it is inert for
+  # this mode.
   execution-spec-tests:
     name: execution-spec-tests
-    needs: l1-forks
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
       run-name: execution-spec-tests
-      l1-fork: ${{ needs.l1-forks.outputs.default }}
+      l1-fork: amsterdam
       run-execution-spec-tests: true
 
   # Both tests assert on parent-chain behavior Amsterdam has already moved past,
-  # so they skip on the default preset and the job names the one they need.
+  # so they skip on amsterdam and the job names the one they need.
   parent-chain-osaka:
     name: parent-chain-osaka (l1-fork=osaka)
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
@@ -61,23 +53,27 @@ jobs:
       test-filter: '^(TestParentChainEthConfigForkTransition|TestParentChainNonEIP7623)$'
       test-packages: './system_tests'
 
-  # The default preset (first entry of l1-forks.json) pins the external L1
-  # geth the tests run; fail (and thereby page Slack via notify-on-failure)
-  # when upstream has something newer.
+  # The amsterdam preset in l1-forks.json pins the external L1 geth the tests
+  # run; fail (and thereby page Slack via notify-on-failure) when upstream has
+  # something newer.
   geth-pin-freshness:
-    # The pin arrives via the l1-forks job's output, so no checkout is needed
-    # here; l1-forks already fails if the pin is missing from l1-forks.json.
-    needs: l1-forks
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     runs-on: ubuntu-4
     timeout-minutes: 5
     steps:
+      - name: Checkout l1-forks.json
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: l1-forks.json
+          sparse-checkout-cone-mode: false
+
       - name: Compare the pinned geth with the newest upstream candidate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PINNED: ${{ needs.l1-forks.outputs.default-geth-pin }}
-          DEFAULT_FORK: ${{ needs.l1-forks.outputs.default }}
+          L1_FORK: amsterdam
         run: |
+          PINNED=$(jq -re --arg name "$L1_FORK" 'first(.[] | select(.name == $name)) | .gethPin' l1-forks.json) \
+            || { echo "::error::l1-forks.json has no entry named '$L1_FORK' with a gethPin"; exit 1; }
           if [[ "$PINNED" == v[0-9]* ]]; then
             latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
           else
@@ -92,7 +88,7 @@ jobs:
           fi
           echo "pinned: $PINNED, newest upstream: $latest"
           if [ "$PINNED" != "$latest" ]; then
-            echo "::error::External L1 geth pin $PINNED is behind $latest; bump the gethPin of the default preset '$DEFAULT_FORK' (first entry of l1-forks.json; the dev-genesis fork-schedule test guards the bump)"
+            echo "::error::External L1 geth pin $PINNED is behind $latest; bump the gethPin of the '$L1_FORK' preset in l1-forks.json (the dev-genesis fork-schedule test guards the bump)"
             exit 1
           fi
 
@@ -109,7 +105,7 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [l1-forks, tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka]
+    needs: [tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka]
     runs-on: ubuntu-4
     timeout-minutes: 10
     if: ${{ failure() && github.event_name == 'schedule' }}

@@ -144,6 +144,15 @@ jobs:
         with:
           cache-save: ${{ inputs.cache-save }}
 
+      # Callers name the preset. Fail before the build when l1-forks.json
+      # doesn't have it (jq comes from ci-setup).
+      - name: Check the L1 fork preset exists
+        env:
+          L1_FORK: ${{ inputs.l1-fork }}
+        run: |
+          jq -e --arg name "$L1_FORK" 'any(.[]; .name == $name)' l1-forks.json > /dev/null \
+            || { echo "::error::l1-fork '$L1_FORK' is not an entry in l1-forks.json (have: $(jq -r 'map(.name) | join(", ")' l1-forks.json))"; exit 1; }
+
       - name: Set environment variables
         env:
           L1_FORK: ${{ inputs.l1-fork }}
