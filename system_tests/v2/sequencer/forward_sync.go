@@ -17,9 +17,8 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// With tx-sync-forward the live sequencer answers eth_sendRawTransactionSync as soon as the tx
-// has executed, with a provisional receipt; a follower forwards to the sequencer and gets
-// neither its feed nor its batches, so it can answer only by forwarding the call.
+// A follower gets neither the sequencer's feed nor its batches, so with tx-sync-forward it can
+// answer eth_sendRawTransactionSync only by forwarding the call.
 func init() {
 	systest.Test(testRunSendRawTransactionSyncForwardReturnsSequencerReceipt, noBatchPoster, systest.WithRPCEndpoints(),
 		txSyncForward, forwardingFollower(true))
@@ -42,9 +41,6 @@ func forwardingFollower(txSyncForward bool) systest.TestOption {
 	}))
 }
 
-// The follower relays the sequencer's provisional receipt: the same receipt the sequencer
-// later serves, with a zero block hash since it did not have one yet, plus the provisional
-// marker.
 func testRunSendRawTransactionSyncForwardReturnsSequencerReceipt(env *systest.Env) {
 	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
 	got, err := sendRawTransactionSync(env, env.Follower().Client, tx, 5000)

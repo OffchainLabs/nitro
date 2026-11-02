@@ -142,9 +142,7 @@ func (f *TxForwarder) forwardAs(attempt func(context.Context, *ethclient.Client,
 	return f.forwardAsWithTimeout(f.timeout, attempt)
 }
 
-// PublishTransaction relays the submission to the forwarding target over the RPC method the
-// mode needs. The caller's context is ignored on purpose: once the target has the tx it may
-// sequence it.
+// PublishTransaction ignores the caller's context: once the target has the tx it may sequence it.
 func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	switch params.WaitMode {
 	case arbitrum_types.ProvisionalReceiptAtExecution:
@@ -160,7 +158,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 			ethClient *ethclient.Client,
 			rpcClient *rpc.Client,
 		) (arbitrum_types.JsonReceipt, error) {
-			// Note, not using `ethClient.SendTransactionSync` because standard `types.Receipt` does not carry nitro specific fields.
+			// types.Receipt lacks the Nitro fields, so the raw JSON is relayed.
 			rawTx, err := tx.MarshalBinary()
 			if err != nil {
 				return nil, err

@@ -267,9 +267,8 @@ type SequencingHooks interface {
 	// rolling back a group of transactions (user tx + its scheduled redeems).
 	SupportsGroupRollback() bool
 	// TxSucceeded records that the last user tx from NextTxToSequence executed successfully
-	// (for a tx with scheduled redeems: once its whole group did). The block processor fills
-	// exec's Header, Tx and Receipt; they point at live block state, which the block
-	// processor keeps modifying until the block is finished.
+	// (for a tx with scheduled redeems: once its whole group did). exec points at live block
+	// state and must not be retained past the call.
 	TxSucceeded(exec TxExecution)
 	// TxFailed records an error for the last user tx from NextTxToSequence.
 	TxFailed(error)

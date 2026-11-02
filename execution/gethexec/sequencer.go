@@ -352,8 +352,7 @@ func (o orderingStrategy) String() string {
 	}
 }
 
-// submissionResult is the execution answer of a ProvisionalReceiptAtExecution submission: the
-// marshalled provisional receipt, or the error that ended the attempt.
+// submissionResult is the execution answer of a ProvisionalReceiptAtExecution submission.
 type submissionResult struct {
 	Receipt arbitrum_types.JsonReceipt
 	Err     error
@@ -424,9 +423,8 @@ func newAuctionResolutionTxQueueItem(tx *types.Transaction) txQueueItem {
 	return item
 }
 
-// publishExecution answers a ProvisionalReceiptAtExecution submitter with the tx's execution
-// outcome. Other submitters have no execution channel. The channel has capacity one and a
-// full channel drops the answer, so the sequencer never blocks.
+// publishExecution answers a ProvisionalReceiptAtExecution submitter; a full channel drops the
+// answer, so the sequencer never blocks.
 func (i *txQueueItem) publishExecution(res submissionResult) {
 	select {
 	case i.executionChan <- res:
@@ -434,10 +432,8 @@ func (i *txQueueItem) publishExecution(res submissionResult) {
 	}
 }
 
-// returnResultMaybeLog reports the terminal result. This is the one point every path goes
-// through (block completion, rejection, queue timeout, forwarding, shutdown). It also answers
-// an execution waiter that nothing answered at execution. A second terminal call is a bug and
-// is logged when outputLog is set.
+// returnResultMaybeLog reports the terminal result once; a second call is a bug, logged when
+// outputLog is set.
 func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	if i.returnedResult.Swap(true) {
 		if outputLog {
@@ -715,12 +711,9 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// PublishTransaction forwards while this sequencer is on standby. Locally it queues tx and
-// waits as params.WaitMode names: for the terminal result, or, with
-// ProvisionalReceiptAtExecution, for the first of the execution answer and the terminal
-// result. The queued tx lives as long as this call: returning withdraws it and releases its
-// nonce reservation, so a tx answered at execution is dropped if its block is retried.
-// params.Timeout bounds the wait; zero leaves the queue timeout and the abort deadline.
+// PublishTransaction forwards while this sequencer is on standby. The queued tx lives as long
+// as this call: returning withdraws it, so a tx answered at execution is dropped if its block
+// is retried. A zero params.Timeout leaves the queue timeout and the abort deadline.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -764,13 +757,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	// Just to be safe, make sure we don't run over twice the queue timeout
 	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout*2)
 	defer cancel()
-	// The request timeout withdraws a tx that has not been answered in time.
 	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(parentCtx, params.Timeout)
 	defer cancelWait()
 
 	if executionChan != nil {
-		// We wait on executionChan or resultChan, waiting on both creates a race condition.
-		// Go doesn't have syntax like rust's select! macro, so we nil out resultChan to avoid selecting it.
+		// A nil channel is never selected: a sync submitter waits on executionChan alone.
 		resultChan = nil
 	}
 	select {
@@ -872,9 +863,8 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 	return s.expressLaneService.SequenceExpressLaneSubmission(msg)
 }
 
-// PublishTimeboostedTransaction queues an express lane tx. The express lane service only
-// needs the enqueue result, so nothing reads the result channel, and queueCtx bounds both
-// the enqueue and the queued tx's life.
+// PublishTimeboostedTransaction returns once tx is queued; nothing reads its result, and
+// queueCtx bounds the queued tx's life.
 func (s *Sequencer) PublishTimeboostedTransaction(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	resultChan := make(chan error, 1)
 	params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion, Conditional: options}
@@ -1200,8 +1190,6 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 	if item.isAuctionResolution {
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {
-		// A drained item is re-sent as it was submitted, so a sync waiter gets the target's
-		// provisional receipt; the terminal result below covers everything else.
 		receipt, err = forwarder.PublishTransaction(item.ctx, item.tx, item.params)
 	}
 	if errors.Is(err, ErrNoSequencer) {

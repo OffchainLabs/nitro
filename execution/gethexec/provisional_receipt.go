@@ -16,12 +16,8 @@ import (
 	"github.com/offchainlabs/nitro/arbos"
 )
 
-// marshalProvisionalReceipt renders the receipt of a transaction that has executed but whose
-// block is not finished: the same fields eth_getTransactionReceipt returns, with an all-zero
-// blockHash (at the top level and in each log), since the real one does not exist yet, plus
-// "provisional": true and the sequencer's own facts. The block can still fail afterwards. The
-// block builder keeps modifying the live receipt and header until the block is done, so the
-// map copies every slice and big.Int it embeds and shares no mutable memory with them.
+// marshalProvisionalReceipt renders the receipt as eth_getTransactionReceipt does, with a zero
+// blockHash and "provisional": true, copying everything it embeds from the live receipt.
 func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.JsonReceipt {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	headerInfo := types.DeserializeHeaderExtraInformation(header)

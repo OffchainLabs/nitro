@@ -36,7 +36,6 @@ func TestMarshalProvisionalReceiptIsolatesLiveBlockState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Everything the block builder touches after execution.
 	liveHeader.GasUsed = 99
 	liveHeader.Root = common.HexToHash("0xaa")
 	live.BlockHash = common.HexToHash("0xff")
@@ -58,8 +57,6 @@ func TestMarshalProvisionalReceiptIsolatesLiveBlockState(t *testing.T) {
 			t.Errorf("marshalled receipt %s lacks %s", before, want)
 		}
 	}
-	// The block hash does not exist yet: zero at the top level and in every log, despite the
-	// live receipt's 0xff.
 	var decoded struct {
 		BlockHash *common.Hash `json:"blockHash"`
 		Logs      []struct {

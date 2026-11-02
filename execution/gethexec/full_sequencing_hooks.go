@@ -112,11 +112,6 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 		s.fetcher.OnTxInclusion(queueItem)
 		// Only successful txs consume the block's size budget.
 		s.sequencedTxsSizeSoFar += queueItem.txSize
-		// A submitter waiting for execution gets its answer now, before the block is done.
-		// The block builder filled the block facts; the sequencer adds its own and marshals
-		// the receipt here, which is cheap (the sender is cached on the tx) and copies what it
-		// embeds, because the builder keeps modifying the live receipt. Nothing is done for
-		// other submissions.
 		if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 			exec.Timeboosted = queueItem.isTimeboosted
 			signer := types.LatestSignerForChainID(exec.Tx.ChainId())
@@ -125,8 +120,6 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 	}
 }
 
-// currentPGARound returns the round the block's auction is in, or 0 when the fetcher is not
-// the PGA orderer.
 func (s *FullSequencingHooks) currentPGARound() uint64 {
 	if pgaOrderer, ok := s.fetcher.(*pgaTxOrderer); ok {
 		return pgaOrderer.CurrentRound()
@@ -134,9 +127,8 @@ func (s *FullSequencingHooks) currentPGARound() uint64 {
 	return 0
 }
 
-// TxFailed records the error and answers a submitter waiting for execution right away. Like
-// the early receipt, the early error is provisional: a block-level outcome decided afterwards
-// is not reported.
+// TxFailed answers a sync submitter at once; a block-level outcome decided later is not
+// reported to it.
 func (s *FullSequencingHooks) TxFailed(err error) {
 	if !s.setLastTxResult(err) {
 		return
