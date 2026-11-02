@@ -53,11 +53,16 @@ jobs:
       test-filter: '^(TestParentChainEthConfigForkTransition|TestParentChainNonEIP7623)$'
       test-packages: './system_tests'
 
-  # The amsterdam preset in l1-forks.json pins the external L1 geth the tests
+  # Each checked preset in l1-forks.json pins the external L1 geth its tests
   # run; fail (and thereby page Slack via notify-on-failure) when upstream has
   # something newer.
   geth-pin-freshness:
+    name: geth-pin-freshness (l1-fork=${{ matrix.l1-fork }})
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [amsterdam]
     runs-on: ubuntu-4
     timeout-minutes: 5
     steps:
@@ -70,7 +75,7 @@ jobs:
       - name: Compare the pinned geth with the newest upstream candidate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          L1_FORK: amsterdam
+          L1_FORK: ${{ matrix.l1-fork }}
         run: |
           PINNED=$(jq -re --arg name "$L1_FORK" 'first(.[] | select(.name == $name)) | .gethPin' l1-forks.json) \
             || { echo "::error::l1-forks.json has no entry named '$L1_FORK' with a gethPin"; exit 1; }
