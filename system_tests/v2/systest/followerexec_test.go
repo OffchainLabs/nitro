@@ -60,7 +60,7 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, ""},
 		{"onchain DA", func(b *builder) { WithDA(DAOnchain)(b) }, ""},
 		{"AnyTrust", func(b *builder) { WithDA(DAAnyTrust)(b) }, ""},
-		{"DA matrix", func(b *builder) { MatrixDA(DAOnchain, DAAnyTrust)(b) }, "DA matrix can change the genesis"},
+		{"DA matrix", func(b *builder) { MatrixDA(DAOnchain, DAAnyTrust)(b) }, ""},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
