@@ -249,9 +249,11 @@ func NewAssertionChain(
 		}
 		chain.rollupCodecs[gen] = codec
 	}
+	// The adapter is built for the v3_2_0 challenge manager, which a pre-MEL rollup's challengeManager() view names.
 	specChallengeManager, err := NewSpecChallengeManager(
 		ctx,
 		chain.chalManagerAddr,
+		protocol.ContractGenerationV3_2_0,
 		chain,
 		chain.backend,
 		chain.txOpts,
