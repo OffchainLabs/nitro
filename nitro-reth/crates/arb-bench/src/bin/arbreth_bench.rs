@@ -6,12 +6,14 @@ use std::{num::NonZeroUsize, path::PathBuf};
 
 use arb_bench::{
     capture::synthetic::generate,
+    compare::BenchComparison,
     corpus::manifest::{Manifest, MessageSource},
     metrics::RunResult,
     record::BenchRecord,
     report::{
         self,
         compare::{ComparisonReport, Verdict, compare},
+        json::{read_json, write_json},
         markdown,
     },
     runner::{
@@ -55,6 +57,8 @@ enum Commands {
     Profile(ProfileCommand),
     /// Run a manifest K times, each on a fresh `arb-reth`, and record the node's metrics.
     Bench(BenchCommand),
+    /// Compare two bench records.
+    BenchCompare(BenchCompareCommand),
 }
 
 #[derive(Parser, Debug)]
@@ -174,6 +178,14 @@ struct BenchCommand {
     out: PathBuf,
 }
 
+#[derive(Parser, Debug)]
+struct BenchCompareCommand {
+    first: PathBuf,
+    second: PathBuf,
+    #[arg(long, default_value = "compare.json")]
+    out: PathBuf,
+}
+
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum Preset {
     /// PR-gate slice: 6 categories × short × default.
@@ -224,6 +236,7 @@ fn main() -> eyre::Result<()> {
         Commands::Compare(c) => compare_cmd(c),
         Commands::Profile(c) => profile_cmd(c),
         Commands::Bench(c) => bench_cmd(c),
+        Commands::BenchCompare(c) => bench_compare_cmd(c),
     }
 }
 
@@ -267,7 +280,7 @@ fn run_cmd(cmd: RunCommand) -> eyre::Result<()> {
         let json_out = cmd.out.join(format!("{safe_name}.json"));
         let csv_out = cmd.out.join(format!("{safe_name}-blocks.csv"));
         let win_out = cmd.out.join(format!("{safe_name}-windows.csv"));
-        report::json::write_run_result(&result, &json_out)?;
+        write_json(&result, &json_out)?;
         report::csv::write_run_blocks_csv(&result, &csv_out)?;
         report::csv::write_run_windows_csv(&result, &win_out)?;
         let summary = markdown::render_run_summary(&result);
@@ -313,7 +326,7 @@ fn abba_cmd(cmd: AbbaCommand) -> eyre::Result<()> {
         let safe_name = manifest.name.replace('/', "__");
         let json_out = cmd.out.join(format!("{safe_name}-abba.json"));
         let csv_out = cmd.out.join(format!("{safe_name}-abba.csv"));
-        report::json::write_abba_result(&result, &json_out)?;
+        write_json(&result, &json_out)?;
         report::csv::write_abba_deltas_csv(&result, &csv_out)?;
         let md = markdown::render_abba(&result);
         println!("{md}");
@@ -411,8 +424,8 @@ fn run_abba_subprocess(
 }
 
 fn compare_cmd(cmd: CompareCommand) -> eyre::Result<()> {
-    let baseline: RunResult = report::json::read_run_result(&cmd.baseline)?;
-    let feature: RunResult = report::json::read_run_result(&cmd.feature)?;
+    let baseline: RunResult = read_json(&cmd.baseline)?;
+    let feature: RunResult = read_json(&cmd.feature)?;
     let report: ComparisonReport = compare(
         &baseline,
         &feature,
@@ -423,7 +436,7 @@ fn compare_cmd(cmd: CompareCommand) -> eyre::Result<()> {
     let md = markdown::render_comparison(&report);
     println!("{md}");
     if let Some(out) = cmd.out {
-        report::json::write_comparison(&report, &out)?;
+        write_json(&report, &out)?;
     }
     if matches!(report.verdict, Verdict::Regression { .. }) {
         bail!("regression detected");
@@ -470,7 +483,16 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
         runs.push(stage.run(&config)?);
     }
     let record = BenchRecord::new(cmd.commit, cmd.setup, runs);
-    report::json::write_bench_record(&record, &cmd.out)?;
+    write_json(&record, &cmd.out)?;
+    println!("{}", cmd.out.display());
+    Ok(())
+}
+
+fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
+    let first = BenchRecord::read(&cmd.first)?;
+    let second = BenchRecord::read(&cmd.second)?;
+    let comparison = BenchComparison::new(&first, &second)?;
+    write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
     Ok(())
 }
@@ -542,5 +564,13 @@ mod tests {
         assert!(Cli::try_parse_from(base).is_err());
         let with_stage = base.into_iter().chain(["--synthetic", "bench/corpus"]);
         assert!(Cli::try_parse_from(with_stage).is_ok());
+    }
+
+    #[test]
+    fn bench_compare_takes_two_records() {
+        let base = ["arbreth-bench", "bench-compare", "a.json"];
+        assert!(Cli::try_parse_from(base).is_err());
+        let two = base.into_iter().chain(["b.json"]);
+        assert!(Cli::try_parse_from(two).is_ok());
     }
 }
