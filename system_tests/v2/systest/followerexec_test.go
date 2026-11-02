@@ -180,6 +180,9 @@ func TestFollowerExecChainSpec(t *testing.T) {
 				},
 			})
 		}},
+		{name: "address table", initData: func(info *arbtest.BlockchainTestInfo) {
+			info.ArbInitData.AddressTableContents = []common.Address{common.HexToAddress("0x10000"), common.HexToAddress("0x10001")}
+		}},
 		{name: "chain owner", initData: func(info *arbtest.BlockchainTestInfo) {
 			info.ArbInitData.ChainOwner = common.HexToAddress("0x0c")
 		}},

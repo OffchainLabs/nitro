@@ -222,8 +222,8 @@ func followerExecChainSpec(initMsg *arbostypes.ParsedInitMessage, initData *stat
 	if !json.Valid(serializedChainConfig) {
 		return nil, errors.New("init message carries invalid serialized chain config")
 	}
-	if len(initData.AddressTableContents) > 0 || len(initData.RetryableData) > 0 {
-		return nil, errors.New("the follower chain spec supports no genesis address table or retryables")
+	if len(initData.RetryableData) > 0 {
+		return nil, errors.New("the follower chain spec supports no genesis retryables")
 	}
 
 	sdb := state.NewDatabase(triedb.NewDatabase(rawdb.NewMemoryDatabase(), &triedb.Config{Preimages: true}), nil)
@@ -240,6 +240,11 @@ func followerExecChainSpec(initMsg *arbostypes.ParsedInitMessage, initData *stat
 	if initData.ChainOwner != (common.Address{}) {
 		if err := arbos.ChainOwners().Add(initData.ChainOwner); err != nil {
 			return nil, fmt.Errorf("add chain owner: %w", err)
+		}
+	}
+	for _, addr := range initData.AddressTableContents {
+		if _, err := arbos.AddressTable().Register(addr); err != nil {
+			return nil, fmt.Errorf("register address table entry %s: %w", addr, err)
 		}
 	}
 	for _, account := range initData.Accounts {
