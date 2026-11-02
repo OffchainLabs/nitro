@@ -1306,13 +1306,15 @@ where
             );
 
             self.overlay_manager.insert_block(executed.clone());
-            self.in_memory_state
-                .update_chain(NewCanonicalChain::Commit {
-                    new: vec![executed],
-                });
+            let update = NewCanonicalChain::Commit {
+                new: vec![executed],
+            };
+            let notification = update.to_chain_notification();
+            self.in_memory_state.update_chain(update);
 
             let sealed_header = SealedHeader::new(sealed.header().clone(), sealed.hash());
             self.in_memory_state.set_canonical_head(sealed_header);
+            self.in_memory_state.notify_canon_state(notification);
         }
 
         self.head_block_number
