@@ -6,9 +6,9 @@ record=$1
 prefix=${2%/}/
 
 # Only records built from master become baselines; baselines/ allows a revert.
-case "$record" in
+case "${record#s3://*/}" in
   */latest.json|*.compare.json) echo "promote a record, not $record" >&2; exit 1 ;;
-  s3://*/master/*|s3://*/baselines/*) ;;
+  master/*|baselines/*) ;;
   *) echo "only master/ or baselines/ records can be promoted: $record" >&2; exit 1 ;;
 esac
 
@@ -24,12 +24,14 @@ key=${prefix#s3://"$bucket"/}latest.json
 if head=$(aws s3api head-object --bucket "$bucket" --key "$key" 2>&1); then
   aws s3 cp "${prefix}latest.json" "$work/latest.json"
   arbreth-bench bench-compare "$work/latest.json" "$work/record.json" --out "$work/compare.json"
-  aws s3 cp "$work/compare.json" "${prefix}${name%.json}.compare.json"
 elif ! grep -q 'Not Found' <<<"$head"; then
   echo "$head" >&2
   exit 1
 fi
 
-# Keep the copy under its own name, then make it the baseline.
+# Keep the copy under its own name with its report, then make it the baseline.
 aws s3 cp "$work/record.json" "${prefix}${name}"
+if [ -f "$work/compare.json" ]; then
+  aws s3 cp "$work/compare.json" "${prefix}${name%.json}.compare.json"
+fi
 aws s3 cp "$work/record.json" "${prefix}latest.json"
