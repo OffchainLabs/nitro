@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/params"
@@ -164,36 +165,78 @@ func TestFollowerExecChainSpec(t *testing.T) {
 		ChainConfig:           chainConfig,
 		SerializedChainConfig: serialized,
 	}
-	chainSpec, err := followerExecChainSpec(t, initMsg)
-	if err != nil {
-		t.Fatal(err)
+	contract := common.HexToAddress("0xc0de")
+	tests := []struct {
+		name      string
+		initData  func(*arbtest.BlockchainTestInfo)
+		arbOSInit *params.ArbOSInit
+	}{
+		{name: "harness default"},
+		{name: "genesis account", initData: func(info *arbtest.BlockchainTestInfo) {
+			info.GenerateGenesisAccount("Sender", big.NewInt(1e18))
+		}},
+		{name: "contract with storage", initData: func(info *arbtest.BlockchainTestInfo) {
+			info.ArbInitData.Accounts = append(info.ArbInitData.Accounts, statetransfer.AccountInitializationInfo{
+				Addr:       contract,
+				EthBalance: big.NewInt(1),
+				ContractInfo: &statetransfer.AccountInitContractInfo{
+					Code:            []byte{0x60, 0x00, 0x60, 0x00, 0xf3},
+					ContractStorage: map[common.Hash]common.Hash{common.HexToHash("0x1"): common.HexToHash("0x2")},
+				},
+			})
+		}},
+		{name: "chain owner", initData: func(info *arbtest.BlockchainTestInfo) {
+			info.ArbInitData.ChainOwner = common.HexToAddress("0x0c")
+		}},
+		{name: "transaction filtering", arbOSInit: &params.ArbOSInit{TransactionFilteringEnabled: true}},
+		{name: "native token management", arbOSInit: &params.ArbOSInit{NativeTokenSupplyManagementEnabled: true}},
 	}
-	var chainInfo struct {
-		ChainConfig *params.ChainConfig `json:"chain-config"`
-		Genesis     json.RawMessage     `json:"genesis"`
-	}
-	if err := json.Unmarshal(chainSpec, &chainInfo); err != nil {
-		t.Fatal(err)
-	}
-	if chainInfo.ChainConfig == nil || chainInfo.ChainConfig.ChainID.Cmp(chainConfig.ChainID) != 0 {
-		t.Fatalf("chain-info has wrong chain config: %+v", chainInfo.ChainConfig)
-	}
-	var gen core.Genesis
-	if err := json.Unmarshal(chainInfo.Genesis, &gen); err != nil {
-		t.Fatal(err)
-	}
-	if gen.Config != nil || gen.SerializedChainConfig == "" || gen.ArbOSInit == nil {
-		t.Fatalf("invalid embedded Nitro genesis: %+v", gen)
-	}
-	gen.Config = chainInfo.ChainConfig
+	for _, c := range tests {
+		t.Run(c.name, func(t *testing.T) {
+			info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
+			if c.initData != nil {
+				c.initData(info)
+			}
+			chainSpec, err := followerExecChainSpec(initMsg, &info.ArbInitData, c.arbOSInit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var chainInfo struct {
+				ChainConfig *params.ChainConfig `json:"chain-config"`
+				Genesis     json.RawMessage     `json:"genesis"`
+			}
+			if err := json.Unmarshal(chainSpec, &chainInfo); err != nil {
+				t.Fatal(err)
+			}
+			if chainInfo.ChainConfig == nil || chainInfo.ChainConfig.ChainID.Cmp(chainConfig.ChainID) != 0 {
+				t.Fatalf("chain-info has wrong chain config: %+v", chainInfo.ChainConfig)
+			}
+			var gen core.Genesis
+			if err := json.Unmarshal(chainInfo.Genesis, &gen); err != nil {
+				t.Fatal(err)
+			}
+			if gen.Config != nil || gen.SerializedChainConfig == "" || gen.ArbOSInit == nil {
+				t.Fatalf("invalid embedded Nitro genesis: %+v", gen)
+			}
+			wantInit := params.ArbOSInit{}
+			if c.arbOSInit != nil {
+				wantInit = *c.arbOSInit
+			}
+			if gen.ArbOSInit.NativeTokenSupplyManagementEnabled != wantInit.NativeTokenSupplyManagementEnabled ||
+				gen.ArbOSInit.TransactionFilteringEnabled != wantInit.TransactionFilteringEnabled ||
+				gen.ArbOSInit.InitialL1BaseFee.Cmp(initMsg.InitialL1BaseFee) != 0 {
+				t.Fatalf("genesis ArbOS init %+v, want %+v with the init message's L1 base fee", gen.ArbOSInit, wantInit)
+			}
+			gen.Config = chainInfo.ChainConfig
 
-	info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
-	initReader := statetransfer.NewMemoryInitDataReader(&info.ArbInitData)
-	want, err := arbosState.InitializeArbosInDatabase(rawdb.NewMemoryDatabase(), core.DefaultConfig().WithStateScheme(rawdb.HashScheme), initReader, chainConfig, nil, initMsg, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := gen.ToBlock().Root(); got != want {
-		t.Fatalf("chain spec state root %s, harness genesis root %s", got, want)
+			initReader := statetransfer.NewMemoryInitDataReader(&info.ArbInitData)
+			want, err := arbosState.InitializeArbosInDatabase(rawdb.NewMemoryDatabase(), core.DefaultConfig().WithStateScheme(rawdb.HashScheme), initReader, chainConfig, c.arbOSInit, initMsg, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := gen.ToBlock().Root(); got != want {
+				t.Fatalf("chain spec state root %s, harness genesis root %s", got, want)
+			}
+		})
 	}
 }
