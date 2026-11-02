@@ -56,7 +56,7 @@ jobs:
   # Each checked preset in l1-forks.json pins the external L1 geth its tests
   # run; fail (and thereby page Slack via notify-on-failure) when upstream has
   # something newer.
-  # Disabled until NIT-6096 upgrades Nitro's go-ethereum fork to the newest
+  # Disabled until NIT-6473 upgrades Nitro's go-ethereum fork to the newest
   # upstream release. To re-enable, restore:
   # if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
   geth-pin-freshness:
