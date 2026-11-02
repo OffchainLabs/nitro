@@ -288,6 +288,13 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecomp
             let time_left = expiry_seconds.saturating_sub(program.age_seconds);
             ok_u256(&mut gas_used, input.gas, U256::from(time_left))
         }
+        // ArbOS 70 methods. nitro-reth supports up to ArbOS 61, so the version
+        // gate can never pass and the call always reverts as "method not active".
+        Calls::deactivateCodehash(_)
+        | Calls::isActivator(_)
+        | Calls::allActivators(_)
+        | Calls::isDeactivator(_)
+        | Calls::allDeactivators(_) => return crate::burn_all_revert(input.gas),
         Calls::activateProgram(_) | Calls::codehashKeepalive(_) => unreachable!(),
     };
     crate::gas_check(ctx, input.gas, gas_used, result)

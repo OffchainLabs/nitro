@@ -148,7 +148,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	if overrides.coordinator != nil {
 		e.WaitForChosenSequencer(l2Handle)
 	}
-	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
+	becomeChainOwner(t, ctx, spec, chainConfig, l2Handle.Client, l2Handle.Info)
 
 	e.L2 = l2Handle
 
