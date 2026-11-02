@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -31,6 +32,17 @@ func TestChainConfigForSpec(t *testing.T) {
 	}
 	if cc := chainConfigForSpec(Spec{ArbOSVersion: containers.Some(params.ArbosVersion_40)}); cc.ArbitrumChainParams.InitialArbOSVersion != params.ArbosVersion_40 {
 		t.Fatalf("pinned ArbOS: got %d, want 40", cc.ArbitrumChainParams.InitialArbOSVersion)
+	}
+}
+
+func TestChainConfigHookCannotChangeArbOS(t *testing.T) {
+	tb := &recordingT{}
+	o := overrides{ChainConfig: []func(*params.ChainConfig){func(c *params.ChainConfig) {
+		c.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_40
+	}}}
+	runIsolated(func() { chainConfigFor(tb, Spec{}, o) })
+	if tb.errCount() != 1 || !strings.Contains(tb.errors[0], "declare the version with WithArbOS") {
+		t.Fatalf("got errors %q, want one naming WithArbOS", tb.errors)
 	}
 }
 
@@ -273,9 +285,9 @@ func TestNodeConfigRollupPointsOnlyItsOwnNodeAtAPreBuiltInbox(t *testing.T) {
 	}
 	runOne(t, preBuildItem(func(env *Env) {
 		stubInbox, deployedInbox := stub.Get(env).SequencerInbox, env.L1.Info.GetAddress("SequencerInbox")
-		env.Equal(stubInbox, env.L2.Consensus.DeployInfo.SequencerInbox, "sequencer's inbox")
-		env.Equal(deployedInbox, env.Followers()[0].Consensus.DeployInfo.SequencerInbox, "plain follower's inbox")
-		env.Equal(stubInbox, env.Followers()[1].Consensus.DeployInfo.SequencerInbox, "stub follower's inbox")
+		env.Equal(stubInbox, env.L2.consensus.DeployInfo.SequencerInbox, "sequencer's inbox")
+		env.Equal(deployedInbox, env.Followers()[0].consensus.DeployInfo.SequencerInbox, "plain follower's inbox")
+		env.Equal(stubInbox, env.Followers()[1].consensus.DeployInfo.SequencerInbox, "stub follower's inbox")
 	}, WithL1(), WithPreBuild(stub),
 		WithSequencer(Config(readStub)),
 		WithFollower(),

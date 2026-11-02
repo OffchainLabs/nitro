@@ -28,7 +28,7 @@ import (
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/headerreader"
@@ -91,7 +91,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	t.Helper()
 	spec := e.Spec
 
-	chainConfig := chainConfigFor(spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, *overrides)
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()

@@ -21,13 +21,13 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbos/util"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/transactionfeed"
+	"github.com/offchainlabs/nitro/util/changefeed"
 )
 
 func withTransactionFeed(mutate ...func(*transactionfeed.ServerConfig)) systest.TestOption {
-	return systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
+	return systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 		feed := transactionfeed.DefaultServerConfig
 		feed.Enable = true
 		feed.Addr = "127.0.0.1"
@@ -37,7 +37,7 @@ func withTransactionFeed(mutate ...func(*transactionfeed.ServerConfig)) systest.
 		for _, m := range mutate {
 			m(&feed)
 		}
-		cfg.TransactionFeed = feed
+		cfg.Exec.TransactionFeed = feed
 	})
 }
 
@@ -46,7 +46,7 @@ func feedServer(env *systest.Env) *transactionfeed.Server {
 }
 
 func nodeFeedServer(env *systest.Env, node *systest.L2Handle) *transactionfeed.Server {
-	server := node.ExecNode.TransactionFeedServer
+	server := node.Internals().Exec.TransactionFeedServer
 	env.NotNil(server, "TransactionFeedServer was not constructed")
 	return server
 }
@@ -81,6 +81,8 @@ type feedClient struct {
 	pgaRoundEnds []*transactionfeed.PGARoundEndMessage
 	order        []any
 	err          error
+	// appended is notified after each record and after a read error.
+	appended changefeed.Feed
 }
 
 func decodeFeedMessage(data []byte) (any, error) {
@@ -122,6 +124,7 @@ func openServerFeedClient(env *systest.Env, server *transactionfeed.Server) *fee
 			if err != nil {
 				c.err = err
 				c.mu.Unlock()
+				c.appended.Notify()
 				return
 			}
 			switch m := msg.(type) {
@@ -132,6 +135,7 @@ func openServerFeedClient(env *systest.Env, server *transactionfeed.Server) *fee
 			}
 			c.order = append(c.order, msg)
 			c.mu.Unlock()
+			c.appended.Notify()
 		}
 	}()
 	return c
@@ -163,6 +167,8 @@ func (c *feedClient) requireNoError() {
 // await returns the messages recorded for txHash, in arrival order, once there are at least count.
 func (c *feedClient) await(txHash common.Hash, count int) []*transactionfeed.TransactionFeedMessage {
 	var msgs []*transactionfeed.TransactionFeedMessage
+	appended, unsubscribe := c.appended.Subscribe()
+	defer unsubscribe()
 	c.env.WaitFor(fmt.Sprintf("%d transaction feed message(s) for tx %v", count, txHash), func() bool {
 		c.requireNoError()
 		c.mu.Lock()
@@ -174,7 +180,7 @@ func (c *feedClient) await(txHash common.Hash, count int) []*transactionfeed.Tra
 			}
 		}
 		return len(msgs) >= count
-	})
+	}, appended)
 	return msgs
 }
 
@@ -186,6 +192,8 @@ func (c *feedClient) awaitOne(txHash common.Hash) *transactionfeed.TransactionFe
 // there are at least count.
 func (c *feedClient) awaitPGARoundEnds(blockNumber uint64, count int) []*transactionfeed.PGARoundEndMessage {
 	var msgs []*transactionfeed.PGARoundEndMessage
+	appended, unsubscribe := c.appended.Subscribe()
+	defer unsubscribe()
 	c.env.WaitFor(fmt.Sprintf("%d PGARoundEnd(s) for block %d", count, blockNumber), func() bool {
 		c.requireNoError()
 		c.mu.Lock()
@@ -197,7 +205,7 @@ func (c *feedClient) awaitPGARoundEnds(blockNumber uint64, count int) []*transac
 			}
 		}
 		return len(msgs) >= count
-	})
+	}, appended)
 	return msgs
 }
 

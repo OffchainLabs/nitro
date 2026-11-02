@@ -5,9 +5,10 @@
 //! Wraps reth's [`EthApiInner`] to override gas estimation
 //! with L1 posting cost awareness.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use alloy_eip7928::BlockAccessList;
+use alloy_consensus::transaction::TransactionMeta;
+use alloy_eip7928::{BlockAccessList, bal::DecodedBal};
 use alloy_primitives::{Address, B256, StorageKey, U256};
 use alloy_rpc_types_eth::{
     BlockId,
@@ -20,30 +21,36 @@ use arb_storage::{
         L1_PRICING_SUBSPACE, L2_PRICING_SUBSPACE, root_slot, subspace_slot,
     },
 };
-use reth_primitives_traits::{Recovered, WithEncoded};
+use reth_evm::{
+    ConfigureEvm,
+    execute::{BlockExecutionError, BlockExecutor},
+};
+use reth_primitives_traits::{BlockTy, Recovered, RecoveredBlock, WithEncoded};
 use reth_rpc::eth::core::EthApiInner;
 use reth_rpc_convert::{RpcConvert, RpcTxReq};
 use reth_rpc_eth_api::{
-    EthApiTypes, FromEvmError, RpcNodeCore, RpcNodeCoreExt,
+    EthApiTypes, FromEvmError, RpcNodeCore, RpcNodeCoreExt, RpcReceipt,
     helpers::{
-        Call, EthApiSpec, EthBlocks, EthCall, EthFees, EthSigner, EthState, EthTransactions,
-        GetBlockAccessList, LoadBlock, LoadFee, LoadPendingBlock, LoadReceipt, LoadState,
-        LoadTransaction, SpawnBlocking, Trace, estimate::EstimateCall,
+        Call, EthApiSpec, EthBlocks, EthCall, EthFees, EthSigner, EthState, EthSubscriptions,
+        EthTransactions, GetBlockAccessList, LoadBlock, LoadFee, LoadPendingBlock, LoadReceipt,
+        LoadState, LoadTransaction, SpawnBlocking, Trace, estimate::EstimateCall,
         pending_block::PendingEnvBuilder,
     },
 };
 use reth_rpc_eth_types::{
-    EthApiError, EthStateCache, FeeHistoryCache, GasPriceOracle, PendingBlock,
-    builder::config::PendingBlockKind,
+    EthApiError, EthApiSettings, EthStateCache, FeeHistoryCache, GasPriceOracle, PendingBlock,
+    StateCacheDb,
 };
-use reth_storage_api::{ProviderHeader, StateProviderFactory, TransactionsProvider};
+use reth_storage_api::{
+    ProviderBlock, ProviderHeader, ProviderReceipt, ProviderTx, StateProviderFactory,
+    TransactionsProvider,
+};
 use reth_tasks::{
     Runtime,
     pool::{BlockingTaskGuard, BlockingTaskPool},
 };
-use reth_transaction_pool::{
-    AddedTransactionOutcome, PoolPooledTx, PoolTransaction, TransactionOrigin, TransactionPool,
-};
+use reth_transaction_pool::{AddedTransactionOutcome, PoolTx, TransactionOrigin};
+use revm_state::bal::Bal as RevmBal;
 use tracing::trace;
 
 /// Type alias matching reth's `SignersForRpc`.
@@ -311,7 +318,6 @@ where
         let simulate = async |req_gas: u64| -> Result<(u64, bool), EthApiError> {
             let mut req = inner_req.clone();
             req.as_mut().gas = Some(req_gas);
-            let _permit = self.acquire_owned_blocking_io().await;
             let res = self
                 .transact_call_at(req, at, EvmOverrides::state(state_override.clone()))
                 .await?;
@@ -788,6 +794,10 @@ where
     type NetworkTypes = Rpc::Network;
     type RpcConvert = Rpc;
 
+    fn eth_api_settings(&self) -> &EthApiSettings {
+        self.inner.eth_api_settings()
+    }
+
     fn converter(&self) -> &Self::RpcConvert {
         self.inner.converter()
     }
@@ -901,9 +911,6 @@ where
     Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError>,
     Self: LoadPendingBlock,
 {
-    fn max_proof_window(&self) -> u64 {
-        self.inner.eth_proof_window()
-    }
 }
 
 impl<N, Rpc> EthFees for ArbEthApi<N, Rpc>
@@ -962,6 +969,26 @@ where
     EthApiError: FromEvmError<N::Evm>,
     Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError, Evm = N::Evm>,
 {
+    /// Replays through the block executor; reth's default uses a bare EVM, which skips
+    /// StartBlock, deposits, retryables and poster fees. A BAL would miss the executor's direct
+    /// cache writes, so the block is always replayed.
+    fn replay_block_until(
+        &self,
+        db: &mut StateCacheDb,
+        block: &RecoveredBlock<BlockTy<Self::Primitives>>,
+        target_tx_index: usize,
+        _bal: Option<&DecodedBal<Arc<RevmBal>>>,
+    ) -> Result<(), Self::Error> {
+        let mut executor = self
+            .evm_config()
+            .executor_for_block(db, block.sealed_block())
+            .map_err(BlockExecutionError::other)?;
+        executor.apply_pre_execution_changes()?;
+        for tx in block.transactions_recovered().take(target_tx_index) {
+            executor.execute_transaction(tx)?;
+        }
+        Ok(())
+    }
 }
 
 impl<N, Rpc> GetBlockAccessList for ArbEthApi<N, Rpc>
@@ -1003,10 +1030,6 @@ where
     fn pending_env_builder(&self) -> &dyn PendingEnvBuilder<N::Evm> {
         self.inner.pending_env_builder()
     }
-
-    fn pending_block_kind(&self) -> PendingBlockKind {
-        self.inner.pending_block_kind()
-    }
 }
 
 impl<N, Rpc> LoadBlock for ArbEthApi<N, Rpc>
@@ -1033,6 +1056,13 @@ where
 {
 }
 
+impl<N, Rpc> EthSubscriptions for ArbEthApi<N, Rpc>
+where
+    N: RpcNodeCore,
+    Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError>,
+{
+}
+
 impl<N, Rpc> EthTransactions for ArbEthApi<N, Rpc>
 where
     N: RpcNodeCore,
@@ -1043,17 +1073,12 @@ where
         self.inner.signers()
     }
 
-    fn send_raw_transaction_sync_timeout(&self) -> Duration {
-        self.inner.send_raw_transaction_sync_timeout()
-    }
-
-    async fn send_transaction(
+    async fn send_pool_transaction(
         &self,
         origin: TransactionOrigin,
-        tx: WithEncoded<Recovered<PoolPooledTx<Self::Pool>>>,
+        tx: WithEncoded<PoolTx<Self::Pool>>,
     ) -> Result<B256, Self::Error> {
-        let (_tx_bytes, recovered) = tx.split();
-        let pool_transaction = <Self::Pool as TransactionPool>::Transaction::from_pooled(recovered);
+        let (_tx_bytes, pool_transaction) = tx.split();
 
         let AddedTransactionOutcome { hash, .. } = self
             .inner
@@ -1081,15 +1106,12 @@ where
     /// `l1BlockNumber` on every receipt).
     fn build_transaction_receipt(
         &self,
-        tx: reth_primitives_traits::Recovered<reth_storage_api::ProviderTx<Self::Provider>>,
-        meta: alloy_consensus::transaction::TransactionMeta,
-        receipt: reth_storage_api::ProviderReceipt<Self::Provider>,
-        all_receipts: Option<
-            std::sync::Arc<Vec<reth_storage_api::ProviderReceipt<Self::Provider>>>,
-        >,
-    ) -> impl std::future::Future<
-        Output = Result<reth_rpc_eth_api::RpcReceipt<Self::NetworkTypes>, Self::Error>,
-    > + Send {
+        tx: Recovered<ProviderTx<Self::Provider>>,
+        meta: TransactionMeta,
+        receipt: ProviderReceipt<Self::Provider>,
+        all_receipts: Option<Arc<Vec<ProviderReceipt<Self::Provider>>>>,
+        block: Option<Arc<RecoveredBlock<ProviderBlock<Self::Provider>>>>,
+    ) -> impl Future<Output = Result<RpcReceipt<Self::NetworkTypes>, Self::Error>> + Send {
         use alloy_consensus::TxReceipt;
         use reth_rpc_convert::transaction::ConvertReceiptInput;
         use reth_rpc_eth_api::RpcNodeCoreExt;
@@ -1115,11 +1137,14 @@ where
             let (gas_used, next_log_index) =
                 calculate_gas_used_and_next_log_index(meta.index, &all_receipts);
 
-            let block = self
-                .cache()
-                .get_recovered_block(hash)
-                .await
-                .map_err(<Self::Error as FromEthApiError>::from_eth_err)?;
+            let block = match block {
+                Some(block) => Some(block),
+                None => self
+                    .cache()
+                    .get_recovered_block(hash)
+                    .await
+                    .map_err(<Self::Error as FromEthApiError>::from_eth_err)?,
+            };
 
             let input = ConvertReceiptInput {
                 tx: tx.as_recovered_ref(),
@@ -1149,25 +1174,6 @@ where
     EthApiError: FromEvmError<N::Evm>,
     Rpc: RpcConvert<Primitives = N::Primitives, Error = EthApiError, Evm = N::Evm>,
 {
-    #[inline]
-    fn call_gas_limit(&self) -> u64 {
-        self.inner.gas_cap()
-    }
-
-    #[inline]
-    fn max_simulate_blocks(&self) -> u64 {
-        self.inner.max_simulate_blocks()
-    }
-
-    #[inline]
-    fn compute_state_root_for_eth_simulate(&self) -> bool {
-        self.inner.compute_state_root_for_eth_simulate()
-    }
-
-    #[inline]
-    fn evm_memory_limit(&self) -> u64 {
-        self.inner.evm_memory_limit()
-    }
 }
 
 impl<N, Rpc> EstimateCall for ArbEthApi<N, Rpc>
@@ -1310,7 +1316,6 @@ where
             }
 
             if !is_ni && !is_ni_debug {
-                let _permit = self.acquire_owned_blocking_io().await;
                 let res = self
                     .transact_call_at(request, block_number.unwrap_or_default(), overrides)
                     .await?;
@@ -1329,7 +1334,6 @@ where
             let input_bytes = request.as_ref().input.input().cloned().unwrap_or_default();
             if input_bytes.len() < 4 {
                 // Fall back to EVM (which will revert with our precompile).
-                let _permit = self.acquire_owned_blocking_io().await;
                 let res = self
                     .transact_call_at(request, block_number.unwrap_or_default(), overrides)
                     .await?;
@@ -1529,7 +1533,6 @@ where
 
                 _ => {
                     // Delegate to EVM (precompile returns zero / reverts).
-                    let _permit = self.acquire_owned_blocking_io().await;
                     let res = self.transact_call_at(request, at, overrides).await?;
                     <Self::Error as reth_rpc_eth_types::error::api::FromEvmError<N::Evm>>::ensure_success(res.result)
                 }

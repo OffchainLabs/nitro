@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -65,7 +64,8 @@ type Env struct {
 	// L3Followers are the WithL3Follower handles.
 	L3Followers []*L2Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
-	// unless the test, a flag, or a matrix cell sets them, and None means the default.
+	// unless the test, a flag, a matrix cell, or a MaxArbOS below the default sets them,
+	// and None means the default.
 	//
 	// Deprecated: Use InitialArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
 	Spec Spec
@@ -216,12 +216,18 @@ func (e *Env) Logf(format string, args ...any) {
 	e.guarded(func() { e.t.Logf(format, args...) })
 }
 
-// WaitFor polls fn until true or env.Ctx cancels. Fails the test with a
-// descriptive message on timeout. Use WaitForL1State for a condition that needs
-// new L1 blocks, because the dev L1 mines only on demand and WaitFor times out.
-func (e *Env) WaitFor(desc string, fn func() bool) {
+// WaitFor checks fn on a backoff and on each receive from wake, such as a
+// changefeed.Feed subscription, until fn returns true. Use it only when no
+// dedicated wait such as WaitForBatchCount fits. A condition that needs new
+// parent-chain blocks takes WaitForL1State.
+func (e *Env) WaitFor(desc string, fn func() bool, wake ...<-chan struct{}) {
 	e.t.Helper()
-	e.Require(waitFor(e.Ctx, desc, fn))
+	e.Require(e.await(waitSpec{
+		desc:    desc,
+		signals: wake,
+		check:   func() (bool, string, error) { return fn(), "", nil },
+		hintL1:  true,
+	}))
 }
 
 // Never fails the scenario if cond turns true within d, checking it as WaitFor does
@@ -239,6 +245,26 @@ func (e *Env) Never(desc string, d time.Duration, cond func() bool) {
 	}
 }
 
+// WaitForWallClock blocks until the wall clock passes t. A scenario uses it,
+// not a timer, for a component that reads the wall clock where no control
+// reaches. Fails the test at once if t is past Ctx's deadline.
+func (e *Env) WaitForWallClock(t time.Time) {
+	e.t.Helper()
+	if deadline, ok := e.Ctx.Deadline(); ok && t.After(deadline) {
+		e.Fail("the wall clock can't pass %v before the scenario deadline %v", t, deadline)
+	}
+	// The timer runs on the monotonic clock, so a wall-clock step can fire it early.
+	for wait := time.Until(t); wait > 0; wait = time.Until(t) {
+		timer := time.NewTimer(wait) //nolint:forbidigo // waiting on the wall clock is the point
+		select {
+		case <-timer.C:
+		case <-e.Ctx.Done():
+			timer.Stop()
+			e.Require(e.Ctx.Err(), "waiting for the wall clock to pass %v", t)
+		}
+	}
+}
+
 // TempDir returns a directory removed when the scenario's test ends, after node teardown.
 func (e *Env) TempDir() string {
 	e.t.Helper()
@@ -253,24 +279,24 @@ func (e *Env) TempDir() string {
 const l1BlocksPerPoll = 5
 
 // WaitForL1State polls fn until it reports true, mining parent-chain blocks
-// each iteration so the condition can be reached at all. Fails the test on
-// timeout, or if the scenario has no parent chain.
+// each iteration so the condition can be reached at all. It re-checks on each
+// new parent-chain head. Fails the test at Ctx's end, or if the scenario has no
+// parent chain.
 func (e *Env) WaitForL1State(desc string, fn func() bool) {
 	e.t.Helper()
 	e.requireL1()
-	ctx, cancel := context.WithTimeout(e.Ctx, validationBackstop)
-	defer cancel()
-	e.Require(defaultBackoff.until(ctx, func() (bool, error) {
-		if fn() {
-			return true, nil
-		}
-		for range l1BlocksPerPoll {
-			if err := e.advanceL1ForPoll(ctx); err != nil {
-				return false, err
-			}
-		}
-		return false, nil
-	}), "waiting for %s", desc)
+	// A condition that already holds needs no head subscription.
+	if fn() {
+		return
+	}
+	heads, unsubscribe := e.L1.subscribeHeads(e.Ctx)
+	defer unsubscribe()
+	e.Require(e.await(waitSpec{
+		desc:    desc,
+		signals: []<-chan struct{}{heads},
+		check:   func() (bool, string, error) { return fn(), "", nil },
+		drive:   func(ctx context.Context) error { return e.L1.commitEmptyBlocks(ctx, l1BlocksPerPoll) },
+	}))
 }
 
 // Follower returns the first follower handle.
@@ -301,7 +327,7 @@ func (e *Env) StateScheme() StateScheme {
 // fails the scenario when no node validates.
 func (e *Env) ValidatorKind() ValidatorKind {
 	e.t.Helper()
-	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates()")
+	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates() or systest.ValidatesOnRequest()")
 	return e.Spec.validator.Unwrap()
 }
 
@@ -331,7 +357,7 @@ func (e *Env) waitFollowersSynced() error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
-	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
+	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return err
 	}
@@ -340,57 +366,75 @@ func (e *Env) waitFollowersSynced() error {
 		return err
 	}
 	for _, f := range e.L2Followers {
-		var lastErr, sendErr error
-		var lastGot uint64
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
-		ingested, unsubscribe := f.Consensus.TxStreamer.SubscribeMessageCount()
-		werr := waitForNotified(e.Ctx, "follower to execute sequencer message count", ingested, func() bool {
-			got, err := f.Consensus.TxStreamer.GetProcessedMessageCount(e.Ctx)
-			lastErr = err
-			lastGot = uint64(got)
-			if err != nil {
-				return false
-			}
-			if got >= target {
-				return true
-			}
-			ingestedCount, err := f.Consensus.TxStreamer.GetMessageCount()
-			lastErr = err
-			if err != nil || ingestedCount >= target {
+		ingested, unsubscribe := f.consensus.TxStreamer.SubscribeMessageCount()
+		behind := false
+		// An external follower reads its head over RPC, so a failed read is
+		// reported at the deadline rather than failing the wait.
+		var readErr error
+		// A failed read repeats the last good reading, so it isn't counted as
+		// progress and the failure still shows where the follower stopped.
+		var reading string
+		err := e.await(waitSpec{
+			node:    f.name,
+			desc:    fmt.Sprintf("to execute %d sequencer messages", target),
+			signals: []<-chan struct{}{ingested},
+			check: func() (bool, string, error) {
+				behind = false
+				var ingestedCount, processed arbutil.MessageIndex
+				ingestedCount, processed, readErr = readFollowerCounts(e.Ctx, f)
+				if readErr != nil {
+					return false, reading, nil //nolint:nilerr // reported at the deadline
+				}
+				if processed >= target {
+					return true, "", nil
+				}
+				// While messages are missing, only ingestion counts as progress,
+				// so execution catching up doesn't hold off the drive.
+				behind = ingestedCount < target
+				if behind {
+					reading = fmt.Sprintf("ingested %d", ingestedCount)
+				} else {
+					reading = fmt.Sprintf("ingested %d, processed %d", ingestedCount, processed)
+				}
+				return false, reading, nil
+			},
+			drive: func(ctx context.Context) error {
 				// Execution catches up on its own once the follower holds the messages.
-				return false
-			}
-			if e.L1 == nil {
-				// The follower syncs from the sequencer's feed, which needs no nudge.
-				return false
-			}
-			// The follower has no sequencer feed: it syncs from the L1 inbox,
-			// and the simulated L1 only mines on demand.
-			tx := e.L1.Info.PrepareTx("Faucet", "Faucet", e.L1.Info.TransferGas, common.Big1, nil)
-			if err := e.L1.Client.SendTransaction(e.Ctx, tx); err != nil {
-				sendErr = err
-				return true
-			}
-			_, _ = ensureTxSucceeded(e.Ctx, e.L1.Client, tx)
-			return false
+				if !behind {
+					return nil
+				}
+				if e.L1 == nil {
+					// The follower syncs from the sequencer's feed, which needs no nudge.
+					return nil
+				}
+				// The follower has no sequencer feed: it syncs from the L1 inbox,
+				// and the simulated L1 only mines on demand.
+				return e.L1.commitEmptyBlock(ctx)
+			},
 		})
 		unsubscribe()
-		if sendErr != nil {
-			return fmt.Errorf("%s: advance L1: %w (at %d, want %d)", f.name, sendErr, lastGot, uint64(target))
+		if err != nil && readErr != nil {
+			return fmt.Errorf("%w (last read error: %w)", err, readErr)
 		}
-		if werr == nil {
-			if err := e.checkHeaderAtTarget(f, target); err != nil {
-				return err
-			}
-			continue
+		if err != nil {
+			return err
 		}
-		if lastErr != nil {
-			return fmt.Errorf("%s: %w (last poll error: %w)", f.name, werr, lastErr)
+		if err := e.checkHeaderAtTarget(f, target); err != nil {
+			return err
 		}
-		return fmt.Errorf("%s: %w (at %d, want %d)", f.name, werr, lastGot, uint64(target))
 	}
 	return nil
+}
+
+func readFollowerCounts(ctx context.Context, f *L2Handle) (ingested, processed arbutil.MessageIndex, err error) {
+	ingested, err = f.consensus.TxStreamer.GetMessageCount()
+	if err != nil {
+		return 0, 0, err
+	}
+	processed, err = f.consensus.TxStreamer.GetProcessedMessageCount(ctx)
+	return ingested, processed, err
 }
 
 // checkHeaderAtTarget returns an error unless the follower's header at the
@@ -401,7 +445,7 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 		return nil
 	}
 	lastMsgIdx := target - 1
-	blockNum := new(big.Int).SetUint64(e.L2.ExecNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	blockNum := new(big.Int).SetUint64(e.L2.execNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
 	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
 	if err != nil {
 		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
@@ -421,7 +465,7 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 // ever finishes early, while one the poster never reaches hangs.
 func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
 	for target > 0 {
-		msg, err := e.L2.Consensus.TxStreamer.GetMessage(target - 1)
+		msg, err := e.L2.consensus.TxStreamer.GetMessage(target - 1)
 		if err != nil {
 			return 0, err
 		}

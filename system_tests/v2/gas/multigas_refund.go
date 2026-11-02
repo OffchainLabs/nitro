@@ -15,7 +15,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm/program"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -32,7 +31,7 @@ func init() {
 	systest.Test(testRunMultiGasRefundArbOS60Redeem,
 		systest.WithArbOS(params.ArbosVersion_60),
 		systest.WithL1(),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.BatchPoster.Enable = false }))
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }))
 	systest.Test(testRunMultiGasRefundArbOS61DoesNotRefund, systest.WithArbOS(params.ArbosVersion_61))
 }
 

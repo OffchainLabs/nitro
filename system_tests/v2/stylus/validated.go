@@ -12,14 +12,13 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/programs"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
 // validatedCells registers run validated on the default block recorder for the cell's state scheme.
 func validatedCells(name string, run systest.Scenario, opts ...systest.TestOption) {
-	systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithValidation()}, opts)...)
+	systest.Test(run, slices.Concat([]systest.TestOption{systest.Named(name), systest.WithL1(), systest.WithSequencer(systest.Validates())}, opts)...)
 }
 
 // targetCells registers program without validation for all wasm targets and for the local target alone.
@@ -31,7 +30,7 @@ func targetCells(name string, program func([]string) systest.Scenario, opts ...s
 
 // withExtraArchs compiles activated programs for archs as well as the local target.
 func withExtraArchs(archs ...string) systest.TestOption {
-	return systest.WithExecConfigOverride(func(c *gethexec.Config) { c.StylusTarget.ExtraArchs = slices.Clone(archs) })
+	return systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.StylusTarget.ExtraArchs = slices.Clone(archs) })
 }
 
 // requireWasmStore asserts that the node's wasm store holds exactly modules compiled modules,
@@ -41,7 +40,7 @@ func requireWasmStore(env *systest.Env, extraArchs []string, modules int) {
 	env.Require(config.Validate())
 	want := config.WasmTargets()
 
-	store := env.L2.ExecNode.Backend.BlockChain().WasmStore()
+	store := env.L2.Internals().Exec.Backend.BlockChain().WasmStore()
 	hashes := map[common.Hash]bool{}
 	it := store.NewIterator([]byte{0x00, 'w'}, nil)
 	defer it.Release()
@@ -70,7 +69,7 @@ func upgradeArbOS(env *systest.Env, version uint64) {
 	env.L2.Succeeds(arbOwner.ScheduleArbOSUpgrade(&auth, version, 0))
 	env.L2.TransferBalance("Owner", "Owner", common.Big1)
 
-	statedb, err := env.L2.ExecNode.Backend.BlockChain().State()
+	statedb, err := env.L2.Internals().Exec.Backend.BlockChain().State()
 	env.Require(err)
 	state, err := arbosState.OpenSystemArbosState(statedb, nil, true)
 	env.Require(err)

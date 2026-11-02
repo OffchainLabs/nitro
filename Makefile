@@ -55,9 +55,16 @@ endif
 # runs lint through `make lint`; see .github/actions/lint-go). GOTOOLCHAIN
 # makes every go invocation under make use exactly this toolchain — the
 # `toolchain` directive in go.mod only upgrades older installs, never
-# downgrades newer ones. Bump these two and go.mod's toolchain together.
-go_toolchain := go1.25.12
+# downgrades newer ones. go.mod's go line stands in for the toolchain line,
+# which cmd/go drops when the two are equal.
+# Docker's Rust stages copy the Makefile without go.mod.
+ifneq ($(wildcard go.mod),)
+go_toolchain := $(shell awk '/^go /{g="go"$$2} /^toolchain /{t=$$2} END{print (t ? t : g)}' go.mod)
+ifeq ($(go_toolchain),)
+$(error Cannot read the Go version from go.mod)
+endif
 export GOTOOLCHAIN := $(go_toolchain)
+endif
 GOLANGCI_LINT_VERSION := v2.5.0
 golangci_lint := target/bin/golangci-lint
 # The external geth builds with the repo's Go, as on CI's runners, rather than
@@ -74,6 +81,17 @@ upstream_geth_toolchain ?= $(go_toolchain)+auto
 upstream_geth_fork ?= $(or $(NITRO_TEST_L1_FORK),$(shell jq -r '.[0].name' l1-forks.json))
 # Recursively expanded: output_root is defined further down.
 upstream_geth_binaries = $(output_root)/bin/l1-$(upstream_geth_fork)/geth
+
+# The contracts Docker stage has no jq. sed reads one checkout per line, so each "checkout"
+# key in solgen/generations.json must be on its own line.
+contract_checkouts := $(shell sed -n 's/.*"checkout": *"\([^"]*\)".*/\1/p' solgen/generations.json 2>/dev/null)
+checkout_key_count := $(shell grep -o '"checkout"' solgen/generations.json 2>/dev/null | wc -l)
+
+define check_contract_checkouts
+@test -n "$(strip $(contract_checkouts))" || { echo "no checkouts found in solgen/generations.json"; exit 1; }
+@test $(words $(contract_checkouts)) -eq $(strip $(checkout_key_count)) || { echo "solgen/generations.json must keep each \"checkout\" key on its own line"; exit 1; }
+@for dir in $(contract_checkouts); do test -d $$dir/src || { echo "$$dir is not checked out; run: git submodule update --init $$dir"; exit 1; }; done
+endef
 
 UNAME_S := $(shell uname -s)
 
@@ -390,7 +408,7 @@ clean:
 	rm -f crates/wasm-libraries/forward/*.wat
 	rm -rf crates/stylus/tests/target/ crates/stylus/tests/*/*.wasm
 	rm -rf brotli/buildfiles
-	@rm -rf contracts/build contracts/cache solgen/go/
+	@rm -rf $(patsubst %,%/build,$(contract_checkouts)) $(patsubst %,%/cache,$(contract_checkouts)) solgen/go/
 	@rm -rf contracts-legacy/build contracts-legacy/cache
 	@rm -rf contracts-local/out contracts-local/forge-cache
 	@rm -f .make/*
@@ -779,23 +797,25 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	cargo test --release
 	@touch $@
 
-.make/solgen: $(DEP_PREDICATE) solgen/gen.go .make/solidity $(ORDER_ONLY_PREDICATE) .make
-	mkdir -p solgen/go/
+# Stale packages must not survive a regenerate.
+.make/solgen: $(DEP_PREDICATE) solgen/gen.go solgen/generations.json .make/solidity $(ORDER_ONLY_PREDICATE) .make
+	rm -rf solgen/go/
 	go run solgen/gen.go
 	@touch $@
 
-.make/solidity: $(DEP_PREDICATE) safe-smart-account/contracts/*/*.sol safe-smart-account/contracts/*.sol contracts/src/*/*.sol contracts-legacy/src/*/*.sol contracts-local/src/*/*.sol .make/yarndeps $(ORDER_ONLY_PREDICATE) .make
+.make/solidity: $(DEP_PREDICATE) safe-smart-account/contracts/*/*.sol safe-smart-account/contracts/*.sol $(wildcard $(patsubst %,%/src/*/*.sol,$(contract_checkouts)) $(patsubst %,%/src/*/*/*.sol,$(contract_checkouts))) contracts-legacy/src/*/*.sol contracts-local/src/*/*.sol .make/yarndeps $(ORDER_ONLY_PREDICATE) .make
+	$(check_contract_checkouts)
 	npm --prefix safe-smart-account run build
-	yarn --cwd contracts build
-	yarn --cwd contracts build:forge:yul
+	for dir in $(contract_checkouts); do yarn --cwd $$dir build && yarn --cwd $$dir build:forge:yul || exit 1; done
 	yarn --cwd contracts-legacy build
 	yarn --cwd contracts-legacy build:forge:yul
 	+make -C contracts-local build
 	@touch $@
 
-.make/yarndeps: $(DEP_PREDICATE) */package.json */yarn.lock $(ORDER_ONLY_PREDICATE) .make
+.make/yarndeps: $(DEP_PREDICATE) */package.json */yarn.lock solgen/generations.json $(ORDER_ONLY_PREDICATE) .make
+	$(check_contract_checkouts)
 	./scripts/npm-ci-bounded.sh --prefix safe-smart-account
-	yarn --cwd contracts install
+	for dir in $(contract_checkouts); do yarn --cwd $$dir install || exit 1; done
 	yarn --cwd contracts-legacy install
 	+make -C contracts-local install
 	@touch $@

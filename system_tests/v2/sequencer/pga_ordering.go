@@ -15,7 +15,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -39,36 +38,36 @@ const (
 
 // pgaExecConfig tunes the sequencer for the PGA scenarios; withPGA pairs it with the ArbOS
 // version whose tip collection activates the orderer.
-var pgaExecConfig = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.Sequencer.MaxBlockSpeed = pgaMaxBlockSpeed
-	c.Sequencer.QueueTimeout = pgaQueueTimeout
-	c.Sequencer.NonceFailureCacheExpiry = time.Minute
-	c.Sequencer.PGA.DangerousForceFIFO = false
-	c.Sequencer.PGA.RoundsPerBlock = pgaRoundsPerBlock
+var pgaExecConfig = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Sequencer.MaxBlockSpeed = pgaMaxBlockSpeed
+	c.Exec.Sequencer.QueueTimeout = pgaQueueTimeout
+	c.Exec.Sequencer.NonceFailureCacheExpiry = time.Minute
+	c.Exec.Sequencer.PGA.DangerousForceFIFO = false
+	c.Exec.Sequencer.PGA.RoundsPerBlock = pgaRoundsPerBlock
 })
 
 // withPGA runs the sequencer with the auction orderer. The orderer only activates on a
 // collect-tips chain, which each scenario enables through enableCollectTips.
 var withPGA = systest.Compose(
-	systest.WithArbOS(params.ArbosVersion_60),
+	systest.MinArbOS(params.ArbosVersion_60),
 	pgaExecConfig,
 )
 
 var withFIFO = systest.Compose(
-	systest.WithArbOS(params.ArbosVersion_60),
-	systest.WithExecConfigOverride(func(c *gethexec.Config) {
-		c.Sequencer.MaxBlockSpeed = pgaMaxBlockSpeed
-		c.Sequencer.QueueTimeout = pgaQueueTimeout
-		c.Sequencer.PGA.DangerousForceFIFO = true
+	systest.MinArbOS(params.ArbosVersion_60),
+	systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+		c.Exec.Sequencer.MaxBlockSpeed = pgaMaxBlockSpeed
+		c.Exec.Sequencer.QueueTimeout = pgaQueueTimeout
+		c.Exec.Sequencer.PGA.DangerousForceFIFO = true
 	}),
 )
 
-var withThreeBlockTxCandidates = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.Sequencer.MaxBlockTxCandidates = 3
+var withThreeBlockTxCandidates = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Sequencer.MaxBlockTxCandidates = 3
 })
 
-var withSmallBlockDataBudget = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.Sequencer.MaxTxDataSize = smallBlockDataBudget
+var withSmallBlockDataBudget = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Sequencer.MaxTxDataSize = smallBlockDataBudget
 })
 
 // enableCollectTips flips the chain onto tip collection, which is what activates the PGA orderer.
@@ -133,7 +132,10 @@ func init() {
 		after := env.L2.BalanceAtBlock(feeAccount, block)
 		env.EqualBig(wantCredit, new(big.Int).Sub(after, before), "network fee account credit")
 	}
-	systest.Test(scenario, systest.Named(name), withPGA)
+	// The credit check also runs at ArbOS 60, the only version that refunds multi-gas out of the
+	// network fee account.
+	systest.Test(scenario, systest.Named(name), withPGA,
+		systest.MatrixArbOS(params.ArbosVersion_60, params.MaxDebugArbosVersionSupported))
 }
 
 func init() {

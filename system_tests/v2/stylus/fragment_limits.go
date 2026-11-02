@@ -91,7 +91,7 @@ func lowerMaxFragmentCount(env *systest.Env, _ int) {
 // so the next use has to compile it again.
 func deleteCompiledModule(env *systest.Env, keys [][]byte) {
 	env.NotEmpty(keys, "the activated program's module in the wasm store")
-	batch := env.L2.ExecNode.Backend.BlockChain().WasmStore().NewBatch()
+	batch := env.L2.Internals().Exec.Backend.BlockChain().WasmStore().NewBatch()
 	for _, key := range keys {
 		env.Require(batch.Delete(key))
 	}
@@ -106,7 +106,7 @@ func compiledModuleKeys(env *systest.Env, activation *types.Receipt) [][]byte {
 	activated, err := arbWasm.ParseProgramActivated(*activation.Logs[0])
 	env.Require(err)
 
-	it := env.L2.ExecNode.Backend.BlockChain().WasmStore().NewIterator(nil, nil)
+	it := env.L2.Internals().Exec.Backend.BlockChain().WasmStore().NewIterator(nil, nil)
 	defer it.Release()
 	var keys [][]byte
 	for it.Next() {

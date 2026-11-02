@@ -13,7 +13,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -188,6 +188,47 @@ func TestShouldSkip(t *testing.T) {
 	}
 }
 
+func TestUnpinnedRunMovesIntoArbOSRange(t *testing.T) {
+	type cell struct {
+		arbOS      containers.Option[uint64]
+		skipReason string
+	}
+	none := containers.None[uint64]()
+	tests := []struct {
+		name  string
+		setup TestOption
+		sp    scheduleParams
+		want  []cell
+	}{
+		{"floor below the default", MinArbOS(params.ArbosVersion_40), scheduleParams{}, []cell{{none, ""}}},
+		{"ceiling below the default", MaxArbOS(params.ArbosVersion_40), scheduleParams{}, []cell{{containers.Some(uint64(params.ArbosVersion_40)), ""}}},
+		{
+			"flag pin above the ceiling", MaxArbOS(params.ArbosVersion_40),
+			scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_50))},
+			[]cell{{containers.Some(uint64(params.ArbosVersion_50)), "requires ArbOS<=40, got 50"}},
+		},
+		{
+			"flag matrix across the ceiling", MaxArbOS(params.ArbosVersion_40),
+			scheduleParams{MatrixArbOS: []uint64{params.ArbosVersion_30, params.ArbosVersion_50}},
+			[]cell{{containers.Some(uint64(params.ArbosVersion_30)), ""}, {containers.Some(uint64(params.ArbosVersion_50)), "requires ArbOS<=40, got 50"}},
+		},
+	}
+	for _, c := range tests {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			c.setup(b)
+			var got []cell
+			for _, run := range expandMatrix(b, c.sp) {
+				got = append(got, cell{run.Spec.ArbOSVersion, run.SkipReason})
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestOverridesRegisterOnBuilder(t *testing.T) {
 	b := newBuilder()
 	WithExecConfigOverride(func(*gethexec.Config) {})(b)
@@ -213,6 +254,22 @@ func TestValidateRejectsMinAboveMax(t *testing.T) {
 		MaxArbOS(params.ArbosVersion_30)(b)
 		b.validate()
 	})
+}
+
+func TestValidateRejectsDeclaredArbOSOutsideRange(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		opts []TestOption
+		want string
+	}{
+		{"pin below floor", []TestOption{MinArbOS(params.ArbosVersion_40), WithArbOS(params.ArbosVersion_30)}, "ArbOS 30 is below MinArbOS(40)"},
+		{"pin above ceiling", []TestOption{WithArbOS(params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_40)}, "ArbOS 50 is above MaxArbOS(40)"},
+		{"matrix cell above ceiling", []TestOption{MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_40)}, "ArbOS 50 is above MaxArbOS(40)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mustPanic(t, c.want, func() { registered("X", c.opts...).validate() })
+		})
+	}
 }
 
 func TestValidateAllowsValidArbOSRange(t *testing.T) {

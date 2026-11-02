@@ -3,7 +3,8 @@
 use core::fmt::Debug;
 
 use alloy_evm::{
-    Database, Evm, EvmEnv, EvmFactory, eth::EthEvmContext, precompiles::PrecompilesMap,
+    Database, Evm, EvmEnv, EvmFactory, env::BlockEnvironment, eth::EthEvmContext,
+    precompiles::PrecompilesMap,
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
 use arb_precompiles::register_arb_precompiles;
@@ -401,8 +402,8 @@ fn stylus_call_trampoline<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     parent_pages: (u16, u16),
 ) -> SubCallResult
 where
-    BlockEnv: revm::context::Block,
-    TxEnv: revm::context::Transaction,
+    BlockEnv: BlockEnvironment,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -720,8 +721,8 @@ fn stylus_create_trampoline<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     parent_pages: (u16, u16),
 ) -> SubCreateResult
 where
-    BlockEnv: revm::context::Block,
-    TxEnv: revm::context::Transaction,
+    BlockEnv: BlockEnvironment,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -946,8 +947,8 @@ fn run_evm_bytecode<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     pre_ctx: &arb_context::ArbPrecompileCtx,
 ) -> InterpreterResult
 where
-    BlockEnv: revm::context::Block,
-    TxEnv: revm::context::Transaction,
+    BlockEnv: BlockEnvironment,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -969,6 +970,8 @@ where
         caller_address: inputs.caller,
         input: inputs.input.clone(),
         call_value,
+        // Both callers take the frame's journal checkpoint first, which bumps the depth.
+        depth: context.journaled_state.inner.depth.saturating_sub(1),
     };
 
     let spec = context.cfg.spec();
@@ -1196,8 +1199,8 @@ fn execute_stylus_program<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     ctx: &std::sync::Arc<arb_context::ArbPrecompileCtx>,
 ) -> InterpreterResult
 where
-    BlockEnv: revm::context::Block,
-    TxEnv: revm::context::Transaction,
+    BlockEnv: BlockEnvironment,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -1651,8 +1654,8 @@ fn build_evm_data<BlockEnv, TxEnv, CfgEnv, DB, Chain>(
     ctx: &arb_context::ArbPrecompileCtx,
 ) -> EvmData
 where
-    BlockEnv: revm::context::Block,
-    TxEnv: revm::context::Transaction,
+    BlockEnv: BlockEnvironment,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {
@@ -1748,7 +1751,7 @@ fn execute_stylus_call_concrete<DB: Database>(
 
 // ── Precompile provider ────────────────────────────────────────────
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ArbPrecompilesMap {
     pub inner: PrecompilesMap,
     /// Per-block context shared with the registered precompile closures and
@@ -1766,8 +1769,8 @@ impl<BlockEnv, TxEnv, CfgEnv, DB, Chain>
     PrecompileProvider<revm::Context<BlockEnv, TxEnv, CfgEnv, DB, revm::Journal<DB>, Chain>>
     for ArbPrecompilesMap
 where
-    BlockEnv: revm::context::Block,
-    TxEnv: revm::context::Transaction,
+    BlockEnv: BlockEnvironment,
+    TxEnv: revm::context::Transaction + 'static,
     CfgEnv: revm::context::Cfg,
     DB: Database,
 {

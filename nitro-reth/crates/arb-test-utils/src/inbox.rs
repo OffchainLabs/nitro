@@ -7,11 +7,11 @@ use alloy_consensus::{
     transaction::SignerRecoverable,
 };
 use alloy_eips::eip2718::Encodable2718;
-use alloy_primitives::{Address, B256, TxKind, U256, b256};
-use arbos::parse_l2::L2_MESSAGE_KIND_SIGNED_TX;
+use alloy_primitives::{Address, B256, Bytes, TxKind, U256, b256, keccak256};
+use arbos::parse_l2::{L2_MESSAGE_KIND_BATCH, L2_MESSAGE_KIND_SIGNED_TX};
 use arbos_types::{
-    L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_L2_MESSAGE, L1IncomingMessage,
-    L1IncomingMessageHeader,
+    L1_MESSAGE_TYPE_BATCH_POSTING_REPORT, L1_MESSAGE_TYPE_ETH_DEPOSIT, L1_MESSAGE_TYPE_L2_MESSAGE,
+    L1_MESSAGE_TYPE_SUBMIT_RETRYABLE, L1IncomingMessage, L1IncomingMessageHeader,
 };
 
 /// A transfer's own gas limit. Comfortably above the 21_000 intrinsic cost.
@@ -38,25 +38,15 @@ pub fn signed_transfer(
     value: U256,
     gas_price: u128,
 ) -> SignedTransfer {
-    let tx = TxLegacy {
-        chain_id: Some(chain_id),
+    let (sender, l2_msg) = signed_call(
+        chain_id,
         nonce,
-        gas_price,
-        gas_limit: TRANSFER_GAS_LIMIT,
-        to: TxKind::Call(to),
+        to,
+        Bytes::new(),
         value,
-        input: Default::default(),
-    };
-    let signature = sign_message(SENDER_KEY, tx.signature_hash()).expect("sign the transfer");
-    let envelope = TxEnvelope::Legacy(tx.into_signed(signature));
-    let sender = envelope
-        .recover_signer()
-        .expect("the signature we just made must recover");
-
-    // `[0x04 ‖ eip2718(signed tx)]` is the SignedTx sub-message ArbOS expects.
-    let mut l2_msg = Vec::with_capacity(1 + envelope.encode_2718_len());
-    l2_msg.push(L2_MESSAGE_KIND_SIGNED_TX);
-    envelope.encode_2718(&mut l2_msg);
+        gas_price,
+        TRANSFER_GAS_LIMIT,
+    );
 
     let mut message = L1IncomingMessage::default();
     message.header.kind = L1_MESSAGE_TYPE_L2_MESSAGE;
@@ -68,6 +58,48 @@ pub fn signed_transfer(
         value,
         message,
     }
+}
+
+/// One legacy call from [`SENDER_KEY`]'s account, and its sender. The call is
+/// returned as the SignedTx L2 sub-message, `[0x04 ‖ eip2718(signed tx)]`.
+pub fn signed_call(
+    chain_id: u64,
+    nonce: u64,
+    to: Address,
+    input: Bytes,
+    value: U256,
+    gas_price: u128,
+    gas_limit: u64,
+) -> (Address, Vec<u8>) {
+    let tx = TxLegacy {
+        chain_id: Some(chain_id),
+        nonce,
+        gas_price,
+        gas_limit,
+        to: TxKind::Call(to),
+        value,
+        input,
+    };
+    let signature = sign_message(SENDER_KEY, tx.signature_hash()).expect("sign the call");
+    let envelope = TxEnvelope::Legacy(tx.into_signed(signature));
+    let sender = envelope
+        .recover_signer()
+        .expect("the signature we just made must recover");
+
+    let mut l2_msg = Vec::with_capacity(1 + envelope.encode_2718_len());
+    l2_msg.push(L2_MESSAGE_KIND_SIGNED_TX);
+    envelope.encode_2718(&mut l2_msg);
+    (sender, l2_msg)
+}
+
+/// L2 sub-messages bundled into one Batch L2 message, so they land in one block.
+pub fn l2_batch(sub_messages: &[Vec<u8>]) -> Vec<u8> {
+    let mut batch = vec![L2_MESSAGE_KIND_BATCH];
+    for sub_message in sub_messages {
+        batch.extend_from_slice(&(sub_message.len() as u64).to_be_bytes());
+        batch.extend_from_slice(sub_message);
+    }
+    batch
 }
 
 /// An ETH deposit from the parent chain, and the delayed message carrying it.
@@ -102,6 +134,110 @@ pub fn eth_deposit(from: Address, to: Address, value: U256, request_id: B256) ->
         value,
         message,
     }
+}
+
+/// A batch posting report, and the delayed message carrying it.
+#[derive(Debug, Clone)]
+pub struct BatchPostingReport {
+    pub poster: Address,
+    pub batch_number: u64,
+    pub l1_base_fee: U256,
+    pub message: L1IncomingMessage,
+}
+
+/// One report saying `poster` put `batch` on the parent chain, as a delayed-inbox message.
+pub fn batch_posting_report(
+    poster: Address,
+    batch_number: u64,
+    batch: &[u8],
+    batch_timestamp: u64,
+    l1_base_fee: U256,
+) -> BatchPostingReport {
+    let mut body = Vec::with_capacity(32 + 20 + 32 + 32 + 32);
+    body.extend_from_slice(&U256::from(batch_timestamp).to_be_bytes::<32>());
+    body.extend_from_slice(poster.as_slice());
+    body.extend_from_slice(keccak256(batch).as_slice());
+    body.extend_from_slice(&U256::from(batch_number).to_be_bytes::<32>());
+    body.extend_from_slice(&l1_base_fee.to_be_bytes::<32>());
+
+    let message = L1IncomingMessage {
+        header: L1IncomingMessageHeader {
+            kind: L1_MESSAGE_TYPE_BATCH_POSTING_REPORT,
+            poster,
+            ..Default::default()
+        },
+        l2_msg: body.into(),
+        ..Default::default()
+    };
+
+    BatchPostingReport {
+        poster,
+        batch_number,
+        l1_base_fee,
+        message,
+    }
+}
+
+/// What a submit-retryable asks for. Named fields rather than nine positional
+/// arguments, three of them `Address` and three `U256`: transposing two would
+/// compile, and the test would then assert the wrong money.
+#[derive(Debug, Clone)]
+pub struct RetryableTicket {
+    pub from: Address,
+    pub retry_to: Address,
+    pub beneficiary: Address,
+    pub call_value: U256,
+    pub deposit: U256,
+    pub max_submission_fee: U256,
+    pub gas_limit: u64,
+    pub request_id: B256,
+    pub l1_base_fee: U256,
+    pub calldata: Vec<u8>,
+}
+
+/// A submit-retryable, and the delayed message carrying it.
+#[derive(Debug, Clone)]
+pub struct SubmitRetryable {
+    pub ticket: RetryableTicket,
+    pub message: L1IncomingMessage,
+}
+
+/// One submit-retryable creating a ticket for `ticket.retry_to`, as a
+/// delayed-inbox message.
+pub fn submit_retryable(ticket: RetryableTicket) -> SubmitRetryable {
+    let word = |value: U256| value.to_be_bytes::<32>();
+    let address_word = |address: Address| B256::left_padding_from(address.as_slice()).0;
+
+    let mut body = Vec::with_capacity(32 * 9);
+    body.extend_from_slice(&address_word(ticket.retry_to));
+    body.extend_from_slice(&word(ticket.call_value));
+    body.extend_from_slice(&word(ticket.deposit));
+    body.extend_from_slice(&word(ticket.max_submission_fee));
+    // Excess fee refund goes to the sender itself, so that refund is a
+    // self-transfer and the sender's closing balance comes out exact.
+    body.extend_from_slice(&address_word(ticket.from));
+    body.extend_from_slice(&address_word(ticket.beneficiary));
+    body.extend_from_slice(&word(U256::from(ticket.gas_limit)));
+    // No fee cap, which is what actually suppresses the auto-redeem: ArbOS needs
+    // both a cap at or above the base fee and `gas_limit >= TX_MIN_GAS` before it
+    // schedules one, so raising the gas limit alone changes nothing here.
+    body.extend_from_slice(&word(U256::ZERO));
+    body.extend_from_slice(&word(U256::from(ticket.calldata.len())));
+    body.extend_from_slice(&ticket.calldata);
+
+    let message = L1IncomingMessage {
+        header: L1IncomingMessageHeader {
+            kind: L1_MESSAGE_TYPE_SUBMIT_RETRYABLE,
+            poster: ticket.from,
+            request_id: Some(ticket.request_id),
+            l1_base_fee: Some(ticket.l1_base_fee),
+            ..Default::default()
+        },
+        l2_msg: body.into(),
+        ..Default::default()
+    };
+
+    SubmitRetryable { ticket, message }
 }
 
 #[cfg(test)]
@@ -154,5 +290,34 @@ mod tests {
         assert_eq!(tx.to(), Some(RECIPIENT));
         assert_eq!(tx.value(), value);
         assert_eq!(tx.nonce(), 3);
+    }
+
+    #[test]
+    fn arbos_parses_a_batch_back_into_its_calls_in_order() {
+        let calls: Vec<_> = (0..3)
+            .map(|nonce| {
+                let input = Bytes::from(vec![nonce as u8; 4]);
+                signed_call(CHAIN_ID, nonce, RECIPIENT, input, U256::ZERO, 7, 50_000).1
+            })
+            .collect();
+        let message = L1IncomingMessage {
+            header: L1IncomingMessageHeader {
+                kind: L1_MESSAGE_TYPE_L2_MESSAGE,
+                ..Default::default()
+            },
+            l2_msg: l2_batch(&calls).into(),
+            ..Default::default()
+        };
+
+        let ParsedL2Message::Transactions(parsed) = parse_incoming_transactions(&message) else {
+            panic!("ArbOS parses the message");
+        };
+
+        assert_eq!(parsed.len(), 3, "one transaction per call");
+        for (nonce, tx) in parsed.chunks(1).enumerate() {
+            let tx = only_signed_tx(tx);
+            assert_eq!(tx.nonce(), nonce as u64);
+            assert_eq!(tx.input().as_ref(), [nonce as u8; 4]);
+        }
     }
 }
