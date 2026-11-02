@@ -127,8 +127,6 @@ func (s *FullSequencingHooks) currentPGARound() uint64 {
 	return 0
 }
 
-// TxFailed answers a sync submitter at once; a block-level outcome decided later is not
-// reported to it.
 func (s *FullSequencingHooks) TxFailed(err error) {
 	if !s.setLastTxResult(err) {
 		return
