@@ -773,8 +773,6 @@ func waitForQueuedTxCount(t *testing.T, seq *Sequencer, want int) {
 	}
 }
 
-// waitForPendingTxsLen waits for the pair count to settle at want: a pair whose queue item
-// returned after its handler is freed on a goroutine.
 func waitForPendingTxsLen(t *testing.T, seq *Sequencer, want int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -803,7 +801,7 @@ func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transac
 	return err
 }
 
-// newPublishTestSequencer returns a sequencer with the default config, which the test may change.
+// The returned config is live: changes apply to seq.
 func newPublishTestSequencer(t *testing.T) (*Sequencer, *SequencerConfig) {
 	t.Helper()
 	config := DefaultSequencerConfig
@@ -814,7 +812,7 @@ func newPublishTestSequencer(t *testing.T) (*Sequencer, *SequencerConfig) {
 	return seq, &config
 }
 
-// newTestAccount returns a signer of nonce-0 txs from one fresh key.
+// newTestAccount signs nonce-0 txs from one fresh key.
 func newTestAccount(t *testing.T, seq *Sequencer) func(tipCap, feeCap int64) *types.Transaction {
 	t.Helper()
 	key, err := crypto.GenerateKey()
@@ -834,7 +832,6 @@ func newTestAccount(t *testing.T, seq *Sequencer) func(tipCap, feeCap int64) *ty
 	}
 }
 
-// submit publishes tx in the background and returns the channel its error arrives on.
 func submit(seq *Sequencer, ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) chan error {
 	result := make(chan error, 1)
 	go func() {
@@ -1014,7 +1011,6 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	if stale.ctx.Err() == nil {
 		t.Error("the stale queue item ctx is not canceled")
 	}
-	// The drain drops the stale item; only then is the nonce free again.
 	stale.returnResult(stale.ctx.Err())
 	waitForPendingTxsLen(t, seq, 0)
 
@@ -1028,8 +1024,6 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	}
 }
 
-// An execution waiter returns before its queue item does: the pair stays taken until the item
-// returns its result.
 func TestPublishTransactionKeepsPairAfterExecutionAnswer(t *testing.T) {
 	ctx := context.Background()
 	seq, _ := newPublishTestSequencer(t)
@@ -1097,8 +1091,6 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 	}
 }
 
-// A drained item can still execute after its handler has returned: its (sender, nonce) pair
-// stays taken until the item returns its result.
 func TestPublishTransactionRejectsSameNonceWhileItemOutlivesHandler(t *testing.T) {
 	completion := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}
 	for _, tc := range []struct {
@@ -1126,7 +1118,7 @@ func TestPublishTransactionRejectsSameNonceWhileItemOutlivesHandler(t *testing.T
 			params.Timeout = tc.requestTimeout
 			first := submit(seq, ctx, sign(10, 100), params)
 			waitForQueuedTxCount(t, seq, 1)
-			item := <-seq.txQueue // now held by the block thread
+			item := <-seq.txQueue
 			if tc.cancelCaller {
 				cancel()
 			}
@@ -1217,7 +1209,6 @@ func TestQuiescentForTesting(t *testing.T) {
 	}
 }
 
-// An item past its queue timeout is dropped with its ctx error, which frees its pair at once.
 func TestPublishTransactionFreesNonceWhenQueueItemExpires(t *testing.T) {
 	seq, _ := newPublishTestSequencer(t)
 	tx := newTestAccount(t, seq)(10, 100)
@@ -1226,7 +1217,7 @@ func TestPublishTransactionFreesNonceWhenQueueItemExpires(t *testing.T) {
 	result := submit(seq, context.Background(), tx, completion)
 	waitForQueuedTxCount(t, seq, 1)
 	item := <-seq.txQueue
-	item.returnResult(context.DeadlineExceeded) // as the drain does for an expired item
+	item.returnResult(context.DeadlineExceeded)
 	if res := awaitResult(t, result, "expired submission"); !errors.Is(res, context.DeadlineExceeded) {
 		t.Fatalf("expired submission = %v, want context.DeadlineExceeded", res)
 	}

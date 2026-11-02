@@ -752,12 +752,12 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	err := s.publishTransactionToQueue(queueCtx, tx, params, resultChan, executionChan, false /* delay tx if express lane is active */)
 	if err != nil {
 		if release != nil {
-			release() // never queued
+			release() // never queued, so no result will come to free it
 		}
 		return nil, err
 	}
 	if release != nil {
-		// Passed now: resultChan is nil'ed below for an execution waiter.
+		// Must capture resultChan before it is nil'ed below.
 		defer releaseWhenReturned(resultChan, release)
 	}
 
@@ -798,11 +798,8 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// releaseWhenReturned frees a pending pair once its queue item has returned its result, which
-// sends on resultChan and closes it. The item can outlive PublishTransaction (a canceled caller,
-// the request timeout, the abort deadline, an answer at execution), so then a goroutine waits for
-// it. No timeout: any deadline taken from the config can end before the item does, so the
-// goroutine lives exactly as long as the item.
+// releaseWhenReturned never blocks: it calls release once resultChan is closed, possibly on its
+// own goroutine. An item that never returns its result keeps its nonce reserved.
 func releaseWhenReturned(resultChan <-chan error, release func()) {
 	select {
 	case <-resultChan:
