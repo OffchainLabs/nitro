@@ -41,8 +41,8 @@ func TestValidatingSequencerStampsBuilder(t *testing.T) {
 	if w := b.weight(); w != weightMax {
 		t.Errorf("weight = %d, want weightMax (%d)", w, weightMax)
 	}
-	if hooks := expandedHooks(t, b); len(hooks) != 1 {
-		t.Errorf("checks = %d, want 1 (validateToHead)", len(hooks))
+	if checks := expandedChecks(t, b); len(checks) != 1 {
+		t.Errorf("checks = %d, want 1 (validateToHead)", len(checks))
 	}
 }
 
@@ -73,15 +73,15 @@ func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
 	}
 }
 
-// expandedHooks returns the post-hooks of b's first matrix cell, failing unless
+// expandedChecks returns the checks of b's first matrix cell, failing unless
 // validateToHead runs first.
-func expandedHooks(t *testing.T, b *builder) []checkFunc {
+func expandedChecks(t *testing.T, b *builder) []checkFunc {
 	t.Helper()
-	hooks := expandMatrix(b, scheduleParams{})[0].Checks
-	if len(hooks) == 0 || reflect.ValueOf(hooks[0]).Pointer() != reflect.ValueOf(validateToHead).Pointer() {
-		t.Fatal("validateToHead is not the first post-hook")
+	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	if len(checks) == 0 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf(validateToHead).Pointer() {
+		t.Fatal("validateToHead is not the first check")
 	}
-	return hooks
+	return checks
 }
 
 func TestValidateToHead(t *testing.T) {
@@ -133,8 +133,8 @@ func TestFollowerValidatesAddsOneHook(t *testing.T) {
 				o(b)
 			}
 			b.validate()
-			if hooks := expandedHooks(t, b); len(hooks) != 1 {
-				t.Fatalf("checks = %d, want 1 (validateToHead)", len(hooks))
+			if checks := expandedChecks(t, b); len(checks) != 1 {
+				t.Fatalf("checks = %d, want 1 (validateToHead)", len(checks))
 			}
 			if b.weight() != weightMax {
 				t.Fatalf("weight = %d, want weightMax (%d)", b.weight(), weightMax)
@@ -400,9 +400,9 @@ func TestStakingNodeChecks(t *testing.T) {
 			if w := b.weight(); w != weightMax {
 				t.Fatalf("weight = %d, want weightMax (%d)", w, weightMax)
 			}
-			hooks := expandedHooks(t, b)
-			if len(hooks) != 2 || reflect.ValueOf(hooks[1]).Pointer() != reflect.ValueOf(verifyStaked).Pointer() {
-				t.Fatalf("checks = %d, want validateToHead then verifyStaked", len(hooks))
+			checks := expandedChecks(t, b)
+			if len(checks) != 2 || reflect.ValueOf(checks[1]).Pointer() != reflect.ValueOf(verifyStaked).Pointer() {
+				t.Fatalf("checks = %d, want validateToHead then verifyStaked", len(checks))
 			}
 		})
 	}
