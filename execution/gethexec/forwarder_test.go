@@ -600,7 +600,7 @@ func (stoppedSequencerAPI) SendRawTransaction(hexutil.Bytes) (common.Hash, error
 	return common.Hash{}, ErrNoSequencer
 }
 
-func (stoppedSequencerAPI) SendRawTransactionSync(hexutil.Bytes, *uint64) (map[string]interface{}, error) {
+func (stoppedSequencerAPI) SendRawTransactionSync(hexutil.Bytes, *uint64) (arbitrum_types.JsonReceipt, error) {
 	return nil, ErrNoSequencer
 }
 

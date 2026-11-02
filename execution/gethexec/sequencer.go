@@ -355,7 +355,7 @@ func (o orderingStrategy) String() string {
 // submissionResult is the execution answer of a ProvisionalReceiptAtExecution submission: the
 // marshalled provisional receipt, or the error that ended the attempt.
 type submissionResult struct {
-	Receipt map[string]interface{}
+	Receipt arbitrum_types.JsonReceipt
 	Err     error
 }
 
@@ -728,7 +728,7 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 // result. The queued tx lives as long as this call: returning withdraws it and releases its
 // nonce reservation, so a tx answered at execution is dropped if its block is retried.
 // params.Timeout bounds the wait; zero leaves the queue timeout and the abort deadline.
-func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
 		// ErrNoSequencer: the forwarder was disabled before sending, so the tx is not sent yet.
@@ -1202,7 +1202,7 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 		return false
 	}
 	var err error
-	var receipt map[string]interface{}
+	var receipt arbitrum_types.JsonReceipt
 	if item.isAuctionResolution {
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {

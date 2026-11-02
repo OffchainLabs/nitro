@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"slices"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -21,7 +22,7 @@ import (
 // "provisional": true and the sequencer's own facts. The block can still fail afterwards. The
 // block builder keeps modifying the live receipt and header until the block is done, so the
 // map copies every slice and big.Int it embeds and shares no mutable memory with them.
-func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer) map[string]interface{} {
+func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer) arbitrum_types.JsonReceipt {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	headerInfo := types.DeserializeHeaderExtraInformation(header)
 	from, _ := types.Sender(signer, tx)
@@ -46,7 +47,7 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer) map
 		})
 	}
 
-	fields := map[string]interface{}{
+	fields := arbitrum_types.JsonReceipt{
 		"provisional":       true,
 		"blockHash":         common.Hash{},
 		"blockNumber":       hexutil.Uint64(header.Number.Uint64()),

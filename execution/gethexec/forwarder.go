@@ -116,7 +116,7 @@ func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
 	}
 }
 
-func (f *TxForwarder) forwardAsWithTimeout(timeout time.Duration, attempt func(context.Context, *ethclient.Client, *rpc.Client) (map[string]interface{}, error)) (map[string]interface{}, error) {
+func (f *TxForwarder) forwardAsWithTimeout(timeout time.Duration, attempt func(context.Context, *ethclient.Client, *rpc.Client) (arbitrum_types.JsonReceipt, error)) (arbitrum_types.JsonReceipt, error) {
 	if !f.enabled.Load() {
 		return nil, ErrNoSequencer
 	}
@@ -138,14 +138,14 @@ func (f *TxForwarder) forwardAsWithTimeout(timeout time.Duration, attempt func(c
 	return nil, errors.New("failed to publish transaction to any of the forwarding targets")
 }
 
-func (f *TxForwarder) forwardAs(attempt func(context.Context, *ethclient.Client, *rpc.Client) (map[string]interface{}, error)) (map[string]interface{}, error) {
+func (f *TxForwarder) forwardAs(attempt func(context.Context, *ethclient.Client, *rpc.Client) (arbitrum_types.JsonReceipt, error)) (arbitrum_types.JsonReceipt, error) {
 	return f.forwardAsWithTimeout(f.timeout, attempt)
 }
 
 // PublishTransaction relays the submission to the forwarding target over the RPC method the
 // mode needs. The caller's context is ignored on purpose: once the target has the tx it may
 // sequence it.
-func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	switch params.WaitMode {
 	case arbitrum_types.ProvisionalReceiptAtExecution:
 		if params.Conditional != nil {
@@ -159,7 +159,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 			ctx context.Context,
 			ethClient *ethclient.Client,
 			rpcClient *rpc.Client,
-		) (map[string]interface{}, error) {
+		) (arbitrum_types.JsonReceipt, error) {
 			// Note, not using `ethClient.SendTransactionSync` because standard `types.Receipt` does not carry nitro specific fields.
 			rawTx, err := tx.MarshalBinary()
 			if err != nil {
@@ -183,7 +183,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 				ctx context.Context,
 				ethClient *ethclient.Client,
 				rpcClient *rpc.Client,
-			) (map[string]interface{}, error) {
+			) (arbitrum_types.JsonReceipt, error) {
 				return nil, arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, params.Conditional)
 			})
 		} else {
@@ -191,7 +191,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 				ctx context.Context,
 				ethClient *ethclient.Client,
 				rpcClient *rpc.Client,
-			) (map[string]interface{}, error) {
+			) (arbitrum_types.JsonReceipt, error) {
 				return nil, ethClient.SendTransaction(ctx, tx)
 			})
 		}
@@ -200,8 +200,8 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 	}
 }
 
-func extractReceipt(reply map[string]json.RawMessage) map[string]interface{} {
-	receipt := make(map[string]interface{}, len(reply))
+func extractReceipt(reply map[string]json.RawMessage) arbitrum_types.JsonReceipt {
+	receipt := make(arbitrum_types.JsonReceipt, len(reply))
 	for k, v := range reply {
 		receipt[k] = v
 	}
@@ -216,7 +216,7 @@ func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *
 		ctx context.Context,
 		ethClient *ethclient.Client,
 		rpcClient *rpc.Client,
-	) (map[string]interface{}, error) {
+	) (arbitrum_types.JsonReceipt, error) {
 		jsonMsg, err := msg.ToJson()
 		if err != nil {
 			return nil, err
@@ -234,7 +234,7 @@ func (f *TxForwarder) PublishAuctionResolutionTransaction(inctx context.Context,
 		ctx context.Context,
 		ethClient *ethclient.Client,
 		rpcClient *rpc.Client,
-	) (map[string]interface{}, error) {
+	) (arbitrum_types.JsonReceipt, error) {
 		return nil, rpcClient.CallContext(ctx, nil, "auctioneer_submitAuctionResolutionTransaction", tx)
 	})
 	return err
@@ -353,7 +353,7 @@ func NewTxDropper() *TxDropper {
 
 var txDropperErr = errors.New("publishing transactions not supported by this endpoint")
 
-func (f *TxDropper) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+func (f *TxDropper) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	return nil, txDropperErr
 }
 
@@ -400,7 +400,7 @@ func NewRedisTxForwarder(fallbackTarget string, config *ForwarderConfig) *RedisT
 	}
 }
 
-func (f *RedisTxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+func (f *RedisTxForwarder) PublishTransaction(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	forwarder := f.getForwarder()
 	if forwarder == nil {
 		return nil, ErrNoSequencer
