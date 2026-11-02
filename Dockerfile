@@ -67,8 +67,9 @@ FROM wasm-base AS wasm-libs-builder
 	# clang / lld used by soft-float wasm
 RUN apt-get update && \
     apt-get install -y clang=1:14.0-55.7~deb12u1 lld=1:14.0-55.7~deb12u1 wabt
-    # pinned rust 1.93.0
-RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.93.0 --target x86_64-unknown-linux-gnu,wasm32-unknown-unknown,wasm32-wasip1
+COPY rust-toolchain.toml ./
+RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain none && \
+    . ~/.cargo/env && rustup toolchain install && rustup target add x86_64-unknown-linux-gnu
 COPY ./Makefile ./
 COPY Cargo.* ./
 COPY crates/ crates/
@@ -121,8 +122,12 @@ COPY --from=contracts-builder workspace/contracts-legacy/build/contracts/src/pre
 COPY --from=contracts-builder workspace/.make/ .make/
 RUN PATH="$PATH:/usr/local/go/bin" NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-wasm-bin
 
+# rust-toolchain.toml picks the Rust toolchain. A rust: tag at any other version
+# makes rustup download a second toolchain.
 FROM rust:1.93.0-slim-bookworm AS prover-header-builder
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make clang wabt
@@ -144,6 +149,8 @@ COPY --from=prover-header-builder /workspace/target/include/ /include/
 
 FROM rust:1.93.0-slim-bookworm AS prover-builder
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make wget gpg software-properties-common zlib1g-dev libstdc++-12-dev wabt
@@ -427,6 +434,8 @@ USER user
 
 FROM rust:1.93.0-slim-bookworm AS prover-builder-stripped
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make wget gpg software-properties-common zlib1g-dev libstdc++-12-dev wabt
