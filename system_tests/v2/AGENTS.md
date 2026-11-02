@@ -14,7 +14,7 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 - `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
 - `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
 - `systest.TestCase`: registers one case of a parameterized scenario, named after its factory plus the case name.
-- `RunPackage(t)`: the IDE entry point in each `ide_test.go`. It uses the runner's schedule, runs the package's tests sequentially, and skips when `CI` is set. The README says which settings still apply. `RunScenarios` and `RunScenario` are deprecated.
+- `RunPackage(t)`: the IDE entry point in each `ide_test.go`. It uses the runner's schedule, runs the package's tests sequentially, and skips when `CI` is set. The README says which settings still apply.
 - `RunTestMain(m)`: required `TestMain` body. Shuts down the follower processes and the shared validation nodes. It leaves the validation nodes and the follower process running after an abandoned teardown, which may still use them.
 
 ## Waiting
@@ -23,12 +23,16 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 
 | Condition | Use |
 |---|---|
-| Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` |
-| Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
+| Tx succeeded / reverted | `Send`, `Succeeds`, `Reverts` |
+| Receipt without checks | `WaitForReceipt(tx.Hash())` |
 | Tx never included | `RequireNoReceipt` |
-| L2 state | `env.WaitFor(desc, fn)` |
+| The sequencer finished with every tx it received, before a negative assertion | `WaitForSequencerQuiescent()` |
+| n txs in a paused sequencer's queue | `WaitForSequencerQueue(n)` |
+| State no other wait in this table covers | `env.WaitFor(desc, fn, wake...)`. Pass a `changefeed.Feed` channel the test's own component notifies. |
 | Needs L1 blocks (confirmations, one contract's storage) | `env.WaitForL1State(desc, fn)`. It wakes on each L1 head and mines five empty L1 blocks on every backoff tick after the first. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
-| A node has read n batches | `WaitForBatchCount(n)` |
+| A node has read at least n batches, the last one matching the parent chain | `WaitForBatchCount(n)` |
+| A node has read at least n delayed messages, the last one matching the parent chain | `WaitForDelayedCount(n)` |
+| A node has stored at least n messages | `WaitForMessageCount(n)`. After a parent-chain reorg, wait on `WaitForBatchCount` first. |
 | A node has read the batch holding message i | `WaitForBatchContaining(i)` |
 | A node has read parent-chain block n, before reading its parent-chain state | `WaitForParentHead(n)` |
 | Followers caught up | `env.WaitForFollowersSync()` |

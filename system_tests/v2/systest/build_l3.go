@@ -23,7 +23,7 @@ func buildL3(r *buildRun) {
 	env.L2.parentOfL3 = true
 	fundL3ParentAccounts(env.L2)
 
-	chainConfig := chainConfigFor(spec, overrides{})
+	chainConfig := chainConfigFor(t, spec, overrides{})
 	chainConfig.ChainID = big.NewInt(l3ChainID)
 	wasmModuleRoot := env.L2.boot.wasmRoot
 	// An Arbitrum parent chain has no blobs.
@@ -60,5 +60,5 @@ func fundL3ParentAccounts(l2 *L2Handle) {
 		l2.Info.GenerateAccount(name)
 		txs = append(txs, l2.Info.PrepareTx("Faucet", name, l2.Info.TransferGas, big.NewInt(math.MaxInt64), nil))
 	}
-	l2.SendWaitTestTransactions(txs)
+	l2.SendAll(txs)
 }

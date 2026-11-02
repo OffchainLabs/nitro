@@ -126,7 +126,7 @@ func testRecreateStateForRPC(wantErr error) systest.Scenario {
 // blocks that flush it from the dirties cache, and is pruned once dropped.
 func testGettingState(env *systest.Env) {
 	bc, _ := makeSomeTransfers(env, 16)
-	api := env.L2.ExecNode.Backend.APIBackend()
+	api := env.L2.Internals().Exec.Backend.APIBackend()
 	header := bc.CurrentBlock()
 	env.NotNil(header, "failed to get current block header")
 	addr := env.L2.Info.GetAddress("User2")
@@ -162,7 +162,7 @@ func testGettingState(env *systest.Env) {
 // regression test for issue caused by accessing block state that has just been committed to TrieDB but not yet referenced in core.BlockChain.writeBlockWithState (here called state of "recent" block)
 // before the corresponding fix, access to the recent block state caused premature garbage collection of the head block state
 func testRunStateAndHeaderForRecentBlock(env *systest.Env) {
-	api := env.L2.ExecNode.Backend.APIBackend()
+	api := env.L2.Internals().Exec.Backend.APIBackend()
 	probeRecentBlocks(env, func(ctx context.Context, blockHash common.Hash) (bool, error) {
 		_, _, err := api.StateAndHeaderByNumberOrHash(ctx, rpc.BlockNumberOrHash{BlockHash: &blockHash})
 		if err == nil {
@@ -252,7 +252,8 @@ func makeSomeTransfers(env *systest.Env, txCount uint64) (*core.BlockChain, ethd
 		txs = append(txs, env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, common.Big1, nil))
 	}
 	env.L2.SendAll(txs)
-	return env.L2.ExecNode.Backend.ArbInterface().BlockChain(), env.L2.ExecNode.Backend.ChainDb()
+	backend := env.L2.Internals().Exec.Backend
+	return backend.ArbInterface().BlockChain(), backend.ChainDb()
 }
 
 func fillHeaderCache(env *systest.Env, bc *core.BlockChain, from, to uint64) {

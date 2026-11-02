@@ -271,7 +271,7 @@ func testRunReturnDataCost(env *systest.Env) {
 
 	// The EVM's PUSH32 and PUSH0 cost a few gas that Stylus doesn't spend.
 	similar := max(stylusGas, evmGas)-min(stylusGas, evmGas) <= 100
-	statedb, err := env.L2.ExecNode.Backend.BlockChain().State()
+	statedb, err := env.L2.Internals().Exec.Backend.BlockChain().State()
 	env.Require(err)
 	state, err := arbosState.OpenSystemArbosState(statedb, nil, true)
 	env.Require(err)

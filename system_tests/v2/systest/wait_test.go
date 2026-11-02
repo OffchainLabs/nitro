@@ -171,7 +171,7 @@ func TestWaitForParentHeadReachesTheL1Head(t *testing.T) {
 		env.L1.AdvanceBlocks(20)
 		head := env.L1.BlockNumber()
 		env.L2.WaitForParentHead(head)
-		header, err := env.L2.Consensus.L1Reader.LastHeaderWithError()
+		header, err := env.L2.consensus.L1Reader.LastHeaderWithError()
 		env.Require(err)
 		env.True(header.Number.Uint64() >= head, "L1 reader at block %d, want at least %d", header.Number, head)
 	}, WithL1()))

@@ -29,7 +29,7 @@ func probeRecentBlocks(env *systest.Env, probe func(ctx context.Context, blockHa
 	if !env.L2.Info.HasAccount("User2") {
 		env.L2.Info.GenerateAccount("User2")
 	}
-	db := env.L2.ExecNode.Backend.ChainDb()
+	db := env.L2.Internals().Exec.Backend.ChainDb()
 	var next atomic.Uint64
 	next.Store(1)
 	g := env.Group()

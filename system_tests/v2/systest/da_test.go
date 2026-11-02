@@ -30,7 +30,7 @@ func TestFollowerReadsDABatches(t *testing.T) {
 				follower := env.Follower()
 				env.EqualBig(amount, follower.BalanceAt(env.L2.Info.GetAddress("User2")), "follower balance")
 
-				batch, _, err := follower.Consensus.InboxReader.GetSequencerMessageBytes(env.Ctx, 1)
+				batch, _, err := follower.consensus.InboxReader.GetSequencerMessageBytes(env.Ctx, 1)
 				env.Require(err, "read batch 1")
 				env.True(len(batch) > arbstate.SequencerMessageHeaderSize && isCert(batch[arbstate.SequencerMessageHeaderSize]),
 					"batch 1 isn't a %s certificate", mode)
@@ -46,7 +46,7 @@ func TestAnyTrustWriterFollowsTheFinalBatchPosterSetting(t *testing.T) {
 		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 		env.L2.Restart(RestartWithNodeConfig(func(c *arbnode.Config) { c.BatchPoster.Enable = true }))
 		env.L2.WaitForBatchCount(2)
-		batch, _, err := env.L2.Consensus.InboxReader.GetSequencerMessageBytes(env.Ctx, 1)
+		batch, _, err := env.L2.consensus.InboxReader.GetSequencerMessageBytes(env.Ctx, 1)
 		env.Require(err, "read batch 1")
 		env.True(daprovider.IsAnyTrustMessageHeaderByte(batch[arbstate.SequencerMessageHeaderSize]), "batch 1 isn't an AnyTrust certificate")
 	}, WithDA(DAAnyTrust), WithRestartableNode(), WithSequencer(noPoster)))
@@ -58,7 +58,7 @@ func TestMatrixDACellsRegisterTheirBackend(t *testing.T) {
 	MatrixDA(DAOnchain, DAAnyTrust, DAReferenceDA)(b)
 	for _, cell := range expandMatrix(b, scheduleParams{}) {
 		anyTrust := cell.Spec.DA == DAAnyTrust
-		if got := chainConfigFor(cell.Spec, cell.overrides).ArbitrumChainParams.DataAvailabilityCommittee; got != anyTrust {
+		if got := chainConfigFor(t, cell.Spec, cell.overrides).ArbitrumChainParams.DataAvailabilityCommittee; got != anyTrust {
 			t.Errorf("%s: DataAvailabilityCommittee = %v, want %v", cell.Spec.Name, got, anyTrust)
 		}
 		for mode, backend := range map[DAMode]preBuilder{DAAnyTrust: anyTrustCommittee, DAReferenceDA: referenceDAProvider} {

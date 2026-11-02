@@ -1,0 +1,18 @@
+---
+name: nitro-reth-baseline-cache
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/_nitro-reth-build-release.yml
+    secrets: inherit
+    with:
+      artifact-name: arb-reth-baseline-cache
+      cache-binary: true

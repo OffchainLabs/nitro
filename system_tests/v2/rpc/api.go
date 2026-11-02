@@ -27,7 +27,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/db/read"
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbnode/parent"
-	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -162,7 +161,7 @@ func testRunEthConfig(env *systest.Env) {
 
 func testRunEthSyncing(env *systest.Env) {
 	follower := env.Follower()
-	streamer := follower.Consensus.TxStreamer
+	streamer := follower.Consensus().TxStreamer
 	// Stopped so the follower stores the new messages without executing them.
 	streamer.StopAndWait()
 	countBefore, err := streamer.GetMessageCount()
@@ -173,11 +172,7 @@ func testRunEthSyncing(env *systest.Env) {
 	for range numTxs {
 		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
 	}
-	env.WaitForL1State("follower to store the new messages", func() bool {
-		count, err := streamer.GetMessageCount()
-		env.Require(err)
-		return count >= countBefore+arbutil.MessageIndex(numTxs)
-	})
+	follower.WaitForMessageCount(uint64(countBefore) + numTxs)
 
 	progress, err := follower.Client.SyncProgress(env.Ctx)
 	env.Require(err)
@@ -216,7 +211,7 @@ func testRunLogSubscription(env *systest.Env) {
 }
 
 func testRunIpcRpc(env *systest.Env) {
-	client, err := ethclient.Dial(env.L2.Stack.IPCEndpoint())
+	client, err := ethclient.Dial(env.L2.Internals().Stack.IPCEndpoint())
 	env.Require(err)
 	client.Close()
 }
@@ -253,7 +248,7 @@ func getL1Confirmations(env *systest.Env, nodeInterface *node_interfacegen.NodeI
 
 func testRunParentChainEthConfigPolling(env *systest.Env) {
 	testConfig := parent.Config{ConfigPollInterval: 100 * time.Millisecond}
-	pc := parent.NewParentChainWithConfig(env.Ctx, env.L1.ChainID(), env.L2.Consensus.L1Reader, func() *parent.Config { return &testConfig })
+	pc := parent.NewParentChainWithConfig(env.Ctx, env.L1.ChainID(), env.L2.Consensus().L1Reader, func() *parent.Config { return &testConfig })
 	pc.Start(env.Ctx)
 	defer pc.StopAndWait()
 
@@ -308,7 +303,7 @@ func testRunTimeboostedFieldInReceiptsObject(env *systest.Env) {
 	for transfer().BlockNumber.Uint64() < blockNum {
 	}
 
-	consensusDB := env.L2.Consensus.ConsensusDB
+	consensusDB := env.L2.Consensus().ConsensusDB
 	for i := uint64(1); i < blockNum; i++ {
 		// Clean BlockMetadata from consensusDB so that we can modify it at will
 		env.Require(consensusDB.Delete(read.Key(schema.BlockMetadataInputFeedPrefix, i)))

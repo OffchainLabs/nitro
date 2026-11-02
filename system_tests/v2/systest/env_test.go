@@ -626,10 +626,10 @@ func TestL1HTTPEndpointWithoutOptionFails(t *testing.T) {
 	e.L1.e = e
 	runIsolated(func() { e.L1.HTTPEndpoint() })
 	if tb.errCount() != 1 {
-		t.Fatalf("HTTPEndpoint without WithL1HTTP must record exactly 1 error, got %d", tb.errCount())
+		t.Fatalf("HTTPEndpoint without OverHTTP must record exactly 1 error, got %d", tb.errCount())
 	}
-	if !strings.Contains(tb.errors[0], "systest.WithL1HTTP()") {
-		t.Fatalf("failure must point at WithL1HTTP, got %q", tb.errors[0])
+	if !strings.Contains(tb.errors[0], "systest.WithL1(systest.OverHTTP())") {
+		t.Fatalf("failure must point at OverHTTP, got %q", tb.errors[0])
 	}
 }
 
