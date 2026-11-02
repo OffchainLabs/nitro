@@ -58,6 +58,7 @@ caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 eyre = { workspace = true }
 nitro-arbutil = { workspace = true }
 nitro-prover = { workspace = true }
+nitro-validation = { workspace = true }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [lints]

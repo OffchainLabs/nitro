@@ -1458,6 +1458,7 @@ dependencies = [
  "revm",
  "serde",
  "serde_json",
+ "validation",
  "wasmer",
  "wat",
 ]
