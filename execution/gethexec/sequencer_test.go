@@ -785,6 +785,47 @@ func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transac
 	return err
 }
 
+// newPublishTestSequencer returns a sequencer with the default config, which the test may change.
+func newPublishTestSequencer(t *testing.T) (*Sequencer, *SequencerConfig) {
+	t.Helper()
+	config := DefaultSequencerConfig
+	seq, err := NewSequencer(newTestRecorderEngine(t, 0), nil, func() *SequencerConfig { return &config }, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seq, &config
+}
+
+// newTestAccount returns a signer of nonce-0 txs from one fresh key.
+func newTestAccount(t *testing.T, seq *Sequencer) func(tipCap, feeCap int64) *types.Transaction {
+	t.Helper()
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainConfig := seq.execEngine.bc.Config()
+	signer := types.LatestSigner(chainConfig)
+	return func(tipCap, feeCap int64) *types.Transaction {
+		return types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
+			ChainID:   chainConfig.ChainID,
+			Nonce:     0,
+			GasTipCap: big.NewInt(tipCap),
+			GasFeeCap: big.NewInt(feeCap),
+			Gas:       21000,
+		})
+	}
+}
+
+// submit publishes tx in the background and returns the channel its error arrives on.
+func submit(seq *Sequencer, ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) chan error {
+	result := make(chan error, 1)
+	go func() {
+		_, err := seq.PublishTransaction(ctx, tx, params)
+		result <- err
+	}()
+	return result
+}
+
 func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	ctx := context.Background()
 	engine := newTestRecorderEngine(t, 0)
@@ -972,34 +1013,11 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 // An execution waiter returns before its queue item does: the pair stays taken until the item
 // returns its result.
 func TestPublishTransactionKeepsPairAfterExecutionAnswer(t *testing.T) {
-	engine := newTestRecorderEngine(t, 0)
-	config := DefaultSequencerConfig
-	seq, err := NewSequencer(engine, nil, func() *SequencerConfig { return &config }, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer := types.LatestSigner(engine.bc.Config())
-	tx := types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
-		ChainID:   engine.bc.Config().ChainID,
-		Nonce:     0,
-		GasTipCap: big.NewInt(10),
-		GasFeeCap: big.NewInt(100),
-		Gas:       21000,
-	})
-	sender, err := types.Sender(signer, tx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ctx := context.Background()
+	seq, _ := newPublishTestSequencer(t)
+	tx := newTestAccount(t, seq)(10, 100)
 
-	result := make(chan error, 1)
-	go func() {
-		_, err := seq.PublishTransaction(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
-		result <- err
-	}()
+	result := submit(seq, ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
 	waitForQueuedTxCount(t, seq, 1)
 	item := <-seq.txQueue
 	item.publishExecution(submissionResult{Receipt: map[string]interface{}{}})
@@ -1007,7 +1025,7 @@ func TestPublishTransactionKeepsPairAfterExecutionAnswer(t *testing.T) {
 		t.Fatalf("execution waiter = %v, want nil", res)
 	}
 
-	if _, err := seq.pendingTxs.admit(sender, tx, orderingStrategyFIFO); !errors.Is(err, txpool.ErrAlreadyKnown) {
+	if err := publishForCompletion(seq, ctx, tx); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting while the item is live = %v, want ErrAlreadyKnown", err)
 	}
 	item.returnResult(nil)
