@@ -385,10 +385,10 @@ func WithExclusive() TestOption {
 }
 
 // WithLogCapture records log output at level or above from before the node build
-// until after teardown, for Env.WaitForLog and Env.RequireNotLogged, which any
-// goroutine may call. The level sets what's captured, not what's printed. The
-// test runs alone, as with WithExclusive, because a record carries no scenario
-// identity. Panics if applied twice.
+// until after teardown, for Env.WaitForLog, Env.RequireNotLogged, and
+// Env.LogCursor, which any goroutine may call. The level sets what's captured,
+// not what's printed. The test runs alone, as with WithExclusive, because a
+// record carries no scenario identity. Panics if applied twice.
 func WithLogCapture(level slog.Level) TestOption {
 	return func(b *builder) {
 		if b.logCapture.IsSome() {

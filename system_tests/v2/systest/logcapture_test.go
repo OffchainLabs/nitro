@@ -237,6 +237,18 @@ func TestWaitForLogWakesConcurrentWaiters(t *testing.T) {
 	}
 }
 
+func TestLogCursorSeesOnlyLaterRecords(t *testing.T) {
+	env := newEnv(t, t.Context(), Spec{})
+	env.logs = startTestCapture(t)
+	log.Info("phase")
+	cursor := env.LogCursor()
+	cursor.RequireNotLogged("^phase$")
+	log.Warn("phase")
+	if level := cursor.WaitForLog("^phase$").Level; level != slog.LevelWarn {
+		t.Errorf("level = %v, want WARN", level)
+	}
+}
+
 func TestLogAssertionsFail(t *testing.T) {
 	c := startTestCapture(t)
 	log.Info("present")
@@ -252,6 +264,20 @@ func TestLogAssertionsFail(t *testing.T) {
 		"without WithLogCapture": func(env *Env) {
 			env.logs = nil
 			env.RequireNotLogged("^absent$")
+		},
+		"LogCursor without WithLogCapture": func(env *Env) {
+			env.logs = nil
+			env.LogCursor()
+		},
+		"cursor WaitForLog on a match before the cursor": func(env *Env) {
+			cursor := env.LogCursor()
+			env.Ctx = canceled
+			cursor.WaitForLog("^present$")
+		},
+		"cursor RequireNotLogged on a match after the cursor": func(env *Env) {
+			cursor := env.LogCursor()
+			log.Info("after cursor")
+			cursor.RequireNotLogged("^after cursor$")
 		},
 	}
 	for name, assert := range cases {
