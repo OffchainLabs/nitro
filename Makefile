@@ -55,9 +55,16 @@ endif
 # runs lint through `make lint`; see .github/actions/lint-go). GOTOOLCHAIN
 # makes every go invocation under make use exactly this toolchain — the
 # `toolchain` directive in go.mod only upgrades older installs, never
-# downgrades newer ones. Bump these two and go.mod's toolchain together.
-go_toolchain := go1.25.12
+# downgrades newer ones. go.mod's go line stands in for the toolchain line,
+# which cmd/go drops when the two are equal.
+# Docker's Rust stages copy the Makefile without go.mod.
+ifneq ($(wildcard go.mod),)
+go_toolchain := $(shell awk '/^go /{g="go"$$2} /^toolchain /{t=$$2} END{print (t ? t : g)}' go.mod)
+ifeq ($(go_toolchain),)
+$(error Cannot read the Go version from go.mod)
+endif
 export GOTOOLCHAIN := $(go_toolchain)
+endif
 GOLANGCI_LINT_VERSION := v2.5.0
 golangci_lint := target/bin/golangci-lint
 # The external geth builds with the repo's Go, as on CI's runners, rather than
