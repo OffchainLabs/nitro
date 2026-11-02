@@ -425,14 +425,12 @@ func newAuctionResolutionTxQueueItem(tx *types.Transaction) txQueueItem {
 }
 
 // publishExecution answers a ProvisionalReceiptAtExecution submitter with the tx's execution
-// outcome, once; later answers are dropped. Other submitters have no execution channel. The
-// channel has capacity one and is closed after the send, so the sequencer never blocks.
+// outcome. Other submitters have no execution channel. The channel has capacity one and a
+// full channel drops the answer, so the sequencer never blocks.
 func (i *txQueueItem) publishExecution(res submissionResult) {
 	select {
 	case i.executionChan <- res:
-		// Sent successfully.
 	default:
-		// Can't send immediately; skip it.
 	}
 }
 
@@ -454,11 +452,6 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	}
 	i.resultChan <- err
 	close(i.resultChan)
-	// This guards a runtime condition which is not possible in practice. A nil error here indicates
-	// that the tx completed without an execution result, which should not happen.
-	if err == nil {
-		err = sequencerInternalError
-	}
 	i.publishExecution(submissionResult{Err: err})
 }
 
@@ -786,7 +779,8 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 			return nil, res.Err
 		}
 		if res.Receipt == nil {
-			return nil, errors.New("execution result carried no receipt")
+			log.Error("transaction completed without an execution answer for its sync submitter", "txHash", tx.Hash())
+			return nil, sequencerInternalError
 		}
 		return res.Receipt, nil
 	case err := <-resultChan:
