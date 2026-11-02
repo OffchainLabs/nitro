@@ -7,15 +7,10 @@ import (
 	"context"
 	"log"
 	"runtime/debug"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/node"
-
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 )
 
@@ -64,23 +59,6 @@ type PreBuildEnv struct {
 	// L2Info is the scenario's env.L2.Info. A genesis account goes through
 	// WithGenesisAccount, because -systest.follower-exec can't see one added here.
 	L2Info *arbtest.BlockchainTestInfo
-	ov     *overrides
-}
-
-// NodeConfig mutates the consensus config of every L2 node in this run, after
-// the WithNodeConfig hooks. Unlike those, f may close over what start created.
-func (s *PreBuildEnv) NodeConfig(f func(*arbnode.Config)) {
-	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Node) })
-}
-
-// ExecConfig mutates the execution config. Same contract as NodeConfig.
-func (s *PreBuildEnv) ExecConfig(f func(*gethexec.Config)) {
-	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Exec) })
-}
-
-// StackConfig mutates the geth stack config. Same contract as NodeConfig.
-func (s *PreBuildEnv) StackConfig(f func(*node.Config)) {
-	s.ov.NodeConfig = append(s.ov.NodeConfig, func(c *NodeConfig, _ *Env) { f(c.Stack) })
 }
 
 // preBuilder is a *PreBuild with its result type erased. One test can hold
@@ -89,33 +67,23 @@ type preBuilder interface{ run(*PreBuildEnv) any }
 
 func (p *PreBuild[T]) run(s *PreBuildEnv) any { return p.start(s) }
 
-// startPreBuilds runs ov's pre-builds and returns ov with their config mutators.
-// Call it after the rollup deploy and before the first L2 node's config.
-func (e *Env) startPreBuilds(ctx context.Context, ov overrides, l2Info *arbtest.BlockchainTestInfo) overrides {
+// startPreBuilds runs preBuilds and keeps their results for PreBuild.Get. Call it
+// after the rollup deploy and before the first L2 node's config.
+func (e *Env) startPreBuilds(ctx context.Context, preBuilds []preBuilder, l2Info *arbtest.BlockchainTestInfo) {
 	e.t.Helper()
-	ov = runPreBuilds(PreBuildEnv{T: e.afterNodes, Ctx: ctx, Spec: e.Spec, L1: e.L1, L2Info: l2Info}, ov)
-	e.preBuilt = ov.preBuilt
-	return ov
-}
-
-// runPreBuilds starts ov's pre-builds with s and returns ov with their results and
-// config mutators. Clipping keeps the appends off the cell's shared backing arrays.
-func runPreBuilds(s PreBuildEnv, ov overrides) overrides {
-	t := s.T
-	t.Helper()
-	if len(ov.preBuilds) == 0 {
-		return ov
+	if len(preBuilds) == 0 {
+		return
 	}
-	ov.NodeConfig = slices.Clip(ov.NodeConfig)
-	ov.preBuilt = make(map[any]any, len(ov.preBuilds))
-	s.ov = &ov
+	s := PreBuildEnv{T: e.afterNodes, Ctx: ctx, Spec: e.Spec, L1: e.L1, L2Info: l2Info}
+	t := s.T
+	preBuilt := make(map[any]any, len(preBuilds))
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("pre-build for %q panicked: %v\n%s", s.Spec.Name, r, debug.Stack())
 		}
 	}()
-	for _, p := range ov.preBuilds {
-		ov.preBuilt[p] = p.run(&s)
+	for _, p := range preBuilds {
+		preBuilt[p] = p.run(&s)
 		if s.Ctx.Err() != nil {
 			t.Fatalf("systest: pre-build for %q: %v", s.Spec.Name, context.Cause(s.Ctx))
 		}
@@ -123,7 +91,7 @@ func runPreBuilds(s PreBuildEnv, ov overrides) overrides {
 			t.FailNow()
 		}
 	}
-	return ov
+	e.preBuilt = preBuilt
 }
 
 // preBuildT holds the cleanups a run registers before its nodes are up, through

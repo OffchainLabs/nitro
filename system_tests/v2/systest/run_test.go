@@ -870,7 +870,7 @@ func TestRunOneZeroTimeoutLeavesStopUnbounded(t *testing.T) {
 
 func nodesBuild(stopNodes func()) buildFunc {
 	return func(ctx context.Context, env *Env, ov overrides) func() {
-		env.startPreBuilds(ctx, ov, nil)
+		env.startPreBuilds(ctx, ov.preBuilds, nil)
 		return stopNodes
 	}
 }

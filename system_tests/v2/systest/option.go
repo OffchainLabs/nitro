@@ -434,7 +434,7 @@ func WithPostHook(h Hook) TestOption {
 // WithPreBuild runs p's start once per run, after the rollup deploys on the L1
 // of a test that has one, and before the first L2 node is configured. Every
 // matrix cell and Named registration gets its own resource. The scenario and the
-// nodes' Config hooks read the result with p.Get.
+// WithNodeConfig and Config hooks read the result with p.Get.
 //
 // Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
 // fails through T, panics, or returns after the time limit fails the run before

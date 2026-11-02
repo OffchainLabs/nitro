@@ -34,7 +34,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 	if spec.parentChain {
 		buildSequencer = buildL1L2Node
 	}
-	seqCleanup := buildSequencer(t, ctx, env, &overrides)
+	seqCleanup := buildSequencer(t, ctx, env, overrides)
 	var parentInfo *arbtest.BlockchainTestInfo
 	var rollup *chaininfo.RollupAddresses
 	if env.L1 != nil {
