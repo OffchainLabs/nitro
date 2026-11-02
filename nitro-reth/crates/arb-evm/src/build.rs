@@ -2481,9 +2481,7 @@ where
         let mut withdrawal_value = U256::ZERO;
         if let ExecutionResult::Success { ref logs, .. } = output.result.result {
             let arbsys_addr = arb_precompiles::ARBSYS_ADDRESS;
-            let l2_to_l1_tx_topic = keccak256(
-                b"L2ToL1Tx(address,address,uint256,uint256,uint256,uint256,uint256,uint256,bytes)",
-            );
+            let l2_to_l1_tx_topic = arb_precompiles::l2_to_l1_tx_topic();
             let native_token_minted_topic = arb_precompiles::native_token_minted_topic();
             let native_token_burned_topic = arb_precompiles::native_token_burned_topic();
             for log in logs {
