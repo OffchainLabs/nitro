@@ -187,6 +187,25 @@ func (c LogCursor) RequireNotLogged(pattern string) {
 	e.True(!found, "logged %q at %v, matching %q", rec.Message, rec.Level, pattern)
 }
 
+// RequireLoggedAt fails the scenario unless a record captured after
+// Env.LogCursor returned c matches pattern and every match is exactly at level.
+// It checks only records already captured. Wait first for an asynchronous line.
+func (c LogCursor) RequireLoggedAt(level slog.Level, pattern string) {
+	e := c.env
+	e.t.Helper()
+	re := e.logPattern(pattern)
+	found := false
+	for from := c.from; ; {
+		rec, next, ok := e.logs.find(re, from)
+		if !ok {
+			break
+		}
+		e.True(rec.Level == level, "logged %q at %v, want %v", rec.Message, rec.Level, level)
+		found, from = true, next
+	}
+	e.True(found, "nothing logged matching %q at %v, capturing %v and above", pattern, level, e.logs.level)
+}
+
 func (e *Env) requireLogCapture() {
 	e.t.Helper()
 	e.NotNil(e.logs, "log assertion on a scenario without log capture; register it with systest.WithLogCapture(level)")

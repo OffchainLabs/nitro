@@ -249,6 +249,16 @@ func TestLogCursorSeesOnlyLaterRecords(t *testing.T) {
 	}
 }
 
+func TestLogCursorRequireLoggedAtIgnoresLevelsBeforeTheCursor(t *testing.T) {
+	env := newEnv(t, t.Context(), Spec{})
+	env.logs = startTestCapture(t)
+	log.Info("upgrade")
+	cursor := env.LogCursor()
+	log.Warn("upgrade")
+	log.Warn("upgrade")
+	cursor.RequireLoggedAt(slog.LevelWarn, "^upgrade$")
+}
+
 func TestLogAssertionsFail(t *testing.T) {
 	c := startTestCapture(t)
 	log.Info("present")
@@ -278,6 +288,15 @@ func TestLogAssertionsFail(t *testing.T) {
 			cursor := env.LogCursor()
 			log.Info("after cursor")
 			cursor.RequireNotLogged("^after cursor$")
+		},
+		"RequireLoggedAt with no match": func(env *Env) {
+			env.LogCursor().RequireLoggedAt(slog.LevelInfo, "^present$")
+		},
+		"RequireLoggedAt on a match at another level too": func(env *Env) {
+			cursor := env.LogCursor()
+			log.Info("mixed")
+			log.Warn("mixed")
+			cursor.RequireLoggedAt(slog.LevelInfo, "^mixed$")
 		},
 	}
 	for name, assert := range cases {
