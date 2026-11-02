@@ -100,9 +100,13 @@ func (d *ChainBackendTransactor) SendTransaction(ctx context.Context, fn func(op
 // AssertionChain is a wrapper around solgen bindings
 // that implements the protocol interface.
 type AssertionChain struct {
-	backend                                  protocol.ChainBackend
-	rollup                                   *rollupgen.RollupCore
-	userLogic                                *rollupgen.RollupUserLogic
+	backend   protocol.ChainBackend
+	rollup    *rollupgen.RollupCore
+	userLogic *rollupgen.RollupUserLogic
+	// rollupCodecs holds one codec per contract generation. A write selects
+	// the codec of its parent's generation, since the rollup judges a child
+	// by the parent's config type.
+	rollupCodecs                             map[protocol.ContractGeneration]rollupCodec
 	txOpts                                   *bind.TransactOpts
 	rollupAddr                               common.Address
 	chalManagerAddr                          common.Address
@@ -237,6 +241,14 @@ func NewAssertionChain(
 	log.Info("Minimum assertion period", "blocks", minPeriod.Uint64())
 	chain.minAssertionPeriodBlocks = minPeriod.Uint64()
 	chain.userLogic = assertionChainBinding
+	chain.rollupCodecs = make(map[protocol.ContractGeneration]rollupCodec)
+	for _, gen := range []protocol.ContractGeneration{protocol.ContractGenerationV3_2_0, protocol.ContractGenerationMel0} {
+		codec, err := newRollupCodec(gen, rollupAddr, chain.backend)
+		if err != nil {
+			return nil, err
+		}
+		chain.rollupCodecs[gen] = codec
+	}
 	specChallengeManager, err := NewSpecChallengeManager(
 		ctx,
 		chain.chalManagerAddr,
@@ -560,17 +572,13 @@ func (a *AssertionChain) NewStakeOnNewAssertion(
 ) (protocol.Assertion, error) {
 	stakeFn := func(
 		opts *bind.TransactOpts,
+		codec rollupCodec,
 		tokenAmount *big.Int,
-		assertionInputs rollupgen.AssertionInputs,
-		expectedAssertionHash [32]byte,
+		parent *protocol.AssertionCreatedInfo,
+		afterState protocol.ExecutionState,
+		expectedAssertionHash common.Hash,
 	) (*types.Transaction, error) {
-		return a.userLogic.NewStakeOnNewAssertion50f32f68(
-			opts,
-			tokenAmount,
-			assertionInputs,
-			expectedAssertionHash,
-			a.withdrawalAddress,
-		)
+		return codec.newStakeOnNewAssertion(opts, tokenAmount, parent, afterState, expectedAssertionHash, a.withdrawalAddress)
 	}
 	return a.createAndStakeOnAssertion(
 		ctx,
@@ -588,12 +596,15 @@ func (a *AssertionChain) StakeOnNewAssertion(
 	parentAssertionCreationInfo *protocol.AssertionCreatedInfo,
 	postState *protocol.ExecutionState,
 ) (protocol.Assertion, error) {
-	stakeFn := func(opts *bind.TransactOpts, _ *big.Int, assertionInputs rollupgen.AssertionInputs, assertionHash [32]byte) (*types.Transaction, error) {
-		return a.userLogic.StakeOnNewAssertion(
-			opts,
-			assertionInputs,
-			assertionHash,
-		)
+	stakeFn := func(
+		opts *bind.TransactOpts,
+		codec rollupCodec,
+		_ *big.Int,
+		parent *protocol.AssertionCreatedInfo,
+		afterState protocol.ExecutionState,
+		expectedAssertionHash common.Hash,
+	) (*types.Transaction, error) {
+		return codec.stakeOnNewAssertion(opts, parent, afterState, expectedAssertionHash)
 	}
 	return a.createAndStakeOnAssertion(
 		ctx,
@@ -607,10 +618,11 @@ func (a *AssertionChain) createAndStakeOnAssertion(
 	ctx context.Context,
 	parentAssertionCreationInfo *protocol.AssertionCreatedInfo,
 	postState *protocol.ExecutionState,
-	stakeFn func(opts *bind.TransactOpts, requiredStake *big.Int, assertionInputs rollupgen.AssertionInputs, assertionHash [32]byte) (*types.Transaction, error),
+	stakeFn func(opts *bind.TransactOpts, codec rollupCodec, requiredStake *big.Int, parent *protocol.AssertionCreatedInfo, afterState protocol.ExecutionState, expectedAssertionHash common.Hash) (*types.Transaction, error),
 ) (protocol.Assertion, error) {
-	if !parentAssertionCreationInfo.InboxMaxCount.IsUint64() {
-		return nil, errors.New("prev assertion creation info inbox max count not a uint64")
+	codec, err := a.rollupCodecFor(parentAssertionCreationInfo)
+	if err != nil {
+		return nil, err
 	}
 	if postState.GlobalState.Batch == 0 {
 		return nil, errors.New("assertion post state cannot have a batch count of 0, as only genesis can")
@@ -660,22 +672,10 @@ func (a *AssertionChain) createAndStakeOnAssertion(
 	receipt, err := a.transact(ctx, a.backend, func(opts *bind.TransactOpts) (*types.Transaction, error) {
 		return stakeFn(
 			opts,
+			codec,
 			parentAssertionCreationInfo.RequiredStake,
-			rollupgen.AssertionInputs{
-				BeforeStateData: rollupgen.BeforeStateData{
-					PrevPrevAssertionHash: parentAssertionCreationInfo.ParentAssertionHash.Hash,
-					SequencerBatchAcc:     parentAssertionCreationInfo.AfterInboxBatchAcc,
-					ConfigData: rollupgen.ConfigData{
-						RequiredStake:       parentAssertionCreationInfo.RequiredStake,
-						ChallengeManager:    parentAssertionCreationInfo.ChallengeManager,
-						ConfirmPeriodBlocks: parentAssertionCreationInfo.ConfirmPeriodBlocks,
-						WasmModuleRoot:      parentAssertionCreationInfo.WasmModuleRoot,
-						NextInboxPosition:   parentAssertionCreationInfo.InboxMaxCount.Uint64(),
-					},
-				},
-				BeforeState: parentAssertionCreationInfo.AfterState,
-				AfterState:  postState.AsSolidityStruct(),
-			},
+			parentAssertionCreationInfo,
+			*postState,
 			computedHash,
 		)
 	})
@@ -850,25 +850,12 @@ func (a *AssertionChain) ConfirmAssertionByChallengeWinner(
 			latestConfirmed.Id(),
 		)
 	}
-	if !prevCreationInfo.InboxMaxCount.IsUint64() {
-		return errors.New("assertion prev creation info inbox max count was not a uint64")
+	codec, err := a.rollupCodecFor(prevCreationInfo)
+	if err != nil {
+		return err
 	}
 	receipt, err := a.transact(ctx, a.backend, func(opts *bind.TransactOpts) (*types.Transaction, error) {
-		return a.userLogic.ConfirmAssertion(
-			opts,
-			b,
-			creationInfo.ParentAssertionHash.Hash,
-			creationInfo.AfterState,
-			winningEdgeId.Hash,
-			rollupgen.ConfigData{
-				WasmModuleRoot:      prevCreationInfo.WasmModuleRoot,
-				ConfirmPeriodBlocks: prevCreationInfo.ConfirmPeriodBlocks,
-				RequiredStake:       prevCreationInfo.RequiredStake,
-				ChallengeManager:    prevCreationInfo.ChallengeManager,
-				NextInboxPosition:   prevCreationInfo.InboxMaxCount.Uint64(),
-			},
-			creationInfo.AfterInboxBatchAcc,
-		)
+		return codec.confirmAssertion(opts, creationInfo, prevCreationInfo, winningEdgeId.Hash)
 	})
 	if err != nil {
 		return err
@@ -908,6 +895,16 @@ func (a *AssertionChain) FastConfirmAssertion(
 // SpecChallengeManager returns the assertions chain's spec challenge manager.
 func (a *AssertionChain) SpecChallengeManager() protocol.SpecChallengeManager {
 	return a.specChallengeManager
+}
+
+// rollupCodecFor returns the codec that speaks the ABI the rollup expects for
+// a child of parent.
+func (a *AssertionChain) rollupCodecFor(parent *protocol.AssertionCreatedInfo) (rollupCodec, error) {
+	codec, ok := a.rollupCodecs[parent.Generation]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", protocol.ErrUnsupportedContractGeneration, parent.Generation)
+	}
+	return codec, nil
 }
 
 // AssertionUnrivaledBlocks gets the number of blocks an assertion was unrivaled. That is, it looks up the

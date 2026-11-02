@@ -145,6 +145,34 @@ func TestRollupCodecV3_2_0_RejectsInboxMaxCountOverflow(t *testing.T) {
 	}
 }
 
+func TestAssertionChain_RollupCodecFor_SelectsByParentGeneration(t *testing.T) {
+	chain := &AssertionChain{rollupCodecs: map[protocol.ContractGeneration]rollupCodec{
+		protocol.ContractGenerationV3_2_0: &rollupCodecV3_2_0{},
+		protocol.ContractGenerationMel0:   &rollupCodecMel0{},
+	}}
+	tests := []struct {
+		name    string
+		parent  protocol.ContractGeneration
+		want    rollupCodec
+		wantErr error
+	}{
+		{name: "v3_2_0 parent uses v3_2_0 bindings", parent: protocol.ContractGenerationV3_2_0, want: &rollupCodecV3_2_0{}},
+		{name: "mel0 parent uses mel0 bindings", parent: protocol.ContractGenerationMel0, want: &rollupCodecMel0{}},
+		{name: "unknown parent generation", parent: protocol.ContractGeneration(99), wantErr: protocol.ErrUnsupportedContractGeneration},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := chain.rollupCodecFor(&protocol.AssertionCreatedInfo{Generation: tt.parent})
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.IsType(t, tt.want, got)
+		})
+	}
+}
+
 func TestGenerations_SelectorsDiffer(t *testing.T) {
 	gens := generations()
 	require.Len(t, gens, 2)
