@@ -21,7 +21,6 @@ import (
 
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
-	"github.com/offchainlabs/nitro/util/ctxhelper"
 	"github.com/offchainlabs/nitro/util/headerreader"
 )
 
@@ -1135,61 +1134,26 @@ func TestPublishTransactionRejectsSameNonceWhileItemOutlivesHandler(t *testing.T
 	}
 }
 
-// A hold lasts as long as its queue item, whatever the queue timeout config says now.
-func TestPublishTransactionKeepsHoldWhileQueueItemIsLive(t *testing.T) {
-	for _, tc := range []struct {
-		name               string
-		queueTimeout, ela  time.Duration
-		reloadQueueTimeout time.Duration // if set, the config is hot-reloaded to it once the tx is queued
-	}{
-		{name: "no queue timeout"},
-		{name: "hot reload to a shorter queue timeout", queueTimeout: 12 * time.Second, reloadQueueTimeout: time.Millisecond},
-		{name: "express lane advantage longer than the queue timeout", queueTimeout: 10 * time.Millisecond, ela: time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			engine := newTestRecorderEngine(t, 0)
-			config := DefaultSequencerConfig
-			config.QueueTimeout = tc.queueTimeout
-			config.Timeboost.ExpressLaneAdvantage = tc.ela
-			seq, err := NewSequencer(engine, nil, func() *SequencerConfig { return &config }, nil, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tx := makePendingTx(0, 10, 100)
-			release, err := seq.pendingTxs.admit(testPendingSender, tx, seq.orderingStrategy.Load())
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The item ctx PublishTransaction would give it.
-			itemCtx, cancel := ctxhelper.WithTimeoutOrCancel(context.Background(), tc.queueTimeout+tc.ela)
-			defer cancel()
-			resultChan := make(chan error, 1)
-			if err := seq.publishTransactionToQueue(itemCtx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, resultChan, nil, false); err != nil {
-				t.Fatal(err)
-			}
-			releaseWhenReturned(resultChan, release)
-			defer func() {
-				item := <-seq.txQueue
-				item.returnResult(nil)
-			}()
-			if tc.reloadQueueTimeout != 0 {
-				config.QueueTimeout = tc.reloadQueueTimeout
-			}
-			// Past twice the queue timeout, as the config now reads it.
-			time.Sleep(25 * time.Millisecond)
-			if itemCtx.Err() != nil {
-				t.Fatal("test invalid: the queue item ctx has ended")
-			}
+// An item past its queue timeout is dropped with its ctx error, which frees its pair at once.
+func TestPublishTransactionFreesNonceWhenQueueItemExpires(t *testing.T) {
+	seq, _ := newPublishTestSequencer(t)
+	tx := newTestAccount(t, seq)(10, 100)
+	completion := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}
 
-			if _, err := seq.pendingTxs.admit(testPendingSender, tx, seq.orderingStrategy.Load()); !errors.Is(err, txpool.ErrAlreadyKnown) {
-				t.Errorf("resubmitting the same tx while its item is live = %v, want ErrAlreadyKnown", err)
-			}
-			if _, err := seq.pendingTxs.admit(testPendingSender, makePendingTx(0, 20, 200), seq.orderingStrategy.Load()); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
-				t.Errorf("same-nonce tx while the first item is live = %v, want ErrReplaceUnderpriced", err)
-			}
-			if n := len(seq.txQueue); n != 1 {
-				t.Errorf("queue depth = %d, want 1", n)
-			}
-		})
+	result := submit(seq, context.Background(), tx, completion)
+	waitForQueuedTxCount(t, seq, 1)
+	item := <-seq.txQueue
+	item.returnResult(context.DeadlineExceeded) // as the drain does for an expired item
+	if res := awaitResult(t, result, "expired submission"); !errors.Is(res, context.DeadlineExceeded) {
+		t.Fatalf("expired submission = %v, want context.DeadlineExceeded", res)
+	}
+	waitForPendingTxsLen(t, seq, 0)
+
+	resubmitted := submit(seq, context.Background(), tx, completion)
+	waitForQueuedTxCount(t, seq, 1)
+	item = <-seq.txQueue
+	item.returnResult(nil)
+	if res := awaitResult(t, resubmitted, "resubmission"); res != nil {
+		t.Errorf("resubmitting after the item expired = %v, want nil", res)
 	}
 }
