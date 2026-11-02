@@ -177,7 +177,7 @@ func testRunArbOwnerMaxTxAndBlockGasLimit(env *systest.Env) {
 	env.L2.Succeeds(arbOwner.SetMaxTxGasLimit(&auth, wantTxGasLimit))
 	env.L2.Succeeds(arbOwner.SetMaxBlockGasLimit(&auth, wantBlockGasLimit))
 
-	statedb, err := env.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
+	statedb, err := env.L2.Internals().Exec.Backend.ArbInterface().BlockChain().State()
 	env.Require(err)
 	arbosSt, err := arbosState.OpenArbosState(statedb, burn.NewSystemBurner(nil, false))
 	env.Require(err)

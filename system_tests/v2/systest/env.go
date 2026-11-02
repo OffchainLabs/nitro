@@ -64,7 +64,8 @@ type Env struct {
 	// L3Followers are the WithL3Follower handles.
 	L3Followers []*L2Handle
 	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
-	// unless the test, a flag, or a matrix cell sets them, and None means the default.
+	// unless the test, a flag, a matrix cell, or a MaxArbOS below the default sets them,
+	// and None means the default.
 	//
 	// Deprecated: Use InitialArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
 	Spec Spec
@@ -215,15 +216,17 @@ func (e *Env) Logf(format string, args ...any) {
 	e.guarded(func() { e.t.Logf(format, args...) })
 }
 
-// WaitFor polls fn until true or env.Ctx cancels. Fails the test with a
-// descriptive message on timeout. Use WaitForL1State for a condition that needs
-// new L1 blocks, because the dev L1 mines only on demand and WaitFor times out.
-func (e *Env) WaitFor(desc string, fn func() bool) {
+// WaitFor checks fn on a backoff and on each receive from wake, such as a
+// changefeed.Feed subscription, until fn returns true. Use it only when no
+// dedicated wait such as WaitForBatchCount fits. A condition that needs new
+// parent-chain blocks takes WaitForL1State.
+func (e *Env) WaitFor(desc string, fn func() bool, wake ...<-chan struct{}) {
 	e.t.Helper()
 	e.Require(e.await(waitSpec{
-		desc:   desc,
-		check:  func() (bool, string, error) { return fn(), "", nil },
-		hintL1: true,
+		desc:    desc,
+		signals: wake,
+		check:   func() (bool, string, error) { return fn(), "", nil },
+		hintL1:  true,
 	}))
 }
 
@@ -354,7 +357,7 @@ func (e *Env) waitFollowersSynced() error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
-	target, err := e.L2.Consensus.TxStreamer.GetMessageCount()
+	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return err
 	}
@@ -365,7 +368,7 @@ func (e *Env) waitFollowersSynced() error {
 	for _, f := range e.L2Followers {
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
-		ingested, unsubscribe := f.Consensus.TxStreamer.SubscribeMessageCount()
+		ingested, unsubscribe := f.consensus.TxStreamer.SubscribeMessageCount()
 		behind := false
 		// An external follower reads its head over RPC, so a failed read is
 		// reported at the deadline rather than failing the wait.
@@ -426,11 +429,11 @@ func (e *Env) waitFollowersSynced() error {
 }
 
 func readFollowerCounts(ctx context.Context, f *L2Handle) (ingested, processed arbutil.MessageIndex, err error) {
-	ingested, err = f.Consensus.TxStreamer.GetMessageCount()
+	ingested, err = f.consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return 0, 0, err
 	}
-	processed, err = f.Consensus.TxStreamer.GetProcessedMessageCount(ctx)
+	processed, err = f.consensus.TxStreamer.GetProcessedMessageCount(ctx)
 	return ingested, processed, err
 }
 
@@ -442,7 +445,7 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 		return nil
 	}
 	lastMsgIdx := target - 1
-	blockNum := new(big.Int).SetUint64(e.L2.ExecNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	blockNum := new(big.Int).SetUint64(e.L2.execNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
 	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
 	if err != nil {
 		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
@@ -462,7 +465,7 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 // ever finishes early, while one the poster never reaches hangs.
 func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
 	for target > 0 {
-		msg, err := e.L2.Consensus.TxStreamer.GetMessage(target - 1)
+		msg, err := e.L2.consensus.TxStreamer.GetMessage(target - 1)
 		if err != nil {
 			return 0, err
 		}
