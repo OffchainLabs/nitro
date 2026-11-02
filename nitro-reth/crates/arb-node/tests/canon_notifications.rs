@@ -3,25 +3,29 @@
 use std::{path::PathBuf, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes, U256, address, b256, keccak256};
+use alloy_rpc_types_eth::{Header, Log};
 use arb_test_harness::{
     genesis::GenesisBuilder,
     messaging::{L2TxKind, MessageBuilder, SignedL2TxBuilder, l2_signing_key_to_address},
     node::{BlockId, ExecutionNode, NodeStartCtx, arbreth::ArbrethProcess},
     rpc::JsonRpcClient,
 };
-use arbos::{arbos_state::MAX_ARBOS_VERSION_SUPPORTED, l1_pricing::BATCH_POSTER_ADDRESS};
+use arbos::{
+    arbos_state::MAX_ARBOS_VERSION_SUPPORTED, internal_tx::ARB_SYS_ADDRESS,
+    l1_pricing::BATCH_POSTER_ADDRESS,
+};
 use jsonrpsee::{
     core::client::{Subscription, SubscriptionClientT},
     rpc_params,
     ws_client::{WsClient, WsClientBuilder},
 };
-use serde_json::{Value, json};
+use serde::de::DeserializeOwned;
+use serde_json::json;
 use tokio::runtime::Runtime;
 
 const L1_CHAIN_ID: u64 = 11_155_111;
 const L2_CHAIN_ID: u64 = 412_346;
 const SIGNING_KEY: B256 = b256!("5a1f0e7c3b2d4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7");
-const ARB_SYS: Address = address!("0000000000000000000000000000000000000064");
 const RECIPIENT: Address = address!("00000000000000000000000000000000000b0b0b");
 const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -52,7 +56,7 @@ fn transaction(nonce: u64, to: Address, data: Bytes) -> SignedL2TxBuilder {
 fn withdrawal(nonce: u64) -> SignedL2TxBuilder {
     let mut data = keccak256("withdrawEth(address)")[..4].to_vec();
     data.extend_from_slice(B256::left_padding_from(RECIPIENT.as_slice()).as_slice());
-    transaction(nonce, ARB_SYS, data.into())
+    transaction(nonce, ARB_SYS_ADDRESS, data.into())
 }
 
 fn transfer(nonce: u64) -> SignedL2TxBuilder {
@@ -68,8 +72,8 @@ fn submit(arbreth: &mut ArbrethProcess, message_index: u64, tx: SignedL2TxBuilde
 
 struct Subscriptions {
     _client: WsClient,
-    heads: Subscription<Value>,
-    logs: Subscription<Value>,
+    heads: Subscription<Header>,
+    logs: Subscription<Log>,
 }
 
 impl Subscriptions {
@@ -101,7 +105,7 @@ impl Subscriptions {
 
     fn next_head(&mut self, runtime: &Runtime) -> (u64, B256) {
         let head = next(runtime, &mut self.heads, "newHeads");
-        (hex_u64(&head["number"]), hex_b256(&head["hash"]))
+        (head.number, head.hash)
     }
 
     /// Returns each of the next `count` logs as its block number and `removed` flag.
@@ -109,16 +113,17 @@ impl Subscriptions {
         (0..count)
             .map(|_| {
                 let log = next(runtime, &mut self.logs, "logs");
-                (
-                    hex_u64(&log["blockNumber"]),
-                    log["removed"].as_bool().expect("removed flag"),
-                )
+                (log.block_number.expect("log block number"), log.removed)
             })
             .collect()
     }
 }
 
-fn next(runtime: &Runtime, subscription: &mut Subscription<Value>, name: &str) -> Value {
+fn next<T: DeserializeOwned>(
+    runtime: &Runtime,
+    subscription: &mut Subscription<T>,
+    name: &str,
+) -> T {
     runtime.block_on(async {
         tokio::time::timeout(NOTIFICATION_TIMEOUT, subscription.next())
             .await
@@ -126,15 +131,6 @@ fn next(runtime: &Runtime, subscription: &mut Subscription<Value>, name: &str) -
             .unwrap_or_else(|| panic!("{name} subscription closed"))
             .unwrap_or_else(|err| panic!("{name} notification: {err}"))
     })
-}
-
-fn hex_u64(value: &Value) -> u64 {
-    let hex = value.as_str().expect("hex string");
-    u64::from_str_radix(hex.trim_start_matches("0x"), 16).expect("hex u64")
-}
-
-fn hex_b256(value: &Value) -> B256 {
-    value.as_str().expect("hex string").parse().expect("hash")
 }
 
 fn log_count(rpc: &JsonRpcClient, block: u64) -> usize {
