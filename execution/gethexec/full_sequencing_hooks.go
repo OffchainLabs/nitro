@@ -134,17 +134,15 @@ func (s *FullSequencingHooks) currentPGARound() uint64 {
 	return 0
 }
 
-// TxFailed records the error and answers a submitter waiting for execution right away. A
-// nonce ahead of the sender's is the exception: EndSequencing parks such a tx until the gap
-// closes and it is tried again, so the submitter keeps waiting for that later attempt or the
-// parking timeout. Like the early receipt, the early error is provisional: a block-level
-// outcome decided afterwards is not reported.
+// TxFailed records the error and answers a submitter waiting for execution right away. Like
+// the early receipt, the early error is provisional: a block-level outcome decided afterwards
+// is not reported.
 func (s *FullSequencingHooks) TxFailed(err error) {
 	if !s.setLastTxResult(err) {
 		return
 	}
 	queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
-	if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution && !isNonceTooHigh(err) {
+	if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 		queueItem.publishExecution(submissionResult{Err: err})
 	}
 }
