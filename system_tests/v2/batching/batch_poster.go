@@ -75,7 +75,7 @@ func testRunBatchPosterRereadsUseAccessLists(env *systest.Env) {
 
 // findBatchTxHash returns the hash of the L1 tx that posted batchNum. The node must already have read that batch.
 func findBatchTxHash(env *systest.Env, batchNum uint64) common.Hash {
-	batchBlock, err := env.L2.Consensus.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
+	batchBlock, err := env.L2.Consensus().GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
 	env.Require(err)
 	// One query is enough, because the node found the batch by reading this log.
 	it, err := env.L1.SequencerInbox().FilterSequencerBatchDelivered(&bind.FilterOpts{Context: env.Ctx, Start: batchBlock, End: &batchBlock}, []*big.Int{new(big.Int).SetUint64(batchNum)}, nil, nil)
@@ -147,7 +147,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 }
 
 func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.Env) {
-	poster := env.L2.Consensus.BatchPoster
+	poster := env.L2.Consensus().BatchPoster
 	// Stopping the posting loop keeps it from racing the manual posts below.
 	poster.StopAndWait()
 
@@ -169,13 +169,17 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 
 	// The report carries its L1 block's timestamp. On-demand mining puts that timestamp ahead
 	// of wall clock, because a block mined within a second of the last gets its time plus one.
-	// The poster posts only once wall clock passes the timestamp plus MaxEmptyBatchDelay.
+	// The poster posts only once its clock passes the timestamp plus MaxEmptyBatchDelay.
 	l1Head := time.Unix(int64(env.L1.HeaderByNumber(nil).Time), 0) // #nosec G115 -- block timestamps fit in int64
-	env.WaitForWallClock(l1Head.Add(maxEmptyBatchDelay))
-	// The delayed sequencer signals nothing when it sequences the report.
-	env.WaitFor("a report-only batch to post", func() bool {
-		ok, err := poster.MaybePostSequencerBatch(env.Ctx)
-		env.Require(err)
-		return ok
+
+	// A header's nonce is its delayed message count, which the first batch's report brings to
+	// initialBatchCount+1. Waiting for it first leaves the post attempt below depending only on the poster's clock.
+	env.WaitFor("L2 block that reads the batch posting report", func() bool {
+		return env.L2.HeaderByNumber(nil).Nonce.Uint64() > initialBatchCount.Uint64()
 	})
+
+	poster.AdvanceClockForTest(nil, max(time.Until(l1Head.Add(maxEmptyBatchDelay)), 0))
+	posted, err = poster.MaybePostSequencerBatch(env.Ctx)
+	env.Require(err)
+	env.True(posted, "expected a report-only batch to post once the poster's clock passes MaxEmptyBatchDelay")
 }

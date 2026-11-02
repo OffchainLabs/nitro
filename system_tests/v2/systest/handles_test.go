@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -129,25 +128,6 @@ func TestHandlePendingNonceAt(t *testing.T) {
 	}
 }
 
-func TestHandleWaitForTx(t *testing.T) {
-	api := &stubEthAPI{}
-	h := newStubHandle(t, api)
-	tx := h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil)
-	api.mint(tx.Hash(), types.ReceiptStatusSuccessful)
-	receipt, err := h.WaitForTx(tx, time.Second)
-	if err != nil {
-		t.Fatalf("WaitForTx: %v", err)
-	}
-	if receipt.TxHash != tx.Hash() {
-		t.Fatalf("receipt hash = %s, want %s", receipt.TxHash, tx.Hash())
-	}
-
-	missing := h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil)
-	if _, err := h.WaitForTx(missing, 50*time.Millisecond); err == nil {
-		t.Fatal("want timeout error for a tx that never mines")
-	}
-}
-
 func TestHandleWaitForReceipt(t *testing.T) {
 	api := &stubEthAPI{}
 	h := newStubHandle(t, api)
@@ -158,40 +138,12 @@ func TestHandleWaitForReceipt(t *testing.T) {
 	}
 }
 
-func TestHandleEnsureTxFailed(t *testing.T) {
-	api := &stubEthAPI{}
-	h := newStubHandle(t, api)
-	tx := h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil)
-	api.mint(tx.Hash(), types.ReceiptStatusFailed)
-	if got := h.EnsureTxFailed(tx).Status; got != types.ReceiptStatusFailed {
-		t.Fatalf("status = %d, want failed", got)
-	}
-}
-
 func TestHandleAdvanceBlocks(t *testing.T) {
 	api := &stubEthAPI{}
 	h := newStubHandle(t, api)
 	h.AdvanceBlocks(3)
 	if api.sends != 3 || api.head != 3 {
 		t.Fatalf("sends = %d, head = %d, want 3, 3", api.sends, api.head)
-	}
-}
-
-func TestHandleSendWaitTestTransactions(t *testing.T) {
-	api := &stubEthAPI{}
-	h := newStubHandle(t, api)
-	txs := []*types.Transaction{
-		h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil),
-		h.Info.PrepareTx("Faucet", "Faucet", h.Info.TransferGas, common.Big1, nil),
-	}
-	receipts := h.SendWaitTestTransactions(txs)
-	if len(receipts) != 2 || api.sends != 2 {
-		t.Fatalf("receipts = %d, sends = %d, want 2, 2", len(receipts), api.sends)
-	}
-	for i, r := range receipts {
-		if r.TxHash != txs[i].Hash() {
-			t.Fatalf("receipt %d hash = %s, want %s", i, r.TxHash, txs[i].Hash())
-		}
 	}
 }
 

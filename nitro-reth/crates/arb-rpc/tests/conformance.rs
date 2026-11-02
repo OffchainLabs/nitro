@@ -64,7 +64,7 @@ fn mk_header(send_count: u64, l1_block: u64, send_root: B256) -> SealedHeader<He
 #[test]
 fn header_converter_exposes_send_count_hex() {
     let h = mk_header(0x2A, 0, B256::ZERO);
-    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(h, 0).unwrap();
+    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(h, Some(0)).unwrap();
     assert_eq!(
         out.other.get("sendCount").and_then(|v| v.as_str()),
         Some("0x2a")
@@ -74,7 +74,7 @@ fn header_converter_exposes_send_count_hex() {
 #[test]
 fn header_converter_exposes_l1_block_number_hex() {
     let h = mk_header(0, 0x123, B256::ZERO);
-    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(h, 0).unwrap();
+    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(h, Some(0)).unwrap();
     assert_eq!(
         out.other.get("l1BlockNumber").and_then(|v| v.as_str()),
         Some("0x123")
@@ -85,7 +85,7 @@ fn header_converter_exposes_l1_block_number_hex() {
 fn header_converter_exposes_send_root_from_extra_data() {
     let root = B256::repeat_byte(0xAB);
     let h = mk_header(0, 0, root);
-    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(h, 0).unwrap();
+    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(h, Some(0)).unwrap();
     let got: B256 = serde_json::from_value(out.other.get("sendRoot").unwrap().clone()).unwrap();
     assert_eq!(got, root);
 }
@@ -97,7 +97,7 @@ fn header_converter_send_root_zero_if_extra_too_short() {
         ..Default::default()
     };
     let sealed = SealedHeader::seal_slow(header);
-    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(sealed, 0).unwrap();
+    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(sealed, Some(0)).unwrap();
     let got: B256 = serde_json::from_value(out.other.get("sendRoot").unwrap().clone()).unwrap();
     assert_eq!(got, B256::ZERO);
 }
@@ -105,7 +105,7 @@ fn header_converter_send_root_zero_if_extra_too_short() {
 #[test]
 fn header_converter_emits_all_three_required_fields() {
     let h = mk_header(1, 2, B256::repeat_byte(3));
-    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(h, 0).unwrap();
+    let out: WithOtherFields<_> = ArbHeaderConverter.convert_header(h, Some(0)).unwrap();
     assert!(out.other.contains_key("sendRoot"));
     assert!(out.other.contains_key("sendCount"));
     assert!(out.other.contains_key("l1BlockNumber"));

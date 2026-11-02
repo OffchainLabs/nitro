@@ -788,6 +788,12 @@ func OpenInitializeExecutionDB(ctx context.Context, stack *node.Node, config *co
 		}
 		if downloaded {
 			dbFreshlyCreated = false
+			// The snapshot may use a scheme the pre-download probe could not see.
+			resolved, err := ResolvePersistentConfig(stack, config)
+			if err != nil {
+				return nil, nil, nil, false, err
+			}
+			*persistentConfig = *resolved
 		}
 
 		executionDB, wasmDB, err = openDownloadedExecutionDB(stack, config, cacheConfig, persistentConfig)
@@ -1210,8 +1216,35 @@ func openDownloadedExecutionDB(stack *node.Node, config *config.NodeConfig, cach
 	return opened.executionDB, opened.wasmDB, nil
 }
 
-func OpenConsensusDB(stack *node.Node, config *config.NodeConfig) (ethdb.Database, error) {
-	consensusDB, err := stack.OpenDatabaseWithOptions("arbitrumdata", node.DatabaseOptions{MetricsNamespace: "arbitrumdata/", PebbleExtraOptions: config.Persistent.Pebble.ExtraOptions("arbitrumdata"), NoFreezer: true})
+// ResolvePersistentConfig returns a copy of the persistent config with pebble options fitted to the state scheme on disk.
+func ResolvePersistentConfig(stack *node.Node, config *config.NodeConfig) (*conf.PersistentConfig, error) {
+	persistentConfig := config.Persistent
+	scheme := config.Execution.Caching.StateScheme
+	if scheme == "" {
+		scheme = rawdb.HashScheme
+		// Read-only pebble never compacts; hash keeps the sentinel out of geth.
+		probe := persistentConfig.Pebble
+		if err := probe.ResolveWithStateScheme(rawdb.HashScheme); err != nil {
+			return nil, err
+		}
+		readOnlyDb, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", ReadOnly: true, NoFreezer: true, PebbleExtraOptions: probe.ExtraOptions("l2chaindata")})
+		if err == nil {
+			if rawdb.ReadStateScheme(readOnlyDb) == rawdb.PathScheme {
+				scheme = rawdb.PathScheme
+			}
+			readOnlyDb.Close()
+		} else if !dbutil.IsNotExistError(err) {
+			return nil, fmt.Errorf("failed to open database: %w", err)
+		}
+	}
+	if err := persistentConfig.Pebble.ResolveWithStateScheme(scheme); err != nil {
+		return nil, err
+	}
+	return &persistentConfig, nil
+}
+
+func OpenConsensusDB(stack *node.Node, persistentConfig *conf.PersistentConfig) (ethdb.Database, error) {
+	consensusDB, err := stack.OpenDatabaseWithOptions("arbitrumdata", node.DatabaseOptions{MetricsNamespace: "arbitrumdata/", PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("arbitrumdata"), NoFreezer: true})
 	if err != nil {
 		log.Error("failed to open database", "err", err)
 		log.Error("database is corrupt; delete it and try again", "database-directory", stack.InstanceDir())
@@ -1265,9 +1298,15 @@ func openExecutionDB(stack *node.Node, config *config.NodeConfig, cacheConfig *c
 		return nil, fmt.Errorf("wasm unfinished database conversion check error: %w", err)
 	}
 	executionDB := rawdb.WrapDatabaseWithWasm(chainData, wasmDB)
-	_, err = rawdb.ParseStateScheme(cacheConfig.StateScheme, executionDB)
+	if cacheConfig.StateScheme == "" && rawdb.ReadStateScheme(executionDB) == "" {
+		cacheConfig.StateScheme = rawdb.HashScheme
+	}
+	cacheConfig.StateScheme, err = rawdb.ParseStateScheme(cacheConfig.StateScheme, executionDB)
 	if err != nil {
 		return nil, err
+	}
+	if config.Node.ValidatorRequired() && cacheConfig.StateScheme == rawdb.PathScheme && config.Execution.RecordingDatabase.Mode != gethexec.BlockRecorderModeChainTip {
+		return nil, errors.New("path state scheme, set or found in the database, is not supported when validator is required, unless execution.recording-database.mode is chain-tip")
 	}
 
 	return &openedExecutionDB{executionDB: executionDB, wasmDB: wasmDB, wavmPurged: wavmPurged}, nil

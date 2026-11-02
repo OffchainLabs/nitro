@@ -183,8 +183,6 @@ struct MelRun {
     result: Result<(), RuntimeError>,
     stdout: String,
     wavmio: WavmioState,
-    // Set if the guest reached the classic path's Stylus activation, i.e. ran past its MEL halt.
-    activated: bool,
 }
 
 fn run_mel(served: &Served) -> MelRun {
@@ -200,7 +198,6 @@ fn run_mel(served: &Served) -> MelRun {
         result,
         stdout,
         wavmio: std::mem::take(&mut env.wavmio),
-        activated: env.activation.is_some(),
     }
 }
 
@@ -269,7 +266,7 @@ fn replay_wasm_mel_yields_after_jumping_short_of_the_batch_count() {
         "beforeFirstIO must precede the parent-chain reads"
     );
     assert!(
-        !run.activated,
+        !stdout.contains("arb-replay last block"),
         "guest ran past the exit-early point: {stdout:?}"
     );
     assert_eq!(

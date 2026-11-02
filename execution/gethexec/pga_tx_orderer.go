@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/params"
@@ -67,7 +68,7 @@ func (p *pgaTxOrderer) CurrentRound() uint64 {
 	return p.schedule.Round()
 }
 
-func (p *pgaTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+func (p *pgaTxOrderer) NextQueueItem(newHeader *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
 	if blockGasLeft < params.TxGas {
 		p.endRound(pgaRoundsBlockFilledCounter)
 		return txQueueItem{}, blockGasLimitReached
@@ -93,10 +94,14 @@ func (p *pgaTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize 
 				return txQueueItem{}, blockInterrupted
 			}
 			mempoolCapacity := max(p.maxBlockTxCandidates-p.mempool.PriorityQueueLen(), 0)
-			p.promote(p.seq.drainValidatedTxs(p.latestHeader, statedb, p.baseFee, mempoolCapacity))
+			p.promote(p.seq.drainValidatedTxs(p.latestHeader, p.baseFee, mempoolCapacity))
 		}
 		item, ok := p.mempool.ValidateAndPeek()
 		if !ok {
+			continue
+		}
+		if !p.nonces.sequenceable(newHeader, statedb, item) {
+			p.mempool.Pop()
 			continue
 		}
 
@@ -167,11 +172,11 @@ func recordIncludedPGATx(item txQueueItem) {
 	pgaTxStarvationSLAHistogram.Update(arbmath.SaturatingCast[int64](item.GetRoundsWaited()))
 }
 
-func (p *pgaTxOrderer) StartBlock(statedb *state.StateDB) (hasWork bool) {
+func (p *pgaTxOrderer) StartBlock() (hasWork bool) {
 	roundLength := pgaRoundLength(p.maxBlockSpeed, p.roundsPerBlock)
 	p.schedule = pga.NewSchedule(uint64(p.roundsPerBlock), roundLength)
 	p.mempool = pga.NewMempool[txQueueItem](p.roundsPerBlock, p.baseFee, p.maxTxDataSize, p.sizePenaltyExponent)
-	p.promote(p.seq.drainValidatedTxs(p.latestHeader, statedb, p.baseFee, p.maxBlockTxCandidates))
+	p.promote(p.seq.drainValidatedTxs(p.latestHeader, p.baseFee, p.maxBlockTxCandidates))
 	return p.mempool.PriorityQueueLen() > 0
 }
 

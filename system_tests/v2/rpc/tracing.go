@@ -317,7 +317,7 @@ func testRunPrestateTracerRegistersArbitrumStorage(env *systest.Env) {
 	tx, err := arbOwner.ScheduleArbOSUpgrade(&auth, 1, 1)
 	env.L2.Succeeds(tx, err)
 
-	statedb, err := env.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
+	statedb, err := env.L2.Internals().Exec.Backend.ArbInterface().BlockChain().State()
 	env.Require(err)
 	arbosSt, err := arbosState.OpenArbosState(statedb, burn.NewSystemBurner(nil, false))
 	env.Require(err)

@@ -23,6 +23,8 @@ import (
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
+	"github.com/offchainlabs/nitro/validator/inputs"
 	"github.com/offchainlabs/nitro/validator/server_api"
 	"github.com/offchainlabs/nitro/validator/server_common"
 	"github.com/offchainlabs/nitro/validator/valnode"
@@ -243,9 +245,9 @@ func validateToHead(e *Env) error {
 	var validating []*L2Handle
 	var bvs []*staker.BlockValidator
 	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
-		if h != nil && h.Consensus != nil && h.Consensus.BlockValidator != nil {
+		if h != nil && h.consensus != nil && h.consensus.BlockValidator != nil {
 			validating = append(validating, h)
-			bvs = append(bvs, h.Consensus.BlockValidator)
+			bvs = append(bvs, h.consensus.BlockValidator)
 		}
 	}
 	if len(bvs) == 0 {
@@ -265,9 +267,9 @@ func validateToHead(e *Env) error {
 	}
 	if e.Spec.ChainTipRecorder {
 		for _, h := range validating {
-			recorder, ok := h.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+			recorder, ok := h.execNode.Recorder.(*gethexec.ChainTipBlockRecorder)
 			if !ok {
-				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.ExecNode.Recorder)
+				return fmt.Errorf("validation used %T, want the chain-tip block recorder", h.execNode.Recorder)
 			}
 			if recorder.ServedTipRecordings() == 0 {
 				return fmt.Errorf("the chain-tip block recorder served no recordings")
@@ -281,7 +283,7 @@ func validateToHead(e *Env) error {
 // message the scenario has produced so far. It fails on a node without Validates.
 func (h *L2Handle) WaitForValidation() {
 	h.e.t.Helper()
-	bv := h.Consensus.BlockValidator
+	bv := h.consensus.BlockValidator
 	h.e.NotNil(bv, "%s runs no block validator; give it systest.Validates()", h.name)
 	h.e.Require(waitValidated(h.e, []*staker.BlockValidator{bv}))
 }
@@ -300,9 +302,44 @@ func (h *L2Handle) ValidateMessage(pos arbutil.MessageIndex) {
 // needs Validates or ValidatesOnRequest.
 func (h *L2Handle) ValidationInputsAt(pos arbutil.MessageIndex, targets ...rawdb.WasmTarget) server_api.InputJSON {
 	h.e.t.Helper()
-	inputs, err := h.statelessValidator(pos).ValidationInputsAt(h.e.Ctx, pos, targets...)
+	inputJSON, err := h.statelessValidator(pos).ValidationInputsAt(h.e.Ctx, pos, targets...)
 	h.e.Require(err, "validation inputs for message %d on %s", pos, h.name)
-	return inputs
+	return inputJSON
+}
+
+// RecordBlockInputs writes block's validation inputs for targets to a JSON file the
+// --recordBlockInputs.* flags place, under the run name by default. No targets means the WAVM, wasm,
+// and local targets. It writes only when --recordBlockInputs.enable is set. It needs Validates or
+// ValidatesOnRequest either way.
+func (h *L2Handle) RecordBlockInputs(block uint64, targets ...rawdb.WasmTarget) {
+	h.e.t.Helper()
+	// Checked before the flag, so a scenario that lacks the role fails in CI and not only when recording.
+	h.requireStatelessValidator()
+	if !*testflag.RecordBlockInputsEnable {
+		return
+	}
+	slug := *testflag.RecordBlockInputsWithSlug
+	if slug == "" {
+		// A flat slug keeps a recording one level under the base dir whatever matrix cells the run name adds.
+		slug = strings.ReplaceAll(h.e.t.Name(), "/", "_")
+	}
+	options := []inputs.WriterOption{
+		inputs.WithSlug(slug),
+		inputs.WithTimestampDirEnabled(*testflag.RecordBlockInputsWithTimestampDirEnabled),
+		inputs.WithBlockIdInFileNameEnabled(*testflag.RecordBlockInputsWithBlockIdInFileNameEnabled),
+	}
+	if dir := *testflag.RecordBlockInputsWithBaseDir; dir != "" {
+		options = append(options, inputs.WithBaseDir(dir))
+	}
+	writer, err := inputs.NewWriter(options...)
+	h.e.Require(err, "validation inputs writer")
+	pos, err := arbutil.BlockNumberToMessageIndex(block, h.consensus.TxStreamer.ChainConfig().ArbitrumChainParams.GenesisBlockNum)
+	h.e.Require(err, "message index of block %d", block)
+	if len(targets) == 0 {
+		targets = []rawdb.WasmTarget{rawdb.TargetWavm, rawdb.TargetWasm, rawdb.LocalTarget()}
+	}
+	inputJSON := h.ValidationInputsAt(pos, targets...)
+	h.e.Require(writer.Write(&inputJSON), "writing validation inputs for block %d on %s", block, h.name)
 }
 
 // statelessValidator returns h's stateless validator once h has read the batch holding
@@ -310,15 +347,21 @@ func (h *L2Handle) ValidationInputsAt(pos arbutil.MessageIndex, targets ...rawdb
 // batch only from parent-chain blocks, which the wait mines.
 func (h *L2Handle) statelessValidator(pos arbutil.MessageIndex) *staker.StatelessBlockValidator {
 	h.e.t.Helper()
-	sbv := h.Consensus.StatelessBlockValidator
-	// The node drops a validator that fails to start and logs "validation not set up".
-	h.e.NotNil(sbv, "%s has no stateless validator; give it systest.ValidatesOnRequest(), or check the log for a failed start", h.name)
-	source := h.Consensus.GetParentChainDataSource()
+	sbv := h.requireStatelessValidator()
+	source := h.consensus.GetParentChainDataSource()
 	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
 	h.e.WaitForL1State(fmt.Sprintf("%s to read the batch holding message %d", h.name, pos), func() bool {
 		_, found, err := source.FindInboxBatchContainingMessage(pos)
 		return err == nil && found
 	})
+	return sbv
+}
+
+func (h *L2Handle) requireStatelessValidator() *staker.StatelessBlockValidator {
+	h.e.t.Helper()
+	sbv := h.consensus.StatelessBlockValidator
+	// The node drops a validator that fails to start and logs "validation not set up".
+	h.e.NotNil(sbv, "%s has no stateless validator; give it systest.ValidatesOnRequest(), or check the log for a failed start", h.name)
 	return sbv
 }
 
@@ -398,7 +441,7 @@ func verifyStaked(e *Env) error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
-	deployInfo := e.L2.Consensus.DeployInfo
+	deployInfo := e.L2.consensus.DeployInfo
 	rollup, err := rollupgen.NewRollupUserLogic(deployInfo.Rollup, e.L1.Client)
 	if err != nil {
 		return fmt.Errorf("NewRollupUserLogic: %w", err)

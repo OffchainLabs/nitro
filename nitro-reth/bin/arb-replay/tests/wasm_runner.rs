@@ -14,12 +14,13 @@
 //! running ArbOS, served by hash the way the prover serves one. Reads that the
 //! fixture cannot answer panic rather than returning something plausible.
 //!
-//! `programs` is the one namespace still faked, with canned handles and a
-//! scripted request loop: no Stylus program is executed here.
+//! `programs` is answered by [`stylus_host`], a real Stylus host standing in
+//! for the validator's.
 
 #![cfg(not(target_family = "wasm"))]
 
 mod mel;
+mod stylus_host;
 
 use std::{
     collections::HashMap,
@@ -29,11 +30,21 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use alloy_consensus::TxReceipt;
 use alloy_primitives::{Address, B256, hex, keccak256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
+use arb_replay::{
+    execute::ExecutedBlock,
+    programs::{CALLEE, CALLER, INVALID, SLOT, SLOT_VALUE, stylus_programs},
+    replay::replay_block,
+};
+use arb_stylus::compress_classic_program_code;
 use arb_test_utils::{
     ChainFixture, ChainFixtureBuilder,
-    chain::{PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP},
+    chain::{
+        CHAIN_ID, FixtureBlock, PARENT_DELAYED_MESSAGES_READ, PARENT_L1_BLOCK, PARENT_TIMESTAMP,
+        StylusTx,
+    },
 };
 use arb_wavmio::{
     HaltStatus, IDX_INBOX_POSITION, IDX_LAST_BLOCKHASH, IDX_POSITION_WITHIN_MESSAGE, IDX_SEND_ROOT,
@@ -47,6 +58,13 @@ use caller_env::{
     wasip1_stub::host as wasi,
     wasmer_traits::{HasMemory, WasmerMem},
 };
+use nitro_arbutil::evm::{
+    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiStatus},
+    user::UserOutcomeKind,
+};
+use stylus_host::{
+    ActivationCall, Call, EvmDataCall, NewProgramCall, PrepareCall, SetResponseCall, StylusHost,
+};
 use wasmer::{
     Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Memory, Module, RuntimeError, Store,
     imports,
@@ -57,18 +75,7 @@ struct RunnerEnv {
     time: u64,
     rand_state: u32,
     stdout: Vec<u8>,
-    activation: Option<ActivationCall>,
-    requires_prepare: bool,
-    program_requires_prepare: Option<[u8; 32]>,
-    program_prepare: Option<PrepareCall>,
-    fail_activation: bool,
-    create_stylus_config: Option<StylusConfigCall>,
-    create_evm_data: Option<EvmDataCall>,
-    new_program: Option<NewProgramCall>,
-    start_program: Option<u32>,
-    next_request: u32,
-    done_status: u32,
-    calls: Vec<Call>,
+    stylus: StylusHost,
     wavmio: WavmioState,
     oracle: Box<dyn WavmioOracle + Send>,
     /// Served raw: [`WavmioOracle::mel_config_address`] has already narrowed
@@ -83,18 +90,7 @@ impl Default for RunnerEnv {
             time: 0,
             rand_state: 0,
             stdout: vec![],
-            activation: None,
-            requires_prepare: false,
-            program_requires_prepare: None,
-            program_prepare: None,
-            fail_activation: false,
-            create_stylus_config: None,
-            create_evm_data: None,
-            new_program: None,
-            start_program: None,
-            next_request: 0,
-            done_status: 0,
-            calls: vec![],
+            stylus: StylusHost::default(),
             wavmio: WavmioState::default(),
             oracle: Box::new(served_chain().oracle()),
             mel_config_word: B256::ZERO,
@@ -102,109 +98,6 @@ impl Default for RunnerEnv {
     }
 }
 
-/// `programs.activate_v2` arguments as recorded; in/out pointers by their inbound value.
-#[derive(Debug, PartialEq)]
-struct ActivationCall {
-    wasm: Vec<u8>,
-    codehash: [u8; 32],
-    stylus_version: u32,
-    arbos_version: u64,
-    debug: u32,
-    page_limit: u16,
-    gas: u64,
-    err_buf_len: u32,
-}
-
-/// `programs.program_prepare` arguments as recorded; wasm and both hashes copied out.
-#[derive(Debug, PartialEq)]
-struct PrepareCall {
-    wasm: Vec<u8>,
-    module_hash: [u8; 32],
-    codehash: [u8; 32],
-    max_wasm_size: u32,
-    page_limit: u32,
-    debug: u32,
-    stylus_version: u32,
-}
-
-/// `programs.create_stylus_config` arguments as recorded.
-#[derive(Debug, PartialEq)]
-struct StylusConfigCall {
-    version: u32,
-    max_depth: u32,
-    ink_price: u32,
-    debug: u32,
-}
-
-/// `programs.create_evm_data_v3` arguments as recorded; pointed-to bytes copied out.
-#[derive(Debug, PartialEq)]
-struct EvmDataCall {
-    arbos_version: u64,
-    block_basefee: [u8; 32],
-    chain_id: u64,
-    block_coinbase: [u8; 20],
-    block_gas_limit: u64,
-    block_number: u64,
-    block_timestamp: u64,
-    contract_address: [u8; 20],
-    module_hash: [u8; 32],
-    msg_sender: [u8; 20],
-    msg_value: [u8; 32],
-    tx_gas_price: [u8; 32],
-    tx_origin: [u8; 20],
-    cached: u32,
-    reentrant: u32,
-    storage_cache_limit: u32,
-}
-
-/// `programs.new_program` arguments as recorded; pointed-to bytes copied out.
-#[derive(Debug, PartialEq)]
-struct NewProgramCall {
-    module_hash: [u8; 32],
-    calldata: Vec<u8>,
-    config: u64,
-    evm_data: u64,
-    gas: u64,
-}
-
-/// `programs.set_response` arguments as recorded; both slices copied out.
-#[derive(Debug, PartialEq)]
-struct SetResponseCall {
-    id: u32,
-    gas: u64,
-    result: Vec<u8>,
-    raw_data: Vec<u8>,
-}
-
-/// One request-loop call as the guest made it, in order.
-#[derive(Debug, PartialEq)]
-enum Call {
-    GetRequest(u32),
-    GetRequestData(u32),
-    SetResponse(SetResponseCall),
-    SendResponse(u32),
-    Pop,
-}
-
-/// Canned results the mock runner reports back through the out-pointers.
-const MOCK_MODULE_HASH: [u8; 32] = [0x42; 32];
-const MOCK_FOOTPRINT: u16 = 77;
-const MOCK_ASM_ESTIMATE: u32 = 0xAABB_CCDD;
-const MOCK_INIT_GAS: u16 = 0x1234;
-const MOCK_CACHED_INIT_GAS: u16 = 0x0567;
-const MOCK_ACTIVATION_GAS_COST: u64 = 12_345;
-const MOCK_ACTIVATION_ERROR: &[u8] = b"mock activation rejection";
-const MOCK_CONFIG_HANDLE: u64 = 0x1111_2222_3333_4444;
-const MOCK_EVM_DATA_HANDLE: u64 = 0x5555_6666_7777_8888;
-const MOCK_MODULE_INDEX: u32 = 7;
-const MOCK_REQUEST_ID: u32 = 0x10001;
-const MOCK_REQUEST_TYPE: u32 = 0x1000_0003;
-const MOCK_REQUEST_LEN: u32 = 96;
-const MOCK_REQUEST_DATA: [u8; MOCK_REQUEST_LEN as usize] = [0x5a; MOCK_REQUEST_LEN as usize];
-const MOCK_SYSTEM_ERROR_STATUS: u32 = 7;
-const MOCK_UNKNOWN_STATUS: u32 = 42;
-const MOCK_GAS_LEFT: u64 = 0x1234_5678;
-const MOCK_OUTS: &[u8] = b"arb-replay program output";
 /// The `programs` imports Go declares (`arbos/programs/wasm.go`, `wasm_api.go`).
 const GO_PROGRAMS_IMPORTS: [&str; 12] = [
     "activate_v2",
@@ -220,265 +113,6 @@ const GO_PROGRAMS_IMPORTS: [&str; 12] = [
     "set_response",
     "start_program",
 ];
-
-/// Mock `programs.activate_v2`: records every argument and writes distinctive
-/// values through each out-pointer, so the guest's echo pins the whole ABI.
-#[allow(clippy::too_many_arguments)]
-fn mock_activate_v2(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    wasm_ptr: GuestPtr,
-    wasm_size: u32,
-    pages_ptr: GuestPtr,
-    asm_estimate_ptr: GuestPtr,
-    init_gas_ptr: GuestPtr,
-    cached_init_gas_ptr: GuestPtr,
-    stylus_version: u32,
-    arbos_version: u64,
-    debug: u32,
-    codehash: GuestPtr,
-    module_hash_ptr: GuestPtr,
-    gas_ptr: GuestPtr,
-    err_buf: GuestPtr,
-    err_buf_len: u32,
-) -> u32 {
-    let (data, store) = ctx.data_and_store_mut();
-    let fail = data.fail_activation;
-    let mut mem = WasmerMem::new(data.memory(), store);
-
-    let gas = mem.read_u64(gas_ptr);
-    data.activation = Some(ActivationCall {
-        wasm: mem.read_slice(wasm_ptr, wasm_size as usize),
-        codehash: mem.read_fixed(codehash),
-        stylus_version,
-        arbos_version,
-        debug,
-        page_limit: mem.read_u16(pages_ptr),
-        gas,
-        err_buf_len,
-    });
-
-    if fail {
-        assert!(MOCK_ACTIVATION_ERROR.len() as u32 <= err_buf_len);
-        mem.write_slice(err_buf, MOCK_ACTIVATION_ERROR);
-        mem.write_u64(gas_ptr, 0);
-        mem.write_u16(pages_ptr, 0);
-        mem.write_u32(asm_estimate_ptr, 0);
-        mem.write_u16(init_gas_ptr, 0);
-        mem.write_u16(cached_init_gas_ptr, 0);
-        mem.write_slice(module_hash_ptr, &[0u8; 32]);
-        return MOCK_ACTIVATION_ERROR.len() as u32;
-    }
-
-    mem.write_u16(pages_ptr, MOCK_FOOTPRINT);
-    mem.write_u32(asm_estimate_ptr, MOCK_ASM_ESTIMATE);
-    mem.write_u16(init_gas_ptr, MOCK_INIT_GAS);
-    mem.write_u16(cached_init_gas_ptr, MOCK_CACHED_INIT_GAS);
-    mem.write_slice(module_hash_ptr, &MOCK_MODULE_HASH);
-    mem.write_u64(gas_ptr, gas - MOCK_ACTIVATION_GAS_COST);
-    0 // success
-}
-
-/// Mock `programs.program_requires_prepare`: records the module hash, answers per scenario.
-fn mock_program_requires_prepare(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    module_hash_ptr: GuestPtr,
-) -> u32 {
-    let (data, store) = ctx.data_and_store_mut();
-    let mem = WasmerMem::new(data.memory(), store);
-    data.program_requires_prepare = Some(mem.read_fixed(module_hash_ptr));
-    u32::from(data.requires_prepare)
-}
-
-/// Mock `programs.program_prepare`: records every argument.
-#[allow(clippy::too_many_arguments)]
-fn mock_program_prepare(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    wasm_ptr: GuestPtr,
-    wasm_len: u64,
-    module_hash_ptr: GuestPtr,
-    codehash_ptr: GuestPtr,
-    max_wasm_size: u32,
-    page_limit: u32,
-    debug: u32,
-    stylus_version: u32,
-) {
-    let (data, store) = ctx.data_and_store_mut();
-    let mem = WasmerMem::new(data.memory(), store);
-    data.program_prepare = Some(PrepareCall {
-        wasm: mem.read_slice(wasm_ptr, wasm_len as usize),
-        module_hash: mem.read_fixed(module_hash_ptr),
-        codehash: mem.read_fixed(codehash_ptr),
-        max_wasm_size,
-        page_limit,
-        debug,
-        stylus_version,
-    });
-}
-
-/// Mock `programs.create_stylus_config`: records every argument and hands back a fixed handle.
-fn mock_create_stylus_config(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    version: u32,
-    max_depth: u32,
-    ink_price: u32,
-    debug: u32,
-) -> u64 {
-    ctx.data_mut().create_stylus_config = Some(StylusConfigCall {
-        version,
-        max_depth,
-        ink_price,
-        debug,
-    });
-    MOCK_CONFIG_HANDLE
-}
-
-/// Mock `programs.create_evm_data_v3`: records every argument and hands back a fixed handle.
-#[allow(clippy::too_many_arguments)]
-fn mock_create_evm_data_v3(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    arbos_version: u64,
-    block_basefee_ptr: GuestPtr,
-    chain_id: u64,
-    block_coinbase_ptr: GuestPtr,
-    block_gas_limit: u64,
-    block_number: u64,
-    block_timestamp: u64,
-    contract_address_ptr: GuestPtr,
-    module_hash_ptr: GuestPtr,
-    msg_sender_ptr: GuestPtr,
-    msg_value_ptr: GuestPtr,
-    tx_gas_price_ptr: GuestPtr,
-    tx_origin_ptr: GuestPtr,
-    cached: u32,
-    reentrant: u32,
-    storage_cache_limit: u32,
-) -> u64 {
-    let (data, store) = ctx.data_and_store_mut();
-    let mem = WasmerMem::new(data.memory(), store);
-    data.create_evm_data = Some(EvmDataCall {
-        arbos_version,
-        block_basefee: mem.read_fixed(block_basefee_ptr),
-        chain_id,
-        block_coinbase: mem.read_fixed(block_coinbase_ptr),
-        block_gas_limit,
-        block_number,
-        block_timestamp,
-        contract_address: mem.read_fixed(contract_address_ptr),
-        module_hash: mem.read_fixed(module_hash_ptr),
-        msg_sender: mem.read_fixed(msg_sender_ptr),
-        msg_value: mem.read_fixed(msg_value_ptr),
-        tx_gas_price: mem.read_fixed(tx_gas_price_ptr),
-        tx_origin: mem.read_fixed(tx_origin_ptr),
-        cached,
-        reentrant,
-        storage_cache_limit,
-    });
-    MOCK_EVM_DATA_HANDLE
-}
-
-/// Mock `programs.new_program`: records every argument and hands back a fixed module index.
-fn mock_new_program(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    module_hash_ptr: GuestPtr,
-    calldata_ptr: GuestPtr,
-    calldata_len: u32,
-    config: u64,
-    evm_data: u64,
-    gas: u64,
-) -> u32 {
-    let (data, store) = ctx.data_and_store_mut();
-    let mem = WasmerMem::new(data.memory(), store);
-    data.new_program = Some(NewProgramCall {
-        module_hash: mem.read_fixed(module_hash_ptr),
-        calldata: mem.read_slice(calldata_ptr, calldata_len as usize),
-        config,
-        evm_data,
-        gas,
-    });
-    MOCK_MODULE_INDEX
-}
-
-/// Panics like the runner when `id` is not the request it issued last.
-fn expect_id(data: &RunnerEnv, id: u32) {
-    let issued = MOCK_REQUEST_ID + data.next_request;
-    assert_eq!(
-        id, issued,
-        "guest used request id {id}, runner issued {issued}"
-    );
-}
-
-/// The scripted session: one `SetTransientBytes32` request, then the done frame carrying the
-/// scenario's status.
-fn scripted_request(data: &RunnerEnv, id: u32) -> (u32, Vec<u8>) {
-    expect_id(data, id);
-    match data.next_request {
-        0 => (MOCK_REQUEST_TYPE, MOCK_REQUEST_DATA.to_vec()),
-        1 => (
-            data.done_status,
-            [MOCK_GAS_LEFT.to_be_bytes().as_slice(), MOCK_OUTS].concat(),
-        ),
-        n => panic!("guest asked for request {n} after the program was done"),
-    }
-}
-
-/// Mock `programs.start_program`: records the module and hands back the first request id.
-fn mock_start_program(mut ctx: FunctionEnvMut<RunnerEnv>, module: u32) -> u32 {
-    ctx.data_mut().start_program = Some(module);
-    MOCK_REQUEST_ID
-}
-
-/// Mock `programs.get_request`: logs the call, writes the scripted length, hands back the type.
-fn mock_get_request(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, len_ptr: GuestPtr) -> u32 {
-    let (data, store) = ctx.data_and_store_mut();
-    data.calls.push(Call::GetRequest(id));
-    let (req_type, payload) = scripted_request(data, id);
-    let mut mem = WasmerMem::new(data.memory(), store);
-    mem.write_u32(len_ptr, payload.len() as u32);
-    req_type
-}
-
-/// Mock `programs.get_request_data`: logs the call and writes the scripted payload.
-fn mock_get_request_data(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32, data_ptr: GuestPtr) {
-    let (data, store) = ctx.data_and_store_mut();
-    data.calls.push(Call::GetRequestData(id));
-    let (_, payload) = scripted_request(data, id);
-    let mut mem = WasmerMem::new(data.memory(), store);
-    mem.write_slice(data_ptr, &payload);
-}
-
-/// Mock `programs.set_response`: logs the call with every argument.
-fn mock_set_response(
-    mut ctx: FunctionEnvMut<RunnerEnv>,
-    id: u32,
-    gas: u64,
-    result_ptr: GuestPtr,
-    result_len: u32,
-    raw_data_ptr: GuestPtr,
-    raw_data_len: u32,
-) {
-    let (data, store) = ctx.data_and_store_mut();
-    let mem = WasmerMem::new(data.memory(), store);
-    data.calls.push(Call::SetResponse(SetResponseCall {
-        id,
-        gas,
-        result: mem.read_slice(result_ptr, result_len as usize),
-        raw_data: mem.read_slice(raw_data_ptr, raw_data_len as usize),
-    }));
-}
-
-/// Mock `programs.send_response`: logs the call, advances the script, hands back the next id.
-fn mock_send_response(mut ctx: FunctionEnvMut<RunnerEnv>, id: u32) -> u32 {
-    let data = ctx.data_mut();
-    data.calls.push(Call::SendResponse(id));
-    expect_id(data, id);
-    data.next_request += 1;
-    MOCK_REQUEST_ID + data.next_request
-}
-
-/// Mock `programs.pop`: logs the call.
-fn mock_pop(mut ctx: FunctionEnvMut<RunnerEnv>) {
-    ctx.data_mut().calls.push(Call::Pop);
-}
 
 impl HasMemory for RunnerEnv {
     fn memory(&self) -> Memory {
@@ -712,20 +346,6 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "ecrecovery" => func!(arbcrypto::ecrecovery::<RunnerEnv>),
             "keccak256" => func!(arbcrypto::keccak256::<RunnerEnv>),
         },
-        "programs" => {
-            "activate_v2" => func!(mock_activate_v2),
-            "program_requires_prepare" => func!(mock_program_requires_prepare),
-            "program_prepare" => func!(mock_program_prepare),
-            "create_stylus_config" => func!(mock_create_stylus_config),
-            "create_evm_data_v3" => func!(mock_create_evm_data_v3),
-            "new_program" => func!(mock_new_program),
-            "start_program" => func!(mock_start_program),
-            "get_request" => func!(mock_get_request),
-            "get_request_data" => func!(mock_get_request_data),
-            "set_response" => func!(mock_set_response),
-            "send_response" => func!(mock_send_response),
-            "pop" => func!(mock_pop),
-        },
         "hooks" => {
             "beforeFirstIO" => func!(record_before_first_io),
         },
@@ -752,6 +372,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
         }),
     );
     imports.register_namespace("wasi_snapshot_preview1", wasi_ns);
+    imports.register_namespace("programs", stylus_host::exports(store, func_env));
     imports
 }
 
@@ -762,8 +383,22 @@ fn instantiate_guest(
     wasm: &[u8],
     func_env: &FunctionEnv<RunnerEnv>,
 ) -> Instance {
+    instantiate_guest_overriding(store, wasm, func_env, |_, _| vec![])
+}
+
+/// [`instantiate_guest`], with the named `programs` entries answered by
+/// `overrides` instead: for the guest branches no validator host reaches.
+fn instantiate_guest_overriding(
+    store: &mut Store,
+    wasm: &[u8],
+    func_env: &FunctionEnv<RunnerEnv>,
+    overrides: impl FnOnce(&mut Store, &FunctionEnv<RunnerEnv>) -> Vec<(&'static str, Function)>,
+) -> Instance {
     let module = Module::new(store, wasm).expect("compile module");
-    let imports = build_imports(store, func_env);
+    let mut imports = build_imports(store, func_env);
+    for (name, func) in overrides(store, func_env) {
+        imports.define("programs", name, func);
+    }
     let instance = Instance::new(store, &module, &imports).expect("instantiate");
 
     let memory = instance
@@ -803,37 +438,169 @@ fn with_classic_guest<T>(check: impl FnOnce(&str, &RunnerEnv) -> T) -> T {
     check(&stdout, func_env.as_ref(&store))
 }
 
-/// The recorded arguments prove the order the guest marshaled them in; the
-/// echoed line proves each out-pointer landed in the right field.
+fn stylus_chain(txs: &[StylusTx]) -> ChainFixture {
+    ChainFixtureBuilder::stylus(stylus_programs(), txs).build()
+}
+
+fn call_chain() -> ChainFixture {
+    stylus_chain(&[
+        StylusTx::Activate(CALLEE),
+        StylusTx::Call(CALLEE, SLOT.into()),
+    ])
+}
+
+fn wasm_at(address: Address) -> Vec<u8> {
+    stylus_programs()
+        .into_iter()
+        .find_map(|(at, wasm, _)| (at == address).then_some(wasm))
+        .expect("a fixture program")
+}
+
+fn codehash(wasm: &[u8]) -> [u8; 32] {
+    let code = compress_classic_program_code(wasm).expect("compress the program");
+    keccak256(code).0
+}
+
+fn sender(chain: &ChainFixture) -> [u8; 20] {
+    match &chain.block {
+        FixtureBlock::Stylus { sender, .. } => sender.into_array(),
+        other => panic!("not a Stylus block: {other:?}"),
+    }
+}
+
+/// The module the host's activation produced, activated again here.
+fn module_hash(call: &ActivationCall) -> [u8; 32] {
+    let mut gas = call.gas;
+    let (module_hash, _) = stylus_host::activate(
+        &call.wasm,
+        call.codehash,
+        call.stylus_version as u16,
+        call.arbos_version,
+        call.page_limit,
+        call.debug != 0,
+        &mut gas,
+    )
+    .expect("the fixture activates");
+    module_hash
+}
+
+/// The calls with each response's gas zeroed: it is the EVM's, checked by
+/// comparing with native execution.
+fn ignoring_gas(calls: &[Call]) -> Vec<Call> {
+    calls
+        .iter()
+        .map(|call| match call {
+            Call::SetResponse(set) => Call::SetResponse(SetResponseCall {
+                gas: 0,
+                ..set.clone()
+            }),
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// `chain`'s block run natively, where arb-evm runs Stylus programs in-process.
+fn execute_natively(chain: &ChainFixture) -> ExecutedBlock {
+    replay_block(chain.oracle()).executed
+}
+
+/// The guest went through the runner's `programs` host and still executed
+/// the block exactly as the node does.
+fn assert_executes_natively(chain: &ChainFixture, stdout: &str) {
+    let executed = execute_natively(chain);
+    let statuses: Vec<_> = executed
+        .receipts
+        .iter()
+        .map(|receipt| u8::from(receipt.status()))
+        .collect();
+    let expected = format!(
+        "arb-replay executed: ok (txs {}, receipts {}, statuses {statuses:?}, gas used {}, send root {}, receipts root {}, state root {})",
+        executed.transactions.len(),
+        executed.receipts.len(),
+        executed.header.gas_used,
+        executed.send_root,
+        executed.header.receipts_root,
+        executed.header.state_root,
+    );
+    assert!(
+        stdout.contains(&expected),
+        "guest executed differently from native: {stdout:?} (expected: {expected})"
+    );
+}
+
+/// `programs.program_requires_prepare` as no validator answers it: always.
+fn always_requires_prepare(ctx: FunctionEnvMut<RunnerEnv>, module_hash_ptr: GuestPtr) -> u32 {
+    stylus_host::program_requires_prepare(ctx, module_hash_ptr);
+    1
+}
+
+/// `programs.get_request`, reporting `STATUS` for the done frame whatever the
+/// program finished with.
+fn done_status_as<const STATUS: u32>(
+    ctx: FunctionEnvMut<RunnerEnv>,
+    id: u32,
+    len_ptr: GuestPtr,
+) -> Result<u32, RuntimeError> {
+    let req_type = stylus_host::get_request(ctx, id, len_ptr)?;
+    Ok(if req_type < EVM_API_METHOD_REQ_OFFSET {
+        STATUS
+    } else {
+        req_type
+    })
+}
+
+/// Runs the classic guest over `chain` with the given `programs` overrides, to
+/// completion or a trap.
+fn run_overridden(
+    chain: &ChainFixture,
+    overrides: impl FnOnce(&mut Store, &FunctionEnv<RunnerEnv>) -> Vec<(&'static str, Function)>,
+) -> (Result<(), RuntimeError>, String, StylusHost) {
+    let wasm = build_wasm(&[]);
+    let mut store = Store::default();
+    let env = RunnerEnv {
+        oracle: Box::new(chain.oracle()),
+        ..RunnerEnv::default()
+    };
+    let func_env = FunctionEnv::new(&mut store, env);
+    let instance = instantiate_guest_overriding(&mut store, &wasm, &func_env, overrides);
+    let ended = run_guest(&mut store, &instance);
+    let stdout = guest_stdout(&store, &func_env);
+    let host = std::mem::take(&mut func_env.as_mut(&mut store).stylus);
+    (ended, stdout, host)
+}
+
+/// Runs the classic guest over `chain` to completion.
+fn run_over(chain: &ChainFixture) -> (String, StylusHost) {
+    let (ended, stdout, host) = run_overridden(chain, |_, _| vec![]);
+    ended.expect("wasm execution");
+    (stdout, host)
+}
+
+/// The recorded arguments prove the order the guest marshaled them in;
+/// matching native execution proves each out-pointer landed in the right field.
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_activates_a_stylus_program() {
-    with_classic_guest(|stdout, env| {
-        assert_eq!(
-            env.activation,
-            Some(ActivationCall {
-                wasm: wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
-                    .expect("compile fixture wat"),
-                codehash: arb_replay::programs::ACTIVATION_PARAMS.codehash,
-                stylus_version: u32::from(arb_replay::programs::ACTIVATION_PARAMS.stylus_version),
-                arbos_version: arb_replay::programs::ACTIVATION_PARAMS.arbos_version,
-                debug: u32::from(arb_replay::programs::ACTIVATION_PARAMS.debug),
-                page_limit: arb_replay::programs::ACTIVATION_PARAMS.page_limit,
-                gas: arb_replay::programs::ACTIVATION_PARAMS.gas,
-                err_buf_len: 1024,
-            }),
-            "guest passed unexpected activation arguments"
-        );
-        let expected = format!(
-            "arb-replay stylus activation: ok (module 0x{}, footprint {MOCK_FOOTPRINT}, init {MOCK_INIT_GAS}, cached {MOCK_CACHED_INIT_GAS}, asm {MOCK_ASM_ESTIMATE}, gas left {})",
-            "42".repeat(32),
-            arb_replay::programs::ACTIVATION_PARAMS.gas - MOCK_ACTIVATION_GAS_COST,
-        );
-        assert!(
-            stdout.contains(&expected),
-            "activation echo mismatch: {stdout:?}"
-        );
-    });
+    let chain = stylus_chain(&[StylusTx::Activate(CALLEE)]);
+    let (stdout, host) = run_over(&chain);
+
+    let [activation] = host.activations.as_slice() else {
+        panic!("guest activated {:?}", host.activations);
+    };
+    let wasm = wasm_at(CALLEE);
+    assert_eq!(
+        activation,
+        &ActivationCall {
+            codehash: codehash(&wasm),
+            wasm,
+            arbos_version: ARBOS_VERSION_30,
+            debug: 0,
+            err_buf_len: 1024,
+            ..*activation
+        },
+        "guest passed unexpected activation arguments"
+    );
+    assert_executes_natively(&chain, &stdout);
 }
 
 /// The guest resolves the parent block by hash, pops the fixture's batch and
@@ -868,108 +635,89 @@ fn replay_wasm_derives_the_next_block_header() {
     });
 }
 
-/// Every `programs` import's ABI, and the call sequence `CallProgramLoop`
-/// drives them in.
+/// Every `programs` import's ABI and the call sequence `CallProgramLoop`
+/// drives them in, for a call that loads one storage slot.
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_runs_the_stylus_request_loop() {
-    with_classic_guest(|stdout, env| {
-        let params = arb_replay::programs::NEW_PROGRAM_PARAMS;
-        assert_eq!(
-            env.program_requires_prepare,
-            Some(params.module_hash),
-            "guest asked about preparing a module other than the fixture"
-        );
-        assert!(
-            env.program_prepare.is_none(),
-            "guest prepared although the runner said no"
-        );
-        let program_params = arb_replay::programs::PROGRAM_PARAMS;
-        assert_eq!(
-            env.create_stylus_config,
-            Some(StylusConfigCall {
-                version: u32::from(program_params.version),
-                max_depth: program_params.max_depth,
-                ink_price: program_params.ink_price,
-                debug: u32::from(program_params.debug_mode),
+    let chain = call_chain();
+    let (stdout, host) = run_over(&chain);
+
+    let module_hash = module_hash(&host.activations[0]);
+    assert_eq!(
+        host.program_requires_prepare,
+        Some(module_hash),
+        "guest asked about preparing a module other than the one it activated"
+    );
+    assert!(
+        host.program_prepare.is_none(),
+        "guest prepared although the runner said no"
+    );
+    let config = host
+        .create_stylus_config
+        .as_ref()
+        .expect("guest created no stylus config");
+    assert_eq!(
+        (config.version, config.debug),
+        (host.activations[0].stylus_version, 0),
+        "guest passed unexpected create_stylus_config arguments"
+    );
+    let evm_data = host
+        .create_evm_data
+        .as_ref()
+        .expect("guest created no evm data");
+    let sender = sender(&chain);
+    assert_eq!(
+        evm_data,
+        &EvmDataCall {
+            arbos_version: ARBOS_VERSION_30,
+            chain_id: CHAIN_ID,
+            block_coinbase: BATCH_POSTER_ADDRESS.into_array(),
+            block_number: PARENT_L1_BLOCK,
+            block_timestamp: PARENT_TIMESTAMP,
+            contract_address: CALLEE.into_array(),
+            module_hash,
+            msg_sender: sender,
+            msg_value: [0; 32],
+            tx_origin: sender,
+            cached: 0,
+            reentrant: 0,
+            ..*evm_data
+        },
+        "guest passed unexpected create_evm_data_v3 arguments"
+    );
+    let [program] = host.new_programs.as_slice() else {
+        panic!("guest linked {:?}", host.new_programs);
+    };
+    assert_eq!(
+        program,
+        &NewProgramCall {
+            module_hash,
+            calldata: SLOT.to_vec(),
+            gas: program.gas,
+        },
+        "guest passed unexpected new_program arguments"
+    );
+    let (load, done) = (0x10001, 0x10002);
+    assert_eq!(
+        ignoring_gas(&host.calls),
+        [
+            Call::GetRequest(load),
+            Call::GetRequestData(load),
+            Call::SetResponse(SetResponseCall {
+                id: load,
+                gas: 0,
+                result: SLOT_VALUE.to_vec(),
+                raw_data: vec![],
             }),
-            "guest passed unexpected create_stylus_config arguments"
-        );
-        let evm_data = arb_replay::programs::EVM_DATA;
-        assert_eq!(
-            env.create_evm_data,
-            Some(EvmDataCall {
-                arbos_version: evm_data.arbos_version,
-                block_basefee: evm_data.block_basefee.0,
-                chain_id: evm_data.chain_id,
-                block_coinbase: evm_data.block_coinbase.into_array(),
-                block_gas_limit: evm_data.block_gas_limit,
-                block_number: evm_data.block_number,
-                block_timestamp: evm_data.block_timestamp,
-                contract_address: evm_data.contract_address.into_array(),
-                module_hash: evm_data.module_hash.0,
-                msg_sender: evm_data.msg_sender.into_array(),
-                msg_value: evm_data.msg_value.0,
-                tx_gas_price: evm_data.tx_gas_price.0,
-                tx_origin: evm_data.tx_origin.into_array(),
-                cached: u32::from(evm_data.cached),
-                reentrant: evm_data.reentrant,
-                storage_cache_limit: evm_data.storage_cache_limit,
-            }),
-            "guest passed unexpected create_evm_data_v3 arguments"
-        );
-        assert_eq!(
-            env.new_program,
-            Some(NewProgramCall {
-                module_hash: params.module_hash,
-                calldata: params.calldata.to_vec(),
-                config: MOCK_CONFIG_HANDLE,
-                evm_data: MOCK_EVM_DATA_HANDLE,
-                gas: params.gas,
-            }),
-            "guest passed unexpected new_program arguments"
-        );
-        assert_eq!(
-            env.start_program,
-            Some(MOCK_MODULE_INDEX),
-            "guest started a module other than the one new_program returned"
-        );
-        let first = MOCK_REQUEST_ID;
-        let done = MOCK_REQUEST_ID + 1;
-        let response = arb_replay::programs::SET_RESPONSE_PARAMS;
-        assert_eq!(
-            env.calls,
-            [
-                Call::GetRequest(first),
-                Call::GetRequestData(first),
-                Call::SetResponse(SetResponseCall {
-                    id: first,
-                    gas: response.gas,
-                    result: response.result.to_vec(),
-                    raw_data: response.raw_data.to_vec(),
-                }),
-                Call::SendResponse(first),
-                Call::GetRequest(done),
-                Call::GetRequestData(done),
-                Call::Pop,
-            ],
-            "guest's request loop deviates from CallProgramLoop"
-        );
-        assert!(
-            stdout.contains(&format!(
-                "arb-replay stylus request: SetTransientBytes32 {}",
-                hex::encode(MOCK_REQUEST_DATA),
-            )),
-            "request echo mismatch: {stdout:?}"
-        );
-        assert!(
-            stdout.contains(&format!(
-                "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 0, output {})",
-                hex::encode(MOCK_OUTS),
-            )),
-            "program echo mismatch: {stdout:?}"
-        );
-    });
+            Call::SendResponse(load),
+            Call::GetRequest(done),
+            Call::GetRequestData(done),
+            Call::Pop,
+        ],
+        "guest's request loop deviates from CallProgramLoop"
+    );
+    assert_executes_natively(&chain, &stdout);
 }
 
 #[test]
@@ -990,121 +738,168 @@ fn replay_wasm_imports_every_programs_entry_point() {
     );
 }
 
+/// No validator reports a system error, so the done frame's status is scripted;
+/// the gas and output are the program's own.
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_panics_on_stylus_system_error() {
-    let wasm = build_wasm(&[]);
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(
-        &mut store,
-        RunnerEnv {
-            done_status: MOCK_SYSTEM_ERROR_STATUS,
-            ..RunnerEnv::default()
-        },
-    );
+    const SYSTEM_ERROR: u32 = UserOutcomeKind::SystemError as u32;
+    let (ended, stdout, host) = run_overridden(&call_chain(), |store, env| {
+        vec![(
+            "get_request",
+            Function::new_typed_with_env(store, env, done_status_as::<SYSTEM_ERROR>),
+        )]
+    });
+    ended.expect_err("guest must not report success on a system error");
 
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    run_guest(&mut store, &instance).expect_err("guest must not report success on a system error");
-
-    let stdout = guest_stdout(&store, &func_env);
+    let module_hash = module_hash(&host.activations[0]);
     assert!(
         stdout.contains(&format!(
-            "Stylus system error not resolved (module=0x{}, status={MOCK_SYSTEM_ERROR_STATUS}): {}",
-            hex::encode(arb_replay::programs::MODULE_HASH),
-            String::from_utf8_lossy(MOCK_OUTS),
+            "Stylus system error not resolved (module=0x{}, status={SYSTEM_ERROR})",
+            hex::encode(module_hash),
         )),
         "system error panic missing from guest output: {stdout:?}"
     );
 }
 
+/// No validator reports a status outside `UserOutcomeKind`, so the done frame's
+/// status is scripted, and the call must revert.
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_maps_unknown_status_to_failure() {
-    let wasm = build_wasm(&[]);
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(
-        &mut store,
-        RunnerEnv {
-            done_status: MOCK_UNKNOWN_STATUS,
-            ..RunnerEnv::default()
-        },
-    );
-
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    run_guest(&mut store, &instance).expect("guest must survive an unknown status");
-
-    let stdout = guest_stdout(&store, &func_env);
+    let (ended, stdout, _) = run_overridden(&call_chain(), |store, env| {
+        vec![(
+            "get_request",
+            Function::new_typed_with_env(store, env, done_status_as::<42>),
+        )]
+    });
+    ended.expect("guest must survive an unknown status");
     assert!(
-        stdout.contains(&format!(
-            "arb-replay stylus program: ok (gas left {MOCK_GAS_LEFT}, status 2, output "
-        )),
+        stdout.contains("statuses [1, 1, 0]"),
         "unknown status was not mapped to Failure: {stdout:?}"
     );
 }
 
+/// No validator asks for a prepare, so the answer is scripted; the prepare
+/// itself, and the run after it, are the host's.
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_prepares_when_the_runner_asks() {
-    let wasm = build_wasm(&[]);
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(
-        &mut store,
-        RunnerEnv {
-            requires_prepare: true,
-            ..RunnerEnv::default()
-        },
-    );
+    let chain = call_chain();
+    let (ended, stdout, host) = run_overridden(&chain, |store, env| {
+        vec![(
+            "program_requires_prepare",
+            Function::new_typed_with_env(store, env, always_requires_prepare),
+        )]
+    });
+    ended.expect("guest must succeed when the runner asks to prepare");
 
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    run_guest(&mut store, &instance).expect("guest must succeed when the runner asks to prepare");
-
-    let activation = arb_replay::programs::ACTIVATION_PARAMS;
+    let activation = &host.activations[0];
+    let prepare = host
+        .program_prepare
+        .as_ref()
+        .expect("guest did not prepare");
     assert_eq!(
-        func_env.as_ref(&store).program_prepare,
-        Some(PrepareCall {
-            wasm: wat::parse_str(arb_replay::programs::ACTIVATE_FIXTURE_WAT)
-                .expect("compile fixture wat"),
-            module_hash: arb_replay::programs::NEW_PROGRAM_PARAMS.module_hash,
+        prepare,
+        &PrepareCall {
+            wasm: activation.wasm.clone(),
+            module_hash: module_hash(activation),
             codehash: activation.codehash,
-            max_wasm_size: arb_replay::programs::PREPARE_MAX_WASM_SIZE,
             page_limit: u32::from(activation.page_limit),
-            debug: u32::from(activation.debug),
-            stylus_version: u32::from(activation.stylus_version),
-        }),
+            debug: activation.debug,
+            stylus_version: activation.stylus_version,
+            ..*prepare
+        },
         "guest passed unexpected program_prepare arguments"
     );
+    assert_executes_natively(&chain, &stdout);
 }
 
+/// The guest activates a program the host rejects, and the activation reverts.
 #[test]
 #[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
 fn replay_wasm_surfaces_activation_errors() {
-    let wasm = build_wasm(&[]);
-    let mut store = Store::default();
-    let func_env = FunctionEnv::new(
-        &mut store,
-        RunnerEnv {
-            fail_activation: true,
-            ..RunnerEnv::default()
-        },
+    let chain = stylus_chain(&[StylusTx::Activate(INVALID)]);
+    let (stdout, host) = run_over(&chain);
+
+    assert_eq!(
+        host.activations
+            .iter()
+            .map(|call| &call.wasm)
+            .collect::<Vec<_>>(),
+        [&wasm_at(INVALID)],
+        "guest activated something other than the invalid fixture"
+    );
+    assert!(
+        stdout.contains("statuses [1, 0]"),
+        "the activation did not revert: {stdout:?}"
+    );
+    assert_executes_natively(&chain, &stdout);
+}
+
+/// The callee runs on top of the parked caller and is popped first; the caller
+/// then resumes on the request id it was issued before the callee started.
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_runs_a_nested_stylus_program() {
+    let calldata = [SLOT.as_slice(), CALLEE.as_slice()].concat();
+    let chain = stylus_chain(&[
+        StylusTx::Activate(CALLEE),
+        StylusTx::Activate(CALLER),
+        StylusTx::Call(CALLER, calldata.clone().into()),
+    ]);
+    let (stdout, host) = run_over(&chain);
+
+    let [callee, caller] = host.activations.as_slice() else {
+        panic!("guest activated {:?}", host.activations);
+    };
+    let (callee, caller) = (module_hash(callee), module_hash(caller));
+    let [outer, inner] = host.new_programs.as_slice() else {
+        panic!("guest linked {:?}", host.new_programs);
+    };
+    assert_eq!(
+        (outer.module_hash, outer.calldata.as_slice()),
+        (caller, calldata.as_slice()),
+        "guest linked an unexpected caller"
+    );
+    assert_eq!(
+        (inner.module_hash, inner.calldata.as_slice()),
+        (callee, calldata.as_slice()),
+        "guest linked an unexpected callee"
     );
 
-    let instance = instantiate_guest(&mut store, &wasm, &func_env);
-    let trap = run_guest(&mut store, &instance)
-        .expect_err("guest must not report success when activation fails");
-
-    let stdout = guest_stdout(&store, &func_env);
-    assert!(
-        !stdout.contains("stylus activation: ok"),
-        "guest reported success despite the host failing activation: {stdout:?}"
+    let (call, load, load_done, call_done) = (0x10001, 0x10002, 0x10003, 0x10004);
+    assert_eq!(
+        ignoring_gas(&host.calls),
+        [
+            Call::GetRequest(call),
+            Call::GetRequestData(call),
+            Call::GetRequest(load),
+            Call::GetRequestData(load),
+            Call::SetResponse(SetResponseCall {
+                id: load,
+                gas: 0,
+                result: SLOT_VALUE.to_vec(),
+                raw_data: vec![],
+            }),
+            Call::SendResponse(load),
+            Call::GetRequest(load_done),
+            Call::GetRequestData(load_done),
+            Call::Pop,
+            Call::SetResponse(SetResponseCall {
+                id: call,
+                gas: 0,
+                result: vec![u8::from(EvmApiStatus::Success)],
+                raw_data: SLOT_VALUE.to_vec(),
+            }),
+            Call::SendResponse(call),
+            Call::GetRequest(call_done),
+            Call::GetRequestData(call_done),
+            Call::Pop,
+        ],
+        "guest's nested request loop deviates from CallProgramLoop"
     );
-    assert!(
-        stdout.contains(r#"Activation("mock activation rejection")"#),
-        "host-written error missing from guest output: {stdout:?} (trap: {trap})"
-    );
-    assert!(
-        func_env.as_ref(&store).activation.is_some(),
-        "activation arguments were not recorded"
-    );
+    assert_executes_natively(&chain, &stdout);
 }
 
 #[test]
@@ -1112,7 +907,9 @@ fn replay_wasm_surfaces_activation_errors() {
 fn replay_wasm_executes_the_block() {
     with_classic_guest(|stdout, _env| {
         assert!(
-            stdout.contains("arb-replay executed: ok (txs 2, receipts 2, gas used 22872,"),
+            stdout.contains(
+                "arb-replay executed: ok (txs 2, receipts 2, statuses [1, 1], gas used 22872,"
+            ),
             "guest did not execute the block as expected: {stdout:?}"
         );
     });
