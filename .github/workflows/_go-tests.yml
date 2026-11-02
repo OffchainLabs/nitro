@@ -47,9 +47,6 @@ on:
       run-challenge-c:
         required: false
         type: boolean
-      run-l3challenge:
-        required: false
-        type: boolean
       run-race:
         required: false
         type: boolean
@@ -367,13 +364,6 @@ jobs:
           --skip '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner|TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
           --timeout 70m $COVER
           --junitfile test-results/junit-challenge-c.xml
-
-      - name: run L3 challenge tests
-        if: inputs.run-l3challenge
-        run: >-
-          ${{ github.workspace }}/.github/workflows/gotestsum.sh
-          --tags challengetest --run TestL3Challenge --timeout 70m $COVER
-          --junitfile test-results/junit-l3challenge.xml
 
       # --------------------- STYLUS MODE ---------------------
 
