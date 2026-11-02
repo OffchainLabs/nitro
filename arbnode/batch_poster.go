@@ -146,12 +146,12 @@ type BatchPoster struct {
 	checkEip7623 bool
 	useEip7623   bool
 
-	clockOffset atomic.Int64 // a time.Duration, added by AdvanceClockForTest
+	clockOffsetForTest atomic.Int64 // a time.Duration, added by AdvanceClockForTest
 }
 
 // now is the clock the MaxDelay and MaxEmptyBatchDelay checks read.
 func (b *BatchPoster) now() time.Time {
-	return time.Now().Add(time.Duration(b.clockOffset.Load()))
+	return time.Now().Add(time.Duration(b.clockOffsetForTest.Load()))
 }
 
 // AdvanceClockForTest moves the clock the MaxDelay and MaxEmptyBatchDelay checks read forward by d,
@@ -163,7 +163,7 @@ func (b *BatchPoster) AdvanceClockForTest(_ *testing.T, d time.Duration) {
 	if d < 0 {
 		panic(fmt.Sprintf("AdvanceClockForTest can't move the clock back by %v", -d))
 	}
-	b.clockOffset.Add(int64(d))
+	b.clockOffsetForTest.Add(int64(d))
 }
 
 type l1BlockBound int
