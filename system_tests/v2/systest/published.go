@@ -61,12 +61,12 @@ func lastDockerfileRelease(dockerfile string) (Release, error) {
 	return Release{Tag: m[1], Machine: common.HexToHash(m[3]).Hex(), ArbOS: arbOS}, nil
 }
 
-// WithPublishedMachine deploys and validates on PublishedRelease's machine at the release's
-// ArbOS version. A test that needs another version composes WithModuleRoot itself.
+// WithPublishedMachine deploys and validates on PublishedRelease's machine, at the release's ArbOS
+// version or a lower one a flag names. A test that needs a later version composes WithModuleRoot.
 func WithPublishedMachine() TestOption {
 	r := PublishedRelease()
 	return func(b *builder) {
 		WithModuleRoot(r.Machine)(b)
-		WithArbOS(r.ArbOS)(b)
+		MaxArbOS(r.ArbOS)(b)
 	}
 }

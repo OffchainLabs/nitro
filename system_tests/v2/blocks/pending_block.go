@@ -21,10 +21,7 @@ func testRunPendingBlockTimeAndNumberAdvance(env *systest.Env) {
 
 	_, tx, pendingBlkTimeAndNrAdvanceCheck, err := localgen.DeployPendingBlkTimeAndNrAdvanceCheck(&auth, env.L2.Client)
 	deployBlock := env.L2.HeaderByNumber(env.L2.Succeeds(tx, err).BlockNumber)
-	env.WaitFor("wall clock to pass the deploy block timestamp", func() bool {
-		// #nosec G115 -- current Unix time is non-negative
-		return uint64(time.Now().Unix()) > deployBlock.Time
-	})
+	env.WaitForWallClock(time.Unix(int64(deployBlock.Time)+1, 0)) // #nosec G115 -- block timestamps fit in int64
 
 	env.L2.Succeeds(pendingBlkTimeAndNrAdvanceCheck.IsAdvancing(&auth))
 }

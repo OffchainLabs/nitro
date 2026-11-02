@@ -258,8 +258,9 @@ type BlockFilter interface {
 type SequencingHooks interface {
 	TxFilter
 	BlockFilter
-	// NextTxToSequence returns the next tx to include, or nil when done.
-	NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error)
+	// NextTxToSequence returns the next tx to include, or nil when done. newHeader is the block
+	// under construction and statedb its live state, with the txs accepted so far applied.
+	NextTxToSequence(newHeader *types.Header, statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error)
 	// CanDiscardTx returns whether failed txs can be excluded from the block.
 	// This is a static property of the implementing type (true for sequencer, false for replay).
 	CanDiscardTx() bool
@@ -267,9 +268,8 @@ type SequencingHooks interface {
 	// rolling back a group of transactions (user tx + its scheduled redeems).
 	SupportsGroupRollback() bool
 	// TxSucceeded records that the last user tx from NextTxToSequence executed successfully
-	// (for a tx with scheduled redeems: once its whole group did). The block processor fills
-	// exec's Header, Tx and Receipt; they point at live block state, which the block
-	// processor keeps modifying until the block is finished.
+	// (for a tx with scheduled redeems: once its whole group did). exec points at live block
+	// state and must not be retained past the call.
 	TxSucceeded(exec TxExecution)
 	// TxFailed records an error for the last user tx from NextTxToSequence.
 	TxFailed(error)
@@ -283,7 +283,7 @@ type NoopSequencingHooks struct {
 	scheduledTxsCount int
 }
 
-func (n *NoopSequencingHooks) NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
+func (n *NoopSequencingHooks) NextTxToSequence(newHeader *types.Header, statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
 	// This is not supposed to happen, if so we have a bug
 	if n.scheduledTxsCount > len(n.txs) {
 		return nil, nil, errors.New("noopTxScheduler: requested too many transactions")
@@ -463,7 +463,7 @@ func ProduceBlockAdvanced(
 				emitGroupAccepted()
 			}
 			var conditionalOptions *arbitrum_types.ConditionalOptions
-			tx, conditionalOptions, err = sequencingHooks.NextTxToSequence(statedb, buildState.blockGasLeft)
+			tx, conditionalOptions, err = sequencingHooks.NextTxToSequence(header, buildState.statedb, buildState.blockGasLeft)
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("error fetching next transaction to sequence, userTxsProcessed: %d, err: %w", buildState.userTxsProcessed, err)
 			}

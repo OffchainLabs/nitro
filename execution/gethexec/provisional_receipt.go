@@ -8,24 +8,19 @@ import (
 	"math/big"
 	"slices"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos"
 )
 
-// marshalProvisionalReceipt renders the receipt of a transaction that has executed but whose
-// block is not finished: the same fields eth_getTransactionReceipt returns, with an all-zero
-// blockHash (at the top level and in each log), since the real one does not exist yet, plus
-// "provisional": true and the sequencer's own facts. The block can still fail afterwards. The
-// block builder keeps modifying the live receipt and header until the block is done, so the
-// map copies every slice and big.Int it embeds and shares no mutable memory with them.
-func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.ChainConfig) map[string]interface{} {
+// marshalProvisionalReceipt renders the receipt as eth_getTransactionReceipt does, with a zero
+// blockHash and "provisional": true, copying everything it embeds from the live receipt.
+func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.JsonReceipt {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	headerInfo := types.DeserializeHeaderExtraInformation(header)
-	signer := types.MakeSigner(chainConfig, header.Number, header.Time, headerInfo.ArbOSFormatVersion)
 	from, _ := types.Sender(signer, tx)
 	txIndex := hexutil.Uint64(receipt.TransactionIndex)
 
@@ -48,7 +43,7 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.Chai
 		})
 	}
 
-	fields := map[string]interface{}{
+	fields := arbitrum_types.JsonReceipt{
 		"provisional":       true,
 		"blockHash":         common.Hash{},
 		"blockNumber":       hexutil.Uint64(header.Number.Uint64()),
@@ -75,8 +70,8 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.Chai
 	if receipt.ContractAddress != (common.Address{}) {
 		fields["contractAddress"] = receipt.ContractAddress
 	}
-	if exec.PGARound != 0 {
-		fields["pgaRound"] = hexutil.Uint64(exec.PGARound)
+	if pgaRound != 0 {
+		fields["pgaRound"] = hexutil.Uint64(pgaRound)
 	}
 	return fields
 }

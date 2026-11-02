@@ -9,24 +9,22 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
 func init() {
 	systest.Test(testRunStaticForwarder, noBatchPoster, systest.WithRPCEndpoints(),
-		systest.WithMultiNode(systest.FollowerExecConfig(func(c *gethexec.Config, env *systest.Env) {
-			c.ForwardingTarget = env.L2.HTTPEndpoint()
+		systest.WithL1(), systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
+			c.Exec.ForwardingTarget = env.L2.HTTPEndpoint()
 		})))
 	systest.Test(testRunSetForwardToWhilePaused, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
-		systest.WithMultiNode(systest.FollowerSequences(),
-			systest.FollowerExecConfig(func(c *gethexec.Config, _ *systest.Env) {
-				c.Sequencer.MaxBlockSpeed = 100 * time.Millisecond
+		systest.WithL1(), systest.WithFollower(systest.Sequences(),
+			systest.Config(func(c *systest.NodeConfig, _ *systest.Env) {
+				c.Exec.Sequencer.MaxBlockSpeed = 100 * time.Millisecond
 			})))
 }
 
-var noBatchPoster = systest.WithNodeConfigOverride(func(c *arbnode.Config) { c.BatchPoster.Enable = false })
+var noBatchPoster = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false })
 
 func testRunStaticForwarder(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
@@ -42,7 +40,7 @@ func testRunStaticForwarder(env *systest.Env) {
 }
 
 func testRunSetForwardToWhilePaused(env *systest.Env) {
-	env.L2.ExecNode.Pause()
+	env.L2.Internals().Exec.Pause()
 	env.L2.Info.GenerateAccount("User2")
 	user2 := env.L2.Info.GetAddress("User2")
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
@@ -50,7 +48,7 @@ func testRunSetForwardToWhilePaused(env *systest.Env) {
 	env.ErrorContains(env.L2.Client.SendTransaction(env.Ctx, tx), context.DeadlineExceeded.Error(),
 		"a paused sequencer with no forwarder accepted the tx")
 
-	sequencer := env.L2.ExecNode.Sequencer
+	sequencer := env.L2.Internals().Exec.Sequencer
 	queuedBefore := sequencer.QueuedTxCount()
 	var sent atomic.Bool
 	var sendErr error
@@ -62,13 +60,11 @@ func testRunSetForwardToWhilePaused(env *systest.Env) {
 	})
 	// A resend that reaches the sequencer after ForwardTo skips the queue this scenario drains.
 	// queuedBefore counts the tx that the timed-out send above left in the queue.
-	env.WaitFor("the resent tx in the sequencer queue", func() bool {
-		return sent.Load() || sequencer.QueuedTxCount() > queuedBefore
-	})
+	env.L2.WaitForSequencerQueue(queuedBefore + 1)
 	if sent.Load() {
 		env.True(false, "the resent tx left the paused sequencer with result %v instead of staying in the queue", sendErr)
 	}
-	env.Require(env.L2.ExecNode.ForwardTo(env.Follower().HTTPEndpoint()), "ForwardTo")
+	env.Require(env.L2.Internals().Exec.ForwardTo(env.Follower().HTTPEndpoint()), "ForwardTo")
 	g.Wait()
 
 	env.L2.RequireNoReceipt(tx)

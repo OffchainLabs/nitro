@@ -43,9 +43,6 @@ type FullSequencingHooks struct {
 	blockFilter           arbos.BlockFilter // only used in testing
 	transactionFeedServer transactionBroadcaster
 	ordererStatus         ordererStatus
-	// chainConfig builds the signer for a provisional receipt; nil where no submitter waits
-	// for execution.
-	chainConfig *params.ChainConfig
 }
 
 var _ BlockSequencingHooks = (*FullSequencingHooks)(nil)
@@ -55,14 +52,12 @@ func MakeSequencingHooks(
 	maxSequencedTxsSize int,
 	txFilter arbos.TxFilter,
 	transactionFeedServer transactionBroadcaster,
-	chainConfig *params.ChainConfig,
 ) *FullSequencingHooks {
 	return &FullSequencingHooks{
 		fetcher:               fetcher,
 		maxSequencedTxsSize:   maxSequencedTxsSize,
 		txFilter:              txFilter,
 		transactionFeedServer: transactionFeedServer,
-		chainConfig:           chainConfig,
 	}
 }
 
@@ -79,7 +74,7 @@ func makeZeroTxSizeSequencingHooks(
 	for _, tx := range txes {
 		items = append(items, newBaseTxQueueItem(tx))
 	}
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: items}, math.MaxInt, txFilter, transactionFeedServer, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: items}, math.MaxInt, txFilter, transactionFeedServer)
 	hooks.blockFilter = blockFilter
 	return hooks
 }
@@ -117,21 +112,14 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 		s.fetcher.OnTxInclusion(queueItem)
 		// Only successful txs consume the block's size budget.
 		s.sequencedTxsSizeSoFar += queueItem.txSize
-		// A submitter waiting for execution gets its answer now, before the block is done.
-		// The block builder filled the block facts; the sequencer adds its own and marshals
-		// the receipt here, which is cheap (the sender is cached on the tx) and copies what it
-		// embeds, because the builder keeps modifying the live receipt. Nothing is done for
-		// other submissions.
 		if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
-			exec.PGARound = s.currentPGARound()
 			exec.Timeboosted = queueItem.isTimeboosted
-			queueItem.publishExecution(submissionResult{Receipt: marshalProvisionalReceipt(&exec, s.chainConfig)})
+			signer := types.LatestSignerForChainID(exec.Tx.ChainId())
+			queueItem.publishExecution(submissionResult{Receipt: marshalProvisionalReceipt(&exec, signer, s.currentPGARound())})
 		}
 	}
 }
 
-// currentPGARound returns the round the block's auction is in, or 0 when the fetcher is not
-// the PGA orderer.
 func (s *FullSequencingHooks) currentPGARound() uint64 {
 	if pgaOrderer, ok := s.fetcher.(*pgaTxOrderer); ok {
 		return pgaOrderer.CurrentRound()
@@ -139,17 +127,12 @@ func (s *FullSequencingHooks) currentPGARound() uint64 {
 	return 0
 }
 
-// TxFailed records the error and answers a submitter waiting for execution right away. A
-// nonce ahead of the sender's is the exception: EndSequencing parks such a tx until the gap
-// closes and it is tried again, so the submitter keeps waiting for that later attempt or the
-// parking timeout. Like the early receipt, the early error is provisional: a block-level
-// outcome decided afterwards is not reported.
 func (s *FullSequencingHooks) TxFailed(err error) {
 	if !s.setLastTxResult(err) {
 		return
 	}
 	queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
-	if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution && !isNonceTooHigh(err) {
+	if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 		queueItem.publishExecution(submissionResult{Err: err})
 	}
 }
@@ -190,12 +173,12 @@ func (s *FullSequencingHooks) TxAccepted(header *types.Header, tx *types.Transac
 
 // NextTxToSequence returns the next transaction to include in the block, or nil when the block is done.
 // The fetcher decides how to handle a tx too big for the remaining size or gas budget.
-func (s *FullSequencingHooks) NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
+func (s *FullSequencingHooks) NextTxToSequence(newHeader *types.Header, statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
 	// This is not supposed to happen, if so we have a bug
 	if n := len(s.sequencedTxs); n > 0 && errors.Is(s.sequencedTxs[n-1].err, txNotFinalized) {
 		return nil, nil, fmt.Errorf("NextTxToSequence called before the block processor reported tx %s's result", s.sequencedTxs[n-1].queueItem.tx.Hash())
 	}
-	item, finishReason := s.fetcher.NextQueueItem(statedb, s.maxSequencedTxsSize-s.sequencedTxsSizeSoFar, blockGasLeft)
+	item, finishReason := s.fetcher.NextQueueItem(newHeader, statedb, s.maxSequencedTxsSize-s.sequencedTxsSizeSoFar, blockGasLeft)
 	if finishReason != fetchedTx {
 		s.ordererStatus = finishReason
 		return nil, nil, nil

@@ -15,9 +15,8 @@ import (
 	"unicode"
 
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/params/forks"
 
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
@@ -52,9 +51,7 @@ type builder struct {
 	exclusive        bool
 	logCapture       containers.Option[slog.Level]
 
-	requiredL1Fork       containers.Option[forks.Fork]
-	l1GenesisOverrides   map[string]any
-	l1HTTP               bool
+	l1Spec               l1Spec
 	moduleRoot           string
 	validator            containers.Option[ValidatorKind]
 	chainTipRecorder     bool
@@ -124,16 +121,32 @@ func (b *builder) validate() {
 	if b.maxArbOS != 0 && b.minArbOS > b.maxArbOS {
 		panic(fmt.Sprintf("systest: MinArbOS(%d) > MaxArbOS(%d)", b.minArbOS, b.maxArbOS))
 	}
-	if b.validator.IsSome() && !b.validates() {
+	for _, v := range b.declaredArbOS() {
+		if v < b.minArbOS {
+			panic(fmt.Sprintf("systest: ArbOS %d is below MinArbOS(%d)", v, b.minArbOS))
+		}
+		if b.maxArbOS != 0 && v > b.maxArbOS {
+			panic(fmt.Sprintf("systest: ArbOS %d is above MaxArbOS(%d)", v, b.maxArbOS))
+		}
+	}
+	if b.validator.IsSome() && !b.usesValnode() {
 		panic("systest: WithValidatorKind requires a validating node")
 	}
-	if _, ok := b.dims[axisValidator]; ok && !b.validates() {
+	if _, ok := b.dims[axisValidator]; ok && !b.usesValnode() {
 		panic("systest: MatrixValidatorKind requires a validating node")
 	}
-	if b.chainTipRecorder && !b.validates() {
+	if b.chainTipRecorder && !b.usesValnode() {
 		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
+	for _, n := range append([]nodeSpec{b.sequencer}, b.followers...) {
+		if n.validates && n.validatesOnRequest {
+			panic("systest: Validates conflicts with ValidatesOnRequest, which runs no block validator")
+		}
+	}
 	for _, f := range b.followers {
+		if f.validatesOnRequest && f.execClientOnly {
+			panic("systest: ValidatesOnRequest conflicts with ExecutionClientOnly, whose consensus has no execution recorder")
+		}
 		if f.validates && f.execClientOnly {
 			role := "Validates"
 			if f.stakes {
@@ -155,7 +168,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.validates || f.sequences || f.execClientOnly || f.addressFilter || f.stakes {
+		if f.usesValnode() || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -164,9 +177,8 @@ func (b *builder) validate() {
 // hasParentChain reports whether the test asked for a parent chain, or for anything that
 // needs one.
 func (b *builder) hasParentChain() bool {
-	return b.l1 || b.validates() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
-		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != "" ||
-		b.da.IsSome() || len(b.dims[axisDA]) > 0
+	return b.l1 || b.usesValnode() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
+		b.moduleRoot != "" || b.da.IsSome() || len(b.dims[axisDA]) > 0
 }
 
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
@@ -190,9 +202,17 @@ func (b *builder) validates() bool {
 	return b.sequencer.validates || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.validates })
 }
 
+// usesValnode reports whether any node connects to a valnode, with or without a block validator.
+func (b *builder) usesValnode() bool {
+	return b.sequencer.usesValnode() || slices.ContainsFunc(b.followers, nodeSpec.usesValnode)
+}
+
 // harnessChecks returns the checks the test's nodes imply, in the order they run.
 func (b *builder) harnessChecks() []Hook {
 	var checks []Hook
+	if slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.startsLater }) {
+		checks = append(checks, requireStarted)
+	}
 	if b.validates() {
 		checks = append(checks, validateToHead)
 	}
@@ -220,7 +240,7 @@ func (b *builder) stakers() int {
 }
 
 func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
-	if !b.validates() {
+	if !b.usesValnode() {
 		return containers.None[ValidatorKind]()
 	}
 	return containers.Some(b.validator.UnwrapOr(ValidatorJIT))
@@ -229,7 +249,7 @@ func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
 // usesChainTipRecorder reports whether this cell validates on the chain-tip block recorder. Call
 // it after mergeParams, so an unpinned scheme has resolved to the cell's.
 func (b *builder) usesChainTipRecorder() bool {
-	return b.validates() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
+	return b.usesValnode() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) (reason string, optedOut bool) {
@@ -272,8 +292,8 @@ func (b *builder) conflictReason(sp scheduleParams) string {
 	if b.dbEngine.IsSome() && sp.DBEngine.IsSome() && b.dbEngine.Unwrap() != sp.DBEngine.Unwrap() {
 		return fmt.Sprintf("db engine %q conflicts with db engine pin %q", b.dbEngine.Unwrap(), sp.DBEngine.Unwrap())
 	}
-	if b.requiredL1Fork.IsSome() {
-		want := b.requiredL1Fork.Unwrap()
+	if b.l1Spec.requiredFork.IsSome() {
+		want := b.l1Spec.requiredFork.Unwrap()
 		// An unresolvable L1 fork fails the test in createL1Chain. A skip would hide the bad
 		// value. A panic here would stop every test in the binary.
 		if got, err := externall1.ForkFromEnv(); err == nil && got != want {
@@ -299,6 +319,26 @@ func defaultArbOSVersion() uint64 {
 	return params.MaxDebugArbosVersionSupported
 }
 
+// declaredArbOS returns the versions the test's own WithArbOS or MatrixArbOS runs it at.
+func (b *builder) declaredArbOS() []uint64 {
+	if b.arbOS.IsSome() {
+		return []uint64{b.arbOS.Unwrap()}
+	}
+	var out []uint64
+	for _, variant := range b.dims[axisArbOS] {
+		var cell builder
+		variant.apply(&cell)
+		out = append(out, cell.arbOS.Unwrap())
+	}
+	return out
+}
+
+// ceilingBelowDefault reports whether MaxArbOS moves a run that nothing pins. A floor never moves
+// one, because the default is the highest version MinArbOS accepts.
+func (b *builder) ceilingBelowDefault() bool {
+	return b.maxArbOS != 0 && b.maxArbOS < defaultArbOSVersion()
+}
+
 // raceEnabled reports whether the binary was built with the race detector.
 // Read once from build settings, so no build-tagged files are needed.
 var raceEnabled = func() bool {
@@ -318,6 +358,9 @@ var raceEnabled = func() bool {
 func (b *builder) mergeParams(sp scheduleParams) {
 	if b.arbOS.IsNone() {
 		b.arbOS = sp.ArbOS
+	}
+	if b.arbOS.IsNone() && b.ceilingBelowDefault() {
+		b.arbOS = containers.Some(b.maxArbOS)
 	}
 	if b.stateScheme.IsNone() {
 		b.stateScheme = sp.resolvedScheme()
@@ -362,11 +405,12 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
 		arbOSInit:          b.arbOSInit,
-		l1GenesisOverrides: b.l1GenesisOverrides,
-		l1HTTP:             b.l1HTTP,
+		l1GenesisOverrides: b.l1Spec.genesisOverrides,
+		l1HTTP:             b.l1Spec.http,
 		parentChain:        b.hasParentChain(),
 		moduleRoot:         b.moduleRoot,
 		Validate:           b.sequencer.validates,
+		validatesOnRequest: b.sequencer.validatesOnRequest,
 		validator:          b.resolvedValidator(),
 		ChainTipRecorder:   b.usesChainTipRecorder(),
 		fastConfirm:        b.fastConfirm,

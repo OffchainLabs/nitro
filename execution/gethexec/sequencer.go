@@ -352,10 +352,9 @@ func (o orderingStrategy) String() string {
 	}
 }
 
-// submissionResult is the execution answer of a ProvisionalReceiptAtExecution submission: the
-// marshalled provisional receipt, or the error that ended the attempt.
+// submissionResult is the execution answer of a ProvisionalReceiptAtExecution submission.
 type submissionResult struct {
-	Receipt map[string]interface{}
+	Receipt arbitrum_types.JsonReceipt
 	Err     error
 }
 
@@ -424,22 +423,17 @@ func newAuctionResolutionTxQueueItem(tx *types.Transaction) txQueueItem {
 	return item
 }
 
-// publishExecution answers a ProvisionalReceiptAtExecution submitter with the tx's execution
-// outcome, once; later answers are dropped. Other submitters have no execution channel. The
-// channel has capacity one and is closed after the send, so the sequencer never blocks.
+// publishExecution answers a ProvisionalReceiptAtExecution submitter; a full channel drops the
+// answer, so the sequencer never blocks.
 func (i *txQueueItem) publishExecution(res submissionResult) {
 	select {
 	case i.executionChan <- res:
-		// Sent successfully.
 	default:
-		// Can't send immediately; skip it.
 	}
 }
 
-// returnResultMaybeLog reports the terminal result. This is the one point every path goes
-// through (block completion, rejection, queue timeout, forwarding, shutdown). It also answers
-// an execution waiter that nothing answered at execution. A second terminal call is a bug and
-// is logged when outputLog is set.
+// returnResultMaybeLog reports the terminal result once; a second call is a bug, logged when
+// outputLog is set.
 func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	if i.returnedResult.Swap(true) {
 		if outputLog {
@@ -454,11 +448,6 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	}
 	i.resultChan <- err
 	close(i.resultChan)
-	// This guards a runtime condition which is not possible in practice. A nil error here indicates
-	// that the tx completed without an execution result, which should not happen.
-	if err == nil {
-		err = sequencerInternalError
-	}
 	i.publishExecution(submissionResult{Err: err})
 }
 
@@ -617,6 +606,9 @@ type Sequencer struct {
 
 	pendingDelayedMsgCommit bool
 
+	// forwardingPass is set while backgroundForwarder runs, when txs it drained may sit in no queue.
+	forwardingPass atomic.Bool
+
 	eventFilter *eventfilter.EventFilter
 	// Set once at construction; atomic only so the test-only setter can swap
 	// it while background readers (e.g. the filter-set reporting loop) run.
@@ -722,14 +714,11 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// PublishTransaction forwards while this sequencer is on standby. Locally it queues tx and
-// waits as params.WaitMode names: for the terminal result, or, with
-// ProvisionalReceiptAtExecution, for the first of the execution answer and the terminal
-// result. The queued tx lives as long as this call: returning withdraws it, so a tx answered at
-// execution is dropped if its block is retried. Its nonce reservation ends only when the queue
-// item returns its result, not when this call returns.
-// params.Timeout bounds the wait; zero leaves the queue timeout and the abort deadline.
-func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
+// PublishTransaction forwards while this sequencer is on standby. The queued tx lives as long
+// as this call: returning withdraws it, so a tx answered at execution is dropped if its block
+// is retried. Its nonce stays reserved until the queue item returns its result. A zero
+// params.Timeout leaves the queue timeout and the abort deadline.
+func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
 		// ErrNoSequencer: the forwarder was disabled before sending, so the tx is not sent yet.
@@ -776,13 +765,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	// Just to be safe, make sure we don't run over twice the queue timeout
 	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout*2)
 	defer cancel()
-	// The request timeout withdraws a tx that has not been answered in time.
 	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(parentCtx, params.Timeout)
 	defer cancelWait()
 
 	if executionChan != nil {
-		// We wait on executionChan or resultChan, waiting on both creates a race condition.
-		// Go doesn't have syntax like rust's select! macro, so we nil out resultChan to avoid selecting it.
+		// A nil channel is never selected: a sync submitter waits on executionChan alone.
 		resultChan = nil
 	}
 	select {
@@ -791,7 +778,8 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 			return nil, res.Err
 		}
 		if res.Receipt == nil {
-			return nil, errors.New("execution result carried no receipt")
+			log.Error("transaction completed without an execution answer for its sync submitter", "txHash", tx.Hash())
+			return nil, sequencerInternalError
 		}
 		return res.Receipt, nil
 	case err := <-resultChan:
@@ -900,9 +888,8 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 	return s.expressLaneService.SequenceExpressLaneSubmission(msg)
 }
 
-// PublishTimeboostedTransaction queues an express lane tx. The express lane service only
-// needs the enqueue result, so nothing reads the result channel, and queueCtx bounds both
-// the enqueue and the queued tx's life.
+// PublishTimeboostedTransaction returns once tx is queued; nothing reads its result, and
+// queueCtx bounds the queued tx's life.
 func (s *Sequencer) PublishTimeboostedTransaction(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	resultChan := make(chan error, 1)
 	params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion, Conditional: options}
@@ -914,6 +901,12 @@ func (s *Sequencer) currentSigner() types.Signer {
 	header := s.execEngine.bc.CurrentBlock()
 	arbosVersion := types.DeserializeHeaderExtraInformation(header).ArbOSFormatVersion
 	return types.MakeSigner(s.execEngine.bc.Config(), header.Number, header.Time, arbosVersion)
+}
+
+func (s *Sequencer) nextBlockSigner(latestHeader *types.Header) types.Signer {
+	nextHeaderNumber := arbmath.BigAdd(latestHeader.Number, common.Big1)
+	arbosVersion := types.DeserializeHeaderExtraInformation(latestHeader).ArbOSFormatVersion
+	return types.MakeSigner(s.execEngine.bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
 }
 
 func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- error, executionChan chan<- submissionResult, isExpressLaneController bool) error {
@@ -976,14 +969,6 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 }
 
 func (s *Sequencer) PreTxFilter(_ *params.ChainConfig, header *types.Header, statedb *state.StateDB, _ *arbosState.ArbosState, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, sender common.Address, l1Info *arbos.L1Info, positionInBlock int) error {
-	if s.nonceCache.Caching() {
-		stateNonce := s.nonceCache.Get(header, statedb, sender)
-		err := MakeNonceError(sender, tx.Nonce(), stateNonce)
-		if err != nil {
-			nonceCacheRejectedCounter.Inc(1)
-			return err
-		}
-	}
 	if options != nil {
 		err := options.Check(l1Info.L1BlockNumber(), header.Time, statedb)
 		if err != nil {
@@ -1224,12 +1209,10 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 		return false
 	}
 	var err error
-	var receipt map[string]interface{}
+	var receipt arbitrum_types.JsonReceipt
 	if item.isAuctionResolution {
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {
-		// A drained item is re-sent as it was submitted, so a sync waiter gets the target's
-		// provisional receipt; the terminal result below covers everything else.
 		receipt, err = forwarder.PublishTransaction(item.ctx, item.tx, item.params)
 	}
 	if errors.Is(err, ErrNoSequencer) {
@@ -1265,66 +1248,6 @@ func (s *Sequencer) expireNonceFailures() {
 			queueItem.returnResultMaybeLog(failure.nonceErr, true)
 		}
 	}
-}
-
-// There's no guarantee that returned tx nonces will be correct
-func (s *Sequencer) precheckNonces(queueItems []txQueueItem, latestHeader *types.Header, latestState *state.StateDB) []txQueueItem {
-	bc := s.execEngine.bc
-	nextHeaderNumber := arbmath.BigAdd(latestHeader.Number, common.Big1)
-	arbosVersion := types.DeserializeHeaderExtraInformation(latestHeader).ArbOSFormatVersion
-	signer := types.MakeSigner(bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
-	outputQueueItems := make([]txQueueItem, 0, len(queueItems))
-	pendingNonces := make(map[common.Address]uint64)
-	for _, queueItem := range queueItems {
-		tx := queueItem.tx
-		sender, err := types.Sender(signer, tx)
-		if err != nil {
-			queueItem.returnResult(err)
-			continue
-		}
-		stateNonce := latestState.GetNonce(sender)
-		pendingNonce, pending := pendingNonces[sender]
-		if !pending {
-			pendingNonce = stateNonce
-		}
-		txNonce := tx.Nonce()
-		if txNonce == pendingNonce {
-			pendingNonces[sender] = txNonce + 1
-			if txNonce > stateNonce {
-				// The predecessor is in this batch, park the successor so PostTxFilter can revive it
-				// the moment the predecessor lands
-				s.nonceFailures.Add(NonceError{sender, txNonce, stateNonce}, queueItem)
-				continue
-			}
-		} else if txNonce < stateNonce || txNonce > pendingNonce {
-			// It's impossible for this tx to succeed so far,
-			// because its nonce is lower than the state nonce
-			// or higher than the highest tx nonce we've seen.
-			err := MakeNonceError(sender, txNonce, stateNonce)
-			if errors.Is(err, core.ErrNonceTooHigh) {
-				var nonceError NonceError
-				if !errors.As(err, &nonceError) {
-					log.Warn("unreachable nonce error is not nonceError")
-					continue
-				}
-				// Retry this transaction if its predecessor appears
-				s.nonceFailures.Add(nonceError, queueItem)
-				continue
-			} else if err != nil {
-				nonceCacheRejectedCounter.Inc(1)
-				queueItem.returnResult(err)
-				continue
-			} else {
-				log.Warn("unreachable nonce err == nil condition hit in precheckNonces")
-			}
-		}
-		// If neither if condition was hit, then txNonce >= stateNonce && txNonce < pendingNonce
-		// This tx might still go through if previous txs fail.
-		// We'll include it in the output queue in case that happens.
-		outputQueueItems = append(outputQueueItems, queueItem)
-	}
-	nonceFailureCacheSizeGauge.Update(int64(s.nonceFailures.Len()))
-	return outputQueueItems
 }
 
 // drainQueueItems drains the queues in priority order (auction resolution, then retry, then
@@ -1419,14 +1342,10 @@ func (s *Sequencer) drainAndValidateQueueItems(config *SequencerConfig, currentH
 	return queueItems
 }
 
-func (s *Sequencer) drainValidatedTxs(latestHeader *types.Header, statedb *state.StateDB, baseFee *big.Int, maxQueueItems int) []txQueueItem {
+func (s *Sequencer) drainValidatedTxs(latestHeader *types.Header, baseFee *big.Int, maxQueueItems int) []txQueueItem {
 	// This config snapshot can lag the block creator's if a hot reload lands in between, so the
 	// drain may validate with different limits than the rest of the block; that's acceptable.
-	queueItems := s.drainAndValidateQueueItems(s.config(), latestHeader, baseFee, maxQueueItems)
-	if len(queueItems) == 0 {
-		return nil
-	}
-	return s.precheckNonces(queueItems, latestHeader, statedb)
+	return s.drainAndValidateQueueItems(s.config(), latestHeader, baseFee, maxQueueItems)
 }
 
 func readBaseFeeAndCollectTips(statedb *state.StateDB) (*big.Int, bool, error) {
@@ -1463,6 +1382,7 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		maxBlockTxCandidates: config.MaxBlockTxCandidates,
 		maxBlockSpeed:        config.MaxBlockSpeed,
 		maxTxDataSize:        config.MaxTxDataSize,
+		nonces:               newNonceChecker(s.nextBlockSigner(latestHeader), s.nonceCache, s.nonceFailures),
 	}
 	var (
 		strategy orderingStrategy
@@ -1486,7 +1406,7 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 		s.blockTxOrderer = containers.None[txOrderer]()
 	}()
 
-	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer, statedb)
+	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer)
 	if s.pendingQueueItemsResults == nil {
 		s.dataLimitedBlockStreak = 0
 	}
@@ -1501,7 +1421,7 @@ func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.S
 
 // createBlockWithTxOrderer creates one block from the txs yielded by the orderer; split from
 // createBlockWithRegularTxs so tests can inject the orderer.
-func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrderer, statedb *state.StateDB) (sequencedMsg *execution.SequencedMsg, throttleRegularSequencingFor time.Duration) {
+func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrderer) (sequencedMsg *execution.SequencedMsg, throttleRegularSequencingFor time.Duration) {
 	s.pendingQueueItemsResults = nil
 	forwarder := s.getForwarder()
 
@@ -1546,11 +1466,10 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		return nil, config.MaxBlockSpeed
 	}
 
-	// Reset the nonce cache before the nonce precheck inside the orderer's StartBlock drain.
 	s.nonceCache.Resize(config.NonceCacheSize) // Would probably be better in a config hook but this is basically free
 	s.nonceCache.BeginNewBlock()
 
-	if !orderer.StartBlock(statedb) {
+	if !orderer.StartBlock() {
 		return nil, orderer.BlockInterval()
 	}
 
@@ -1559,7 +1478,6 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		config.MaxTxDataSize,
 		s,
 		s.execEngine.transactionBroadcaster,
-		s.execEngine.bc.Config(),
 	)
 
 	timestamp := time.Now().Unix()
@@ -1733,11 +1651,6 @@ func (s *Sequencer) EndSequencing(ctx context.Context, errWhileSequencing error)
 			if errors.Is(err, core.ErrIntrinsicGas) {
 				// Strip additional information, as it's incorrect due to L1 data gas.
 				err = core.ErrIntrinsicGas
-			}
-			var nonceError NonceError
-			if errors.As(err, &nonceError) && nonceError.txNonce > nonceError.stateNonce {
-				s.nonceFailures.Add(nonceError, queueItem)
-				continue
 			}
 			queueItem.returnResult(err)
 		}
@@ -1931,6 +1844,10 @@ func (s *Sequencer) backgroundForwarder(_ context.Context) time.Duration {
 	sequencerQueueGauge.Update(txQueueLen)
 	sequencerQueueHistogram.Update(txQueueLen)
 
+	// Set before reading the forwarder, because an Activate between that read and the drain still
+	// leaves the drained txs outside every queue until the disabled forwarder hands them back.
+	s.forwardingPass.Store(true)
+	defer s.forwardingPass.Store(false)
 	forwarder := s.getForwarder()
 	if forwarder != nil {
 		queueItems := s.drainQueueItems(math.MaxInt)
@@ -2061,10 +1978,22 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
-// WaitForSequencingPassForTesting blocks until any in-flight sequencing turn has finished, so a
-// test can assert on what that turn did. Tests do not need it after Pause, which waits already.
-func (s *Sequencer) WaitForSequencingPassForTesting() {
-	s.waitForInFlightSequencingTurn()
+// QuiescentForTesting reports whether no regular tx is queued or being forwarded, and no sequencing
+// turn is running or waiting for EndSequencing. Parked nonce failures wait for their predecessor
+// and don't count.
+func (s *Sequencer) QuiescentForTesting() bool {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs() &&
+		!s.forwardingPass.Load()
+}
+
+// PendingRegularTxCountForTesting returns how many regular txs wait in the incoming, retry, and
+// auction resolution queues. Parked nonce failures don't count.
+func (s *Sequencer) PendingRegularTxCountForTesting() int {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.pendingRegularTxCount()
 }
 
 func (s *Sequencer) OrderingStrategyForTesting() string {
@@ -2089,9 +2018,11 @@ func (s *Sequencer) TakeBlockThrottlesForTesting() map[common.Hash]time.Duration
 }
 
 func (s *Sequencer) hasPendingRegularTxs() bool {
-	return s.txRetryQueue.Len() > 0 ||
-		len(s.txQueue) > 0 ||
-		len(s.timeboostAuctionResolutionTxQueue) > 0
+	return s.pendingRegularTxCount() > 0
+}
+
+func (s *Sequencer) pendingRegularTxCount() int {
+	return s.txRetryQueue.Len() + len(s.txQueue) + len(s.timeboostAuctionResolutionTxQueue)
 }
 
 // DigestMessage ensures the engine call doesn't race with sequencing.

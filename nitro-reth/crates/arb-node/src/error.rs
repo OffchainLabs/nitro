@@ -3,12 +3,11 @@
 //! Error types for the arb-node launcher and genesis flows.
 //!
 //! Replaces the historical `Result<_, String>` plumbing through the
-//! persistence-thread channel, the parallel-state-root callback, and the
+//! persistence-thread channel, the state-root callback, and the
 //! genesis initializer with concrete typed variants.
 
 use arbos::arbos_state::ArbosStateError;
 use reth_storage_errors::provider::ProviderError;
-use reth_trie_parallel::root::ParallelStateRootError;
 
 /// Errors surfaced by the `arb-node` launcher infrastructure.
 #[derive(Debug, thiserror::Error)]
@@ -22,14 +21,10 @@ pub enum LauncherError {
     #[error(transparent)]
     Provider(#[from] ProviderError),
 
-    /// Parallel state-root computation failed.
-    #[error(transparent)]
-    ParallelStateRoot(#[from] ParallelStateRootError),
-
-    /// The parallel state-root callback was queried before the launcher
-    /// finished wiring it up. This indicates a startup-ordering bug.
-    #[error("parallel state root callback not initialized")]
-    ParallelStateRootNotInitialized,
+    /// The state-root callback was queried before the launcher finished
+    /// wiring it up. This indicates a startup-ordering bug.
+    #[error("state root callback not initialized")]
+    StateRootNotInitialized,
 
     /// ArbOS genesis initialization failed.
     #[error(transparent)]

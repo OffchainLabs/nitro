@@ -4,19 +4,28 @@
 package staking
 
 import (
+	"time"
+
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/offchainlabs/nitro/solgen/go/contractsgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
+var staker = systest.WithFollower(systest.Stakes())
+
+// resolver confirms assertions without posting its own, so the Safe's second owner has a node.
+var resolver = systest.WithFollower(systest.Stakes(), systest.Config(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Node.Staker.Strategy = "ResolveNodes"
+}))
+
 func init() {
-	systest.Test(testRunFastConfirmation, systest.WithStakingValidation(), systest.WithFastConfirmation())
-	systest.Test(testRunWithdrawalNormalConfirmation, systest.Named("FastConfirmationWithdrawal"), systest.WithStakingValidation(), systest.WithFastConfirmation())
-	systest.Test(testRunSafeFastConfirmation, systest.WithStakingValidation(), systest.WithSafeFastConfirmation())
-	systest.Test(testRunSafeFastConfirmationWithoutQuorum, systest.WithStakingValidation(), systest.WithSafeFastConfirmationWithoutQuorum())
+	systest.Test(testRunFastConfirmation, staker, systest.WithFastConfirmation(systest.ValidatorConfirms()))
+	systest.Test(testRunWithdrawalNormalConfirmation, systest.Named("FastConfirmationWithdrawal"), staker, systest.WithFastConfirmation(systest.ValidatorConfirms()))
+	systest.Test(testRunSafeFastConfirmation, staker, resolver, systest.WithFastConfirmation(systest.SafeConfirms(0)))
+	systest.Test(testRunSafeFastConfirmationWithoutQuorum, staker, systest.WithFastConfirmation(systest.SafeConfirms(1)))
 }
 
 // testRunFastConfirmation runs with the rollup's confirmation period out of
@@ -60,12 +69,18 @@ func testRunSafeFastConfirmationWithoutQuorum(env *systest.Env) {
 	})
 
 	env.L1.AdvanceBlocks(quorumHoldBlocks)
-	env.Equal(genesis, latestConfirmed(env, rollup), "one owner's approval confirmed an assertion")
+	env.Never("one owner's approval to confirm an assertion", quorumHoldTime, func() bool {
+		return latestConfirmed(env, rollup) != genesis
+	})
 }
 
-// quorumHoldBlocks is how far the parent chain moves while the without-quorum
-// scenario watches for a confirmation that must not arrive.
-const quorumHoldBlocks = 10
+// quorumHoldBlocks and quorumHoldTime are how far the parent chain and the wall
+// clock move while the without-quorum scenario watches. Empty blocks commit in
+// milliseconds, so the time gives the staker's 1s ticks a chance to confirm.
+const (
+	quorumHoldBlocks = 10
+	quorumHoldTime   = 3 * time.Second
+)
 
 // safeApprovedBy reports whether owner has approved any fast-confirmation hash
 // on the rollup's Safe.
@@ -87,5 +102,5 @@ func bindSafe(env *systest.Env, rollup *rollupgen.RollupUserLogic) *contractsgen
 }
 
 func bindRollup(env *systest.Env) *rollupgen.RollupUserLogic {
-	return systest.Bind(env.L1, rollupgen.NewRollupUserLogic, env.L2.Consensus.DeployInfo.Rollup)
+	return systest.Bind(env.L1, rollupgen.NewRollupUserLogic, env.L2.Config().Rollup.Rollup)
 }

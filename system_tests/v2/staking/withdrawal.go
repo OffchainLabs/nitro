@@ -19,8 +19,8 @@ import (
 )
 
 func init() {
-	systest.Test(testRunWithdrawalNormalConfirmation, systest.WithStakingValidation())
-	systest.Test(testRunWithdrawalExecutesL1Calldata, systest.WithStakingValidation())
+	systest.Test(testRunWithdrawalNormalConfirmation, staker)
+	systest.Test(testRunWithdrawalExecutesL1Calldata, staker)
 }
 
 func testRunWithdrawalNormalConfirmation(env *systest.Env) {

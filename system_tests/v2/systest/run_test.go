@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -166,24 +165,6 @@ func TestRunOneBuildGoexitStillReturns(t *testing.T) {
 	<-done
 	if rt.errCount() != 0 {
 		t.Errorf("unexpected errors: %v", rt.errors)
-	}
-}
-
-func TestMatchScenarios(t *testing.T) {
-	a := Scenario(func(*Env) {})
-	b := Scenario(func(*Env) {})
-	c := Scenario(func(*Env) {})
-	items := []scheduledTest{
-		{Spec: Spec{Name: "A"}, Scenario: a},
-		{Spec: Spec{Name: "A[v=1]"}, Scenario: a},
-		{Spec: Spec{Name: "B"}, Scenario: b},
-	}
-	matched, missing := matchScenarios(items, []Scenario{a, a, c})
-	if len(matched) != 2 || matched[0].Spec.Name != "A" || matched[1].Spec.Name != "A[v=1]" {
-		t.Fatalf("want both registrations of a exactly once, got %d matched", len(matched))
-	}
-	if len(missing) != 1 || missing[0] != reflect.ValueOf(c).Pointer() {
-		t.Fatalf("want exactly the unregistered scenario missing, got %v", missing)
 	}
 }
 

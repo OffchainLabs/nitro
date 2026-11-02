@@ -11,7 +11,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos"
 )
@@ -31,13 +30,12 @@ func TestMarshalProvisionalReceiptIsolatesLiveBlockState(t *testing.T) {
 			Data:    []byte{1, 2, 3},
 		}, nil, {Topics: []common.Hash{}}}, // a LOG0: the EVM gives it an empty topic list
 	}
-	got := marshalProvisionalReceipt(&arbos.TxExecution{Header: liveHeader, Tx: tx, Receipt: live}, params.TestChainConfig)
+	got := marshalProvisionalReceipt(&arbos.TxExecution{Header: liveHeader, Tx: tx, Receipt: live}, types.LatestSignerForChainID(tx.ChainId()), 0)
 	before, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Everything the block builder touches after execution.
 	liveHeader.GasUsed = 99
 	liveHeader.Root = common.HexToHash("0xaa")
 	live.BlockHash = common.HexToHash("0xff")
@@ -59,8 +57,6 @@ func TestMarshalProvisionalReceiptIsolatesLiveBlockState(t *testing.T) {
 			t.Errorf("marshalled receipt %s lacks %s", before, want)
 		}
 	}
-	// The block hash does not exist yet: zero at the top level and in every log, despite the
-	// live receipt's 0xff.
 	var decoded struct {
 		BlockHash *common.Hash `json:"blockHash"`
 		Logs      []struct {

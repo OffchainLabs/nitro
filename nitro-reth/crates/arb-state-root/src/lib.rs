@@ -5,20 +5,24 @@
 
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-use alloy_primitives::{B256, map::B256Map};
+use alloy_primitives::{
+    B256, keccak256,
+    map::{B256Map, B256Set},
+};
 use alloy_rlp::Decodable;
 use alloy_trie::{EMPTY_ROOT_HASH, Nibbles};
 use arb_chain_state::{PreimageResolver, TrieWalkError, read_proof_nodes};
-use reth_primitives_traits::Account;
 use reth_trie_common::{
-    HashedPostState, HashedStorage, MultiProof, StorageMultiProof, TrieAccount,
+    HashedPostState, HashedStorage, MultiProof, ProofV2TargetParent, StorageMultiProof, TrieAccount,
 };
 use reth_trie_sparse::{
-    SparseStateTrie,
-    errors::{
-        SparseStateTrieError, SparseStateTrieErrorKind, SparseStateTrieResult, SparseTrieErrorKind,
-    },
+    LeafUpdate, SparseStateTrie, TrieNodeEpoch,
+    errors::{SparseStateTrieError, SparseStateTrieErrorKind},
 };
+use revm::database::BundleState;
+
+// Epochs only drive pruning, which these one-shot tries never do.
+const EPOCH: TrieNodeEpoch = TrieNodeEpoch::UNMODIFIED;
 
 /// Nothing the oracle serves settles the new root.
 #[derive(Debug, thiserror::Error)]
@@ -45,12 +49,18 @@ pub enum StateRootError {
     RevealMadeNoProgress { path: Nibbles },
 }
 
+#[derive(Debug, Default)]
+pub struct PostState {
+    pub hashed: HashedPostState,
+    pub wiped: B256Set,
+}
+
 /// The state root after `post_state` is applied to the trie under
 /// `parent_state_root`, resolving the nodes it needs from `resolver`.
 pub fn state_root<R: PreimageResolver>(
     resolver: &R,
     parent_state_root: B256,
-    post_state: &HashedPostState,
+    post_state: &PostState,
 ) -> Result<B256, StateRootError> {
     let mut trie: SparseStateTrie = Default::default();
     trie.set_updates(false);
@@ -60,57 +70,82 @@ pub fn state_root<R: PreimageResolver>(
     reveal_path(&mut trie, resolver, &state, Nibbles::new())?;
 
     for account in touched_accounts(post_state) {
-        let storage_root = reveal_account(&mut trie, resolver, parent_state_root, account)?;
-
-        if let Some(storage) = post_state.storages.get(&account) {
-            apply_storage(&mut trie, resolver, account, storage_root, storage)?;
+        let leaf = reveal_account(&mut trie, resolver, parent_state_root, account)?;
+        let mut storage_root = leaf.map_or(EMPTY_ROOT_HASH, |leaf| leaf.storage_root);
+        // A wipe discards the old trie, so its nodes are never read and never had
+        // to be recorded.
+        if post_state.wiped.contains(&account) {
+            storage_root = EMPTY_ROOT_HASH;
         }
 
-        let kept = match post_state.accounts.get(&account) {
-            Some(Some(info)) => {
-                keep_account(&mut trie, resolver, &state, account, info)?;
-                true
-            }
-            Some(None) => false,
-            None => with_reveal(&mut trie, resolver, &state, |trie| {
-                trie.update_account_storage_root(account)
-            })?,
+        if let Some(storage) = post_state.hashed.storages.get(&account) {
+            storage_root = apply_storage(&mut trie, resolver, account, storage_root, storage)?;
+        }
+
+        let leaf = match post_state.hashed.accounts.get(&account) {
+            // An empty account the change set still carries keeps its leaf.
+            Some(Some(info)) => Some(info.into_trie_account(storage_root)),
+            Some(None) => None,
+            // Only the storage moved, so an absent account stays absent.
+            None => match leaf {
+                Some(leaf) => {
+                    let leaf = TrieAccount {
+                        storage_root,
+                        ..leaf
+                    };
+                    (leaf != TrieAccount::default()).then_some(leaf)
+                }
+                None => continue,
+            },
         };
-        if !kept {
-            remove_account(&mut trie, resolver, &state, account)?;
-        }
+        let value = leaf.map_or_else(Vec::new, alloy_rlp::encode);
+        update_leaves(
+            &mut trie,
+            resolver,
+            &state,
+            B256Map::from_iter([(account, LeafUpdate::Changed(value))]),
+        )?;
     }
 
-    Ok(trie.root()?)
+    Ok(trie.root(EPOCH)?)
 }
 
-/// Writes `info`'s leaf, keeping it even when the account is empty.
-fn keep_account<R: PreimageResolver>(
-    trie: &mut SparseStateTrie,
-    resolver: &R,
-    state: &TrieRoot,
-    account: B256,
-    info: &Account,
-) -> Result<(), StateRootError> {
-    let written = with_reveal(trie, resolver, state, |trie| {
-        trie.update_account(account, *info)
-    })?;
-    if !written {
-        let leaf = alloy_rlp::encode(info.into_trie_account(EMPTY_ROOT_HASH));
-        with_reveal(trie, resolver, state, |trie| {
-            trie.update_account_leaf(Nibbles::unpack(account), leaf.clone())
-        })?;
-    }
-    Ok(())
+/// Without a provider to zero a destroyed account's old slots, its storage is marked wiped.
+pub fn post_state(bundle: &BundleState) -> PostState {
+    let mut wiped = B256Set::default();
+    let hashed = bundle
+        .state()
+        .iter()
+        .map(|(address, account)| {
+            let hashed_address = keccak256(address);
+            if account.was_destroyed() {
+                wiped.insert(hashed_address);
+            }
+            let storage = HashedStorage::from_plain_storage(
+                account
+                    .storage
+                    .iter()
+                    .map(|(slot, value)| (slot, &value.present_value)),
+            );
+            (
+                hashed_address,
+                account.info.as_ref().map(Into::into),
+                (!storage.is_empty()).then_some(storage),
+            )
+        })
+        .collect();
+    PostState { hashed, wiped }
 }
 
 /// Every account the change set names, whether its info moved, its storage
-/// moved, or both.
-fn touched_accounts(post_state: &HashedPostState) -> Vec<B256> {
+/// moved or was wiped, or several of these.
+fn touched_accounts(post_state: &PostState) -> Vec<B256> {
     let mut accounts: Vec<B256> = post_state
+        .hashed
         .accounts
         .keys()
-        .chain(post_state.storages.keys())
+        .chain(post_state.hashed.storages.keys())
+        .chain(&post_state.wiped)
         .copied()
         .collect();
     accounts.sort_unstable();
@@ -118,25 +153,23 @@ fn touched_accounts(post_state: &HashedPostState) -> Vec<B256> {
     accounts
 }
 
-/// Reveals `account`'s leaf in the state trie, returning the storage root it
-/// names.
 fn reveal_account<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
     parent_state_root: B256,
     account: B256,
-) -> Result<B256, StateRootError> {
+) -> Result<Option<TrieAccount>, StateRootError> {
     let target = TrieRoot::State {
         root: parent_state_root,
     };
     reveal_path(trie, resolver, &target, Nibbles::unpack(account))?;
 
-    let Some(leaf) = trie.get_account_value(&account) else {
-        return Ok(EMPTY_ROOT_HASH);
-    };
-    Ok(TrieAccount::decode(&mut &leaf[..])
-        .map_err(|err| StateRootError::SparseTrie(err.into()))?
-        .storage_root)
+    trie.get_account_value(&account)
+        .map(|leaf| {
+            TrieAccount::decode(&mut &leaf[..])
+                .map_err(|err| StateRootError::SparseTrie(err.into()))
+        })
+        .transpose()
 }
 
 fn apply_storage<R: PreimageResolver>(
@@ -145,45 +178,33 @@ fn apply_storage<R: PreimageResolver>(
     account: B256,
     storage_root: B256,
     storage: &HashedStorage,
-) -> Result<(), StateRootError> {
-    // A wipe discards the old trie, so its nodes are never read and never had
-    // to be recorded.
-    let root = if storage.wiped {
-        EMPTY_ROOT_HASH
-    } else {
-        storage_root
+) -> Result<B256, StateRootError> {
+    let target = TrieRoot::Storage {
+        account,
+        root: storage_root,
     };
-    let target = TrieRoot::Storage { account, root };
 
-    // `Blind` is not retriable, so the trie exists before the first leaf op.
+    // A blind trie only asks for proofs, so reveal its root first.
     reveal_path(trie, resolver, &target, Nibbles::new())?;
 
-    for (slot, value) in &storage.storage {
-        let path = Nibbles::unpack(slot);
-        if value.is_zero() {
-            with_reveal(trie, resolver, &target, |trie| {
-                trie.remove_storage_leaf(account, &path)
-            })?;
-        } else {
-            let encoded = alloy_rlp::encode(value);
-            with_reveal(trie, resolver, &target, |trie| {
-                trie.update_storage_leaf(account, path, encoded.clone())
-            })?;
-        }
-    }
+    let updates = storage
+        .storage
+        .iter()
+        .map(|(slot, value)| {
+            let value = if value.is_zero() {
+                Vec::new()
+            } else {
+                alloy_rlp::encode(value)
+            };
+            (*slot, LeafUpdate::Changed(value))
+        })
+        .collect();
+    update_leaves(trie, resolver, &target, updates)?;
 
-    Ok(())
-}
-
-fn remove_account<R: PreimageResolver>(
-    trie: &mut SparseStateTrie,
-    resolver: &R,
-    state: &TrieRoot,
-    account: B256,
-) -> Result<(), StateRootError> {
-    with_reveal(trie, resolver, state, |trie| {
-        trie.remove_account_leaf(&Nibbles::unpack(account))
-    })
+    trie.storage_root(&account, EPOCH)
+        .ok_or_else(|| StateRootError::RevealMadeNoProgress {
+            path: Nibbles::new(),
+        })
 }
 
 /// Which trie a reveal walks, and the root it walks from.
@@ -193,40 +214,48 @@ enum TrieRoot {
     Storage { account: B256, root: B256 },
 }
 
-/// Runs `op`, revealing whatever node it asks for, until it stops asking.
-fn with_reveal<R: PreimageResolver, T>(
+fn update_leaves<R: PreimageResolver>(
     trie: &mut SparseStateTrie,
     resolver: &R,
     target: &TrieRoot,
-    mut op: impl FnMut(&mut SparseStateTrie) -> SparseStateTrieResult<T>,
-) -> Result<T, StateRootError> {
-    let mut last = None;
+    mut updates: B256Map<LeafUpdate>,
+) -> Result<(), StateRootError> {
+    let mut last = Vec::new();
     loop {
-        let err = match op(trie) {
-            Ok(value) => return Ok(value),
-            Err(err) => err,
+        let mut wanted = Vec::new();
+        // The proof starts at the blinded child of `parent`, or at the root.
+        let collect = |key: B256, parent: ProofV2TargetParent| {
+            let len = parent.path_len().map_or(0, |len| len + 1);
+            wanted.push(Nibbles::unpack(key).slice(..len));
         };
-        let Some(path) = blinded_path(&err) else {
-            return Err(StateRootError::SparseTrie(err));
-        };
-        if last == Some(path) {
+        match *target {
+            TrieRoot::State { .. } => trie
+                .trie_mut()
+                .update_leaves(&mut updates, collect)
+                .map_err(SparseStateTrieError::from)?,
+            TrieRoot::Storage { account, .. } => trie
+                .get_or_create_storage_trie_mut(account)
+                .update_leaves(&mut updates, collect)
+                .map_err(|err| {
+                    SparseStateTrieError::from(SparseStateTrieErrorKind::SparseStorageTrie(
+                        account,
+                        err.into_kind(),
+                    ))
+                })?,
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        if wanted.is_empty() || wanted == last {
+            let path = wanted.first().copied().unwrap_or_default();
             return Err(StateRootError::RevealMadeNoProgress { path });
         }
-        reveal_path(trie, resolver, target, path)?;
-        last = Some(path);
-    }
-}
-
-/// The path of the node `err` waits on, if that is all that is wrong with it.
-fn blinded_path(err: &SparseStateTrieError) -> Option<Nibbles> {
-    let kind = match err.kind() {
-        SparseStateTrieErrorKind::Sparse(kind) => kind,
-        SparseStateTrieErrorKind::SparseStorageTrie(_, kind) => kind,
-        _ => return None,
-    };
-    match kind {
-        SparseTrieErrorKind::BlindedNode(path) => Some(*path),
-        _ => None,
+        for path in &wanted {
+            reveal_path(trie, resolver, target, *path)?;
+        }
+        last = wanted;
     }
 }
 
@@ -281,6 +310,10 @@ mod tests {
         test_utils::{AccountFixture, StateFixture},
     };
     use reth_primitives_traits::Account;
+    use revm::{
+        database::{AccountStatus, BundleAccount},
+        state::AccountInfo,
+    };
 
     use super::*;
 
@@ -292,23 +325,39 @@ mod tests {
         B256::repeat_byte(byte)
     }
 
+    impl From<HashedPostState> for PostState {
+        fn from(hashed: HashedPostState) -> Self {
+            Self {
+                hashed,
+                wiped: B256Set::default(),
+            }
+        }
+    }
+
     fn storage_change(
         address: Address,
         wiped: bool,
         slots: impl IntoIterator<Item = (B256, U256)>,
-    ) -> HashedPostState {
-        HashedPostState {
-            accounts: B256Map::default(),
-            storages: B256Map::from_iter([(
-                keccak256(address),
-                HashedStorage {
-                    wiped,
-                    storage: slots
-                        .into_iter()
-                        .map(|(slot, value)| (keccak256(slot), value))
-                        .collect(),
-                },
-            )]),
+    ) -> PostState {
+        let account = keccak256(address);
+        PostState {
+            hashed: HashedPostState {
+                accounts: B256Map::default(),
+                storages: B256Map::from_iter([(
+                    account,
+                    HashedStorage {
+                        storage: slots
+                            .into_iter()
+                            .map(|(slot, value)| (keccak256(slot), value))
+                            .collect(),
+                    },
+                )]),
+            },
+            wiped: if wiped {
+                B256Set::from_iter([account])
+            } else {
+                B256Set::default()
+            },
         }
     }
 
@@ -341,12 +390,12 @@ mod tests {
 
     /// Applies `post` to `before` through the oracle, against a fixture built
     /// straight from the intended post-state.
-    fn assert_root(before: StateFixture, post: HashedPostState, after: StateFixture) {
+    fn assert_root(before: StateFixture, post: impl Into<PostState>, after: StateFixture) {
         let mut preimages = Preimages::new();
         before.record_all(&mut preimages);
 
         assert_eq!(
-            state_root(&preimages, before.state_root(), &post).unwrap(),
+            state_root(&preimages, before.state_root(), &post.into()).unwrap(),
             after.state_root()
         );
     }
@@ -366,7 +415,7 @@ mod tests {
         ]);
 
         let mut post = storage_change(addr(0xaa), false, [(slot(1), U256::from(8))]);
-        post.accounts.insert(
+        post.hashed.accounts.insert(
             keccak256(addr(0xaa)),
             Some(Account {
                 nonce: 1,
@@ -498,5 +547,113 @@ mod tests {
         let post = storage_change(addr(0xaa), false, [(slot(2), U256::ZERO)]);
 
         assert_root(before, post, after);
+    }
+
+    #[test]
+    fn a_deleted_account_collapses_the_state_trie() {
+        let before = StateFixture::build([
+            AccountFixture::with_storage(addr(0xaa), []),
+            AccountFixture::with_storage(addr(0xbb), []),
+        ]);
+        let after = StateFixture::build([AccountFixture::with_storage(addr(0xbb), [])]);
+
+        let post = HashedPostState {
+            accounts: B256Map::from_iter([(keccak256(addr(0xaa)), None)]),
+            storages: B256Map::default(),
+        };
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn storage_keeps_an_account_with_empty_info() {
+        let before = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [(slot(1), U256::from(7))],
+        )]);
+        let after = StateFixture::build([AccountFixture {
+            nonce: 0,
+            ..AccountFixture::with_storage(addr(0xaa), [(slot(1), U256::from(7))])
+        }]);
+
+        let mut post = HashedPostState::default();
+        post.accounts
+            .insert(keccak256(addr(0xaa)), Some(Account::default()));
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn clearing_the_last_slot_of_an_empty_account_removes_it() {
+        let before = StateFixture::build([
+            AccountFixture {
+                nonce: 0,
+                ..AccountFixture::with_storage(addr(0xaa), [(slot(1), U256::from(7))])
+            },
+            AccountFixture::with_storage(addr(0xbb), []),
+        ]);
+        let after = StateFixture::build([AccountFixture::with_storage(addr(0xbb), [])]);
+
+        let post = storage_change(addr(0xaa), false, [(slot(1), U256::ZERO)]);
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn a_wipe_without_writes_empties_the_storage_trie() {
+        let before = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [(slot(1), U256::from(7)), (slot(2), U256::from(9))],
+        )]);
+        let after = StateFixture::build([AccountFixture::with_storage(addr(0xaa), [])]);
+
+        let post = storage_change(addr(0xaa), true, []);
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn an_account_recreated_without_writes_drops_its_old_storage() {
+        let before = StateFixture::build([AccountFixture::with_storage(
+            addr(0xaa),
+            [(slot(1), U256::from(7)), (slot(2), U256::from(9))],
+        )]);
+        let after = StateFixture::build([AccountFixture::with_storage(addr(0xaa), [])]);
+
+        let info = AccountInfo {
+            nonce: 1,
+            ..Default::default()
+        };
+        let mut bundle = BundleState::default();
+        bundle.state.insert(
+            addr(0xaa),
+            BundleAccount::new(
+                Some(info.clone()),
+                Some(info),
+                Default::default(),
+                AccountStatus::DestroyedChanged,
+            ),
+        );
+
+        let post = post_state(&bundle);
+        assert!(!post.hashed.storages.contains_key(&keccak256(addr(0xaa))));
+
+        assert_root(before, post, after);
+    }
+
+    #[test]
+    fn a_destroyed_account_wipes_its_storage() {
+        let mut bundle = BundleState::default();
+        bundle.state.insert(
+            addr(0xaa),
+            BundleAccount::new(
+                Some(AccountInfo::default()),
+                None,
+                Default::default(),
+                AccountStatus::Destroyed,
+            ),
+        );
+
+        assert!(post_state(&bundle).wiped.contains(&keccak256(addr(0xaa))));
     }
 }
