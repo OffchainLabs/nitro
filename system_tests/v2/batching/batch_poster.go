@@ -169,13 +169,17 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 
 	// The report carries its L1 block's timestamp. On-demand mining puts that timestamp ahead
 	// of wall clock, because a block mined within a second of the last gets its time plus one.
-	// The poster posts only once wall clock passes the timestamp plus MaxEmptyBatchDelay.
+	// The poster posts only once its clock passes the timestamp plus MaxEmptyBatchDelay.
 	l1Head := time.Unix(int64(env.L1.HeaderByNumber(nil).Time), 0) // #nosec G115 -- block timestamps fit in int64
-	env.WaitForWallClock(l1Head.Add(maxEmptyBatchDelay))
-	// The delayed sequencer signals nothing when it sequences the report.
-	env.WaitFor("a report-only batch to post", func() bool {
-		ok, err := poster.MaybePostSequencerBatch(env.Ctx)
-		env.Require(err)
-		return ok
+
+	// A header's nonce is its delayed message count, which the first batch's report brings to
+	// initialBatchCount+1. Waiting for it first leaves the post attempt below depending only on the poster's clock.
+	env.WaitFor("L2 block that reads the batch posting report", func() bool {
+		return env.L2.HeaderByNumber(nil).Nonce.Uint64() > initialBatchCount.Uint64()
 	})
+
+	poster.AdvanceClockForTest(nil, max(time.Until(l1Head.Add(maxEmptyBatchDelay)), 0))
+	posted, err = poster.MaybePostSequencerBatch(env.Ctx)
+	env.Require(err)
+	env.True(posted, "expected a report-only batch to post once the poster's clock passes MaxEmptyBatchDelay")
 }
