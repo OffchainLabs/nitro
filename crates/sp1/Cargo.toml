@@ -48,6 +48,7 @@ stylus-compiler-program = { path = "stylus-compiler-program" }
 
 # wasmer
 wasmer = { path = "../tools/wasmer/lib/api" }
+wasmer-vm = { path = "../tools/wasmer/lib/vm" }
 
 [patch.crates-io]
 target-lexicon = { git = "https://github.com/OffchainLabs/target-lexicon", tag = "v0.13.5-sp1" }

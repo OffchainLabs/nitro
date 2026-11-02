@@ -123,7 +123,7 @@ func TestL1MineInOneBlockSealsOneBlock(t *testing.T) {
 		t.Fatalf("head is block %d, want %d", got, want)
 	}
 	for i, tx := range txs {
-		if got := h.EnsureTxSucceeded(tx).BlockNumber.Uint64(); got != want {
+		if got := h.Succeeds(tx, nil).BlockNumber.Uint64(); got != want {
 			t.Fatalf("tx %d is in block %d, want %d", i, got, want)
 		}
 	}

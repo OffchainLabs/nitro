@@ -2,6 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Arbitrum network builder.
 
+use eyre::bail;
 use reth_chainspec::Hardforks;
 use reth_network::{NetworkHandle, NetworkManager, PeersInfo, primitives::BasicNetworkPrimitives};
 use reth_node_builder::{BuilderContext, FullNodeTypes, NodeTypes, components::NetworkBuilder};
@@ -31,6 +32,11 @@ where
         ctx: &BuilderContext<Node>,
         pool: Pool,
     ) -> eyre::Result<Self::Network> {
+        if ctx.config().network.snap_v2 {
+            bail!(
+                "--snap.v2 is not supported: it would serve state ranges from the database over P2P"
+            );
+        }
         let config = ctx.build_network_config(ctx.network_config_builder()?.disable_discovery());
         let network = NetworkManager::builder(config).await?;
         let handle = ctx.start_network(network, pool);

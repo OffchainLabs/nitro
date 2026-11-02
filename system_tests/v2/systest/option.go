@@ -442,7 +442,7 @@ func WithPreBuild[T any](p *PreBuild[T]) TestOption {
 func WithPrestateTracerChecks() TestOption {
 	return func(b *builder) {
 		b.checks = append(b.checks, func(e *Env) error {
-			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.ExecNode.Backend.BlockChain(), e.L2.Client.Client())
+			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.execNode.Backend.BlockChain(), e.L2.Client.Client())
 		})
 	}
 }

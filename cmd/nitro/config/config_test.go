@@ -89,6 +89,8 @@ func TestInvalidCachingStateSchemeForValidator(t *testing.T) {
 	if !strings.Contains(err.Error(), "path cannot be used as execution.caching.state-scheme when validator is required") {
 		Fail(t, "failed to detect invalid state scheme for validator")
 	}
+	_, _, err = ParseNode(context.Background(), append(args, "--execution.recording-database.mode", "chain-tip"))
+	Require(t, err)
 }
 
 // TestAggregatorConfig tests the deprecated --node.data-availability.* flags

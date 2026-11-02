@@ -164,8 +164,7 @@ func testRunTransfer(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	bal2 := env.L2.BalanceAt(env.L2.Info.GetAddress("User2"))
 	env.EqualBig(big.NewInt(1e12), bal2, "recipient balance")
@@ -225,31 +224,29 @@ comment, where `go doc` shows them.
 
 ### Asserting a rejected transaction
 
-`SendTx` fails the test when the node rejects the transaction. To assert a
-rejection, send through the client and check the error, as
-`testRunSequencerNonceTooHigh` does:
+`Send` fails the test when the node rejects the transaction. To assert a
+rejection, send with `TrySend` and check the error it returns:
 
 ```go
-err := env.L2.Client.SendTransaction(env.Ctx, tx)
-env.ErrorContains(err, core.ErrNonceTooHigh.Error())
+env.ErrorContains(env.L2.TrySend(tx), core.ErrNonceTooHigh.Error())
 ```
 
-`PrepareTx` has already advanced the sender's nonce, so the rejected
-transaction leaves a gap. Before the account sends again, set the nonce back
-with `env.L2.Info.GetInfoWithPrivKey(<sender>).Nonce.Store(tx.Nonce())`.
+`PrepareTx` has already advanced the sender's nonce. `TrySend` sets it back
+after a refusal that leaves the nonce free, such as nonce too high, unless the
+sender has prepared another transaction since.
 
 A contract call through a Go binding estimates gas before it sends only when
 `auth.GasLimit` is 0. A revert then comes back as the call's error, starting
 with `execution reverted`. A call that sets the limit, as `ActivateWasmTx`
 does, skips estimation. Its revert is mined, so check it with
-`EnsureTxFailed`.
+`Reverts(tx, nil)`.
 
-`EnsureTxFailed` checks only that a mined transaction reverted. To check the
-revert reason, pass its receipt to `arbutil.DetailTxError`, which replays the
+`Reverts` checks only that a mined transaction reverted. To check the revert
+reason, pass its receipt to `arbutil.DetailTxError`, which replays the
 transaction as a call:
 
 ```go
-receipt := env.L2.EnsureTxFailed(tx)
+receipt := env.L2.Reverts(tx, nil)
 env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "reserved symbol")
 ```
 

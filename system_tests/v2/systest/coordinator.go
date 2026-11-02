@@ -66,13 +66,13 @@ func WithSeqCoordinator(r *PreBuild[*Redis], opts ...CoordinatorOption) TestOpti
 // lockout. Fails the scenario if h has no coordinator.
 func (e *Env) WaitForChosenSequencer(h *L2Handle) {
 	e.t.Helper()
-	e.NotNil(h.Consensus, "%s has no consensus node", h.name)
-	e.NotNil(h.Consensus.SeqCoordinator, "%s has no sequencer coordinator; register the test with WithSeqCoordinator", h.name)
+	e.NotNil(h.consensus, "%s has no consensus node", h.name)
+	e.NotNil(h.consensus.SeqCoordinator, "%s has no sequencer coordinator; register the test with WithSeqCoordinator", h.name)
 	e.Require(e.await(waitSpec{
 		node: h.name,
 		desc: "to become the chosen sequencer",
 		check: func() (bool, string, error) {
-			return h.Consensus.SeqCoordinator.CurrentlyChosen(), "", nil
+			return h.consensus.SeqCoordinator.CurrentlyChosen(), "", nil
 		},
 	}))
 }

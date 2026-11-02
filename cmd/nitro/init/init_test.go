@@ -473,7 +473,7 @@ func TestEmptyDatabaseDir(t *testing.T) {
 	}
 }
 
-func TestOpenInitializeExecutionDBIncompatibleStateScheme(t *testing.T) {
+func TestOpenInitializeExecutionDBStateScheme(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -486,10 +486,18 @@ func TestOpenInitializeExecutionDBIncompatibleStateScheme(t *testing.T) {
 	defer stack.Close()
 
 	nodeConfig := config.NodeConfigDefault
-	nodeConfig.Execution.Caching.StateScheme = rawdb.PathScheme
 	nodeConfig.Chain.ID = 42161
 	nodeConfig.Node = *arbnode.ConfigDefaultL2Test()
 	nodeConfig.Init.DevInit = true
+
+	// no database yet: an unset state scheme tunes pebble for hash
+	persistentConfig, err := ResolvePersistentConfig(stack, &nodeConfig)
+	Require(t, err)
+	if got := persistentConfig.Pebble.Experimental.ReadSamplingMultiplier; got != conf.HashdbReadSamplingMultiplier {
+		t.Fatalf("unset state scheme without a database got read sampling multiplier %d", got)
+	}
+
+	nodeConfig.Execution.Caching.StateScheme = rawdb.PathScheme
 	nodeConfig.Init.DevInitAddress = "0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E"
 	nodeConfig.Init.ValidateGenesisAssertion = false
 
@@ -528,6 +536,33 @@ func TestOpenInitializeExecutionDBIncompatibleStateScheme(t *testing.T) {
 	blockchain.Stop()
 	err = executionDB.Close()
 	Require(t, err)
+
+	// opening with an unset state scheme follows the stored one
+	nodeConfig.Execution.Caching.StateScheme = ""
+	cacheConfig := gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching)
+	executionDB, _, blockchain, _, err = OpenInitializeExecutionDB(
+		ctx,
+		stack,
+		&nodeConfig,
+		new(big.Int).SetUint64(nodeConfig.Chain.ID),
+		cacheConfig,
+		nil,
+		&nodeConfig.Persistent,
+		l1Client,
+		chaininfo.RollupAddresses{},
+	)
+	Require(t, err)
+	if cacheConfig.StateScheme != rawdb.PathScheme || blockchain.TrieDB().Scheme() != rawdb.PathScheme {
+		t.Fatalf("unset state scheme resolved to %q, trie db uses %q", cacheConfig.StateScheme, blockchain.TrieDB().Scheme())
+	}
+	blockchain.Stop()
+	err = executionDB.Close()
+	Require(t, err)
+	persistentConfig, err = ResolvePersistentConfig(stack, &nodeConfig)
+	Require(t, err)
+	if got := persistentConfig.Pebble.Experimental.ReadSamplingMultiplier; got != conf.PathdbReadSamplingMultiplier {
+		t.Fatalf("unset state scheme on path database got read sampling multiplier %d", got)
+	}
 
 	// opening with a different state scheme errors
 	nodeConfig.Execution.Caching.StateScheme = rawdb.HashScheme

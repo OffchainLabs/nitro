@@ -14,7 +14,7 @@ Read [README.md](README.md) first for running and adding tests, and `go doc -all
 - `systest.Test`: registers at package init. Panics on conflicting options, duplicate names, or late calls.
 - `Run(t)`: called only by `TestRunner`. Applies `-systest.*` flags, schedules, runs in a weighted parallel pool.
 - `systest.TestCase`: registers one case of a parameterized scenario, named after its factory plus the case name.
-- `RunPackage(t)`: the IDE entry point in each `ide_test.go`. It uses the runner's schedule, runs the package's tests sequentially, and skips when `CI` is set. The README says which settings still apply. `RunScenarios` and `RunScenario` are deprecated.
+- `RunPackage(t)`: the IDE entry point in each `ide_test.go`. It uses the runner's schedule, runs the package's tests sequentially, and skips when `CI` is set. The README says which settings still apply.
 - `RunTestMain(m)`: required `TestMain` body. Shuts down the follower processes and the shared validation nodes. It leaves the validation nodes and the follower process running after an abandoned teardown, which may still use them.
 
 ## Waiting
@@ -23,8 +23,8 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 
 | Condition | Use |
 |---|---|
-| Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` |
-| Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
+| Tx succeeded / reverted | `Send`, `Succeeds`, `Reverts` |
+| Receipt without checks | `WaitForReceipt(tx.Hash())` |
 | Tx never included | `RequireNoReceipt` |
 | The sequencer finished with every tx it received, before a negative assertion | `WaitForSequencerQuiescent()` |
 | n txs in a paused sequencer's queue | `WaitForSequencerQueue(n)` |

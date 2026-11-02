@@ -471,10 +471,10 @@ func namedModuleRoot(locator *server_common.MachineLocator, machine string) (com
 // watcher and clients.
 func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb *rollbackGuard, h *L2Handle, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error) {
 	t.Helper()
-	h.Stack = stack
-	h.ExecNode = execNode
-	h.Consensus = consensusNode
-	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.Stack, h.ExecNode, h.Consensus)
+	h.stack = stack
+	h.execNode = execNode
+	h.consensus = consensusNode
+	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.stack, h.execNode, h.consensus)
 	if err != nil {
 		rb.stage(cancel)
 		for len(fatalCh) > 0 {
@@ -488,7 +488,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
-	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.Stack, h.e.Spec.ExposeRPC)
+	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.stack, h.e.Spec.ExposeRPC)
 	// Stop nodes (joins fatalCh senders) → drain watcher → close clients.
 	h.stopMu.Lock()
 	h.stop = func() {

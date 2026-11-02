@@ -32,7 +32,7 @@ use reth_evm::{ConfigureEvm, block::BlockExecutor, execute::BlockExecutionError}
 use reth_primitives_traits::{BlockBody, GotExpected, format_gas_throughput};
 use reth_provider::{
     BlockHashReader, BlockNumReader, BlockReader, ChainSpecProvider, DBProvider,
-    DatabaseProviderFactory, HeaderProvider, ReceiptProvider, TransactionVariant,
+    DatabaseProviderFactory, HeaderProvider, ReceiptProvider, StateProvider, TransactionVariant,
     providers::BlockchainProvider,
 };
 use reth_revm::database::StateProviderDatabase;
@@ -163,8 +163,9 @@ impl<C: ChainSpecParser<ChainSpec: EthChainSpec + Hardforks + EthereumHardforks>
                         let hash = provider.block_hash(block_number)?.ok_or_else(|| {
                             eyre!("block {block_number} missing from local DB")
                         })?;
-                        let state_provider =
-                            state_provider_factory.state_provider_from_database(provider, hash);
+                        let state_provider = state_provider_factory
+                            .state_provider_from_database(provider, hash)
+                            .into_evm_state_provider();
                         Ok(State::builder()
                             .with_database(StateProviderDatabase(state_provider))
                             .with_bundle_update()

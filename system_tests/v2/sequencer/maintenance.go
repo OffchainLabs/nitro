@@ -33,7 +33,7 @@ func testRunMaintenanceWithoutSeqCoordinator(env *systest.Env) {
 
 	maintenance := env.Group()
 	maintenance.Go(func(ctx context.Context) error {
-		env.L2.Consensus.MaintenanceRunner.MaybeRunMaintenance(ctx)
+		env.L2.Consensus().MaintenanceRunner.MaybeRunMaintenance(ctx)
 		return nil
 	})
 	maintenance.Wait()

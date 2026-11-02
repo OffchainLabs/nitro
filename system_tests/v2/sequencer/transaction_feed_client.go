@@ -46,7 +46,7 @@ func feedServer(env *systest.Env) *transactionfeed.Server {
 }
 
 func nodeFeedServer(env *systest.Env, node *systest.L2Handle) *transactionfeed.Server {
-	server := node.ExecNode.TransactionFeedServer
+	server := node.Internals().Exec.TransactionFeedServer
 	env.NotNil(server, "TransactionFeedServer was not constructed")
 	return server
 }
