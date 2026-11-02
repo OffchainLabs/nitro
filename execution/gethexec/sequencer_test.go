@@ -1079,85 +1079,59 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 	}
 }
 
-// Mirrors the async submission NIT-6025 adds: the handler returns as soon as the tx is queued,
-// before the block thread has seen it. The (sender, nonce) pair must stay taken until the queue
-// item returns its result (NIT-6411).
-func TestPublishTransactionRejectsSameNonceAfterHandlerReturnsWhileQueued(t *testing.T) {
-	engine := newTestRecorderEngine(t, 0)
-	config := DefaultSequencerConfig
-	configFetcher := func() *SequencerConfig { return &config }
-	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seq.orderingStrategy.Store(orderingStrategyFIFO)
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer := types.LatestSigner(engine.bc.Config())
-	sign := func(tipCap, feeCap int64) *types.Transaction {
-		return types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
-			ChainID:   engine.bc.Config().ChainID,
-			Nonce:     0,
-			GasTipCap: big.NewInt(tipCap),
-			GasFeeCap: big.NewInt(feeCap),
-			Gas:       21000,
+// A drained item can still execute after its handler has returned: its (sender, nonce) pair
+// stays taken until the item returns its result.
+func TestPublishTransactionRejectsSameNonceWhileItemOutlivesHandler(t *testing.T) {
+	completion := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}
+	for _, tc := range []struct {
+		name           string
+		requestTimeout time.Duration
+		queueTimeout   time.Duration // the abort deadline is twice this
+		cancelCaller   bool
+		wantErr        error
+	}{
+		{name: "canceled caller", cancelCaller: true, wantErr: context.Canceled},
+		{name: "request timeout", requestTimeout: time.Millisecond, wantErr: context.DeadlineExceeded},
+		{name: "abort deadline", queueTimeout: 5 * time.Millisecond, wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seq, config := newPublishTestSequencer(t)
+			seq.orderingStrategy.Store(orderingStrategyFIFO)
+			sign := newTestAccount(t, seq)
+			if tc.queueTimeout != 0 {
+				config.QueueTimeout = tc.queueTimeout
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			params := completion
+			params.Timeout = tc.requestTimeout
+			first := submit(seq, ctx, sign(10, 100), params)
+			waitForQueuedTxCount(t, seq, 1)
+			item := <-seq.txQueue // now held by the block thread
+			if tc.cancelCaller {
+				cancel()
+			}
+			if res := awaitResult(t, first, "first submission"); !errors.Is(res, tc.wantErr) {
+				t.Fatalf("first submission = %v, want %v", res, tc.wantErr)
+			}
+
+			replacement := sign(11, 110)
+			if err := publishForCompletion(seq, context.Background(), replacement); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
+				t.Errorf("same-nonce tx while the first item is live = %v, want ErrReplaceUnderpriced", err)
+			}
+
+			item.returnResult(nil)
+			waitForPendingTxsLen(t, seq, 0)
+			config.QueueTimeout = DefaultSequencerConfig.QueueTimeout
+			second := submit(seq, context.Background(), replacement, completion)
+			waitForQueuedTxCount(t, seq, 1)
+			item = <-seq.txQueue
+			item.returnResult(nil)
+			if res := awaitResult(t, second, "resubmission"); res != nil {
+				t.Errorf("same-nonce tx after the first item returned = %v, want nil", res)
+			}
 		})
-	}
-	first := sign(10, 100)
-	sender, err := types.Sender(signer, first)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// The async handler: admit, queue with a ctx that outlives the call, return.
-	release, err := seq.pendingTxs.admit(sender, first, seq.orderingStrategy.Load())
-	if err != nil {
-		t.Fatal(err)
-	}
-	firstResult := make(chan error, 1)
-	if err := seq.publishTransactionToQueue(context.Background(), first, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, firstResult, nil, false); err != nil {
-		t.Fatal(err)
-	}
-	releaseWhenReturned(firstResult, release)
-
-	// A same-nonce tx must be rejected while the first is still queued with a live ctx.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	secondResult := make(chan error, 1)
-	go func() { secondResult <- publishForCompletion(seq, ctx, sign(11, 110)) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		select {
-		case res := <-secondResult:
-			if !errors.Is(res, txpool.ErrReplaceUnderpriced) {
-				t.Fatalf("second submission = %v, want ErrReplaceUnderpriced", res)
-			}
-		default:
-			if seq.QueuedTxCount() == 2 {
-				t.Fatal("same-nonce tx admitted while the first tx is still queued")
-			}
-			if time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
-				continue
-			}
-			t.Fatal("second submission neither returned nor queued")
-		}
-		break
-	}
-
-	// Once the queued item has returned its result, the nonce is free again.
-	item := <-seq.txQueue
-	item.returnResult(nil)
-	waitForPendingTxsLen(t, seq, 0)
-	thirdResult := make(chan error, 1)
-	go func() { thirdResult <- publishForCompletion(seq, context.Background(), sign(11, 110)) }()
-	waitForQueuedTxCount(t, seq, 1)
-	item = <-seq.txQueue
-	item.returnResult(nil)
-	if res := awaitResult(t, thirdResult, "resubmission"); res != nil {
-		t.Errorf("resubmission after the first tx returned = %v, want nil", res)
 	}
 }
 
