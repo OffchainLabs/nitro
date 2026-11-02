@@ -191,6 +191,11 @@ where
                 "--engine.txpool-prewarming is not supported: the block producer bypasses the engine tree that drives it"
             );
         }
+        if ctx.config().engine.prewarm_reuse {
+            bail!(
+                "--engine.prewarm-reuse is not supported: the block producer bypasses the engine tree that reuses prewarmed results"
+            );
+        }
         if ctx.config().engine.backfill_run_threshold != DEFAULT_BACKFILL_RUN_THRESHOLD {
             bail!(
                 "--engine.backfill-threshold is not supported: the block producer follows Nitro messages, not the engine tree's sync"

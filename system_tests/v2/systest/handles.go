@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/johannesboyne/gofakes3"
 
@@ -218,23 +217,6 @@ func Bind[T any](chain Chain, newContract func(common.Address, bind.ContractBack
 	return contract
 }
 
-// EnsureTxSucceeded polls until tx is included on this chain and fails the test
-// if tx reverted.
-//
-// Deprecated: Use Send to send tx and wait for it, or Succeeds(tx, nil) for a tx already sent.
-func (c *ChainHandle) EnsureTxSucceeded(tx *types.Transaction) *types.Receipt {
-	c.e.t.Helper()
-	return c.Succeeds(tx, nil)
-}
-
-// SendTx submits tx to this chain, failing the test if the send is rejected.
-//
-// Deprecated: Use Send to send tx and wait for success, or env.Require(h.TrySend(tx)) to send without waiting.
-func (c *ChainHandle) SendTx(tx *types.Transaction) {
-	c.e.t.Helper()
-	c.e.Require(c.TrySend(tx), "%s send tx", c.name)
-}
-
 // DeployCode deploys code as a contract's runtime code and returns its address.
 func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
 	c.e.t.Helper()
@@ -243,24 +225,6 @@ func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
 	// The padding absorbs a parent-chain price update between estimate and inclusion.
 	tx := c.Info.PrepareTxTo(from, nil, gas+gas/5, nil, initCode)
 	return c.Send(tx).ContractAddress
-}
-
-// EnsureTxFailed waits for tx to be mined and fails the test unless it reverted.
-//
-// Deprecated: Use Reverts(tx, nil), or Reverts(tx, h.TrySend(tx)) to send tx too.
-func (c *ChainHandle) EnsureTxFailed(tx *types.Transaction) *types.Receipt {
-	c.e.t.Helper()
-	return c.Reverts(tx, nil)
-}
-
-// WaitForTx waits for tx's receipt with no success checks.
-//
-// Deprecated: Use WaitForReceipt(tx.Hash()), which fails the scenario instead
-// of returning an error.
-func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*types.Receipt, error) {
-	ctx, cancel := context.WithTimeout(c.e.Ctx, timeout)
-	defer cancel()
-	return waitForReceipt(ctx, c.Client, tx.Hash())
 }
 
 // WaitForReceipt waits for the receipt of a tx known only by its hash, failing
@@ -316,14 +280,6 @@ func (c *ChainHandle) TransferBalance(from, to string, amount *big.Int) (*types.
 	c.e.t.Helper()
 	tx := c.Info.PrepareTx(from, to, c.Info.TransferGas, amount, nil)
 	return tx, c.Send(tx)
-}
-
-// SendWaitTestTransactions submits all txs, then waits for each.
-//
-// Deprecated: Use SendAll.
-func (c *ChainHandle) SendWaitTestTransactions(txs []*types.Transaction) []*types.Receipt {
-	c.e.t.Helper()
-	return c.SendAll(txs)
 }
 
 // L2Handle is the live L2 client. Internals reaches the node's geth objects

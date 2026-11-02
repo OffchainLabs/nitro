@@ -65,7 +65,7 @@ use reth_storage_api::{EvmStateProvider, StateProvider, StateProviderBox};
 use reth_storage_overlay::OverlayManager;
 use reth_tasks::shutdown::GracefulShutdown;
 use reth_trie_common::{
-    ComputedTrieData, HashedPostState, HashedPostStateSorted, TrieInputSorted,
+    HashedPostState, HashedPostStateSorted, SortedTrieData, TrieInputSorted,
     prefix_set::TriePrefixSets,
     updates::{TrieUpdates, TrieUpdatesSorted},
 };
@@ -1298,7 +1298,7 @@ where
             let executed = ExecutedBlock::new(
                 recovered,
                 Arc::new(execution_output),
-                ComputedTrieData::new(hashed_state, trie_updates),
+                SortedTrieData::new(hashed_state, trie_updates),
             );
 
             self.overlay_manager.insert_block(executed.clone());

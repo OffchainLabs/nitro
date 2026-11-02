@@ -4,6 +4,7 @@
 pub mod host_env;
 pub mod platform;
 pub mod programs;
+pub mod stylus;
 pub mod wasm_module;
 pub mod yielder;
 
