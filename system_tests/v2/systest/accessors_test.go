@@ -18,6 +18,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
@@ -117,12 +118,12 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stack.Close() })
 
-	h := &L2Handle{ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{ExposeRPC: true}), name: "l2"}, Stack: stack, boot: &nodeBoot{}}
+	h := &L2Handle{ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{ExposeRPC: true}), name: "l2"}, stack: stack, boot: &nodeBoot{}}
 	if got := h.HTTPEndpoint(); got != stack.HTTPEndpoint() || !strings.HasPrefix(got, "http://127.0.0.1:") {
 		t.Fatalf("HTTPEndpoint = %q, want the stack's %q", got, stack.HTTPEndpoint())
 	}
 
-	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, Stack: stack}
+	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, stack: stack}
 	errs := recordFailures(func(e *Env) {
 		e.Spec.ExposeRPC = true
 		external.e = e
@@ -137,8 +138,20 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 	}
 }
 
+func TestL2HandleInternals(t *testing.T) {
+	want := NodeInternals{Stack: &node.Node{}, Exec: &gethexec.ExecutionNode{}}
+	consensus := &arbnode.Node{}
+	h := &L2Handle{stack: want.Stack, execNode: want.Exec, consensus: consensus}
+	if got := h.Internals(); got != want {
+		t.Fatalf("Internals = %+v, want the handle's nodes %+v", got, want)
+	}
+	if h.Consensus() != consensus {
+		t.Fatalf("Consensus = %p, want the handle's node %p", h.Consensus(), consensus)
+	}
+}
+
 func TestL2HandleFeedURLWithoutFeedOutputFails(t *testing.T) {
-	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, Consensus: &arbnode.Node{}}
+	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, consensus: &arbnode.Node{}}
 	if errs := recordFailures(func(e *Env) { h.e = e; h.FeedURL() }); len(errs) != 1 {
 		t.Fatalf("FeedURL without feed output recorded %q, want one failure", errs)
 	}

@@ -50,6 +50,8 @@
 // It uses JIT unless [WithValidator] or [MatrixValidator] picks another validator.
 // [ValidatesOnRequest] connects a node to the valnode without a block validator, for
 // a scenario that validates chosen messages.
+// [L2Handle.RecordBlockInputs] writes a block's validation inputs to a file when
+// --recordBlockInputs.enable is set.
 //
 // [WithSetup] runs before the scenario. [WithCheck] runs after it passes,
 // following the harness's own checks such as validation.

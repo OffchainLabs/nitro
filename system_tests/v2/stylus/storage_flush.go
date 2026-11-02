@@ -52,5 +52,5 @@ func testRunStylusStorageFlush(env *systest.Env) {
 	}
 
 	env.Equal([]common.Hash{common.HexToHash(systest.PublishedRelease().Machine)},
-		env.L2.Consensus.BlockValidator.GetModuleRootsToValidate(), "validated module roots")
+		env.L2.Consensus().BlockValidator.GetModuleRootsToValidate(), "validated module roots")
 }

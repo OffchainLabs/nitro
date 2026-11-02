@@ -26,9 +26,13 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Tx succeeded / reverted | `EnsureTxSucceeded`, `EnsureTxFailed` |
 | Receipt without checks | `WaitForTx(tx, timeout)`, returns the error |
 | Tx never included | `RequireNoReceipt` |
-| L2 state | `env.WaitFor(desc, fn)` |
+| The sequencer finished with every tx it received, before a negative assertion | `WaitForSequencerQuiescent()` |
+| n txs in a paused sequencer's queue | `WaitForSequencerQueue(n)` |
+| State no other wait in this table covers | `env.WaitFor(desc, fn, wake...)`. Pass a `changefeed.Feed` channel the test's own component notifies. |
 | Needs L1 blocks (confirmations, one contract's storage) | `env.WaitForL1State(desc, fn)`. It wakes on each L1 head and mines five empty L1 blocks on every backoff tick after the first. The dev L1 mines only on demand, so `env.WaitFor` times out here. |
-| A node has read n batches | `WaitForBatchCount(n)` |
+| A node has read at least n batches, the last one matching the parent chain | `WaitForBatchCount(n)` |
+| A node has read at least n delayed messages, the last one matching the parent chain | `WaitForDelayedCount(n)` |
+| A node has stored at least n messages | `WaitForMessageCount(n)`. After a parent-chain reorg, wait on `WaitForBatchCount` first. |
 | A node has read the batch holding message i | `WaitForBatchContaining(i)` |
 | A node has read parent-chain block n, before reading its parent-chain state | `WaitForParentHead(n)` |
 | Followers caught up | `env.WaitForFollowersSync()` |

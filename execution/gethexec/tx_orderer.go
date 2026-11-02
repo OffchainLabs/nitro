@@ -27,44 +27,93 @@ const (
 // nextTxFetcher supplies a block's tx candidates to the sequencing hooks one at a time.
 type nextTxFetcher interface {
 	// NextQueueItem yields the next block candidate, reporting the finishBlockReason otherwise.
-	NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus)
+	NextQueueItem(newHeader *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus)
 
 	// OnTxInclusion notifies the orderer that the last yielded tx made it into the block.
 	OnTxInclusion(queueItem txQueueItem)
+}
+
+type nonceChecker struct {
+	signer        types.Signer
+	nonceCache    *nonceCache
+	nonceFailures *nonceFailureCache
+}
+
+func newNonceChecker(signer types.Signer, nonceCache *nonceCache, nonceFailures *nonceFailureCache) *nonceChecker {
+	return &nonceChecker{
+		signer:        signer,
+		nonceCache:    nonceCache,
+		nonceFailures: nonceFailures,
+	}
+}
+
+func (c *nonceChecker) sequenceable(newHeader *types.Header, statedb *state.StateDB, item txQueueItem) bool {
+	if c == nil {
+		return true
+	}
+	sender, err := types.Sender(c.signer, item.tx)
+	if err != nil {
+		item.returnResult(err)
+		return false
+	}
+	var stateNonce uint64
+	if c.nonceCache.Caching() {
+		stateNonce = c.nonceCache.Get(newHeader, statedb, sender)
+	} else {
+		stateNonce = statedb.GetNonce(sender)
+	}
+	if item.tx.Nonce() == stateNonce {
+		return true
+	}
+	nonceCacheRejectedCounter.Inc(1)
+	nonceErr := NonceError{sender: sender, txNonce: item.tx.Nonce(), stateNonce: stateNonce}
+	if nonceErr.txNonce > nonceErr.stateNonce {
+		c.nonceFailures.Add(nonceErr, item)
+	} else {
+		item.returnResult(nonceErr)
+	}
+	return false
 }
 
 // fixedTxFetcher yields a pre-set candidate list.
 type fixedTxFetcher struct {
 	items     []txQueueItem
 	exhausted []txQueueItem
+	nonces    *nonceChecker
 }
 
 var _ nextTxFetcher = (*fixedTxFetcher)(nil)
 
-func (f *fixedTxFetcher) NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
-	if len(f.items) == 0 {
-		if len(f.exhausted) > 0 {
-			return txQueueItem{}, blockSizeLimitReached
+func (f *fixedTxFetcher) NextQueueItem(newHeader *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+	for {
+		if len(f.items) == 0 {
+			if len(f.exhausted) > 0 {
+				return txQueueItem{}, blockSizeLimitReached
+			}
+			return txQueueItem{}, exhaustedQueue
 		}
-		return txQueueItem{}, exhaustedQueue
+
+		if blockGasLeft < params.TxGas {
+			f.exhausted = append(f.exhausted, f.items...)
+			f.items = nil
+			return txQueueItem{}, blockGasLimitReached
+		}
+
+		// f.items must still hold the item while the check runs; a panic there would otherwise orphan it.
+		item := f.items[0]
+		sequenceable := f.nonces.sequenceable(newHeader, statedb, item)
+		f.items = f.items[1:]
+		if !sequenceable {
+			continue
+		}
+
+		if item.txSize > remainingBlockSize {
+			f.exhausted = append(f.exhausted, item)
+			continue
+		}
+
+		return item, fetchedTx
 	}
-
-	if blockGasLeft < params.TxGas {
-		f.exhausted = append(f.exhausted, f.items...)
-		f.items = nil
-		return txQueueItem{}, blockGasLimitReached
-	}
-
-	item := f.items[0]
-	f.items = f.items[1:]
-
-	// If the tx is too big for the remaining block size, we exhaust it and continue to the next one.
-	if item.txSize > remainingBlockSize {
-		f.exhausted = append(f.exhausted, item)
-		return f.NextQueueItem(statedb, remainingBlockSize, blockGasLeft)
-	}
-
-	return item, fetchedTx
 }
 
 // OnTxInclusion is a no-op: the fixed fetcher doesn't react to inclusions.
@@ -88,7 +137,7 @@ type txOrderer interface {
 
 	// StartBlock collects and orders the block's candidate txs, reporting whether there is
 	// any work.
-	StartBlock(statedb *state.StateDB) (hasWork bool)
+	StartBlock() (hasWork bool)
 
 	// TakeRemaining removes and returns the never-yielded candidates for the caller to
 	// dispose of.
@@ -110,13 +159,14 @@ type txOrdererConfig struct {
 	maxBlockTxCandidates int
 	maxBlockSpeed        time.Duration
 	maxTxDataSize        int
+	nonces               *nonceChecker
 }
 
 // txOrdererSequencer is the sequencer functionality the tx orderers depend on.
 type txOrdererSequencer interface {
-	// drainValidatedTxs drains, validates, and nonce-prechecks the pending txs for the next
-	// block, in priority order.
-	drainValidatedTxs(latestHeader *types.Header, statedb *state.StateDB, baseFee *big.Int, maxQueueItems int) []txQueueItem
+	// drainValidatedTxs drains and validates the pending txs for the next block, in priority
+	// order.
+	drainValidatedTxs(latestHeader *types.Header, baseFee *big.Int, maxQueueItems int) []txQueueItem
 }
 
 type fifoTxOrderer struct {
@@ -140,9 +190,9 @@ func newFIFOTxOrderer(seq txOrdererSequencer, config txOrdererConfig, fifoConfig
 }
 
 // StartBlock drains the sequencer's pending txs as the block's candidates.
-func (o *fifoTxOrderer) StartBlock(statedb *state.StateDB) bool {
-	items := o.seq.drainValidatedTxs(o.latestHeader, statedb, o.baseFee, o.maxBlockTxCandidates)
-	o.fetcher = fixedTxFetcher{items: items}
+func (o *fifoTxOrderer) StartBlock() bool {
+	items := o.seq.drainValidatedTxs(o.latestHeader, o.baseFee, o.maxBlockTxCandidates)
+	o.fetcher = fixedTxFetcher{items: items, nonces: o.nonces}
 	o.started = len(items) > 0
 	if o.started {
 		o.sampling.recordExponent()
@@ -150,9 +200,9 @@ func (o *fifoTxOrderer) StartBlock(statedb *state.StateDB) bool {
 	return o.started
 }
 
-func (o *fifoTxOrderer) NextQueueItem(statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
+func (o *fifoTxOrderer) NextQueueItem(newHeader *types.Header, statedb *state.StateDB, remainingBlockSize int, blockGasLeft uint64) (txQueueItem, ordererStatus) {
 	for {
-		item, status := o.fetcher.NextQueueItem(statedb, remainingBlockSize, blockGasLeft)
+		item, status := o.fetcher.NextQueueItem(newHeader, statedb, remainingBlockSize, blockGasLeft)
 		switch status {
 		case fetchedTx:
 			if o.sampling.skip(item) {
