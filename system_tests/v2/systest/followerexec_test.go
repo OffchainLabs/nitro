@@ -21,57 +21,52 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
-	"github.com/offchainlabs/nitro/util/containers"
 )
 
 func TestFollowerExecEligibility(t *testing.T) {
 	tests := []struct {
 		name       string
 		setup      func(*builder)
-		params     scheduleParams
 		wantReason string
 	}{
-		{"L2-only", func(b *builder) {}, scheduleParams{}, "L2-only scenarios assume no parent chain"},
-		{"with L1", func(b *builder) { WithL1()(b) }, scheduleParams{}, ""},
-		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
-		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, scheduleParams{}, "L2-only scenarios assume no parent chain"},
-		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, scheduleParams{}, ""},
-		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "pinned ArbOS version changes the genesis"},
-		{"arbos flag", func(b *builder) { WithL1()(b) }, scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_40))}, ""},
-		{"arbos floor", func(b *builder) { WithL1()(b); MinArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, ""},
-		{"arbos ceiling", func(b *builder) { WithL1()(b); MaxArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "an ArbOS range that moves the version changes the genesis"},
-		{"arbos ceiling and flag", func(b *builder) { WithL1()(b); MaxArbOS(params.ArbosVersion_40)(b) }, scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_30))}, ""},
-		{"arbos matrix", func(b *builder) { WithL1()(b); MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b) }, scheduleParams{}, "ArbOS matrix changes the genesis"},
-		{"arbos matrix param", func(b *builder) { WithL1()(b) }, scheduleParams{MatrixArbOS: []uint64{params.ArbosVersion_30, params.ArbosVersion_40}}, "ArbOS matrix changes the genesis"},
-		{"arbos init", func(b *builder) { WithL1()(b); WithArbOSInit(params.ArbOSInit{})(b) }, scheduleParams{}, "custom ArbOS init changes the genesis"},
+		{"L2-only", func(b *builder) {}, "L2-only scenarios assume no parent chain"},
+		{"with L1", func(b *builder) { WithL1()(b) }, ""},
+		{"multi-node", func(b *builder) { WithMultiNode()(b) }, ""},
+		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, "configured or extra followers run in-process"},
+		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, "configured or extra followers run in-process"},
+		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, "L2-only scenarios assume no parent chain"},
+		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, "configured or extra followers run in-process"},
+		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, ""},
+		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, ""},
+		{"arbos floor", func(b *builder) { WithL1()(b); MinArbOS(params.ArbosVersion_40)(b) }, ""},
+		{"arbos ceiling", func(b *builder) { WithL1()(b); MaxArbOS(params.ArbosVersion_40)(b) }, ""},
+		{"arbos matrix", func(b *builder) { WithL1()(b); MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b) }, ""},
+		{"arbos init", func(b *builder) { WithL1()(b); WithArbOSInit(params.ArbOSInit{})(b) }, ""},
 		{"init data override", func(b *builder) {
 			WithL1()(b)
 			WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
-		}, scheduleParams{}, "init data override changes the genesis"},
-		{"genesis account", func(b *builder) { WithL1()(b); WithGenesisAccount("Sender", big.NewInt(1))(b) }, scheduleParams{}, "init data override changes the genesis"},
-		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, scheduleParams{}, "chain config override changes the genesis"},
+		}, ""},
+		{"genesis account", func(b *builder) { WithL1()(b); WithGenesisAccount("Sender", big.NewInt(1))(b) }, ""},
+		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, ""},
 		{"configured follower", func(b *builder) {
 			WithMultiNode(FollowerExecConfig(func(*gethexec.Config, *Env) {}))(b)
-		}, scheduleParams{}, "configured or extra followers run in-process"},
-		{"sequencing follower", func(b *builder) { WithMultiNode(FollowerSequences())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"execution-client-only follower", func(b *builder) { WithMultiNode(FollowerExecutionClientOnly())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"two followers", func(b *builder) { WithMultiNode()(b); WithMultiNode()(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
-		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
-		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, scheduleParams{}, ""},
-		{"onchain DA", func(b *builder) { WithDA(DAOnchain)(b) }, scheduleParams{}, ""},
-		{"AnyTrust", func(b *builder) { WithDA(DAAnyTrust)(b) }, scheduleParams{}, "chain config override changes the genesis"},
-		{"DA matrix", func(b *builder) { MatrixDA(DAOnchain, DAAnyTrust)(b) }, scheduleParams{}, "DA matrix can change the genesis"},
+		}, "configured or extra followers run in-process"},
+		{"sequencing follower", func(b *builder) { WithMultiNode(FollowerSequences())(b) }, "configured or extra followers run in-process"},
+		{"execution-client-only follower", func(b *builder) { WithMultiNode(FollowerExecutionClientOnly())(b) }, "configured or extra followers run in-process"},
+		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, "configured or extra followers run in-process"},
+		{"two followers", func(b *builder) { WithMultiNode()(b); WithMultiNode()(b) }, "configured or extra followers run in-process"},
+		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, "the scenario needs an in-process follower"},
+		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, "the scenario needs an in-process follower"},
+		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, ""},
+		{"onchain DA", func(b *builder) { WithDA(DAOnchain)(b) }, ""},
+		{"AnyTrust", func(b *builder) { WithDA(DAAnyTrust)(b) }, ""},
+		{"DA matrix", func(b *builder) { MatrixDA(DAOnchain, DAAnyTrust)(b) }, "DA matrix can change the genesis"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
 			b := newBuilder()
 			c.setup(b)
-			if reason := b.followerExecEligible(c.params); reason != c.wantReason {
+			if reason := b.followerExecEligible(); reason != c.wantReason {
 				t.Fatalf("reason = %q, want %q", reason, c.wantReason)
 			}
 		})

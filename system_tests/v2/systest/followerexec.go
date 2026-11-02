@@ -457,25 +457,12 @@ func (p *followerExecProc) stop() {
 	_ = os.RemoveAll(p.workdir)
 }
 
-// followerExecEligible returns why params may not attach an external exec follower:
-// anything the test does that changes the genesis (or needs geth follower internals)
-// is out. A -systest.arbos pin stays eligible since it applies to the follower as well.
-func (b *builder) followerExecEligible(sp scheduleParams) string {
+// followerExecEligible returns why the test may not take an external exec follower, or "".
+// Genesis options don't count, because the follower's genesis is built from the sequencer's.
+func (b *builder) followerExecEligible() string {
 	switch {
 	case !b.hasParentChain():
 		return "L2-only scenarios assume no parent chain"
-	case b.arbOS.IsSome():
-		return "pinned ArbOS version changes the genesis"
-	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
-		return "ArbOS matrix changes the genesis"
-	case sp.ArbOS.IsNone() && b.ceilingBelowDefault():
-		return "an ArbOS range that moves the version changes the genesis"
-	case b.arbOSInit != nil:
-		return "custom ArbOS init changes the genesis"
-	case len(b.initDataOverrides) > 0:
-		return "init data override changes the genesis"
-	case len(b.chainConfigOverrides) > 0:
-		return "chain config override changes the genesis"
 	case len(b.dims[axisDA]) > 0:
 		return "DA matrix can change the genesis"
 	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, nodeSpec.customized):
@@ -492,7 +479,7 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 	if sp.FollowerExec == "" {
 		return
 	}
-	if reason := b.followerExecEligible(sp); reason != "" {
+	if reason := b.followerExecEligible(); reason != "" {
 		log.Printf("systest: external follower skipped for %q: %s", b.name, reason)
 		return
 	}
