@@ -118,14 +118,24 @@ type AssertionCreatedInfo struct {
 	ParentAssertionHash AssertionHash
 	BeforeState         rollupgen.AssertionState
 	AfterState          rollupgen.AssertionState
-	InboxMaxCount       *big.Int
-	AfterInboxBatchAcc  common.Hash
-	AssertionHash       AssertionHash
-	WasmModuleRoot      common.Hash
-	ChallengeManager    common.Address
-	TransactionHash     common.Hash
-	CreationParentBlock uint64
-	CreationL1Block     uint64
+	// Generation is the generation of the contracts that emitted this
+	// assertion's log. It selects which config the children are judged by:
+	// v3_2_0 uses InboxMaxCount, mel0 uses TargetParentChainBlockHash.
+	Generation ContractGeneration
+	// InboxMaxCount is how many batches the children of this assertion
+	// process. It is set for v3_2_0 only.
+	InboxMaxCount *big.Int
+	// TargetParentChainBlockHash is the parent chain block the children of
+	// this assertion extract messages up to, part of their config hash. It
+	// is set for mel0 only.
+	TargetParentChainBlockHash common.Hash
+	AfterInboxBatchAcc         common.Hash
+	AssertionHash              AssertionHash
+	WasmModuleRoot             common.Hash
+	ChallengeManager           common.Address
+	TransactionHash            common.Hash
+	CreationParentBlock        uint64
+	CreationL1Block            uint64
 }
 
 func (i AssertionCreatedInfo) ExecutionHash() common.Hash {
