@@ -27,11 +27,11 @@ pub mod validator;
 
 use std::sync::Arc;
 
-use alloy_consensus::Header;
+use alloy_consensus::{Block, Header};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::ArbEvmConfig;
 use arb_payload::ArbEngineTypes;
-use arb_primitives::{ArbPrimitives, ArbTransactionSigned};
+use arb_primitives::{ArbPrimitives, ArbReceipt, ArbTransactionSigned};
 use arb_rpc::{
     ArbApiHandler, ArbApiServer, ArbEthApiBuilder, NitroExecutionApiServer, NitroExecutionHandler,
     stylus_debug::{StylusDebugHandler, StylusDebugServer},
@@ -47,6 +47,7 @@ use reth_node_builder::{
 };
 use reth_provider::{
     BlockNumReader, BlockReaderIdExt, HeaderProvider, ProviderError, StateProviderFactory,
+    StateReader,
 };
 use reth_rpc_builder::config::RethRpcServerConfig;
 use reth_storage_api::{CanonChainTracker, EthStorage};
@@ -121,8 +122,9 @@ impl NodeTypes for ArbNode {
 impl<N> Node<N> for ArbNode
 where
     N: FullNodeTypes<Types = Self>,
-    N::Provider:
-        CanonChainTracker<Header = Header> + InMemoryStateAccess<Primitives = ArbPrimitives>,
+    N::Provider: CanonChainTracker<Header = Header>
+        + InMemoryStateAccess<Primitives = ArbPrimitives>
+        + StateReader<Receipt = ArbReceipt>,
 {
     type ComponentsBuilder = ComponentsBuilder<
         N,
@@ -227,9 +229,10 @@ where
     N: FullNodeComponents<
             Types: NodeTypes<ChainSpec = ArbChainSpec, Primitives = ArbPrimitives>,
             Provider: BlockNumReader
-                          + BlockReaderIdExt
+                          + BlockReaderIdExt<Block = Block<ArbTransactionSigned>>
                           + HeaderProvider
                           + StateProviderFactory
+                          + StateReader<Receipt = ArbReceipt>
                           + InMemoryStateAccess<Primitives = ArbPrimitives>
                           + CanonChainTracker<Header = Header>,
         >,
