@@ -90,7 +90,6 @@ impl WavmioOracle for RecordedOracle {
     }
 }
 
-/// The recording committed for `_validation-tests.yml`, read from the repo root.
 fn recording() -> ValidationRequest {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../.github/workflows/testdata/block_inputs.json");
