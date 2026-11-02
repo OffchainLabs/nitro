@@ -43,9 +43,6 @@ type FullSequencingHooks struct {
 	blockFilter           arbos.BlockFilter // only used in testing
 	transactionFeedServer transactionBroadcaster
 	ordererStatus         ordererStatus
-	// chainConfig builds the signer for a provisional receipt; nil where no submitter waits
-	// for execution.
-	chainConfig *params.ChainConfig
 }
 
 var _ BlockSequencingHooks = (*FullSequencingHooks)(nil)
@@ -55,14 +52,12 @@ func MakeSequencingHooks(
 	maxSequencedTxsSize int,
 	txFilter arbos.TxFilter,
 	transactionFeedServer transactionBroadcaster,
-	chainConfig *params.ChainConfig,
 ) *FullSequencingHooks {
 	return &FullSequencingHooks{
 		fetcher:               fetcher,
 		maxSequencedTxsSize:   maxSequencedTxsSize,
 		txFilter:              txFilter,
 		transactionFeedServer: transactionFeedServer,
-		chainConfig:           chainConfig,
 	}
 }
 
@@ -79,7 +74,7 @@ func makeZeroTxSizeSequencingHooks(
 	for _, tx := range txes {
 		items = append(items, newBaseTxQueueItem(tx))
 	}
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: items}, math.MaxInt, txFilter, transactionFeedServer, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: items}, math.MaxInt, txFilter, transactionFeedServer)
 	hooks.blockFilter = blockFilter
 	return hooks
 }
@@ -125,7 +120,8 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 		if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 			exec.PGARound = s.currentPGARound()
 			exec.Timeboosted = queueItem.isTimeboosted
-			queueItem.publishExecution(submissionResult{Receipt: marshalProvisionalReceipt(&exec, s.chainConfig)})
+			signer := types.LatestSignerForChainID(exec.Tx.ChainId())
+			queueItem.publishExecution(submissionResult{Receipt: marshalProvisionalReceipt(&exec, signer)})
 		}
 	}
 }

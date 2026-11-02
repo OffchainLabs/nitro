@@ -11,7 +11,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos"
 )
@@ -31,7 +30,7 @@ func TestMarshalProvisionalReceiptIsolatesLiveBlockState(t *testing.T) {
 			Data:    []byte{1, 2, 3},
 		}, nil, {Topics: []common.Hash{}}}, // a LOG0: the EVM gives it an empty topic list
 	}
-	got := marshalProvisionalReceipt(&arbos.TxExecution{Header: liveHeader, Tx: tx, Receipt: live}, params.TestChainConfig)
+	got := marshalProvisionalReceipt(&arbos.TxExecution{Header: liveHeader, Tx: tx, Receipt: live}, types.LatestSignerForChainID(tx.ChainId()))
 	before, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)

@@ -11,7 +11,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos"
 )
@@ -22,10 +21,9 @@ import (
 // "provisional": true and the sequencer's own facts. The block can still fail afterwards. The
 // block builder keeps modifying the live receipt and header until the block is done, so the
 // map copies every slice and big.Int it embeds and shares no mutable memory with them.
-func marshalProvisionalReceipt(exec *arbos.TxExecution, chainConfig *params.ChainConfig) map[string]interface{} {
+func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer) map[string]interface{} {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	headerInfo := types.DeserializeHeaderExtraInformation(header)
-	signer := types.MakeSigner(chainConfig, header.Number, header.Time, headerInfo.ArbOSFormatVersion)
 	from, _ := types.Sender(signer, tx)
 	txIndex := hexutil.Uint64(receipt.TransactionIndex)
 

@@ -1537,7 +1537,6 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 		config.MaxTxDataSize,
 		s,
 		s.execEngine.transactionBroadcaster,
-		s.execEngine.bc.Config(),
 	)
 
 	timestamp := time.Now().Unix()

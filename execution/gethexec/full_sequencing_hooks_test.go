@@ -55,7 +55,7 @@ func TestFullSequencingHooksTxAcceptedReportsPGARound(t *testing.T) {
 			t.Fatal("StartBlock = false, want true")
 		}
 		feed := &recordingBroadcaster{}
-		hooks := MakeSequencingHooks(orderer, math.MaxInt, nil, feed, nil)
+		hooks := MakeSequencingHooks(orderer, math.MaxInt, nil, feed)
 
 		header := &types.Header{Number: big.NewInt(testBlockNumber), BaseFee: big.NewInt(testBaseFee)}
 		receipt := &types.Receipt{Status: types.ReceiptStatusSuccessful, EffectiveGasPrice: big.NewInt(testBaseFee)}
@@ -95,7 +95,7 @@ func TestFullSequencingHooksTxAcceptedReportsPGARound(t *testing.T) {
 func TestFullSequencingHooksTxAcceptedNonPGARoundIsZero(t *testing.T) {
 	item, _ := makeTestQueueItem(t, 0, testBaseFee)
 	feed := &recordingBroadcaster{}
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item}}, math.MaxInt, nil, feed, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item}}, math.MaxInt, nil, feed)
 
 	header := &types.Header{Number: big.NewInt(testBlockNumber), BaseFee: big.NewInt(testBaseFee)}
 	receipt := &types.Receipt{Status: types.ReceiptStatusSuccessful, EffectiveGasPrice: big.NewInt(testBaseFee)}
@@ -131,7 +131,7 @@ func TestFullSequencingHooksNotifyFetcherOnSuccessOnly(t *testing.T) {
 	item0, _ := makeTestQueueItem(t, 0, testBaseFee)
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
 	fetcher := &spyTxFetcher{fixedTxFetcher: fixedTxFetcher{items: []txQueueItem{item0, item1}}}
-	hooks := MakeSequencingHooks(fetcher, math.MaxInt, nil, nil, nil)
+	hooks := MakeSequencingHooks(fetcher, math.MaxInt, nil, nil)
 
 	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
 		t.Fatalf("first NextTxToSequence = (%v, %v), want a tx", tx, err)
@@ -157,7 +157,7 @@ func TestFullSequencingHooksTxResultLifecycle(t *testing.T) {
 	item0, _ := makeTestQueueItem(t, 0, testBaseFee)
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
 	item2, _ := makeTestQueueItem(t, 2, testBaseFee)
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1, item2}}, math.MaxInt, nil, nil, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1, item2}}, math.MaxInt, nil, nil)
 
 	pull := func() {
 		t.Helper()
@@ -195,7 +195,7 @@ func TestFullSequencingHooksTxResultLifecycle(t *testing.T) {
 func TestFullSequencingHooksLateFailureOverridesSuccess(t *testing.T) {
 	item0, _ := makeTestQueueItem(t, 0, testBaseFee)
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil)
 
 	rollback := errors.New("group rolled back")
 	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
@@ -230,7 +230,7 @@ func TestFullSequencingHooksFailedTxDoesNotConsumeBudget(t *testing.T) {
 	failed.txSize = 20
 	fits, _ := makeTestQueueItem(t, 1, testBaseFee)
 	fits.txSize = 20
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{failed, fits}}, 25, nil, nil, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{failed, fits}}, 25, nil, nil)
 
 	tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
 	if err != nil || tx.Nonce() != 0 {
@@ -250,7 +250,7 @@ func TestFullSequencingHooksFailedTxDoesNotConsumeBudget(t *testing.T) {
 func TestFullSequencingHooksFailsOnUnreportedResult(t *testing.T) {
 	item0, _ := makeTestQueueItem(t, 0, testBaseFee)
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
-	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil, nil)
+	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil)
 
 	tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
 	if err != nil || tx == nil {
