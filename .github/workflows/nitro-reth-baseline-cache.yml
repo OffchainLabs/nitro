@@ -5,13 +5,25 @@ on:
   workflow_dispatch:
   push:
     branches: [master]
+    # Keep in sync with the paths hashed into the cache key in _nitro-reth-build-release.yml.
+    paths:
+      - nitro-reth/**
+      - crates/**
+      - brotli
+      - contracts
+      - contracts-local/src/precompiles
+      - cmd/chaininfo/arbitrum_chain_info.json
+      - Cargo.toml
+      - scripts/build-brotli.sh
+      - .github/actions/nitro-reth-setup/**
+      - .github/workflows/_nitro-reth-build-release.yml
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
