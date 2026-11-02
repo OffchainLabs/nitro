@@ -114,7 +114,8 @@ func testRecreateStateForRPC(wantErr error) systest.Scenario {
 
 		balance, err := env.L2.Client.BalanceAt(env.Ctx, user2, lastBlockBig)
 		if wantErr != nil {
-			env.ErrorContains(err, wantErr.Error())
+			env.Error(err)
+			env.Equal(wantErr.Error(), err.Error())
 			return
 		}
 		env.Require(err)
