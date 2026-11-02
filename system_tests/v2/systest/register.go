@@ -84,11 +84,9 @@ func envDefaultScheme() containers.Option[StateScheme] {
 // Call it from an init function in a suite package. A name containing "Flaky" quarantines the test:
 // TestRunner skips it by default, and runs only quarantined tests when -systest.flaky is set. Test
 // panics on conflicting options, a duplicate name, a closure or method value without Named, or a
-// call after Run or RunPackage has scheduled. The returned scenario is a holdover for callers that
-// still collect scenarios in slices.
-func Test(scenario Scenario, opts ...TestOption) Scenario {
+// call after Run or RunPackage has scheduled.
+func Test(scenario Scenario, opts ...TestOption) {
 	register(callerPackage(), scenario, opts)
-	return scenario
 }
 
 // TestCase registers newScenario(params) as one test, named as Test would name newScenario with
