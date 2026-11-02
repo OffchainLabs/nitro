@@ -30,7 +30,7 @@ func TestMarshalProvisionalReceiptIsolatesLiveBlockState(t *testing.T) {
 			Data:    []byte{1, 2, 3},
 		}, nil, {Topics: []common.Hash{}}}, // a LOG0: the EVM gives it an empty topic list
 	}
-	got := marshalProvisionalReceipt(&arbos.TxExecution{Header: liveHeader, Tx: tx, Receipt: live}, types.LatestSignerForChainID(tx.ChainId()))
+	got := marshalProvisionalReceipt(&arbos.TxExecution{Header: liveHeader, Tx: tx, Receipt: live}, types.LatestSignerForChainID(tx.ChainId()), 0)
 	before, err := json.Marshal(got)
 	if err != nil {
 		t.Fatal(err)

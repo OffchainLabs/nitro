@@ -22,7 +22,7 @@ import (
 // "provisional": true and the sequencer's own facts. The block can still fail afterwards. The
 // block builder keeps modifying the live receipt and header until the block is done, so the
 // map copies every slice and big.Int it embeds and shares no mutable memory with them.
-func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer) arbitrum_types.JsonReceipt {
+func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.JsonReceipt {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	headerInfo := types.DeserializeHeaderExtraInformation(header)
 	from, _ := types.Sender(signer, tx)
@@ -74,8 +74,8 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer) arb
 	if receipt.ContractAddress != (common.Address{}) {
 		fields["contractAddress"] = receipt.ContractAddress
 	}
-	if exec.PGARound != 0 {
-		fields["pgaRound"] = hexutil.Uint64(exec.PGARound)
+	if pgaRound != 0 {
+		fields["pgaRound"] = hexutil.Uint64(pgaRound)
 	}
 	return fields
 }

@@ -17,6 +17,5 @@ type TxExecution struct {
 	Tx      *types.Transaction // the user transaction
 	Receipt *types.Receipt     // provisional; its position in the block is Receipt.TransactionIndex
 	// Set by the sequencer.
-	PGARound    uint64 // the priority auction round the tx was included in, 0 without PGA
-	Timeboosted bool   // whether the tx came through the express lane
+	Timeboosted bool // whether the tx came through the express lane
 }

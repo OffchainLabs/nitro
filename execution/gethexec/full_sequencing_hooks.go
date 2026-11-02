@@ -118,10 +118,9 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 		// embeds, because the builder keeps modifying the live receipt. Nothing is done for
 		// other submissions.
 		if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
-			exec.PGARound = s.currentPGARound()
 			exec.Timeboosted = queueItem.isTimeboosted
 			signer := types.LatestSignerForChainID(exec.Tx.ChainId())
-			queueItem.publishExecution(submissionResult{Receipt: marshalProvisionalReceipt(&exec, signer)})
+			queueItem.publishExecution(submissionResult{Receipt: marshalProvisionalReceipt(&exec, signer, s.currentPGARound())})
 		}
 	}
 }
