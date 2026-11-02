@@ -1030,6 +1030,14 @@ func TestPublishTransactionKeepsPairAfterExecutionAnswer(t *testing.T) {
 	}
 	item.returnResult(nil)
 	waitForPendingTxsLen(t, seq, 0)
+
+	resubmitted := submit(seq, ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion})
+	waitForQueuedTxCount(t, seq, 1)
+	item = <-seq.txQueue
+	item.returnResult(nil)
+	if res := awaitResult(t, resubmitted, "resubmission"); res != nil {
+		t.Errorf("resubmitting after the item returned = %v, want nil", res)
+	}
 }
 
 func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
