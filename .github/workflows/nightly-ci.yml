@@ -12,58 +12,60 @@ permissions:
   contents: read
 
 jobs:
-  # TEMPORARY: only the pin check runs, on osaka, to watch it fail on CI.
-#   # Only run on schedule
-#   tests-scheduled:
-#     name: tests-scheduled (l1-fork=${{ matrix.l1-fork }})
-#     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
-#     strategy:
-#       fail-fast: false
-#       matrix:
-#         l1-fork: [amsterdam]
-#     uses: ./.github/workflows/_nightly-go-test-suite.yml
-#     secrets: inherit
-#     with:
-#       l1-fork: ${{ matrix.l1-fork }}
-#
-#   # The spec suite runs against a dockerized nitro-devnode (`--dev`, no L1
-#   # listener) and never starts the external L1, so it sits outside the fork
-#   # matrix and runs once. The leaf still requires an l1-fork; it is inert for
-#   # this mode.
-#   execution-spec-tests:
-#     name: execution-spec-tests
-#     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
-#     uses: ./.github/workflows/_go-tests.yml
-#     secrets: inherit
-#     with:
-#       run-name: execution-spec-tests
-#       l1-fork: amsterdam
-#       run-execution-spec-tests: true
-#
-#   # Both tests assert on parent-chain behavior Amsterdam has already moved past,
-#   # so they skip on amsterdam and the job names the one they need.
-#   parent-chain-osaka:
-#     name: parent-chain-osaka (l1-fork=osaka)
-#     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
-#     uses: ./.github/workflows/_go-tests.yml
-#     secrets: inherit
-#     with:
-#       run-name: parent-chain-osaka
-#       l1-fork: osaka
-#       run-filtered: true
-#       test-filter: '^(TestParentChainEthConfigForkTransition|TestParentChainNonEIP7623)$'
-#       test-packages: './system_tests'
-
-  # Each checked preset in l1-forks.json pins the external L1 geth its tests
-  # run; fail (and thereby page Slack via notify-on-failure) when upstream has
-  # something newer.
-  geth-pin-freshness:
-    name: geth-pin-freshness (l1-fork=${{ matrix.l1-fork }})
+  # Only run on schedule
+  tests-scheduled:
+    name: tests-scheduled (l1-fork=${{ matrix.l1-fork }})
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: [osaka]
+        l1-fork: [amsterdam]
+    uses: ./.github/workflows/_nightly-go-test-suite.yml
+    secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
+
+  # The spec suite runs against a dockerized nitro-devnode (`--dev`, no L1
+  # listener) and never starts the external L1, so it sits outside the fork
+  # matrix and runs once. The leaf still requires an l1-fork; it is inert for
+  # this mode.
+  execution-spec-tests:
+    name: execution-spec-tests
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    uses: ./.github/workflows/_go-tests.yml
+    secrets: inherit
+    with:
+      run-name: execution-spec-tests
+      l1-fork: amsterdam
+      run-execution-spec-tests: true
+
+  # Both tests assert on parent-chain behavior Amsterdam has already moved past,
+  # so they skip on amsterdam and the job names the one they need.
+  parent-chain-osaka:
+    name: parent-chain-osaka (l1-fork=osaka)
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    uses: ./.github/workflows/_go-tests.yml
+    secrets: inherit
+    with:
+      run-name: parent-chain-osaka
+      l1-fork: osaka
+      run-filtered: true
+      test-filter: '^(TestParentChainEthConfigForkTransition|TestParentChainNonEIP7623)$'
+      test-packages: './system_tests'
+
+  # Each checked preset in l1-forks.json pins the external L1 geth its tests
+  # run; fail (and thereby page Slack via notify-on-failure) when upstream has
+  # something newer.
+  # Disabled until NIT-9999 upgrades Nitro's go-ethereum fork to the newest
+  # upstream release. To re-enable, restore:
+  # if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+  geth-pin-freshness:
+    name: geth-pin-freshness (l1-fork=${{ matrix.l1-fork }})
+    if: false
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [amsterdam]
     runs-on: ubuntu-4
     timeout-minutes: 5
     steps:
@@ -98,24 +100,23 @@ jobs:
             exit 1
           fi
 
-#   # --- Upload nightly test results to Codecov for flaky-test tracking ---
-#   codecov:
-#     needs: [tests-scheduled, execution-spec-tests, parent-chain-osaka]
-#     if: ${{ !cancelled() }}
-#     uses: ./.github/workflows/_codecov.yml
-#     secrets: inherit
-#     with:
-#       post_comment: false
-#       upload_report: true
-#       report-name: Nightly CI Test Results
+  # --- Upload nightly test results to Codecov for flaky-test tracking ---
+  codecov:
+    needs: [tests-scheduled, execution-spec-tests, parent-chain-osaka]
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/_codecov.yml
+    secrets: inherit
+    with:
+      post_comment: false
+      upload_report: true
+      report-name: Nightly CI Test Results
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [geth-pin-freshness]
+    needs: [tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka]
     runs-on: ubuntu-4
     timeout-minutes: 10
-    # TEMPORARY: also alert on a manual run.
-    if: ${{ failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ failure() && github.event_name == 'schedule' }}
     env:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:

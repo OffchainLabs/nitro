@@ -7,7 +7,7 @@
   },
   {
     "name": "osaka",
-    "gethPin": "v1.17.5",
+    "gethPin": "v1.17.10",
     "expectedDevForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"],
     "forkScheduleOverrides": { "bogotaTime": null }
   }
