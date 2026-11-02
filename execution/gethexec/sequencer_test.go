@@ -764,7 +764,7 @@ func waitForPendingTxsLen(t *testing.T, seq *Sequencer, want int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("pendingTxs.len() = %d, want %d", seq.pendingTxs.len(), want)
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
