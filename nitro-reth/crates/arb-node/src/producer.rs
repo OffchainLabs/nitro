@@ -1331,10 +1331,18 @@ where
         let block_hash = sealed.hash();
         let l2_block_number = sealed.number();
         // Sender recovery runs before `caches.advance`, so a failure leaves the execution caches
-        // at the parent block.
-        let recovered = Arc::new(RecoveredBlock::try_recover_sealed(sealed.clone()).map_err(
-            |err| BlockProducerError::Unexpected(format!("recover block senders: {err}")),
-        )?);
+        // at the parent block. It reads the cached senders in order rather than through reth's
+        // parallel recovery, which takes more CPU for the same reads.
+        let senders = sealed
+            .body()
+            .transactions
+            .iter()
+            .map(|tx| tx.recover_signer())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| {
+                BlockProducerError::Unexpected(format!("recover block senders: {err}"))
+            })?;
+        let recovered = Arc::new(RecoveredBlock::new_sealed(sealed.clone(), senders));
 
         let cache_update_start = Instant::now();
         self.caches.advance(block_hash, &bundle);
