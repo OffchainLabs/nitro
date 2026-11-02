@@ -57,6 +57,7 @@ func TestMatrixOptionsRejectInvalidValues(t *testing.T) {
 		{"MatrixDBEngine invalid", func() { _ = MatrixDBEngine("rocksdb") }, "MatrixDBEngine invalid"},
 		{"MatrixValidatorKind invalid", func() { _ = MatrixValidatorKind("bogus") }, "MatrixValidatorKind invalid"},
 		{"MatrixArbOS duplicate", func() { _ = MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_30) }, "MatrixArbOS has duplicate"},
+		{"MatrixArbOS above MaxDebug", func() { _ = MatrixArbOS(params.ArbosVersion_30, params.MaxDebugArbosVersionSupported+1) }, "is above MaxDebugArbosVersionSupported"},
 		{"MatrixStateScheme duplicate", func() { _ = MatrixStateScheme(StateSchemeHash, StateSchemeHash) }, "MatrixStateScheme has duplicate"},
 		{"MatrixDBEngine duplicate", func() { _ = MatrixDBEngine(DBEnginePebble, DBEnginePebble) }, "MatrixDBEngine has duplicate"},
 		{"MatrixValidatorKind duplicate", func() { _ = MatrixValidatorKind(ValidatorJIT, ValidatorJIT) }, "MatrixValidatorKind has duplicate"},

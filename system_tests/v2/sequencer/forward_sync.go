@@ -34,7 +34,7 @@ var txSyncForward = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systes
 
 func forwardingFollower(txSyncForward bool) systest.TestOption {
 	return systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
-		c.Exec.ForwardingTarget = env.L2.Stack.HTTPEndpoint()
+		c.Exec.ForwardingTarget = env.L2.HTTPEndpoint()
 		c.Exec.RPC.TxSyncForward = txSyncForward
 		// Leave rejections to the sequencer, so its errors are what the follower relays.
 		c.Exec.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
@@ -82,8 +82,8 @@ func testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock(env *systest.
 }
 
 func testRunSendRawTransactionSyncForwardFromStandbySequencer(env *systest.Env) {
-	env.L2.ExecNode.Pause()
-	env.Require(env.L2.ExecNode.ForwardTo(env.Follower().Stack.HTTPEndpoint()), "ForwardTo")
+	env.L2.Internals().Exec.Pause()
+	env.Require(env.L2.Internals().Exec.ForwardTo(env.Follower().HTTPEndpoint()), "ForwardTo")
 
 	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
 	got, err := sendRawTransactionSync(env, env.L2.Client, tx, 5000)

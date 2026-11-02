@@ -67,7 +67,7 @@ pub use arbretryabletx::{
     ticket_created_topic,
 };
 pub use arbstatistics::{ARBSTATISTICS_ADDRESS, create_arbstatistics_precompile};
-pub use arbsys::{ARBSYS_ADDRESS, create_arbsys_precompile};
+pub use arbsys::{ARBSYS_ADDRESS, create_arbsys_precompile, l2_to_l1_tx_topic};
 pub use arbwasm::{ARBWASM_ADDRESS, create_arbwasm_precompile};
 pub use arbwasmcache::{ARBWASMCACHE_ADDRESS, create_arbwasmcache_precompile};
 pub use error::{ArbPrecompileError, ArbPrecompileResult, into_revm_result};

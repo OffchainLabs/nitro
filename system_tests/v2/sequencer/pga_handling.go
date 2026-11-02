@@ -71,7 +71,7 @@ func init() {
 	name := "PGANonceGapCacheRevival"
 	scenario := func(env *systest.Env) {
 		enableCollectTips(env)
-		sequencer := env.L2.ExecNode.Sequencer
+		sequencer := env.L2.Internals().Exec.Sequencer
 
 		n0 := newPGABid(env, "Sender", 10, 0, withLabel("nonce N tip 10"))
 		n1 := newPGABid(env, "Sender", 20, 1, withLabel("nonce N+1 tip 20"))
@@ -89,10 +89,7 @@ func init() {
 		sequencer.Pause()
 		enqueueParked(env, []*pgaBid{n2}, &wg)
 		sequencer.Activate()
-		env.WaitFor("successor left the incoming queue", func() bool {
-			return sequencer.QueuedTxCount() == 0
-		})
-		sequencer.WaitForSequencingPassForTesting()
+		env.L2.WaitForSequencerQuiescent()
 		env.L2.RequireNoReceipt(n2.tx)
 
 		// The predecessors release it.
@@ -177,7 +174,7 @@ func init() {
 	name := "PGACalldataPushBack"
 	scenario := func(env *systest.Env) {
 		enableCollectTips(env)
-		sequencer := env.L2.ExecNode.Sequencer
+		sequencer := env.L2.Internals().Exec.Sequencer
 		sequencer.RecordBlockThrottlesForTesting()
 
 		bids := []*pgaBid{newExactSizePGABid(env, 0)}
