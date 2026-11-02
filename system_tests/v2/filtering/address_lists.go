@@ -175,7 +175,7 @@ func (l *addressLists) set(env *systest.Env, i int, addrs ...common.Address) {
 	_, err := l.backend.PutObject(addressListsBucket, l.keys[i], map[string]string{},
 		bytes.NewReader(body), int64(len(body)), &gofakes3.PutConditions{})
 	env.Require(err)
-	service := env.L2.ExecNode.AddressFilterService
+	service := env.L2.Internals().Exec.AddressFilterService
 	env.Require(service.TriggerSyncForTest(nil, env.Ctx))
 	env.Equal(len(addrs), service.GetHashStore(nil, i).Size(), "file %d's list did not reach the node", i)
 }

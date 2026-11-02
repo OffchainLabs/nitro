@@ -73,7 +73,7 @@ func testRunDelayedMessageFilterHaltDoesNotBlockRegularTxs(env *systest.Env) {
 	env.EqualBig(new(big.Int).Add(regularBefore, big.NewInt(1e12)), env.L2.BalanceAt(regular),
 		"a regular tx should be sequenced while delayed sequencing is halted")
 	env.EqualBig(filteredBefore, env.L2.BalanceAt(filtered), "the filtered user's balance should not change while halted")
-	_, waiting := env.L2.ExecNode.WaitingForFilteredTx(nil)
+	_, waiting := env.L2.Internals().Exec.WaitingForFilteredTx(nil)
 	env.True(waiting, "the delayed sequencer should still be halted after the regular tx")
 }
 
@@ -227,7 +227,7 @@ func testRunDelayedMessageFilterNonFilteredPasses(env *systest.Env) {
 	env.L2.SetFilteredAddresses(env.L2.Info.GetAddress("FilteredUser"))
 	env.SendSignedTxViaL1(env.L2.Info.PrepareTx("Sender", "NormalUser", env.L2.Info.TransferGas, big.NewInt(1e12), nil))
 
-	_, waiting := env.L2.ExecNode.WaitingForFilteredTx(nil)
+	_, waiting := env.L2.Internals().Exec.WaitingForFilteredTx(nil)
 	env.False(waiting, "the delayed sequencer should not halt on a tx that touches no filtered address")
 	env.EqualBig(new(big.Int).Add(normalBefore, big.NewInt(1e12)), env.L2.BalanceAt(normal), "normal user")
 }

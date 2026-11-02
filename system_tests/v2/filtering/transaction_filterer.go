@@ -85,7 +85,7 @@ func testRunTransactionFiltererPruner(env *systest.Env) {
 	if head, target := env.L1.BlockNumber(), l1Receipt.BlockNumber.Uint64()+32; head < target {
 		env.L1.AdvanceBlocks(int(target - head)) // #nosec G115
 	}
-	l2Chain := env.L2.ExecNode.Backend.BlockChain()
+	l2Chain := env.L2.Internals().Exec.Backend.BlockChain()
 	beforeTx := l2Chain.GetHeaderByNumber(receipt.BlockNumber.Uint64() - 1)
 	env.NotNil(beforeTx, "header before the delayed tx's block")
 	l2Chain.SetFinalized(beforeTx)

@@ -95,7 +95,7 @@ func bypassHalt(env *systest.Env, hash common.Hash) *types.Receipt {
 }
 
 func requireNotHalted(env *systest.Env, why string) {
-	_, waiting := env.L2.ExecNode.WaitingForFilteredTx(nil)
+	_, waiting := env.L2.Internals().Exec.WaitingForFilteredTx(nil)
 	env.False(waiting, "the delayed sequencer should not be halted: %s", why)
 }
 
