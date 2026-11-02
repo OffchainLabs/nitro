@@ -60,7 +60,7 @@ use reth_metrics::{
 use reth_primitives_traits::{NodePrimitives, RecoveredBlock, SealedBlock, SealedHeader};
 use reth_provider::{
     BlockNumReader, BlockReaderIdExt, HeaderProvider, ProviderError, StateProviderFactory,
-    StateReader, TransactionVariant, providers::BlockchainProvider,
+    TransactionVariant, providers::BlockchainProvider,
 };
 use reth_revm::database::StateProviderDatabase;
 use reth_storage_api::{EvmStateProvider, StateProvider, StateProviderBox};
@@ -446,10 +446,9 @@ where
 impl<Provider> ArbBlockProducer<Provider>
 where
     Provider: BlockNumReader
-        + BlockReaderIdExt<Block = Block<ArbTransactionSigned>>
+        + BlockReaderIdExt<Block = Block<ArbTransactionSigned>, Receipt = ArbReceipt>
         + HeaderProvider<Header = Header>
         + StateProviderFactory
-        + StateReader<Receipt = ArbReceipt>
         + Send
         + Sync
         + 'static,
@@ -957,18 +956,20 @@ where
             .recovered_block(number.into(), TransactionVariant::WithHash)
             .map_err(state_access)?
             .ok_or_else(missing)?;
-        let outcome = self
+        let receipts = self
             .provider
-            .get_state(number)
+            .receipts_by_block(number.into())
             .map_err(state_access)?
             .ok_or_else(missing)?;
         let gas_used = block.gas_used();
         Ok(ExecutedBlock::new(
             Arc::new(block),
             Arc::new(BlockExecutionOutput {
-                state: outcome.bundle,
+                // No consumer needs a flushed block's state, because pool maintenance reloads
+                // accounts after every reset.
+                state: BundleState::default(),
                 result: BlockExecutionResult {
-                    receipts: outcome.receipts.into_iter().next().unwrap_or_default(),
+                    receipts,
                     requests: Default::default(),
                     gas_used,
                     blob_gas_used: 0,
@@ -1475,10 +1476,9 @@ where
 impl<Provider> BlockProducer for ArbBlockProducer<Provider>
 where
     Provider: BlockNumReader
-        + BlockReaderIdExt<Block = Block<ArbTransactionSigned>>
+        + BlockReaderIdExt<Block = Block<ArbTransactionSigned>, Receipt = ArbReceipt>
         + HeaderProvider<Header = Header>
         + StateProviderFactory
-        + StateReader<Receipt = ArbReceipt>
         + Send
         + Sync
         + 'static,

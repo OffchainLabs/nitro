@@ -47,7 +47,6 @@ use reth_node_builder::{
 };
 use reth_provider::{
     BlockNumReader, BlockReaderIdExt, HeaderProvider, ProviderError, StateProviderFactory,
-    StateReader,
 };
 use reth_rpc_builder::config::RethRpcServerConfig;
 use reth_storage_api::{CanonChainTracker, EthStorage};
@@ -122,9 +121,8 @@ impl NodeTypes for ArbNode {
 impl<N> Node<N> for ArbNode
 where
     N: FullNodeTypes<Types = Self>,
-    N::Provider: CanonChainTracker<Header = Header>
-        + InMemoryStateAccess<Primitives = ArbPrimitives>
-        + StateReader<Receipt = ArbReceipt>,
+    N::Provider:
+        CanonChainTracker<Header = Header> + InMemoryStateAccess<Primitives = ArbPrimitives>,
 {
     type ComponentsBuilder = ComponentsBuilder<
         N,
@@ -229,10 +227,11 @@ where
     N: FullNodeComponents<
             Types: NodeTypes<ChainSpec = ArbChainSpec, Primitives = ArbPrimitives>,
             Provider: BlockNumReader
-                          + BlockReaderIdExt<Block = Block<ArbTransactionSigned>>
-                          + HeaderProvider
+                          + BlockReaderIdExt<
+                Block = Block<ArbTransactionSigned>,
+                Receipt = ArbReceipt,
+            > + HeaderProvider
                           + StateProviderFactory
-                          + StateReader<Receipt = ArbReceipt>
                           + InMemoryStateAccess<Primitives = ArbPrimitives>
                           + CanonChainTracker<Header = Header>,
         >,
