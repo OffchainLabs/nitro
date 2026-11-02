@@ -1,7 +1,7 @@
 [
   {
     "name": "amsterdam",
-    "gethPin": "glamsterdam-devnet-8",
+    "gethPin": "v1.17.10",
     "expectedDevForkSchedule": ["shanghaiTime", "cancunTime", "pragueTime", "osakaTime", "bogotaTime"],
     "forkScheduleOverrides": { "bogotaTime": null, "amsterdamTime": 0 }
   },
