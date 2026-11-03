@@ -400,6 +400,9 @@ func (h *L2Handle) Config() NodeConfig {
 		Exec:   cloneConfig(h.boot.execCfg),
 		Stack:  &stack,
 		Rollup: cloneRollup(h.boot.addresses),
+
+		TrieNoAsyncFlush:    h.boot.trieNoAsyncFlush,
+		NoHistoryIndexDelay: h.boot.noHistoryIndexDelay,
 	}
 }
 

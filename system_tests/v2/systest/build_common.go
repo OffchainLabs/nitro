@@ -118,6 +118,7 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
 			initData: l2Info.ArbInitData, wasmRoot: moduleRootFor(t, spec),
+			trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
 		},
 	}
 	bootNode(h)
@@ -160,6 +161,9 @@ type nodeBoot struct {
 	execClientOnly  bool
 	// faults is nil unless the node declared ParentChainFaults.
 	faults *ParentChainFaultInjector
+
+	trieNoAsyncFlush    bool
+	noHistoryIndexDelay bool
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
@@ -177,8 +181,9 @@ func bootNode(h *L2Handle) {
 	// watcher suppress shutdown's context errors as it does at teardown.
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
+	cacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&b.execCfg.Caching, b.trieNoAsyncFlush, b.noHistoryIndexDelay)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, cacheConfig, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -323,6 +328,7 @@ func createBlockChain(
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
+	cacheConfig *core.BlockChainConfig,
 	initMsg *arbostypes.ParsedInitMessage,
 	arbOSInit *params.ArbOSInit,
 	initData *statetransfer.ArbosInitializationInfo,
@@ -360,9 +366,8 @@ func createBlockChain(
 	}
 
 	initReader := statetransfer.NewMemoryInitDataReader(initData)
-	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execCfg.Caching, false, false)
 	blockchain, err := gethexec.WriteOrTestBlockChain(
-		executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
+		executionDB, cacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
 		&gethexec.ConfigDefault.TxIndexer, 0)
 	if err != nil {
 		t.Fatalf("WriteOrTestBlockChain: %v", err)
