@@ -728,18 +728,6 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 
 	config := s.config()
-	var release func()
-	if config.RejectNoopReplacements {
-		sender, err := types.Sender(s.currentSigner(), tx)
-		if err != nil {
-			return nil, err
-		}
-		release, err = s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	queueTimeout := config.QueueTimeout
 	queueCtx, cancelFunc := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout+config.Timeboost.ExpressLaneAdvantage) // Include timeboost delay in ctx timeout
 	defer cancelFunc()
@@ -749,16 +737,15 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	if params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 		executionChan = make(chan submissionResult, 1)
 	}
-	err := s.publishTransactionToQueue(queueCtx, tx, params, resultChan, executionChan, false /* delay tx if express lane is active */)
+	release, err := s.holdNonce(config, tx, resultChan)
 	if err != nil {
-		if release != nil {
-			release() // never queued, so no result will come to free it
-		}
 		return nil, err
 	}
-	if release != nil {
-		// Must capture resultChan before it is nil'ed below.
-		defer releaseWhenReturned(resultChan, release)
+	defer release()
+	err = s.publishTransactionToQueue(queueCtx, tx, params, resultChan, executionChan, false /* delay tx if express lane is active */)
+	if err != nil {
+		close(resultChan) // never queued
+		return nil, err
 	}
 
 	now := time.Now()
@@ -796,6 +783,23 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		}
 		return nil, err
 	}
+}
+
+// holdNonce reserves tx's (sender, nonce) until resultChan is closed, which the caller must
+// also do when tx is never queued. The returned release never blocks.
+func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction, resultChan <-chan error) (func(), error) {
+	if !config.RejectNoopReplacements {
+		return func() {}, nil
+	}
+	sender, err := types.Sender(s.currentSigner(), tx)
+	if err != nil {
+		return nil, err
+	}
+	release, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
+	if err != nil {
+		return nil, err
+	}
+	return func() { releaseWhenReturned(resultChan, release) }, nil
 }
 
 // releaseWhenReturned never blocks: it calls release once resultChan is closed, possibly on its
