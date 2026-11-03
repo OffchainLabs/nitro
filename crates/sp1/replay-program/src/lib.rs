@@ -9,7 +9,9 @@ pub mod wasm_module;
 pub mod yielder;
 
 use caller_env::wavmio::WavmioError;
+use prover::programs::meter::OutOfInkError;
 use thiserror::Error;
+use wasmer::MemoryAccessError;
 
 pub use crate::wasm_module::run;
 
@@ -23,4 +25,12 @@ pub type MaybeEscape = Result<(), Escape>;
 pub enum Escape {
     #[error("wavmio error: `{0}`")]
     Wavmio(#[from] WavmioError),
+    #[error("failed to access memory: `{0}`")]
+    Memory(#[from] MemoryAccessError),
+    #[error("internal error: `{0}`")]
+    Internal(#[from] eyre::ErrReport),
+    #[error("out of ink")]
+    OutOfInk(#[from] OutOfInkError),
+    #[error("exit early: `{0}`")]
+    Exit(u32),
 }
