@@ -57,17 +57,21 @@ file needs `-tags systest`. Without the tag, the package runs only the
 framework's unit tests. The `-systest.*` flags go after `-args`.
 
 Choose scenarios with `-systest.tests`. Every run is named
-`TestRunner/<Name>[/<cell>]`, so `-run` selects one too, but a cell exists only
-under the flag that adds it.
+`TestRunner/<Name>[/<cell>]`, so `-run` selects one too. A cell from the
+test's own matrix option, such as `MatrixArbOS`, exists without a flag, unless
+a `-systest.matrix.*` flag on the same axis replaces it. A cell from a
+`-systest.matrix.*` flag exists only under that flag.
 Pass `-timeout 30m` or more. Each scenario has a 10-minute limit, which is
 also `go test`'s default for the whole binary.
 
-To rerun a CI failure such as `TestRunner/Transfer/path`, pass the
-name to `-systest.tests` and each suffix as the matching flag:
-`-systest.tests=Transfer -systest.state-scheme=path`. A suffix like `arbos40`
-becomes `-systest.arbos=40`, and `arbitrator` becomes
-`-systest.matrix.validator=arbitrator`. Some CI jobs add flags of their own, including
-test-binary flags after `--`, and the job's log prints the command it ran.
+To rerun a CI failure such as `TestRunner/BlockDifficulty/arbos10/path`, copy
+the flags from the command the job's log prints, including any test-binary
+flags after `--`, and select the run by its full name:
+
+```bash
+go test -tags systest ./system_tests/v2/systest -run 'TestRunner/<Name>/<cell>$' -v -timeout 30m \
+  -args <the job's -systest flags> -systest.tests=<Name>
+```
 
 A test that uses Redis gets an in-process miniredis, whose TTLs never expire on
 their own. To match CI, start a Redis server and end the `-args` with

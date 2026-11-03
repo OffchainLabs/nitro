@@ -26,6 +26,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Tx succeeded / reverted | `Send`, `Succeeds`, `Reverts` |
 | Receipt without checks | `WaitForReceipt(tx.Hash())` |
 | Tx never included | `RequireNoReceipt` |
+| A condition stays false for an interval | `env.Never(desc, d, cond)`. It fails if `cond` turns true within `d`, or if `env.Ctx` ends before `d`. |
 | The sequencer finished with every tx it received, before a negative assertion | `WaitForSequencerQuiescent()` |
 | n txs in a paused sequencer's queue | `WaitForSequencerQueue(n)` |
 | State no other wait in this table covers | `env.WaitFor(desc, fn, wake...)`. Pass a `changefeed.Feed` channel the test's own component notifies. |
@@ -46,7 +47,6 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 
 A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` on its line:
 
-- Asserting that nothing happens over an interval.
 - A delay the test injects as its input, such as the jitter in `testRunSequencerParallelNonces` that interleaves concurrent senders. Never one that waits for something to happen.
 - In harness code and its unit tests, a bound or grace period, such as a deadline that fails a hung unit test.
 - In harness code, polling a condition that has no signal. Build harness waits on `Env.await` in `wait.go`, or on `waitFor` and `defaultBackoff.until` where no `Env` exists.
