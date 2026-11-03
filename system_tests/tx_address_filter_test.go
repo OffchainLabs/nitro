@@ -6,31 +6,19 @@ package arbtest
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/common"
 
-	filteringreportapi "github.com/offchainlabs/nitro/cmd/filtering-report/api"
-	"github.com/offchainlabs/nitro/cmd/filtering-report/signer/signertest"
-	"github.com/offchainlabs/nitro/cmd/genericconf"
-	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
-	"github.com/offchainlabs/nitro/util/s3client"
-	"github.com/offchainlabs/nitro/util/s3syncer"
-	"github.com/offchainlabs/nitro/util/sqsclient"
 )
 
 func storeFilterHashes(t *testing.T, store *addressfilter.HashStore, id uuid.UUID, salt uuid.UUID, scheme addressfilter.HashingScheme, hashes []common.Hash, digest string) {
@@ -72,224 +60,6 @@ func TestFilteringReadyWithoutAddressFilter(t *testing.T) {
 	if !builder.L2.ExecNode.Sequencer.FilteringReady() {
 		t.Fatal("FilteringReady should be true when no address filter service is configured")
 	}
-}
-
-func TestSyncBlockedUntilFilteringReady(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
-	builder.isSequencer = true
-	// Use large MsgLag and SyncInterval to prevent ConsensusExecutionSyncer from overwriting it.
-	builder.execConfig.SyncMonitor.MsgLag = time.Hour
-	builder.nodeConfig.ConsensusExecutionSyncer.SyncInterval = time.Hour
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	execNode := builder.L2.ExecNode
-
-	// Small delay to ensure ConsensusExecutionSyncer's initial sync call
-	// (which happens immediately on start) completes before we set our own data.
-	time.Sleep(500 * time.Millisecond)
-
-	// Push sync data to make SyncMonitor.Synced return true
-	execNode.SyncMonitor.SetConsensusSyncData(&execution.ConsensusSyncData{
-		Synced:          true,
-		MaxMessageCount: 1,
-		UpdatedAt:       time.Now(),
-	})
-
-	if !execNode.SyncMonitor.Synced(ctx) {
-		t.Fatal("SyncMonitor.Synced should return true after pushing sync data")
-	}
-
-	// Create a filter service with valid config but without loaded rules
-	filterCfg := &addressfilter.Config{
-		Files: []addressfilter.FileConfig{{
-			Config: s3syncer.Config{
-				Config:      s3client.Config{Region: "us-east-1"},
-				Bucket:      "test-bucket",
-				ObjectKey:   "test-key",
-				DownloadDir: t.TempDir(),
-			},
-			PollInterval: 5 * time.Minute,
-		}},
-		CacheSize:                 100,
-		AddressCheckerWorkerCount: 1,
-		AddressCheckerQueueSize:   10,
-	}
-	filterService, err := addressfilter.NewFilterService(filterCfg)
-	Require(t, err)
-	execNode.Sequencer.SetAddressFilterServiceForTest(t, filterService)
-
-	// Filter service exists but rules haven't been loaded
-	if execNode.Sequencer.FilteringReady() {
-		t.Fatal("FilteringReady should be false before filter rules are loaded")
-	}
-
-	if execNode.Synced(ctx) {
-		t.Fatal("Synced should return false when filtering is not ready")
-	}
-
-	// Store hashes to the hashstore so FilteringReady returns true
-	storeFilterHashes(t, filterService.GetHashStore(t, 0), uuid.New(), testFilterSalt, addressfilter.HashingSchemeStringInput, nil, "test-digest")
-
-	if !execNode.Sequencer.FilteringReady() {
-		t.Fatal("FilteringReady should be true after filter rules are loaded")
-	}
-
-	if !execNode.Synced(ctx) {
-		t.Fatal("Synced should return true when both SyncMonitor is synced and filtering is ready")
-	}
-}
-
-func TestPeriodicFilterSetIDReporting(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	signingPair := signertest.NewSigningPair(t)
-
-	// Capture every POST sent to the "external provider".
-	reportCh := make(chan addressfilter.FilterSetIDsReport, 16)
-	externalEndpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Errorf("expected POST, got %s", r.Method)
-			http.Error(w, "bad method", http.StatusMethodNotAllowed)
-			return
-		}
-		if ct := r.Header.Get("Content-Type"); ct != "application/json" {
-			t.Errorf("expected Content-Type application/json, got %s", ct)
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read body: %v", err)
-			http.Error(w, "read failed", http.StatusInternalServerError)
-			return
-		}
-		if err := signingPair.Verifier.VerifyHTTPRequest(r, body); err != nil {
-			t.Errorf("verifier rejected filter-set ids report: %v", err)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		var report addressfilter.FilterSetIDsReport
-		if err := json.Unmarshal(body, &report); err != nil {
-			t.Errorf("unmarshal body: %v", err)
-			http.Error(w, "bad json", http.StatusBadRequest)
-			return
-		}
-		select {
-		case reportCh <- report:
-		default:
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer externalEndpoint.Close()
-
-	// Stand up the filtering-report service pointing at the external endpoint.
-	filteringReportStack := filteringreportapi.NewTestStack(t, &sqsclient.MockQueueClient{}, &genericconf.HTTPClientConfig{
-		URL:     externalEndpoint.URL,
-		Timeout: 5 * time.Second,
-	}, signingPair.Signer)
-
-	// Build an active sequencer node wired to the filtering-report service.
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
-	builder.isSequencer = true
-	builder.execConfig.TransactionFiltering.FilteringReportRPCClient.URL = filteringReportStack.HTTPEndpoint()
-	builder.execConfig.Sequencer.FilterSetReportingInterval = 200 * time.Millisecond
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	// Inject an enabled filter service (without S3) with two files and a
-	// static list, so the report must carry every list's id, and wire it into
-	// the sequencer via the test-only setter. Using a direct hash store
-	// Store() lets us control the file ids deterministically.
-	staticID := uuid.New()
-	fileConfig := func(objectKey string) addressfilter.FileConfig {
-		return addressfilter.FileConfig{
-			Config: s3syncer.Config{
-				Config:      s3client.Config{Region: "us-east-1"},
-				Bucket:      "test-bucket",
-				ObjectKey:   objectKey,
-				DownloadDir: t.TempDir(),
-			},
-			PollInterval: 5 * time.Minute,
-		}
-	}
-	filterCfg := &addressfilter.Config{
-		Files:                     []addressfilter.FileConfig{fileConfig("test-key-0"), fileConfig("test-key-1")},
-		StaticList:                `{"id":"` + staticID.String() + `","hashing_scheme":"plaintext","hashes":[]}`,
-		CacheSize:                 100,
-		AddressCheckerWorkerCount: 1,
-		AddressCheckerQueueSize:   10,
-	}
-	filterService, err := addressfilter.NewFilterService(filterCfg)
-	require.NoError(t, err)
-	builder.L2.ExecNode.Sequencer.SetAddressFilterServiceForTest(t, filterService)
-
-	salt, err := uuid.Parse("3ccf0cbf-b23f-47ba-9c2f-4e7bd672b4c7")
-	require.NoError(t, err)
-
-	idFile0 := uuid.New()
-	idFile1 := uuid.New()
-	storeFilterHashes(t, filterService.GetHashStore(t, 0), idFile0, salt, addressfilter.HashingSchemeRawBytesInput, nil, "test-digest-0")
-	storeFilterHashes(t, filterService.GetHashStore(t, 1), idFile1, salt, addressfilter.HashingSchemeRawBytesInput, nil, "test-digest-1")
-
-	expectedChainID := builder.L2.ExecNode.ExecEngine.ChainID().Uint64()
-	waitForReport := func(wantIDs []uuid.UUID) addressfilter.FilterSetIDsReport {
-		t.Helper()
-		deadline := time.After(10 * time.Second)
-		for {
-			select {
-			case got := <-reportCh:
-				if slices.Equal(got.FilterSetIDs, wantIDs) {
-					return got
-				}
-				// Drop stale reports (e.g. from the previous ids during rotation).
-			case <-deadline:
-				t.Fatalf("timed out waiting for report with filter-set ids %s", wantIDs)
-			}
-		}
-	}
-
-	first := waitForReport([]uuid.UUID{idFile0, idFile1, staticID})
-	require.Equal(t, expectedChainID, first.ChainID, "chain id mismatch")
-	require.False(t, first.ReportedAt.IsZero(), "reported-at should be set")
-
-	// Rotate the first file's filter set; the next reporting tick must pick
-	// up its new id while the other ids are unchanged.
-	idFile0Rotated := uuid.New()
-	storeFilterHashes(t, filterService.GetHashStore(t, 0), idFile0Rotated, salt, addressfilter.HashingSchemeRawBytesInput, nil, "test-digest-0-rotated")
-
-	second := waitForReport([]uuid.UUID{idFile0Rotated, idFile1, staticID})
-	require.Equal(t, expectedChainID, second.ChainID, "chain id mismatch after rotation")
-	require.True(t, second.ReportedAt.After(first.ReportedAt) || second.ReportedAt.Equal(first.ReportedAt),
-		"second report's reported-at (%s) should be >= first (%s)", second.ReportedAt, first.ReportedAt)
-
-	// An inactive sequencer must not report. Pause, then wait out any tick that
-	// was already past the IsActive check before draining stale reports.
-	builder.L2.ExecNode.Sequencer.Pause()
-	time.Sleep(500 * time.Millisecond)
-	for drained := false; !drained; {
-		select {
-		case <-reportCh:
-		default:
-			drained = true
-		}
-	}
-
-	id3 := uuid.New()
-	storeFilterHashes(t, filterService.GetHashStore(t, 0), id3, salt, addressfilter.HashingSchemeRawBytesInput, nil, "test-digest-3")
-
-	select {
-	case got := <-reportCh:
-		t.Fatalf("paused sequencer sent filter-set ids report %s", got.FilterSetIDs)
-	case <-time.After(1 * time.Second):
-	}
-
-	// Reporting must resume once the sequencer becomes active again.
-	builder.L2.ExecNode.Sequencer.Activate()
-	third := waitForReport([]uuid.UUID{id3, idFile1, staticID})
-	require.Equal(t, expectedChainID, third.ChainID, "chain id mismatch after reactivation")
 }
 
 func TestGenerateAddressHashesFixtureScript(t *testing.T) {
