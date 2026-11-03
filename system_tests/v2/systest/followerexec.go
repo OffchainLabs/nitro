@@ -59,7 +59,10 @@ type followerExecPool struct {
 }
 
 type followerExecProc struct {
-	cmd     *exec.Cmd
+	cmd *exec.Cmd
+	// exited closes when cmd.Wait returns. Read exitErr and cmd.ProcessState only after that.
+	exited  chan struct{}
+	exitErr error
 	workdir string
 	httpURL string
 	rpc     *rpc.Client
@@ -194,7 +197,11 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, chainS
 		logFile.Close()
 		return nil, fmt.Errorf("can't start arb-reth at %s (did you forget to build it?): %w", binPath, err)
 	}
-	proc := &followerExecProc{cmd: cmd, workdir: workdir, httpURL: fmt.Sprintf("http://127.0.0.1:%d", httpPort), log: logFile, chainSpec: chainSpec}
+	proc := &followerExecProc{cmd: cmd, exited: make(chan struct{}), workdir: workdir, httpURL: fmt.Sprintf("http://127.0.0.1:%d", httpPort), log: logFile, chainSpec: chainSpec}
+	go func() {
+		proc.exitErr = cmd.Wait()
+		close(proc.exited)
+	}()
 	rb.stage(proc.stop)
 
 	if err := proc.awaitReady(ctx); err != nil {
@@ -334,10 +341,16 @@ func (p *followerExecProc) awaitReady(ctx context.Context) error {
 	p.rpc = client
 	var lastErr error
 	werr := waitFor(ctx, "external exec client to answer eth_chainId", func() bool {
+		if p.hasExited() {
+			return true
+		}
 		var id string
 		lastErr = p.rpc.CallContext(ctx, &id, "eth_chainId")
 		return lastErr == nil
 	})
+	if p.hasExited() {
+		return fmt.Errorf("external exec client exited before answering eth_chainId (%s); log tail:\n%s", p.cmd.ProcessState, p.logTail())
+	}
 	if werr == nil {
 		return nil
 	}
@@ -345,6 +358,15 @@ func (p *followerExecProc) awaitReady(ctx context.Context) error {
 		werr = fmt.Errorf("%w (last error: %w)", werr, lastErr)
 	}
 	return fmt.Errorf("%w; log tail:\n%s", werr, p.logTail())
+}
+
+func (p *followerExecProc) hasExited() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *followerExecProc) logTail() string {
@@ -446,17 +468,15 @@ func (p *followerExecProc) stop() {
 		p.rpc.Close()
 	}
 	_ = p.cmd.Process.Signal(syscall.SIGTERM)
-	exited := make(chan error, 1)
-	go func() { exited <- p.cmd.Wait() }()
 	select {
-	case err := <-exited:
-		if err != nil {
-			log.Printf("systest: external exec client exit: %v", err)
+	case <-p.exited:
+		if p.exitErr != nil {
+			log.Printf("systest: external exec client exit: %v", p.exitErr)
 		}
 	case <-time.After(followerExecShutdownTimeout): //nolint:forbidigo // grace period before the kill
 		log.Print("systest: external exec client ignored SIGTERM; killing it")
 		_ = p.cmd.Process.Kill()
-		<-exited
+		<-p.exited
 	}
 	p.log.Close()
 	_ = os.RemoveAll(p.workdir)

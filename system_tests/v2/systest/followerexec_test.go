@@ -4,10 +4,13 @@
 package systest
 
 import (
+	"context"
 	"encoding/json"
 	"math/big"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -111,6 +114,19 @@ func TestApplyFollowerExec(t *testing.T) {
 			t.Fatalf("ineligible builder mutated: %+v", b)
 		}
 	})
+}
+
+func TestSpawnFollowerExecFailsWhenTheBinaryExits(t *testing.T) {
+	binPath, err := exec.LookPath("false")
+	if err != nil {
+		t.Skipf("no false binary: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	_, err = spawnFollowerExec(t, ctx, binPath, []byte("{}"))
+	if err == nil || !strings.Contains(err.Error(), "exited before answering eth_chainId") {
+		t.Fatalf("spawnFollowerExec error = %v, want an early-exit error", err)
+	}
 }
 
 func TestFollowerCallAllowed(t *testing.T) {
