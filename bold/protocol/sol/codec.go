@@ -21,10 +21,10 @@ import (
 
 var ErrInboxMaxCountOverflow = errors.New("inbox max count does not fit in a uint64")
 
-// rollupCodec sends the rollup writes whose ABI differs between contract
-// generations, because each carries the config the parent recorded. A codec
-// reads that config from the parent's creation info and refuses a parent of
-// another generation.
+// rollupCodec sends the rollup writes BoLD makes whose ABI differs between
+// contract generations, because each carries the config the parent recorded.
+// A codec reads that config from the parent's creation info and refuses a
+// parent of another generation.
 type rollupCodec interface {
 	// stakeOnNewAssertion creates a child of parent ending at afterState.
 	stakeOnNewAssertion(opts *bind.TransactOpts, parent *protocol.AssertionCreatedInfo, afterState protocol.ExecutionState, expected common.Hash) (*types.Transaction, error)
@@ -212,8 +212,8 @@ func v3_2_0AssertionInputs(parent *protocol.AssertionCreatedInfo, afterState pro
 	}, nil
 }
 
-// toMel0AssertionState converts a state between the two generations' identical
-// AssertionState shapes.
+// toMel0AssertionState copies a v3_2_0 state into the mel0 bindings'
+// AssertionState, which has the same shape.
 func toMel0AssertionState(s rollupgen.AssertionState) mel0rollupgen.AssertionState {
 	return mel0rollupgen.AssertionState{
 		GlobalState:    mel0rollupgen.GlobalState(s.GlobalState),
