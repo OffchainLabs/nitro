@@ -47,4 +47,4 @@ jobs:
       - name: Run node binary tests
         env:
           ARB_SPEC_BINARY: ${{ github.workspace }}/nitro-reth/target/release/arb-reth
-        run: cargo nextest run -p arb-node --features binary-tests --test shutdown_persists_buffered_blocks --profile ci
+        run: cargo nextest run -p arb-node --features binary-tests --test shutdown_persists_buffered_blocks --test canon_notifications --profile ci

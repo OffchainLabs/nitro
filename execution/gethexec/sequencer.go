@@ -243,7 +243,7 @@ var DefaultSequencerConfig = SequencerConfig{
 	PollInterval:                10 * time.Millisecond,
 	SenderWhitelist:             []string{},
 	Forwarder:                   DefaultSequencerForwarderConfig,
-	QueueSize:                   100_000,
+	QueueSize:                   10_000,
 	QueueTimeout:                time.Second * 12,
 	MaxBlockTxCandidates:        3000,
 	NonceCacheSize:              1024,

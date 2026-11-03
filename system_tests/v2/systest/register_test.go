@@ -123,12 +123,13 @@ func TestScheduleSortsLightestFirst(t *testing.T) {
 	light1.name = "Light1"
 	heavy := newBuilder()
 	heavy.name = "Heavy"
-	WithMultiNode()(heavy)
+	WithL1()(heavy)
+	WithFollower()(heavy)
 	light2 := newBuilder()
 	light2.name = "Light2"
 	stakingValidation := newBuilder()
 	stakingValidation.name = "Max"
-	WithStakingValidation()(stakingValidation)
+	WithFollower(Stakes())(stakingValidation)
 	stubRegistry(t, light1, heavy, light2, stakingValidation)
 
 	out := schedule(scheduleParams{})
@@ -154,7 +155,7 @@ func TestScheduleSortsExclusiveLast(t *testing.T) {
 	WithExclusive()(exclusive)
 	stakingValidation := newBuilder()
 	stakingValidation.name = "Max"
-	WithStakingValidation()(stakingValidation)
+	WithFollower(Stakes())(stakingValidation)
 	light := newBuilder()
 	light.name = "Light"
 	stubRegistry(t, exclusive, stakingValidation, light)

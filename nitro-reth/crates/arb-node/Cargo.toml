@@ -99,10 +99,11 @@ revm = { workspace = true, features = ["secp256k1", "c-kzg", "blst", "portable"]
 
 [dev-dependencies]
 arb-test-harness = { workspace = true }
+jsonrpsee = { workspace = true, features = ["ws-client"] }
 reth-db-common = { workspace = true }
 reth-provider = { workspace = true, features = ["test-utils"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [features]
 binary-tests = []
