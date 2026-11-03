@@ -133,7 +133,7 @@ func TestFatalWatcherCancelsEnv(t *testing.T) {
 			e := newEnv(tb, context.Background(), Spec{})
 			fatalCh := make(chan error, 1)
 			fatalCh <- tc.err
-			startFatalWatcher(ctx, e, fatalCh)()
+			startFatalWatcher(ctx, fatalCh, e.reportFatal)()
 			if canceled := e.Ctx.Err() != nil; canceled != tc.wantReport {
 				t.Fatalf("env.Ctx canceled = %v, want %v", canceled, tc.wantReport)
 			}
@@ -154,7 +154,7 @@ func TestFatalWatcherSilentAfterAbandon(t *testing.T) {
 	e.abandon()
 	fatalCh := make(chan error, 1)
 	fatalCh <- errors.New("boom")
-	startFatalWatcher(context.Background(), e, fatalCh)()
+	startFatalWatcher(context.Background(), fatalCh, e.reportFatal)()
 	if tb.errCount() != 0 {
 		t.Fatalf("a fatal after abandon reached t: %v", tb.errors)
 	}

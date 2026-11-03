@@ -35,6 +35,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | A node has stored at least n messages | `WaitForMessageCount(n)`. After a parent-chain reorg, wait on `WaitForBatchCount` first. |
 | A node has read the batch holding message i | `WaitForBatchContaining(i)` |
 | A node has read parent-chain block n, before reading its parent-chain state | `WaitForParentHead(n)` |
+| A follower's expected fatal, such as a halt on a batch it can't read | `ExpectsFatal()` on the follower, then `WaitForFatal()` |
 | Followers caught up | `env.WaitForFollowersSync()` |
 | A sequencer holds the coordinator's lockout | `env.WaitForChosenSequencer(h)` |
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |

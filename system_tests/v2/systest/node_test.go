@@ -26,6 +26,11 @@ func TestNodeOptionPanics(t *testing.T) {
 		{"ValidatesOnRequest with Validates", []TestOption{WithSequencer(Validates(), ValidatesOnRequest())}, "Validates conflicts with ValidatesOnRequest"},
 		{"ValidatesOnRequest with ExecutionClientOnly", []TestOption{WithFollower(ValidatesOnRequest(), ExecutionClientOnly())}, "ValidatesOnRequest conflicts with ExecutionClientOnly"},
 		{"StartsLater on the sequencer", []TestOption{WithSequencer(StartsLater())}, "StartsLater is for followers"},
+		{"ExpectsFatal on the sequencer", []TestOption{WithSequencer(ExpectsFatal())}, "ExpectsFatal is for followers"},
+		{"ExpectsFatal with Validates", []TestOption{WithFollower(ExpectsFatal(), Validates())}, "ExpectsFatal conflicts with Validates and Stakes"},
+		{"ExpectsFatal with a validating sequencer", []TestOption{WithSequencer(Validates()), WithFollower(ExpectsFatal())}, "ExpectsFatal conflicts with Validates and Stakes"},
+		{"ExpectsFatal with a staking follower", []TestOption{WithFollower(ExpectsFatal()), WithFollower(Stakes())}, "ExpectsFatal conflicts with Validates and Stakes"},
+		{"ExpectsFatal on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ExpectsFatal())}, "WithL3Follower takes only Config hooks"},
 		{"StartsLater on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(StartsLater())}, "WithL3Follower takes only Config hooks"},
 	}
 	for _, c := range cases {

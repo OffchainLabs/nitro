@@ -139,6 +139,9 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	if fp.spec.parentChainFaults {
 		h.boot.injectParentChainFaults()
 	}
+	if fp.spec.expectsFatal {
+		h.boot.fatals = newExpectedFatals()
+	}
 	if !h.unstarted {
 		bootNode(h)
 	}
@@ -287,7 +290,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		}
 		t.Fatalf("follower InitAndStart: %v", err)
 	}
-	stopWatcher := startFatalWatcher(ctx, env, fatalCh)
+	stopWatcher := startFatalWatcher(ctx, fatalCh, env.reportFatal)
 	rb.stage(func() { cleanup(); stopWatcher(); release() })
 
 	client, err := reth.dialClient(ctx)
