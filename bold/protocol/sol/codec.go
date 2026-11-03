@@ -19,7 +19,10 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 )
 
-var ErrInboxMaxCountOverflow = errors.New("inbox max count does not fit in a uint64")
+var (
+	ErrInboxMaxCountMissing  = errors.New("inbox max count missing")
+	ErrInboxMaxCountOverflow = errors.New("inbox max count does not fit in a uint64")
+)
 
 // rollupCodec sends the rollup writes BoLD makes whose ABI differs between
 // contract generations, because each carries the config the parent recorded.
@@ -182,10 +185,13 @@ func (c *challengeCodecMel0) confirmEdgeByOneStepProof(opts *bind.TransactOpts, 
 
 func v3_2_0Config(parent *protocol.AssertionCreatedInfo) (rollupgen.ConfigData, error) {
 	if parent.Generation != protocol.ContractGenerationV3_2_0 {
-		return rollupgen.ConfigData{}, fmt.Errorf("%w: %s parent given to %s bindings", protocol.ErrUnsupportedContractGeneration, parent.Generation, protocol.ContractGenerationV3_2_0)
+		return rollupgen.ConfigData{}, fmt.Errorf("%w: %s parent %#x given to %s bindings", protocol.ErrUnsupportedContractGeneration, parent.Generation, parent.AssertionHash.Hash, protocol.ContractGenerationV3_2_0)
+	}
+	if parent.InboxMaxCount == nil {
+		return rollupgen.ConfigData{}, fmt.Errorf("%w: parent %#x", ErrInboxMaxCountMissing, parent.AssertionHash.Hash)
 	}
 	if !parent.InboxMaxCount.IsUint64() {
-		return rollupgen.ConfigData{}, ErrInboxMaxCountOverflow
+		return rollupgen.ConfigData{}, fmt.Errorf("%w: parent %#x has %v", ErrInboxMaxCountOverflow, parent.AssertionHash.Hash, parent.InboxMaxCount)
 	}
 	return rollupgen.ConfigData{
 		WasmModuleRoot:      parent.WasmModuleRoot,
@@ -224,7 +230,7 @@ func toMel0AssertionState(s rollupgen.AssertionState) mel0rollupgen.AssertionSta
 
 func mel0Config(parent *protocol.AssertionCreatedInfo) (mel0rollupgen.ConfigData, error) {
 	if parent.Generation != protocol.ContractGenerationMel0 {
-		return mel0rollupgen.ConfigData{}, fmt.Errorf("%w: %s parent given to %s bindings", protocol.ErrUnsupportedContractGeneration, parent.Generation, protocol.ContractGenerationMel0)
+		return mel0rollupgen.ConfigData{}, fmt.Errorf("%w: %s parent %#x given to %s bindings", protocol.ErrUnsupportedContractGeneration, parent.Generation, parent.AssertionHash.Hash, protocol.ContractGenerationMel0)
 	}
 	return mel0rollupgen.ConfigData{
 		WasmModuleRoot:             parent.WasmModuleRoot,

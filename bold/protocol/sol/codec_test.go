@@ -128,16 +128,26 @@ func TestChallengeCodec_RejectsParentOfOtherGeneration(t *testing.T) {
 	}
 }
 
-func TestRollupCodecV3_2_0_RejectsInboxMaxCountOverflow(t *testing.T) {
-	codec, err := newRollupCodec(protocol.ContractGenerationV3_2_0, common.Address{}, nil)
-	require.NoError(t, err)
-	parent := parentOf(protocol.ContractGenerationV3_2_0)
-	parent.InboxMaxCount = new(big.Int).Lsh(big.NewInt(1), 64)
+func TestCodecsV3_2_0_RejectAnUnusableInboxMaxCount(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		count   *big.Int
+		wantErr error
+	}{
+		{name: "missing", count: nil, wantErr: ErrInboxMaxCountMissing},
+		{name: "overflow", count: new(big.Int).Lsh(big.NewInt(1), 64), wantErr: ErrInboxMaxCountOverflow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := parentOf(protocol.ContractGenerationV3_2_0)
+			parent.InboxMaxCount = tc.count
 
-	for _, c := range rollupCalls(codec, parent) {
-		t.Run(c.name, func(t *testing.T) {
-			_, err := c.call()
-			require.ErrorIs(t, err, ErrInboxMaxCountOverflow)
+			for _, c := range v3_2_0Calls(t, parent) {
+				t.Run(c.name, func(t *testing.T) {
+					_, err := c.call()
+					require.ErrorIs(t, err, tc.wantErr)
+					require.ErrorContains(t, err, "0x0a00", "names the parent")
+				})
+			}
 		})
 	}
 }
@@ -412,6 +422,19 @@ func rollupCalls(codec rollupCodec, parent *protocol.AssertionCreatedInfo) []nam
 			return codec.confirmAssertion(unsentTxOpts(), childOf(parent), parent, a.winningEdge)
 		}},
 	}
+}
+
+// v3_2_0Calls lists every codec call that encodes the v3_2_0 config of parent.
+func v3_2_0Calls(t *testing.T, parent *protocol.AssertionCreatedInfo) []namedCall {
+	t.Helper()
+	rollup, err := newRollupCodec(protocol.ContractGenerationV3_2_0, common.Address{}, nil)
+	require.NoError(t, err)
+	challenge, err := newChallengeCodec(protocol.ContractGenerationV3_2_0, common.Address{}, nil)
+	require.NoError(t, err)
+	a := fixtureArgs()
+	return append(rollupCalls(rollup, parent), namedCall{name: "confirmEdgeByOneStepProof", call: func() (*types.Transaction, error) {
+		return challenge.confirmEdgeByOneStepProof(unsentTxOpts(), a.edgeId, a.oneStep, parent, a.beforeProof, a.afterProof)
+	}})
 }
 
 // unsentTxOpts builds a transaction locally, with no backend calls.

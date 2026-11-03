@@ -906,7 +906,7 @@ func (a *AssertionChain) SpecChallengeManager() protocol.SpecChallengeManager {
 func (a *AssertionChain) rollupCodecFor(parent *protocol.AssertionCreatedInfo) (rollupCodec, error) {
 	codec, ok := a.rollupCodecs[parent.Generation]
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", protocol.ErrUnsupportedContractGeneration, parent.Generation)
+		return nil, fmt.Errorf("%w: %s parent %#x", protocol.ErrUnsupportedContractGeneration, parent.Generation, parent.AssertionHash.Hash)
 	}
 	return codec, nil
 }
