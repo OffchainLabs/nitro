@@ -424,6 +424,20 @@ func Test_assertionsCreatedInRange_ReadsEveryGeneration(t *testing.T) {
 	}, backend.query)
 }
 
+func Test_assertionsCreatedInRange_FailsTheRangeOnAnUndecodableLog(t *testing.T) {
+	ctx := context.Background()
+	bad := assertionCreatedLog(t, rollupgen.RollupCoreMetaData, numToHash(2), numToHash(1),
+		rollupgen.AssertionInputs{BeforeStateData: rollupgen.BeforeStateData{ConfigData: rollupgen.ConfigData{RequiredStake: big.NewInt(1)}}},
+		common.Hash{}, big.NewInt(1), common.Hash{}, big.NewInt(1), common.Address{}, uint64(1))
+	bad.Data = bad.Data[:len(bad.Data)/2]
+	m := &Manager{chain: &mocks.MockProtocol{}, backend: &recordingLogBackend{logs: []types.Log{bad}}, rollupAddr: common.HexToAddress("0x1234")}
+
+	// The range fails rather than dropping the log, so the retry loop logs it.
+	got, err := m.assertionsCreatedInRange(ctx, 10, 20)
+	require.ErrorContains(t, err, "could not decode assertion creation log in block")
+	require.Nil(t, got)
+}
+
 type mockRivalPoster struct {
 }
 
