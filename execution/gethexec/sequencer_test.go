@@ -1231,3 +1231,20 @@ func TestPublishTransactionFreesNonceWhenQueueItemExpires(t *testing.T) {
 		t.Errorf("resubmitting after the item expired = %v, want nil", res)
 	}
 }
+
+func TestReleaseWhenReturnedStopsWithCtx(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	released := make(chan struct{})
+	releaseWhenReturned(ctx, make(chan error), func() { close(released) })
+	select {
+	case <-released:
+		t.Fatal("released before the item returned or ctx was done")
+	default:
+	}
+	cancel()
+	select {
+	case <-released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("release did not run after ctx was canceled")
+	}
+}

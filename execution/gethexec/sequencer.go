@@ -737,7 +737,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	if params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 		executionChan = make(chan submissionResult, 1)
 	}
-	release, err := s.holdNonce(config, tx, resultChan)
+	holdCtx, err := s.GetContextSafe()
+	if err != nil {
+		holdCtx = context.Background() // not started
+	}
+	release, err := s.holdNonce(holdCtx, config, tx, resultChan)
 	if err != nil {
 		return nil, err
 	}
@@ -785,9 +789,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// holdNonce reserves tx's (sender, nonce) until resultChan is closed, which the caller must
-// also do when tx is never queued. The returned release never blocks.
-func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction, resultChan <-chan error) (func(), error) {
+// holdNonce reserves tx's (sender, nonce) until resultChan is closed or ctx is done. The caller
+// must close resultChan if tx is never queued; ctx must outlive the request, or the nonce is
+// freed while tx may still execute.
+func (s *Sequencer) holdNonce(ctx context.Context, config *SequencerConfig, tx *types.Transaction, resultChan <-chan error) (func(), error) {
 	if !config.RejectNoopReplacements {
 		return func() {}, nil
 	}
@@ -799,18 +804,21 @@ func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction, re
 	if err != nil {
 		return nil, err
 	}
-	return func() { releaseWhenReturned(resultChan, release) }, nil
+	return func() { releaseWhenReturned(ctx, resultChan, release) }, nil
 }
 
-// releaseWhenReturned never blocks: it calls release once resultChan is closed, possibly on its
-// own goroutine. An item that never returns its result keeps its nonce reserved.
-func releaseWhenReturned(resultChan <-chan error, release func()) {
+// releaseWhenReturned never blocks: it calls release once resultChan is closed or ctx is done,
+// possibly on its own goroutine.
+func releaseWhenReturned(ctx context.Context, resultChan <-chan error, release func()) {
 	select {
 	case <-resultChan:
 		release()
 	default:
 		go func() {
-			<-resultChan
+			select {
+			case <-resultChan:
+			case <-ctx.Done():
+			}
 			release()
 		}()
 	}
