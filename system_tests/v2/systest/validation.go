@@ -239,7 +239,8 @@ func (h *valnodeHandle) stop() {
 }
 
 // validateToHead is the first post-hook of every validating test: it waits for every
-// block validator in the topology to validate every message the scenario produced.
+// block validator in the topology to validate every message the scenario produced, then
+// checks each validating node's block recorder.
 func validateToHead(e *Env) error {
 	if err := e.requireRunning(); err != nil {
 		return err
@@ -264,7 +265,8 @@ func validateToHead(e *Env) error {
 			}
 		}
 	}
-	if err := waitValidated(e, bvs); err != nil {
+	pos, err := waitValidated(e, bvs)
+	if err != nil {
 		return err
 	}
 	if e.Spec.ChainTipRecorder {
@@ -277,6 +279,40 @@ func validateToHead(e *Env) error {
 				return fmt.Errorf("the chain-tip block recorder served no recordings")
 			}
 		}
+		return nil
+	}
+	for _, h := range validating {
+		if err := checkLegacyRecorderRefs(e, h, pos); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Beyond the blocks still awaiting validation, the legacy recorder keeps state for its
+// newest header, its last valid header, and the candidate to replace it.
+const legacyRecorderKeptRefs = 3
+
+// checkLegacyRecorderRefs trims h's legacy block recorder, then fails when its references
+// exceed legacyRecorderKeptRefs plus what preparing the blocks after pos holds.
+func checkLegacyRecorderRefs(e *Env, h *L2Handle, pos arbutil.MessageIndex) error {
+	recorder, ok := h.execNode.Recorder.(*gethexec.BlockRecorder)
+	if !ok {
+		return fmt.Errorf("validation used %T, want the legacy block recorder", h.execNode.Recorder)
+	}
+	recorder.TrimAllPrepared()
+	refs := recorder.RecordingDBReferenceCount()
+	head, err := h.Client.BlockNumber(e.Ctx)
+	if err != nil {
+		return fmt.Errorf("%s head: %w", h.name, err)
+	}
+	limit := uint64(legacyRecorderKeptRefs)
+	if head > uint64(pos) {
+		// Preparing a range also holds the block before it, which here is pos.
+		limit += head - uint64(pos) + 1
+	}
+	if refs < 0 || uint64(refs) > limit {
+		return fmt.Errorf("%s's legacy block recorder holds %d recording database references, want at most %d", h.name, refs, limit)
 	}
 	return nil
 }
@@ -287,7 +323,8 @@ func (h *L2Handle) WaitForValidation() {
 	h.e.t.Helper()
 	bv := h.consensus.BlockValidator
 	h.e.NotNil(bv, "%s runs no block validator; give it systest.Validates()", h.name)
-	h.e.Require(waitValidated(h.e, []*staker.BlockValidator{bv}))
+	_, err := waitValidated(h.e, []*staker.BlockValidator{bv})
+	h.e.Require(err)
 }
 
 // ValidateMessage fails the scenario unless the message at pos validates on this node's
@@ -368,21 +405,21 @@ func (h *L2Handle) requireStatelessValidator() *staker.StatelessBlockValidator {
 }
 
 // waitValidated waits until every one of bvs has validated past the sequencer's last
-// block with a scenario tx.
-func waitValidated(e *Env, bvs []*staker.BlockValidator) error {
+// block with a scenario tx, and returns that block's message index.
+func waitValidated(e *Env, bvs []*staker.BlockValidator) (arbutil.MessageIndex, error) {
 	// Trailing internal-tx-only blocks are never validated on their own; wait
 	// only up to the last block carrying a scenario tx (v1 block_validator_test parity).
 	block, err := e.L2.Client.BlockByNumber(e.Ctx, nil)
 	if err != nil {
-		return fmt.Errorf("validation head: %w", err)
+		return 0, fmt.Errorf("validation head: %w", err)
 	}
 	for !hasUsefulTx(block) {
 		if block.NumberU64() == 0 {
-			return fmt.Errorf("validation requested but the chain produced no messages")
+			return 0, fmt.Errorf("validation requested but the chain produced no messages")
 		}
 		block, err = e.L2.Client.BlockByHash(e.Ctx, block.ParentHash())
 		if err != nil {
-			return fmt.Errorf("validation walk-back: %w", err)
+			return 0, fmt.Errorf("validation walk-back: %w", err)
 		}
 	}
 	// Block number equals message index on these chains (genesis = message 0).
@@ -404,9 +441,9 @@ func waitValidated(e *Env, bvs []*staker.BlockValidator) error {
 		// simulated L1 only mines on demand.
 		drive: e.L1.commitEmptyBlock,
 	}); err != nil {
-		return err
+		return 0, err
 	}
-	return nil
+	return pos, nil
 }
 
 // subscribeValidatedAll merges every validator's signal into one channel, so
