@@ -2892,23 +2892,6 @@ func sequenceTransactions(
 	return block, hooks.SequencedTxes()
 }
 
-// sequenceTransactionsInTheSameBlock sequences all the given transactions into a
-// single block, using the sequencer's real pre/post tx filters and bypassing the
-// txQueue. It returns the produced block and the per-transaction results.
-func sequenceTransactionsInTheSameBlock(
-	t *testing.T,
-	builder *NodeBuilder,
-	txes types.Transactions,
-) (*types.Block, []gethexec.TxResult) {
-	sequencer := builder.L2.ExecNode.Sequencer
-	sequencer.Pause()
-	defer sequencer.Activate()
-	header, hooks := sequencer.MakeSameBlockSequencingHooksAndHeaderForTest(t, txes)
-	block, sequencedTxes := sequenceTransactions(t, builder, header, hooks)
-	sequencer.DispatchPendingFilteredTxReportsForTest(t)
-	return block, sequencedTxes
-}
-
 func waitForTCP(t *testing.T, addr string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

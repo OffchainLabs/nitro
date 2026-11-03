@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,20 +20,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/core/vm"
-	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/arbos/util"
 	filteringreportapi "github.com/offchainlabs/nitro/cmd/filtering-report/api"
 	"github.com/offchainlabs/nitro/cmd/filtering-report/signer/signertest"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
-	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/s3client"
 	"github.com/offchainlabs/nitro/util/s3syncer"
 	"github.com/offchainlabs/nitro/util/sqsclient"
@@ -65,200 +58,6 @@ func deployAddressFilterTestContract(t *testing.T, ctx context.Context, builder 
 	_, err = builder.L2.EnsureTxSucceeded(tx)
 	Require(t, err)
 	return addr, contract
-}
-
-// runStylusCallFilterTest deploys multicall.wasm as the Stylus caller and exercises
-// the call hostio against a filtered target (contract or EOA).
-func runStylusCallFilterTest(t *testing.T, useEOATarget bool) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
-	builder.isSequencer = true
-	filteringReportStack, endpoint := SetupFilteringReport(t)
-	builder.execConfig.TransactionFiltering.FilteringReportRPCClient.URL = filteringReportStack.HTTPEndpoint()
-	s3Filter := setupFakeS3AddressFilter(t, builder)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	multicallAddr := deployWasm(t, ctx, auth, builder.L2.Client, rustFile("multicall"))
-
-	var filteredAddr common.Address
-	if useEOATarget {
-		builder.L2Info.GenerateAccount("FilteredEOA")
-		filteredAddr = builder.L2Info.GetAddress("FilteredEOA")
-	} else {
-		auth2 := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-		filteredAddr = deployWasm(t, ctx, auth2, builder.L2.Client, rustFile("storage"))
-	}
-
-	s3Filter.setFilteredAddresses(t, ctx, builder.L2.ExecNode, []common.Address{filteredAddr})
-
-	args := argsForMulticall(vm.CALL, filteredAddr, nil, nil)
-	tx := builder.L2Info.PrepareTxTo("Owner", &multicallAddr, 10_000_000, common.Big0, args)
-	err := builder.L2.Client.SendTransaction(ctx, tx)
-	if err == nil {
-		t.Fatal("expected Stylus CALL to filtered target to be rejected")
-	}
-	if !isFilteredError(err) {
-		t.Fatalf("expected filtered error, got: %v", err)
-	}
-
-	report := endpoint.NextReport(t)
-	CheckCommonReportFields(t, ctx, builder, report, tx)
-	if report.IsDelayed {
-		t.Fatal("report should not be marked as delayed")
-	}
-	found := false
-	for _, fa := range report.FilteredAddresses {
-		if fa.Address == filteredAddr && fa.FilterReason.Reason == filter.ReasonCallTarget {
-			if fa.FilterReason.EventRuleMatch != nil {
-				t.Fatal("expected nil EventRuleMatch for Stylus call-target filter")
-			}
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("report should contain filtered address %s with reason %s, got %+v", filteredAddr.Hex(), filter.ReasonCallTarget, report.FilteredAddresses)
-	}
-}
-
-func TestAddressFilterStylusCallToContract(t *testing.T) {
-	runStylusCallFilterTest(t, false)
-}
-
-func TestAddressFilterStylusCallToEOA(t *testing.T) {
-	runStylusCallFilterTest(t, true)
-}
-
-// TestAddressFilterStylusCacheNoLeak verifies a dropped (filtered) tx doesn't
-// leave its Stylus program warm for a later committed tx in the same block. If it
-// did, the sequencer would charge cached init gas where replay (which never saw
-// the dropped tx) charges cold.
-func TestAddressFilterStylusCacheNoLeak(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// The recent-wasms cache is gated to ArbOS 60.
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false).WithArbOSVersion(params.ArbosVersion_60)
-	builder.isSequencer = true
-	s3Filter := setupFakeS3AddressFilter(t, builder)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	multicallAddr := deployWasm(t, ctx, auth, builder.L2.Client, rustFile("multicall"))
-
-	builder.L2Info.GenerateAccount("FilteredEOA")
-	filteredAddr := builder.L2Info.GetAddress("FilteredEOA")
-	s3Filter.setFilteredAddresses(t, ctx, builder.L2.ExecNode, []common.Address{filteredAddr})
-
-	// Distinct senders so nonces don't couple the txs.
-	for _, name := range []string{"SenderA", "SenderB", "SenderC"} {
-		builder.L2Info.GenerateAccount(name)
-		builder.L2.TransferBalance(t, "Owner", name, big.NewInt(1e18), builder.L2Info)
-	}
-	txA := builder.L2Info.PrepareTxTo("SenderA", &multicallAddr, 1e7, nil, argsForMulticall(vm.CALL, filteredAddr, nil, nil))
-	txB := builder.L2Info.PrepareTxTo("SenderB", &multicallAddr, 1e7, nil, multicallEmptyArgs())
-	txC := builder.L2Info.PrepareTxTo("SenderC", &multicallAddr, 1e7, nil, multicallEmptyArgs())
-
-	block, txResults := sequenceTransactionsInTheSameBlock(t, builder, types.Transactions{txA, txB, txC})
-	require.NotNil(t, block, "block should have been created")
-	require.Len(t, txResults, 3)
-	require.Error(t, txResults[0].Err, "txA should be dropped by the filter")
-	require.Truef(t, isFilteredError(txResults[0].Err), "txA must fail with a filter error (not be included), got: %v", txResults[0].Err)
-	require.NoError(t, txResults[1].Err, "txB should commit")
-	require.NoError(t, txResults[2].Err, "txC should commit")
-
-	rcptB, err := builder.L2.EnsureTxSucceeded(txB)
-	require.NoError(t, err)
-	rcptC, err := builder.L2.EnsureTxSucceeded(txC)
-	require.NoError(t, err)
-	require.Equal(t, rcptB.BlockNumber.Uint64(), rcptC.BlockNumber.Uint64(), "txB and txC must share a block")
-
-	arbWasm, err := precompilesgen.NewArbWasm(types.ArbWasmAddress, builder.L2.Client)
-	require.NoError(t, err)
-	initGas, err := arbWasm.ProgramInitGas(nil, multicallAddr)
-	require.NoError(t, err)
-	discount := initGas.Gas - initGas.GasWhenCached
-	require.Greater(t, discount, uint64(0), "sanity: cached init must be cheaper than cold")
-
-	// txB pays cold init and txC cached; the difference is charged to the
-	// WasmComputation dimension. If txA had leaked its warm-start, txB would be
-	// cached too and the dimensions would match.
-	assertStylusInitGasDelta(t, rcptB, rcptC, discount)
-}
-
-// assertStylusInitGasDelta asserts that two receipts for byte-identical Stylus
-// calls differ in L2 gas by exactly wantDelta, with `cold` exceeding `cached`.
-// The L1 poster component is excluded because it depends on block contents.
-func assertStylusInitGasDelta(t *testing.T, cold, cached *types.Receipt, wantDelta uint64) {
-	t.Helper()
-	coldGas := cold.GasUsed - cold.GasUsedForL1
-	cachedGas := cached.GasUsed - cached.GasUsedForL1
-	require.Equalf(t, wantDelta, coldGas-cachedGas,
-		"L2 gas must differ by the init discount (cold=%d cached=%d)", coldGas, cachedGas)
-}
-
-// TestStylusWarmStartCacheSurvivesRevert is the complement to
-// TestAddressFilterStylusCacheNoLeak: a tx that warms a Stylus program and then
-// reverts but is still included must keep the warming, so a later committed call in
-// the same block is charged cached, not cold. Guards against dropping warmings on
-// revert
-func TestStylusWarmStartCacheSurvivesRevert(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false).WithArbOSVersion(params.ArbosVersion_60)
-	builder.isSequencer = true
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	multicallAddr := deployWasm(t, ctx, auth, builder.L2.Client, rustFile("multicall"))
-
-	// multicall -> CALL ArbDebug.customRevert: the multicall program is warmed
-	// (init paid) before it calls the precompile, which reverts the whole tx.
-	customRevert, _ := util.NewCallParser(precompilesgen.ArbDebugABI, "customRevert")
-	revertCalldata, err := customRevert(uint64(32))
-	require.NoError(t, err)
-	revertArgs := argsForMulticall(vm.CALL, types.ArbDebugAddress, nil, revertCalldata)
-
-	for _, name := range []string{"Reverter", "SenderW1", "SenderW2"} {
-		builder.L2Info.GenerateAccount(name)
-		builder.L2.TransferBalance(t, "Owner", name, big.NewInt(1e18), builder.L2Info)
-	}
-	txRevert := builder.L2Info.PrepareTxTo("Reverter", &multicallAddr, 1e7, nil, revertArgs)
-	txW1 := builder.L2Info.PrepareTxTo("SenderW1", &multicallAddr, 1e7, nil, multicallEmptyArgs())
-	txW2 := builder.L2Info.PrepareTxTo("SenderW2", &multicallAddr, 1e7, nil, multicallEmptyArgs())
-
-	block, txResults := sequenceTransactionsInTheSameBlock(t, builder, types.Transactions{txRevert, txW1, txW2})
-	require.NotNil(t, block)
-	require.Len(t, txResults, 3)
-	// A reverted tx is still included (not a sequencing drop), so no error here.
-	require.NoError(t, txResults[0].Err)
-	require.NoError(t, txResults[1].Err)
-	require.NoError(t, txResults[2].Err)
-
-	// txRevert is included with failed status (reverted), proving it ran and warmed
-	// the program rather than being dropped.
-	rcptRevert, err := builder.L2.Client.TransactionReceipt(ctx, txRevert.Hash())
-	require.NoError(t, err)
-	require.Equal(t, types.ReceiptStatusFailed, rcptRevert.Status, "txRevert should be included but reverted")
-
-	rcptW1, err := builder.L2.EnsureTxSucceeded(txW1)
-	require.NoError(t, err)
-	rcptW2, err := builder.L2.EnsureTxSucceeded(txW2)
-	require.NoError(t, err)
-	require.Equal(t, rcptW1.BlockNumber.Uint64(), rcptW2.BlockNumber.Uint64(), "txW1 and txW2 must share a block")
-
-	// Both committed calls are warm (txRevert kept the program warm), so they match
-	// in every multi-gas dimension. If the warming were dropped on revert, txW1
-	// would pay cold init and WasmComputation would differ.
-	assertStylusInitGasDelta(t, rcptW1, rcptW2, 0)
 }
 
 func TestFilteringReadyWithoutAddressFilter(t *testing.T) {

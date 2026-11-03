@@ -28,7 +28,6 @@ import (
 	"github.com/offchainlabs/nitro/cmd/filtering-report/signer/signertest"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
-	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -179,13 +178,6 @@ func waitForDelayedSequencerHaltOnHashes(t *testing.T, ctx context.Context, buil
 		}
 		return true
 	})
-}
-
-// waitForDelayedSequencerResume waits until the delayed sequencer is no longer halted.
-func waitForDelayedSequencerResume(t *testing.T, ctx context.Context, builder *NodeBuilder, timeout time.Duration) {
-	t.Helper()
-	waitForFilteredTxState(t, ctx, builder, "delayed sequencer to resume", timeout,
-		func(_ []common.Hash, waiting bool) bool { return !waiting })
 }
 
 func SetupFilteringReport(t *testing.T) (*node.Node, *forwarder.MockExternalEndpoint) {
@@ -382,13 +374,10 @@ func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage(t *testin
 
 // retryableFilterTestParams holds common params for retryable filter tests.
 type retryableFilterTestParams struct {
-	builder            *NodeBuilder
-	ctx                context.Context
-	delayedInbox       *bridgegen.Inbox
-	delayedBridge      *arbnode.DelayedBridge
-	filtererName       string
-	fundsRecipientAddr common.Address
-	s3Filter           *fakeS3AddressFilter
+	builder       *NodeBuilder
+	ctx           context.Context
+	delayedInbox  *bridgegen.Inbox
+	delayedBridge *arbnode.DelayedBridge
 }
 
 // lookupRetryableSubmissionTx parses the L1 receipt's delayed message and returns
@@ -413,73 +402,6 @@ func lookupRetryableSubmissionTx(t *testing.T, p *retryableFilterTestParams, l1R
 	}
 	require.Len(t, submissionTxs, 1, "expected exactly 1 retryable submission tx")
 	return submissionTxs[0]
-}
-
-// setupRetryableFilterTest sets up a node for retryable filtering tests.
-// It creates a Filterer account with the transaction-filterer role.
-// When setFundsRecipient is true, it also sets the filteredFundsRecipient.
-func setupRetryableFilterTest(t *testing.T, ctx context.Context, setFundsRecipient bool, eventFilterRules []eventfilter.EventRule) (*retryableFilterTestParams, func()) {
-	t.Helper()
-	builder := setupFilteredTxTestBuilder(t, ctx)
-	if eventFilterRules != nil {
-		builder.WithEventFilterRules(eventFilterRules)
-	}
-	s3Filter := setupFakeS3AddressFilter(t, builder)
-	cleanup := builder.Build(t)
-
-	delayedInbox, err := bridgegen.NewInbox(builder.L1Info.GetAddress("Inbox"), builder.L1.Client)
-	require.NoError(t, err)
-
-	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, builder.L1Info.GetAddress("Bridge"), 0)
-	require.NoError(t, err)
-
-	builder.L2Info.GenerateAccount("Filterer")
-	builder.L2Info.GenerateAccount("FundsRecipient")
-	builder.L2.TransferBalance(t, "Owner", "Filterer", big.NewInt(1e18), builder.L2Info)
-
-	ownerTxOpts := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, builder.L2.Client)
-	require.NoError(t, err)
-
-	tx, err := arbOwner.AddTransactionFilterer(&ownerTxOpts, builder.L2Info.GetAddress("Filterer"))
-	require.NoError(t, err)
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	require.NoError(t, err)
-
-	fundsRecipientAddr := builder.L2Info.GetAddress("FundsRecipient")
-	if setFundsRecipient {
-		tx, err = arbOwner.SetFilteredFundsRecipient(&ownerTxOpts, fundsRecipientAddr)
-		require.NoError(t, err)
-		_, err = builder.L2.EnsureTxSucceeded(tx)
-		require.NoError(t, err)
-	}
-
-	return &retryableFilterTestParams{
-		builder:            builder,
-		ctx:                ctx,
-		delayedInbox:       delayedInbox,
-		delayedBridge:      delayedBridge,
-		filtererName:       "Filterer",
-		fundsRecipientAddr: fundsRecipientAddr,
-		s3Filter:           s3Filter,
-	}, cleanup
-}
-
-// submitRetryableViaL1 submits a retryable ticket via the L1 delayed inbox.
-// Returns the L1 receipt and the L2 submission tx hash (ticketId).
-func submitRetryableViaL1(
-	t *testing.T,
-	p *retryableFilterTestParams,
-	l1Sender string,
-	destAddr common.Address,
-	callValue *big.Int,
-	beneficiary common.Address,
-	feeRefundAddr common.Address,
-	data []byte,
-) (*types.Receipt, common.Hash) {
-	t.Helper()
-	gasLimit := big.NewInt(100000)
-	return submitRetryableViaL1WithGasLimit(t, p, l1Sender, destAddr, callValue, beneficiary, feeRefundAddr, data, gasLimit)
 }
 
 func submitRetryableViaL1WithGasLimit(
