@@ -383,7 +383,7 @@ func Test_assertionsCreatedInRange_ReadsEveryGeneration(t *testing.T) {
 	ctx := context.Background()
 	rollupAddr := common.HexToAddress("0x1234")
 	// Genesis is pre-MEL; the chain was upgraded between assertions 2 and 3,
-	// so 3 is the transition and 4 the first mel0 assertion.
+	// so 3 carries the transitional log and 4 the first mel0 log.
 	infos := make(map[protocol.AssertionHash]*protocol.AssertionCreatedInfo)
 	for i := 1; i <= 4; i++ {
 		info := &protocol.AssertionCreatedInfo{AssertionHash: numToHash(i)}
@@ -420,7 +420,7 @@ func Test_assertionsCreatedInRange_ReadsEveryGeneration(t *testing.T) {
 		FromBlock: big.NewInt(10),
 		ToBlock:   big.NewInt(20),
 		Addresses: []common.Address{rollupAddr},
-		Topics:    [][]common.Hash{sol.AssertionCreatedTopics()},
+		Topics:    [][]common.Hash{sol.AssertionCreatedTopics(), {}, {}},
 	}, backend.query)
 }
 

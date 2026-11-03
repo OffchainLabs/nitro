@@ -176,16 +176,20 @@ func (m *Manager) processAllAssertionsInRange(ctx context.Context, fromBlock, to
 }
 
 // assertionsCreatedInRange reads the assertions created in the block range,
-// under every contract generation's AssertionCreated log, each with its parent.
+// under every contract generation's AssertionCreated log, each with its
+// parent. A scanned log supplies the hash; the infos come from the chain
+// read, which skips genesis and zero-hash logs.
 func (m *Manager) assertionsCreatedInRange(ctx context.Context, fromBlock, toBlock uint64) ([]assertionAndParentCreationInfo, error) {
+	// The two wildcard positions keep the binding filter's rule that a log
+	// has the event's two indexed topics; a shorter log does not match.
 	logs, err := m.backend.FilterLogs(ctx, ethereum.FilterQuery{
 		FromBlock: new(big.Int).SetUint64(fromBlock),
 		ToBlock:   new(big.Int).SetUint64(toBlock),
 		Addresses: []common.Address{m.rollupAddr},
-		Topics:    [][]common.Hash{sol.AssertionCreatedTopics()},
+		Topics:    [][]common.Hash{sol.AssertionCreatedTopics(), {}, {}},
 	})
 	if err != nil {
-		return nil, errors.Wrapf(err, "could not read assertion creations from block %d to %d", fromBlock, toBlock)
+		return nil, err
 	}
 	assertions := make([]assertionAndParentCreationInfo, 0)
 	assertionsByHash := make(map[protocol.AssertionHash]*protocol.AssertionCreatedInfo)

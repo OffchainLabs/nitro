@@ -686,9 +686,13 @@ func (a *AssertionChain) createAndStakeOnAssertion(
 	if len(receipt.Logs) == 0 {
 		return nil, errors.New("no logs observed from assertion creation")
 	}
-	// The node creates through its parent's generation, so the log's shape is not fixed.
+	// The node creates through its parent's generation, so the log's shape is
+	// not fixed; only the rollup's own log counts.
 	var created *protocol.AssertionCreatedInfo
 	for _, ethLog := range receipt.Logs {
+		if ethLog.Address != a.rollupAddr {
+			continue
+		}
 		if info, err := DecodeAssertionCreated(*ethLog); err == nil {
 			created = info
 			break
