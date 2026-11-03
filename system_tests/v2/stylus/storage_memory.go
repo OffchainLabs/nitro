@@ -78,8 +78,8 @@ func testRunProgramTransientStorage(env *systest.Env) {
 	reads := env.L2.CallContract(ethereum.CallMsg{To: &multicall, Data: args}, nil)
 	for i, key := range keys {
 		env.Equal(values[i], common.BytesToHash(reads[i*32:(i+1)*32]), "read %d", i)
-		requireStorageAt(env, storage, key, stored[i])
-		requireStorageAt(env, multicall, key, common.Hash{})
+		env.L2.RequireStorageAt(storage, key, stored[i])
+		env.L2.RequireStorageAt(multicall, key, common.Hash{})
 	}
 }
 
@@ -368,10 +368,4 @@ func testRunProgramEvmData(env *systest.Env) {
 	for _, hostio := range []string{"user_entrypoint", "read_args", "write_result", "user_returned"} {
 		env.True(strings.Contains(string(trace), hostio), "trace is missing hostio %s: %s", hostio, trace)
 	}
-}
-
-func requireStorageAt(env *systest.Env, contract common.Address, key, want common.Hash) {
-	got, err := env.L2.Client.StorageAt(env.Ctx, contract, key, nil)
-	env.Require(err)
-	env.Equal(want, common.BytesToHash(got), "slot %v of %v", key, contract)
 }
