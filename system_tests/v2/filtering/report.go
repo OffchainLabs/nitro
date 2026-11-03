@@ -53,34 +53,58 @@ var withFilteringReport = systest.Compose(
 	}),
 )
 
+var withReportedAddressFilter = systest.Compose(systest.WithAddressFilter(), withFilteringReport)
+
 func init() {
-	systest.Test(testRunAddressFilterTopLevelDeployment, systest.WithAddressFilter(), withFilteringReport)
-	systest.Test(testRunAddressFilterCall, systest.WithAddressFilter(), withFilteringReport)
+	systest.Test(testRunAddressFilterTopLevelDeployment, withReportedAddressFilter)
+	systest.TestCase(testRunAddressFilter, "CallToContract", innerCall{(*localgen.AddressFilterTest).CallTarget, false}, withReportedAddressFilter)
+	systest.TestCase(testRunAddressFilter, "CallToEOA", innerCall{(*localgen.AddressFilterTest).CallTarget, true}, withReportedAddressFilter)
+	systest.TestCase(testRunAddressFilter, "DelegateCallToContract", innerCall{(*localgen.AddressFilterTest).DelegatecallTarget, false}, withReportedAddressFilter)
+	systest.TestCase(testRunAddressFilter, "DelegateCallToEOA", innerCall{(*localgen.AddressFilterTest).DelegatecallTarget, true}, withReportedAddressFilter)
+	systest.TestCase(testRunAddressFilter, "CallCodeToContract", innerCall{(*localgen.AddressFilterTest).CallcodeTarget, false}, withReportedAddressFilter)
+	systest.TestCase(testRunAddressFilter, "CallCodeToEOA", innerCall{(*localgen.AddressFilterTest).CallcodeTarget, true}, withReportedAddressFilter)
+	systest.TestCase(testRunAddressFilter, "StaticCallToContract", innerCall{(*localgen.AddressFilterTest).StaticcallTargetTx, false}, withReportedAddressFilter)
+	systest.TestCase(testRunAddressFilter, "StaticCallToEOA", innerCall{(*localgen.AddressFilterTest).StaticcallTargetTx, true}, withReportedAddressFilter)
 }
 
-func testRunAddressFilterCall(env *systest.Env) {
-	endpoint := filteringReport.Get(env).endpoint
+// innerCall is a CALL-family opcode a caller contract runs against an EOA or a contract target.
+type innerCall struct {
+	invoke    func(*localgen.AddressFilterTest, *bind.TransactOpts, common.Address) (*types.Transaction, error)
+	eoaTarget bool
+}
 
-	auth := env.L2.TransactOpts("Owner")
-	_, caller := deployAddressFilterTest(env, &auth)
-	targetAddr, _ := deployAddressFilterTest(env, &auth)
+func testRunAddressFilter(c innerCall) systest.Scenario {
+	return func(env *systest.Env) {
+		endpoint := filteringReport.Get(env).endpoint
 
-	env.L2.SetFilteredAddresses(targetAddr)
+		auth := env.L2.TransactOpts("Owner")
+		_, caller := deployAddressFilterTest(env, &auth)
+		newTarget := func(name string) common.Address {
+			if c.eoaTarget {
+				env.L2.Info.GenerateAccount(name)
+				return env.L2.Info.GetAddress(name)
+			}
+			addr, _ := deployAddressFilterTest(env, &auth)
+			return addr
+		}
 
-	unsent := env.L2.TransactOpts("Owner")
-	unsent.NoSend = true
-	tx, err := caller.CallTarget(&unsent, targetAddr)
-	env.Require(err)
-	requireFilteredError(env, env.L2.Client.SendTransaction(env.Ctx, tx), "a CALL to a filtered address")
+		targetAddr := newTarget("FilteredEOA")
+		env.L2.SetFilteredAddresses(targetAddr)
 
-	report := nextReport(env, endpoint)
-	checkCommonReportFields(env, report, tx)
-	requireDirectFilteredAddress(env, report, targetAddr, filter.ReasonCallTarget)
+		unsent := env.L2.TransactOpts("Owner")
+		unsent.NoSend = true
+		tx, err := c.invoke(caller, &unsent, targetAddr)
+		env.Require(err)
+		requireFilteredError(env, env.L2.Client.SendTransaction(env.Ctx, tx), "an inner call to a filtered address")
 
-	cleanTargetAddr, _ := deployAddressFilterTest(env, &auth)
-	env.L2.Succeeds(caller.CallTarget(&auth, cleanTargetAddr))
+		report := nextReport(env, endpoint)
+		checkCommonReportFields(env, report, tx)
+		requireDirectFilteredAddress(env, report, targetAddr, filter.ReasonCallTarget)
 
-	env.Require(endpoint.NoReport(env.Ctx, 500*time.Millisecond))
+		env.L2.Succeeds(c.invoke(caller, &auth, newTarget("CleanEOA")))
+
+		env.Require(endpoint.NoReport(env.Ctx, 500*time.Millisecond))
+	}
 }
 
 func testRunAddressFilterTopLevelDeployment(env *systest.Env) {
@@ -107,12 +131,6 @@ func testRunAddressFilterTopLevelDeployment(env *systest.Env) {
 	report := nextReport(env, endpoint)
 	checkCommonReportFields(env, report, tx)
 	requireDirectFilteredAddress(env, report, createAddr, filter.ReasonCreate)
-}
-
-func deployAddressFilterTest(env *systest.Env, auth *bind.TransactOpts) (common.Address, *localgen.AddressFilterTest) {
-	addr, tx, contract, err := localgen.DeployAddressFilterTest(auth, env.L2.Client)
-	env.L2.Succeeds(tx, err)
-	return addr, contract
 }
 
 func nextReport(env *systest.Env, endpoint *forwarder.MockExternalEndpoint) *addressfilter.FilteredTxReport {
