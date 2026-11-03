@@ -776,6 +776,9 @@ func (cm *specChallengeManager) ConfirmEdgeByOneStepProof(
 	if err != nil {
 		return err
 	}
+	if !hasUint64InboxMaxCount(creationInfo) {
+		return errors.New("inbox max count not a uint64")
+	}
 
 	machineStep, _ := edge.Unwrap().StartCommitment()
 	ospEntryAddr, err := cm.caller.OneStepProofEntry(cm.assertionChain.GetCallOptsWithDesiredRpcHeadBlockNumber(&bind.CallOpts{Context: ctx}))
@@ -790,6 +793,9 @@ func (cm *specChallengeManager) ConfirmEdgeByOneStepProof(
 	if err != nil {
 		return err
 	}
+	// The execution context is the v3_2_0 one, like the manager this adapter
+	// is built for; a mel0 manager's context comes with the manager selected
+	// per assertion from the parent's config.
 	execCtx := ospgen.ExecutionContext{
 		MaxInboxMessagesRead:  creationInfo.InboxMaxCount,
 		Bridge:                bridgeAddr,

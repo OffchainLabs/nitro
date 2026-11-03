@@ -235,7 +235,9 @@ func NewAssertionChain(
 		}
 		chain.rollupCodecs[gen] = codec
 	}
-	// The adapter is built for the v3_2_0 challenge manager, which a pre-MEL rollup's challengeManager() view names.
+	// chalManagerAddr is the manager the rollup's challengeManager() view named
+	// when the caller read it. It is taken to be a v3_2_0 manager until the
+	// manager is selected per assertion from the parent's config.
 	specChallengeManager, err := NewSpecChallengeManager(
 		ctx,
 		chain.chalManagerAddr,
@@ -612,6 +614,9 @@ func (a *AssertionChain) createAndStakeOnAssertion(
 	if err != nil {
 		return nil, err
 	}
+	if !hasUint64InboxMaxCount(parentAssertionCreationInfo) {
+		return nil, errors.New("prev assertion creation info inbox max count not a uint64")
+	}
 	if postState.GlobalState.Batch == 0 {
 		return nil, errors.New("assertion post state cannot have a batch count of 0, as only genesis can")
 	}
@@ -840,6 +845,9 @@ func (a *AssertionChain) ConfirmAssertionByChallengeWinner(
 	if err != nil {
 		return err
 	}
+	if !hasUint64InboxMaxCount(prevCreationInfo) {
+		return errors.New("assertion prev creation info inbox max count was not a uint64")
+	}
 	receipt, err := a.transact(ctx, a.backend, func(opts *bind.TransactOpts) (*types.Transaction, error) {
 		return codec.confirmAssertion(opts, creationInfo, prevCreationInfo, winningEdgeId.Hash)
 	})
@@ -888,9 +896,20 @@ func (a *AssertionChain) SpecChallengeManager() protocol.SpecChallengeManager {
 func (a *AssertionChain) rollupCodecFor(parent *protocol.AssertionCreatedInfo) (rollupCodec, error) {
 	codec, ok := a.rollupCodecs[parent.Generation]
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", protocol.ErrUnsupportedContractGeneration, parent.Generation)
+		return nil, fmt.Errorf("%w: %s parent %#x", protocol.ErrUnsupportedContractGeneration, parent.Generation, parent.AssertionHash.Hash)
 	}
 	return codec, nil
+}
+
+// hasUint64InboxMaxCount reports whether parent carries the inbox max count
+// the v3_2_0 bindings need. A mel0 parent carries none and passes. The call
+// sites check this before any chain read, with the messages they have always
+// logged, which operators alert on; the codec's own check is a backstop.
+func hasUint64InboxMaxCount(parent *protocol.AssertionCreatedInfo) bool {
+	if parent.Generation != protocol.ContractGenerationV3_2_0 {
+		return true
+	}
+	return parent.InboxMaxCount != nil && parent.InboxMaxCount.IsUint64()
 }
 
 // AssertionUnrivaledBlocks gets the number of blocks an assertion was unrivaled. That is, it looks up the

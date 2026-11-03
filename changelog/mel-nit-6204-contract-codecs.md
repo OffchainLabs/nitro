@@ -1,2 +1,2 @@
 ### Internal
-- BoLD adapter selects rollup and challenge-manager bindings per contract generation
+- BoLD stakes on and confirms assertions in the parent assertion's contract generation
