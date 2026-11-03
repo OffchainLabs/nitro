@@ -4,9 +4,8 @@
 package sol
 
 import (
+	"errors"
 	"fmt"
-
-	"github.com/pkg/errors"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -22,8 +21,9 @@ var ErrUnknownAssertionCreatedTopic = errors.New("unknown AssertionCreated topic
 
 // An upgraded chain holds three AssertionCreated shapes, told apart by topic0.
 // The v3_2_0 log carries the children's batch bound, inboxMaxCount. The
-// transitional log, emitted for the child of a pre-MEL parent, embeds that
-// parent's legacy config and names the children's target block beside it. The
+// transitional log, emitted for any child of a pre-MEL parent after the
+// upgrade, embeds that parent's legacy config and names the children's target
+// block beside it. The
 // mel0 log names the target block throughout. The last two both fix a target
 // for the children, so both tag the assertion mel0.
 var (

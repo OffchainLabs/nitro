@@ -30,9 +30,9 @@ var (
 
 func TestAssertionCreatedTopics_ListsEveryGeneration(t *testing.T) {
 	require.Equal(t, []common.Hash{preMelTopic, transitionalTopic, mel0Topic}, AssertionCreatedTopics())
-	require.Equal(t, preMelTopic, assertionCreatedID(t, rollupgen.RollupCoreMetaData))
-	require.Equal(t, transitionalTopic, assertionCreatedID(t, rollup_transitiongen.IRollupCoreTransitionMetaData))
-	require.Equal(t, mel0Topic, assertionCreatedID(t, mel0rollupgen.RollupCoreMetaData))
+	require.Equal(t, preMelTopic, assertionCreatedTopic(rollupgen.RollupCoreMetaData))
+	require.Equal(t, transitionalTopic, assertionCreatedTopic(rollup_transitiongen.IRollupCoreTransitionMetaData))
+	require.Equal(t, mel0Topic, assertionCreatedTopic(mel0rollupgen.RollupCoreMetaData))
 }
 
 func TestDecodeAssertionCreated_DecodesEveryGeneration(t *testing.T) {
@@ -82,8 +82,8 @@ func newCreatedFixture() createdFixture {
 	return createdFixture{
 		assertionHash:       common.HexToHash("0xa1"),
 		parentHash:          common.HexToHash("0xa0"),
-		before:              stateAt(5, common.HexToHash("0xb5")),
-		after:               stateAt(9, common.HexToHash("0xb9")),
+		before:              stateAt(5, common.HexToHash("0xb5"), 1, common.HexToHash("0xe5")),
+		after:               stateAt(9, common.HexToHash("0xb9"), 2, common.HexToHash("0xe9")),
 		afterInboxBatchAcc:  common.HexToHash("0xacc"),
 		wasmModuleRoot:      common.HexToHash("0xee"),
 		requiredStake:       big.NewInt(1_000),
@@ -96,14 +96,15 @@ func newCreatedFixture() createdFixture {
 	}
 }
 
-func stateAt(batch uint64, blockHash common.Hash) rollupgen.AssertionState {
+// stateAt builds a state whose every field differs from any other seed's.
+func stateAt(batch uint64, blockHash common.Hash, status uint8, endHistoryRoot common.Hash) rollupgen.AssertionState {
 	return rollupgen.AssertionState{
 		GlobalState: rollupgen.GlobalState{
-			Bytes32Vals: [2][32]byte{blockHash, {}},
-			U64Vals:     [2]uint64{batch, 0},
+			Bytes32Vals: [2][32]byte{blockHash, {byte(batch)}},
+			U64Vals:     [2]uint64{batch, batch + 1},
 		},
-		MachineStatus:  1,
-		EndHistoryRoot: common.HexToHash("0xe1"),
+		MachineStatus:  status,
+		EndHistoryRoot: endHistoryRoot,
 	}
 }
 
@@ -132,7 +133,8 @@ func (f createdFixture) info(gen protocol.ContractGeneration) *protocol.Assertio
 	return info
 }
 
-// The embedded parent config is not decoded; only its stake has to pack.
+// The three log builders pack the embedded parent config with only its stake
+// set; the decoder unpacks it and copies nothing from it.
 
 func (f createdFixture) preMelLog(t *testing.T) types.Log {
 	return f.log(t, rollupgen.RollupCoreMetaData,
@@ -186,11 +188,4 @@ func transitionalAssertionState(s rollupgen.AssertionState) rollup_transitiongen
 		MachineStatus:  s.MachineStatus,
 		EndHistoryRoot: s.EndHistoryRoot,
 	}
-}
-
-func assertionCreatedID(t *testing.T, meta *bind.MetaData) common.Hash {
-	t.Helper()
-	parsed, err := meta.GetAbi()
-	require.NoError(t, err)
-	return parsed.Events["AssertionCreated"].ID
 }

@@ -78,8 +78,8 @@ func TestReadBoldAssertionCreationInfo_DecodesMel0Log(t *testing.T) {
 }
 
 // assertionCreatedLog packs the AssertionCreated event of meta's ABI.
-// childBound is the event's third field: inboxMaxCount in v3_2_0, the target
-// parent chain block hash in mel0.
+// childBound is the event's third non-indexed field: inboxMaxCount in v3_2_0,
+// the target parent chain block hash in mel0.
 func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash common.Hash, block uint64, assertion any, childBound any) types.Log {
 	t.Helper()
 	parsed, err := meta.GetAbi()

@@ -15,8 +15,9 @@ var ErrUnsupportedContractGeneration = errors.New("unsupported contract generati
 // is tagged with the generation of the contracts that emitted its
 // AssertionCreated log, and that tag fixes which config type the assertion
 // recorded for its children: v3_2_0 carries nextInboxPosition, mel0 carries
-// targetParentChainBlockHash. The decoder tags each log by its topic: the
-// pre-MEL event as v3_2_0, the transitional and MEL0 events as mel0.
+// targetParentChainBlockHash. The zero value is v3_2_0. The decoder in
+// bold/protocol/sol tags each log by its topic: the pre-MEL event as v3_2_0,
+// the transitional and MEL0 events as mel0.
 type ContractGeneration uint8
 
 const (

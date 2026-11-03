@@ -1,2 +1,2 @@
 ### Internal
-- BoLD decodes pre-MEL, transitional and MEL0 `AssertionCreated` logs, tagging each generation
+- BoLD reads assertions created by pre-MEL, transitional and MEL0 rollup contracts
