@@ -214,7 +214,7 @@ func testRunAddressFilterMultipleTxsInBlock(env *systest.Env) {
 	}{{badA, filteredA, filteredB}, {badB, filteredB, filteredA}} {
 		report := reports[c.tx.Hash()]
 		env.NotNil(report, "no report for tx %s", c.tx.Hash())
-		checkCommonReportFields(env, report, c.tx)
+		checkSequencerReport(env, report, c.tx.Hash())
 		requireDirectFilteredAddress(env, report, c.filtered, filter.ReasonTo)
 		env.False(slices.ContainsFunc(report.FilteredAddresses, func(fa filter.FilteredAddressRecord) bool { return fa.Address == c.other }),
 			"report for tx %s names the other tx's filtered address %s", c.tx.Hash(), c.other)
@@ -234,8 +234,7 @@ func testRunAddressFilterEventRuleReport(env *systest.Env) {
 	requireFilteredSend(env, tx, "a Transfer event to a filtered address")
 
 	report := nextReport(env, endpoint)
-	checkCommonReportFields(env, report, tx)
-	env.False(report.IsDelayed, "report should not be marked as delayed")
+	checkSequencerReport(env, report, tx.Hash())
 	requireTransferRuleMatch(env, report, emitter, auth.From, filtered)
 }
 
@@ -289,7 +288,7 @@ func unsent(auth bind.TransactOpts) *bind.TransactOpts {
 func requireReportedFilter(env *systest.Env, endpoint *forwarder.MockExternalEndpoint, tx *types.Transaction, addr common.Address, reason filter.FilterReasonType) {
 	requireFilteredSend(env, tx, fmt.Sprintf("a tx filtered for %s", reason))
 	report := nextReport(env, endpoint)
-	checkCommonReportFields(env, report, tx)
+	checkSequencerReport(env, report, tx.Hash())
 	requireDirectFilteredAddress(env, report, addr, reason)
 }
 
@@ -321,7 +320,6 @@ func nextReport(env *systest.Env, endpoint *forwarder.MockExternalEndpoint) *add
 }
 
 func requireDirectFilteredAddress(env *systest.Env, report *addressfilter.FilteredTxReport, addr common.Address, reason filter.FilterReasonType) {
-	env.True(!report.IsDelayed, "report should not be marked as delayed")
 	record := filteredAddressRecord(env, report, addr, reason)
 	env.True(record.FilterReason.EventRuleMatch == nil, "expected nil EventRuleMatch for direct address filter with reason %s", reason)
 }
@@ -334,9 +332,26 @@ func filteredAddressRecord(env *systest.Env, report *addressfilter.FilteredTxRep
 	return report.FilteredAddresses[i]
 }
 
+// checkSequencerReport checks the report of a tx sent to the sequencer, not through
+// the delayed inbox.
+func checkSequencerReport(env *systest.Env, report *addressfilter.FilteredTxReport, txHash common.Hash) {
+	checkCommonReportFields(env, report, txHash)
+	env.False(report.IsDelayed, "report should not be marked as delayed")
+}
+
+// checkDelayedReport checks the report of a delayed tx. Each caller posts one tx per
+// delayed message, so that tx follows only the start-block tx in its block.
+func checkDelayedReport(env *systest.Env, report *addressfilter.FilteredTxReport, txHash common.Hash) {
+	checkCommonReportFields(env, report, txHash)
+	env.True(report.IsDelayed, "report should be marked as delayed")
+	env.NotNil(report.DelayedReportData, "delayed report data should be set")
+	env.True(report.DelayedReportData.InboxRequestId != (common.Hash{}), "InboxRequestId should be set")
+	env.Equal(uint64(1), report.PositionInBlock, "position in block")
+}
+
 // checkCommonReportFields checks the fields every filtered-tx report has against
-// tx and the L2 chain.
-func checkCommonReportFields(env *systest.Env, report *addressfilter.FilteredTxReport, tx *types.Transaction) {
+// the filtered tx and the L2 chain.
+func checkCommonReportFields(env *systest.Env, report *addressfilter.FilteredTxReport, txHash common.Hash) {
 	env.NotEmpty(report.TxHash, "report must have tx hash")
 	env.NotEmpty(report.ID, "report ID must be set")
 	parsedID, err := uuid.Parse(report.ID)
@@ -360,8 +375,8 @@ func checkCommonReportFields(env *systest.Env, report *addressfilter.FilteredTxR
 	var decoded types.Transaction
 	env.Require(rlp.DecodeBytes(encoded, &decoded), "TxRLP should decode to a transaction")
 	env.Equal(decoded.Hash(), report.TxHash, "decoded txRLP hash should match txHash field")
-	env.Equal(tx.Hash(), report.TxHash, "reported tx hash should match actual tx hash")
-	env.Equal(tx.Hash(), decoded.Hash(), "decoded tx hash should match actual tx hash")
+	env.Equal(txHash, report.TxHash, "reported tx hash should match actual tx hash")
+	env.Equal(txHash, decoded.Hash(), "decoded tx hash should match actual tx hash")
 
 	parentBlock, err := env.L2.Client.BlockByNumber(env.Ctx, new(big.Int).SetUint64(report.BlockNumber-1))
 	env.Require(err)

@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -17,6 +18,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 var withShortFullRetry = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
@@ -42,6 +44,8 @@ func init() {
 	systest.Test(testRunDelayedMessageFilterTxHashesUpdateAddressSetChange, withFilteredDelayedSequencing, withShortFullRetry)
 	systest.Test(testRunFilteredArbitrumDepositTx, withFilteredDelayedSequencing)
 	systest.Test(testRunDelayedMessageFilterAliasedSender, withFilteredDelayedSequencing)
+	systest.Test(testRunDelayedMessageFilterHalting, withFilteredDelayedSequencing, withFilteringReport)
+	systest.Test(testRunDelayedMessageFilterCatchesEventFilter, withFilteredDelayedSequencing, withFilteringReport, withTransferRule)
 }
 
 // postDelayedBatch posts txes as one delayed message and leaves it queued.
@@ -74,6 +78,51 @@ func testRunDelayedMessageFilterHaltDoesNotBlockRegularTxs(env *systest.Env) {
 	env.EqualBig(filteredBefore, env.L2.BalanceAt(filtered), "the filtered user's balance should not change while halted")
 	_, waiting := env.L2.Internals().Exec.WaitingForFilteredTx(nil)
 	env.True(waiting, "the delayed sequencer should still be halted after the regular tx")
+}
+
+func testRunDelayedMessageFilterHalting(env *systest.Env) {
+	endpoint := filteringReport.Get(env).endpoint
+	env.L2.Info.GenerateAccount("FilteredUser")
+	env.L2.Info.GenerateAccount("Sender")
+	env.L2.TransferBalance("Owner", "Sender", big.NewInt(1e18))
+	filtered := env.L2.Info.GetAddress("FilteredUser")
+	filteredBefore := env.L2.BalanceAt(filtered)
+
+	env.L2.SetFilteredAddresses(filtered)
+	delayedTx := env.L2.Info.PrepareTx("Sender", "FilteredUser", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
+	env.PostSignedTxToDelayedInbox(delayedTx)
+	env.L1.WaitForDelayBlocks()
+	env.L2.WaitForDelayedSequencerHalt([]common.Hash{delayedTx.Hash()})
+	env.EqualBig(filteredBefore, env.L2.BalanceAt(filtered), "the filtered user's balance should not change while halted")
+
+	report := nextReport(env, endpoint)
+	checkDelayedReport(env, report, delayedTx.Hash())
+	requireDirectFilteredAddress(env, report, filtered, filter.ReasonTo)
+}
+
+// testRunDelayedMessageFilterCatchesEventFilter checks that a delayed tx emitting a
+// Transfer to a filtered address halts the delayed sequencer until the tx is bypassed.
+func testRunDelayedMessageFilterCatchesEventFilter(env *systest.Env) {
+	endpoint := filteringReport.Get(env).endpoint
+	addFilterer(env)
+	env.L2.Info.GenerateAccount("Sender")
+	env.L2.TransferBalance("Owner", "Sender", big.NewInt(1e18))
+	sender := env.L2.Info.GetAddress("Sender")
+	auth := env.L2.TransactOpts("Owner")
+	emitter, _ := deployAddressFilterTest(env, &auth)
+	filtered := testhelpers.RandomAddress()
+
+	env.L2.SetFilteredAddresses(filtered)
+	delayedTx := env.L2.Info.PrepareTxTo("Sender", &emitter, 500_000, common.Big0, packAddressFilterTest(env, "emitTransfer", sender, filtered))
+	env.PostSignedTxToDelayedInbox(delayedTx)
+	env.L1.WaitForDelayBlocks()
+	env.L2.WaitForDelayedSequencerHalt([]common.Hash{delayedTx.Hash()})
+
+	report := nextReport(env, endpoint)
+	checkDelayedReport(env, report, delayedTx.Hash())
+	requireTransferRuleMatch(env, report, emitter, sender, filtered)
+
+	bypassHalt(env, delayedTx.Hash())
 }
 
 // testRunDelayedMessageFilterBypass checks that a halted delayed tx runs as a
