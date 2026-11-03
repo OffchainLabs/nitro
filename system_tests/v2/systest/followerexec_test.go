@@ -21,7 +21,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 )
@@ -34,7 +33,7 @@ func TestFollowerExecEligibility(t *testing.T) {
 	}{
 		{"L2-only", func(b *builder) {}, "L2-only scenarios assume no parent chain"},
 		{"with L1", func(b *builder) { WithL1()(b) }, ""},
-		{"multi-node", func(b *builder) { WithMultiNode()(b) }, ""},
+		{"multi-node", func(b *builder) { WithL1()(b); WithFollower()(b) }, ""},
 		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, "configured or extra followers run in-process"},
 		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, "configured or extra followers run in-process"},
 		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, "L2-only scenarios assume no parent chain"},
@@ -52,14 +51,15 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"genesis account", func(b *builder) { WithL1()(b); WithGenesisAccount("Sender", big.NewInt(1))(b) }, ""},
 		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, ""},
 		{"configured follower", func(b *builder) {
-			WithMultiNode(FollowerExecConfig(func(*gethexec.Config, *Env) {}))(b)
+			WithL1()(b)
+			WithFollower(Config(func(*NodeConfig, *Env) {}))(b)
 		}, "configured or extra followers run in-process"},
-		{"sequencing follower", func(b *builder) { WithMultiNode(FollowerSequences())(b) }, "configured or extra followers run in-process"},
-		{"execution-client-only follower", func(b *builder) { WithMultiNode(FollowerExecutionClientOnly())(b) }, "configured or extra followers run in-process"},
+		{"sequencing follower", func(b *builder) { WithL1()(b); WithFollower(Sequences())(b) }, "configured or extra followers run in-process"},
+		{"execution-client-only follower", func(b *builder) { WithL1()(b); WithFollower(ExecutionClientOnly())(b) }, "configured or extra followers run in-process"},
 		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, "configured or extra followers run in-process"},
-		{"two followers", func(b *builder) { WithMultiNode()(b); WithMultiNode()(b) }, "configured or extra followers run in-process"},
+		{"two followers", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower()(b) }, "configured or extra followers run in-process"},
 		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, "the scenario needs an in-process follower"},
-		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, "the scenario needs an in-process follower"},
+		{"without external follower", func(b *builder) { WithL1()(b); WithFollower()(b); WithoutExternalFollower()(b) }, "the scenario needs an in-process follower"},
 		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, ""},
 		{"onchain DA", func(b *builder) { WithDA(DAOnchain)(b) }, ""},
 		{"AnyTrust", func(b *builder) { WithDA(DAAnyTrust)(b) }, ""},
@@ -87,7 +87,7 @@ func TestApplyFollowerExec(t *testing.T) {
 	t.Run("upgrades eligible topologies", func(t *testing.T) {
 		for name, setup := range map[string]func(*builder){
 			"L1L2":      func(b *builder) { WithL1()(b) },
-			"MultiNode": func(b *builder) { WithMultiNode()(b) },
+			"MultiNode": func(b *builder) { WithL1()(b); WithFollower()(b) },
 		} {
 			t.Run(name, func(t *testing.T) {
 				b := newBuilder()
@@ -107,7 +107,7 @@ func TestApplyFollowerExec(t *testing.T) {
 	})
 	t.Run("ineligible test runs unchanged", func(t *testing.T) {
 		b := newBuilder()
-		WithStakingValidation()(b)
+		WithFollower(Stakes())(b)
 		checks := len(b.harnessChecks())
 		applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
 		if b.followerExec != "" || len(b.harnessChecks()) != checks || len(b.followers) != 1 {

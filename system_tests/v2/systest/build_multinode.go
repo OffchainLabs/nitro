@@ -87,11 +87,6 @@ func followersFor(o overrides) []followerParams {
 	return out
 }
 
-// resolveNodes makes a staker confirm assertions without posting its own.
-func resolveNodes(c *NodeConfig, _ *Env) {
-	c.Node.Staker.Strategy = "ResolveNodes"
-}
-
 func followerName(prefix string, i int) string {
 	if i == 0 {
 		return prefix

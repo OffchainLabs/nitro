@@ -54,13 +54,12 @@ type builder struct {
 	l1Spec               l1Spec
 	moduleRoot           string
 	validator            containers.Option[ValidatorKind]
-	chainTipRecorder     bool
 	fastConfirm          containers.Option[FastConfirmer]
 	followerExec         string
 	skipExternalFollower bool
 
 	setups []func(*Env)
-	checks []Hook
+	checks []checkFunc
 	dims   map[axis][]axisVariant
 
 	nodeConfig            []func(*NodeConfig, *Env)
@@ -88,7 +87,7 @@ func (b *builder) clone() *builder {
 		out.setups = append([]func(*Env){}, b.setups...)
 	}
 	if len(b.checks) > 0 {
-		out.checks = append([]Hook{}, b.checks...)
+		out.checks = append([]checkFunc{}, b.checks...)
 	}
 	if len(b.nodeConfig) > 0 {
 		out.nodeConfig = append([]func(*NodeConfig, *Env){}, b.nodeConfig...)
@@ -135,9 +134,6 @@ func (b *builder) validate() {
 	if _, ok := b.dims[axisValidator]; ok && !b.usesValnode() {
 		panic("systest: MatrixValidatorKind requires a validating node")
 	}
-	if b.chainTipRecorder && !b.usesValnode() {
-		panic("systest: WithChainTipBlockRecorder requires a validating node")
-	}
 	for _, n := range append([]nodeSpec{b.sequencer}, b.followers...) {
 		if n.validates && n.validatesOnRequest {
 			panic("systest: Validates conflicts with ValidatesOnRequest, which runs no block validator")
@@ -162,7 +158,7 @@ func (b *builder) validate() {
 		panic("systest: fast confirmation requires a staking node; give a node systest.Stakes()")
 	}
 	if b.l3 && !b.hasParentChain() {
-		panic("systest: WithL3 requires WithL1, WithMultiNode, or WithStakingValidation")
+		panic("systest: WithL3 requires a parent chain; add systest.WithL1()")
 	}
 	if len(b.l3Followers) > 0 && !b.l3 {
 		panic("systest: WithL3Follower requires WithL3")
@@ -208,8 +204,8 @@ func (b *builder) usesValnode() bool {
 }
 
 // harnessChecks returns the checks the test's nodes imply, in the order they run.
-func (b *builder) harnessChecks() []Hook {
-	var checks []Hook
+func (b *builder) harnessChecks() []checkFunc {
+	var checks []checkFunc
 	if slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.startsLater }) {
 		checks = append(checks, requireStarted)
 	}
@@ -249,7 +245,7 @@ func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
 // usesChainTipRecorder reports whether this cell validates on the chain-tip block recorder. Call
 // it after mergeParams, so an unpinned scheme has resolved to the cell's.
 func (b *builder) usesChainTipRecorder() bool {
-	return b.usesValnode() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
+	return b.usesValnode() && b.stateScheme.UnwrapOr("") == StateSchemePath
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) (reason string, optedOut bool) {

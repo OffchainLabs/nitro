@@ -135,29 +135,6 @@ func TestFollowerWithoutAParentChain(t *testing.T) {
 	}
 }
 
-func TestOldNodeOptionsMatchTheirReplacements(t *testing.T) {
-	cases := []struct {
-		name     string
-		old, new []TestOption
-	}{
-		{"WithMultiNode", []TestOption{WithMultiNode()}, []TestOption{WithL1(), WithFollower()}},
-		{"FollowerValidates", []TestOption{WithMultiNode(FollowerValidates())}, []TestOption{WithL1(), WithFollower(Validates())}},
-		{"FollowerSequences", []TestOption{WithMultiNode(FollowerSequences())}, []TestOption{WithL1(), WithFollower(Sequences())}},
-		{"FollowerExecutionClientOnly", []TestOption{WithMultiNode(FollowerExecutionClientOnly())}, []TestOption{WithL1(), WithFollower(ExecutionClientOnly())}},
-		{"WithValidation", []TestOption{WithValidation()}, []TestOption{WithSequencer(Validates())}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			old, repl := newBuilder(), newBuilder()
-			Compose(c.old...)(old)
-			Compose(c.new...)(repl)
-			if !reflect.DeepEqual(old.freeze(""), repl.freeze("")) || !reflect.DeepEqual(old.followers, repl.followers) {
-				t.Fatalf("%s builds %+v with followers %+v, want %+v with %+v", c.name, old.freeze(""), old.followers, repl.freeze(""), repl.followers)
-			}
-		})
-	}
-}
-
 func TestParentChainFaultsAddsTheParentChain(t *testing.T) {
 	cases := []struct {
 		opt  TestOption

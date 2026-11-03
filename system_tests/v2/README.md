@@ -214,8 +214,9 @@ the import is missing.
 runs a scenario, or runs it on one of the state schemes, DB engines, or ArbOS
 versions some job asks for. A test's own pins and `SkipOn*` options don't
 count. A test a job names for `-systest.follower-exec` must be able to take an
-external follower. No CI job passes `-systest.categories`, so a test with
-`WithCategory` fails it.
+external follower. A test with `WithCategory` fails it unless some job names its
+category in `-systest.categories`, as the v2 challenge step in `_go-tests.yml`
+does for `challenge`.
 
 Run `make fmt` and `make lint` before committing. Add a changelog fragment, as
 the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes. A new
@@ -252,8 +253,8 @@ env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "r
 
 ### Validation
 
-`WithValidation()` runs block validation on the sequencer.
-`FollowerValidates()`, passed to `WithMultiNode`, runs it on that follower.
+`WithSequencer(Validates())` runs block validation on the sequencer.
+`WithFollower(Validates())` runs it on a follower.
 Validation runs on both state schemes. A path cell validates on the chain-tip
 block recorder, though nitro refuses to run a validator on path in production.
 The path cells catch chain-tip regressions before validators move off hashdb.

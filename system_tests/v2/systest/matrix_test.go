@@ -9,7 +9,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -269,7 +268,7 @@ func TestExpandMatrix(t *testing.T) {
 func TestOverridesPropagateThroughExpansion(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 1 {
 		t.Fatalf("expansion: got %d cells, want 1", len(out))
@@ -321,8 +320,8 @@ func TestExpandMatrixPropagatesPostHooks(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
 	MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b)
-	WithPostHook(func(*Env) error { return nil })(b)
-	WithPostHook(func(*Env) error { return nil })(b)
+	WithCheck(func(*Env) {})(b)
+	WithCheck(func(*Env) {})(b)
 
 	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 2 {
