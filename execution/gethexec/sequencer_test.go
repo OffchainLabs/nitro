@@ -217,7 +217,7 @@ func TestEndSequencingTracksDataLimitedBlockStreak(t *testing.T) {
 		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
 			hooks: &FullSequencingHooks{
 				ordererStatus: status,
-				sequencedTxs:  []sequencedTx{{queueItem: txQueueItem{resultChan: make(chan error, 1), returnedResult: &atomic.Bool{}}, err: txErr}},
+				sequencedTxs:  []sequencedTx{{queueItem: txQueueItem{resultChan: make(chan submissionResult, 2), returnedResult: &atomic.Bool{}}, err: txErr}},
 			},
 		}
 		seq.EndSequencing(context.Background(), errWhileSequencing)
@@ -264,14 +264,14 @@ func TestEndSequencingTracksDataLimitedBlockStreak(t *testing.T) {
 }
 
 func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
-	newSeqWithStagedItem := func(t *testing.T) (*Sequencer, <-chan error) {
+	newSeqWithStagedItem := func(t *testing.T) (*Sequencer, <-chan submissionResult) {
 		engine := &ExecutionEngine{}
 		configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
 		seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resultChan := make(chan error, 1)
+		resultChan := make(chan submissionResult, 2)
 		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
 			hooks: &FullSequencingHooks{
 				sequencedTxs: []sequencedTx{{queueItem: txQueueItem{resultChan: resultChan, returnedResult: &atomic.Bool{}}}},
@@ -290,7 +290,7 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 		}
 		select {
 		case res := <-resultChan:
-			t.Errorf("item should be retried, not returned to submitter; got result %v", res)
+			t.Errorf("item should be retried, not returned to submitter; got result %v", res.Err)
 		default:
 		}
 	})
@@ -306,7 +306,7 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 		}
 		select {
 		case res := <-resultChan:
-			t.Errorf("item should be retried, not returned to submitter; got result %v", res)
+			t.Errorf("item should be retried, not returned to submitter; got result %v", res.Err)
 		default:
 		}
 	})
@@ -322,8 +322,8 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 		}
 		select {
 		case res := <-resultChan:
-			if !errors.Is(res, wantErr) {
-				t.Errorf("submitter got %v, want %v", res, wantErr)
+			if !errors.Is(res.Err, wantErr) {
+				t.Errorf("submitter got %v, want %v", res.Err, wantErr)
 			}
 		default:
 			t.Error("submitter never received a result")
@@ -347,8 +347,8 @@ func TestEndSequencingReturnsNonceTooLow(t *testing.T) {
 
 	select {
 	case res := <-resultChan:
-		if !errors.Is(res, core.ErrNonceTooLow) {
-			t.Errorf("nonce-too-low tx got %v, want ErrNonceTooLow", res)
+		if !errors.Is(res.Err, core.ErrNonceTooLow) {
+			t.Errorf("nonce-too-low tx got %v, want ErrNonceTooLow", res.Err)
 		}
 	default:
 		t.Error("nonce-too-low tx was never resolved")
@@ -428,7 +428,7 @@ func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
 	}
 	select {
 	case res := <-resultChan:
-		t.Errorf("never-attempted tx was resolved with %v; it should only be re-queued", res)
+		t.Errorf("never-attempted tx was resolved with %v; it should only be re-queued", res.Err)
 	default:
 	}
 }
@@ -471,8 +471,8 @@ func TestCreateBlockPanicFailsTxsInsteadOfRequeueing(t *testing.T) {
 	}
 	select {
 	case res := <-resultChan:
-		if !errors.Is(res, sequencerInternalError) {
-			t.Errorf("tx got %v, want sequencerInternalError", res)
+		if !errors.Is(res.Err, sequencerInternalError) {
+			t.Errorf("tx got %v, want sequencerInternalError", res.Err)
 		}
 	default:
 		t.Error("tx from the panicked block was never resolved")
@@ -515,10 +515,10 @@ func TestBackgroundForwarderDrainsQueuesWhileInactive(t *testing.T) {
 	if n := seq.txRetryQueue.Len(); n != 3 {
 		t.Errorf("txRetryQueue.Len() = %d, want 3", n)
 	}
-	for name, ch := range map[string]<-chan error{"queued": queuedChan, "retried": retriedChan, "parked": parkedChan} {
+	for name, ch := range map[string]<-chan submissionResult{"queued": queuedChan, "retried": retriedChan, "parked": parkedChan} {
 		select {
 		case res := <-ch:
-			t.Errorf("%s tx was resolved with %v; it should only be re-queued", name, res)
+			t.Errorf("%s tx was resolved with %v; it should only be re-queued", name, res.Err)
 		default:
 		}
 	}
@@ -533,7 +533,7 @@ func TestBackgroundForwarderExpiresNonceFailuresWhileInactive(t *testing.T) {
 	}
 
 	nonceErr := errors.New("nonce too high")
-	resultChan := make(chan error, 1)
+	resultChan := make(chan submissionResult, 2)
 	seq.nonceFailures.cache.Add(
 		addressAndNonce{nonce: 7},
 		&nonceFailure{
@@ -551,8 +551,8 @@ func TestBackgroundForwarderExpiresNonceFailuresWhileInactive(t *testing.T) {
 
 	select {
 	case res := <-resultChan:
-		if !errors.Is(res, nonceErr) {
-			t.Errorf("parked tx got %v, want the original nonce error", res)
+		if !errors.Is(res.Err, nonceErr) {
+			t.Errorf("parked tx got %v, want the original nonce error", res.Err)
 		}
 	default:
 		t.Error("expired nonce failure was not returned to the client")
@@ -572,11 +572,11 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pendingChan := make(chan error, 1)
+	pendingChan := make(chan submissionResult, 2)
 	tx := types.NewTx(&types.DynamicFeeTx{Gas: 21000})
 	seq.txQueue <- newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, pendingChan, false, 0)
 
-	parkedChan := make(chan error, 1)
+	parkedChan := make(chan submissionResult, 2)
 	seq.nonceFailures.cache.Add(
 		addressAndNonce{nonce: 7},
 		&nonceFailure{
@@ -590,11 +590,11 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 
 	seq.failQueuedItems()
 
-	for name, resultChan := range map[string]<-chan error{"pending tx": pendingChan, "parked nonce failure": parkedChan} {
+	for name, resultChan := range map[string]<-chan submissionResult{"pending tx": pendingChan, "parked nonce failure": parkedChan} {
 		select {
 		case res := <-resultChan:
-			if !errors.Is(res, ErrNoSequencer) {
-				t.Errorf("%s got %v, want ErrNoSequencer", name, res)
+			if !errors.Is(res.Err, ErrNoSequencer) {
+				t.Errorf("%s got %v, want ErrNoSequencer", name, res.Err)
 			}
 		default:
 			t.Errorf("%s was never resolved", name)

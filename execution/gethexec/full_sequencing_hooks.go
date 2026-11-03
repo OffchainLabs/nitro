@@ -115,7 +115,7 @@ func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 		if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 			exec.Timeboosted = queueItem.isTimeboosted
 			signer := types.LatestSignerForChainID(exec.Tx.ChainId())
-			queueItem.publishExecution(submissionResult{Receipt: marshalProvisionalReceipt(&exec, signer, s.currentPGARound())})
+			queueItem.answer(submissionResult{Receipt: marshalProvisionalReceipt(&exec, signer, s.currentPGARound())})
 		}
 	}
 }
@@ -133,7 +133,7 @@ func (s *FullSequencingHooks) TxFailed(err error) {
 	}
 	queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
 	if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
-		queueItem.publishExecution(submissionResult{Err: err})
+		queueItem.answer(submissionResult{Err: err})
 	}
 }
 
