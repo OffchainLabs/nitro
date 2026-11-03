@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::{
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{Mutex, OnceLock, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -13,17 +13,12 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use eyre::eyre;
 use reth_chain_state::ExecutedBlock;
 use reth_provider::{
-    DatabaseProviderFactory, ProviderError, ProviderFactory, SaveBlocksMode, StorageSettingsCache,
+    BlockNumReader, DatabaseProviderFactory, ProviderFactory, SaveBlocksInput,
     providers::ProviderNodeTypes,
 };
 use reth_storage_api::{BlockExecutionWriter, DBProvider};
+use reth_storage_overlay::OverlayManager;
 use reth_tracing::tracing::{error, info};
-use reth_trie::{
-    changesets::compute_trie_changesets,
-    trie_cursor::{InMemoryTrieCursorFactory, TrieCursorFactory},
-    updates::TrieUpdatesSorted,
-};
-use reth_trie_db::{ChangesetCache, DatabaseTrieCursorFactory, with_adapter};
 use tokio::time::sleep;
 
 use crate::error::LauncherError;
@@ -141,8 +136,7 @@ fn shutdown_persistence_handle(handle: &FlushHandle) -> Result<(), String> {
 
 pub struct PersistenceService<N: ProviderNodeTypes> {
     provider_factory: ProviderFactory<N>,
-    changeset_cache: ChangesetCache,
-    cache_trie_reverts: bool,
+    overlay_manager: OverlayManager<ArbPrimitives>,
 }
 
 impl<N> PersistenceService<N>
@@ -151,13 +145,11 @@ where
 {
     pub const fn new(
         provider_factory: ProviderFactory<N>,
-        changeset_cache: ChangesetCache,
-        cache_trie_reverts: bool,
+        overlay_manager: OverlayManager<ArbPrimitives>,
     ) -> Self {
         Self {
             provider_factory,
-            changeset_cache,
-            cache_trie_reverts,
+            overlay_manager,
         }
     }
 
@@ -233,74 +225,49 @@ where
     }
 
     fn flush(&self, blocks: Vec<ExecutedBlock<ArbPrimitives>>) -> Result<(), LauncherError> {
+        let (Some(first_block), Some(last_block)) = (blocks.first(), blocks.last()) else {
+            return Ok(());
+        };
+        let first_flushed_block_number = first_block.recovered_block().number();
+        let last_flushed_block_number = last_block.recovered_block().number();
+        let db_tip = first_flushed_block_number.saturating_sub(1);
+        let input = SaveBlocksInput::new(
+            blocks,
+            db_tip,
+            db_tip,
+            last_flushed_block_number,
+            last_flushed_block_number,
+        );
         let provider_rw = self.provider_factory.database_provider_rw()?;
-        let first_flushed_block_number =
-            blocks.first().map(|block| block.recovered_block().number());
-        if self.cache_trie_reverts {
-            with_adapter!(provider_rw, |A| {
-                cache_trie_changesets(
-                    DatabaseTrieCursorFactory::<_, A>::new(provider_rw.tx_ref()),
-                    blocks.iter().map(|block| {
-                        (
-                            BlockNumHash::new(
-                                block.recovered_block().number(),
-                                block.recovered_block().hash(),
-                            ),
-                            block.trie_updates(),
-                        )
-                    }),
-                    &self.changeset_cache,
-                )
-            })?;
-        }
-        provider_rw.save_blocks(blocks, SaveBlocksMode::Full)?;
+        provider_rw.save_blocks(&input)?;
         provider_rw.commit()?;
-        if let Some(first_flushed_block_number) = first_flushed_block_number {
-            self.changeset_cache
-                .evict(first_flushed_block_number.saturating_sub(64));
-        }
+        self.overlay_manager
+            .evict_cached_changesets(first_flushed_block_number.saturating_sub(64));
         Ok(())
     }
 
     fn unwind(&self, target_block_number: u64) -> Result<(), LauncherError> {
         let provider_rw = self.provider_factory.database_provider_rw()?;
+        // `remove_block_and_execution_above` panics when no block above the target is on disk,
+        // which happens when a Nitro reorg drops only blocks still in memory.
+        if provider_rw.last_block_number()? <= target_block_number {
+            return Ok(());
+        }
         provider_rw.remove_block_and_execution_above(target_block_number)?;
         provider_rw.commit()?;
         Ok(())
     }
 }
 
-fn cache_trie_changesets(
-    factory: impl TrieCursorFactory,
-    blocks: impl IntoIterator<Item = (BlockNumHash, Arc<TrieUpdatesSorted>)>,
-    cache: &ChangesetCache,
-) -> Result<(), ProviderError> {
-    let mut preceding_updates = TrieUpdatesSorted::default();
-    for (block, updates) in blocks {
-        let parent = InMemoryTrieCursorFactory::new(&factory, &preceding_updates);
-        let changesets = compute_trie_changesets(&parent, &updates)?;
-        cache
-            .register_pending(block.hash)
-            .resolve(block.number, Arc::new(changesets));
-        preceding_updates.extend_ref_and_sort(&updates);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
 
     use alloy_primitives::B256;
     use futures::FutureExt;
-    use reth_db::{Database, init_db, mdbx::DatabaseArguments, transaction::DbTxMut};
-    use reth_trie::{
-        BranchNodeCompact, Nibbles, trie_cursor::noop::NoopTrieCursorFactory,
-        updates::StorageTrieUpdatesSorted,
-    };
-    use reth_trie_db::{
-        LegacyKeyAdapter, PackedKeyAdapter, StorageTrieEntryLike, TrieTableAdapter,
-    };
     use tokio::time::timeout;
 
     use super::*;
@@ -412,107 +379,5 @@ mod tests {
 
         assert!(resource_dropped.load(Ordering::SeqCst));
         assert!(handle.thread.lock().unwrap().is_none());
-    }
-
-    #[test]
-    fn flush_changesets_restore_each_parent_in_a_batch() {
-        let path = Nibbles::from_nibbles([1, 2]);
-        let address = B256::repeat_byte(1);
-        let node =
-            |seed| BranchNodeCompact::new(0b1111, 0, 0, vec![], Some(B256::repeat_byte(seed)));
-        let updates = |value: Option<BranchNodeCompact>, deleted| {
-            TrieUpdatesSorted::new(
-                vec![(path, value.clone())],
-                [(
-                    address,
-                    StorageTrieUpdatesSorted {
-                        is_deleted: deleted,
-                        storage_nodes: vec![(path, value)],
-                    },
-                )]
-                .into_iter()
-                .collect(),
-            )
-        };
-        let initial = updates(Some(node(0)), false);
-        let factory = InMemoryTrieCursorFactory::new(NoopTrieCursorFactory::default(), &initial);
-        let cache = ChangesetCache::new();
-        let mut expected = Vec::new();
-        let mut previous = Some(node(0));
-        let blocks: Vec<_> = (1..=128)
-            .map(|number| {
-                let block = BlockNumHash::new(number as u64, B256::repeat_byte(number));
-                expected.push((block, previous.clone()));
-                let next = if number == 64 || number == 96 {
-                    None
-                } else {
-                    Some(node(number))
-                };
-                previous = next.clone();
-                (block, Arc::new(updates(next, number == 96)))
-            })
-            .collect();
-
-        cache_trie_changesets(factory, blocks, &cache).unwrap();
-
-        for (block, old) in expected {
-            let reverse = cache
-                .get(&block.hash)
-                .expect("entire batch cached before commit");
-            assert_eq!(reverse.account_nodes_ref(), &[(path, old.clone())]);
-            assert_eq!(
-                reverse.storage_tries_ref()[&address].storage_nodes,
-                vec![(path, old)]
-            );
-        }
-    }
-
-    fn check_database_changesets<A: TrieTableAdapter>() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = init_db(dir.path(), DatabaseArguments::default()).unwrap();
-        let tx = db.tx_mut().unwrap();
-        let path = Nibbles::from_nibbles([1, 2]);
-        let address = B256::repeat_byte(1);
-        let old = BranchNodeCompact::new(0b1111, 0, 0, vec![], None);
-        tx.put::<A::AccountTrieTable>(path.into(), old.clone())
-            .unwrap();
-        tx.put::<A::StorageTrieTable>(address, A::StorageValue::new(path.into(), old.clone()))
-            .unwrap();
-        let hash = B256::repeat_byte(2);
-        let updates = TrieUpdatesSorted::new(
-            vec![(path, None)],
-            [(
-                address,
-                StorageTrieUpdatesSorted {
-                    is_deleted: true,
-                    storage_nodes: vec![],
-                },
-            )]
-            .into_iter()
-            .collect(),
-        );
-        let cache = ChangesetCache::new();
-        cache_trie_changesets(
-            DatabaseTrieCursorFactory::<_, A>::new(&tx),
-            [(BlockNumHash::new(1, hash), Arc::new(updates))],
-            &cache,
-        )
-        .unwrap();
-        let reverse = cache.get(&hash).unwrap();
-        assert_eq!(reverse.account_nodes_ref(), &[(path, Some(old.clone()))]);
-        assert_eq!(
-            reverse.storage_tries_ref()[&address].storage_nodes,
-            vec![(path, Some(old))]
-        );
-    }
-
-    #[test]
-    fn flush_changesets_read_legacy_database_and_wiped_storage() {
-        check_database_changesets::<LegacyKeyAdapter>();
-    }
-
-    #[test]
-    fn flush_changesets_read_packed_database_and_wiped_storage() {
-        check_database_changesets::<PackedKeyAdapter>();
     }
 }

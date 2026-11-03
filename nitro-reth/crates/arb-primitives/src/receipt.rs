@@ -299,7 +299,19 @@ impl ArbReceiptKind {
 
 impl InMemorySize for ArbReceipt {
     fn size(&self) -> usize {
-        core::mem::size_of::<u64>() // gas_used_for_l1
+        let logs: &[Log] = match &self.kind {
+            ArbReceiptKind::Legacy(receipt)
+            | ArbReceiptKind::Eip1559(receipt)
+            | ArbReceiptKind::Eip2930(receipt)
+            | ArbReceiptKind::Eip7702(receipt)
+            | ArbReceiptKind::Unsigned(receipt)
+            | ArbReceiptKind::Contract(receipt)
+            | ArbReceiptKind::Retry(receipt)
+            | ArbReceiptKind::SubmitRetryable(receipt)
+            | ArbReceiptKind::Internal(receipt) => &receipt.logs,
+            ArbReceiptKind::Deposit(ArbDepositReceipt { status: _ }) => &[],
+        };
+        core::mem::size_of::<Self>() + logs.iter().map(InMemorySize::size).sum::<usize>()
     }
 }
 
@@ -728,6 +740,24 @@ mod tests {
         assert_eq!(receipt.bloom(), Bloom::ZERO);
         assert_eq!(receipt.cumulative_gas_used(), 0);
         assert!(receipt.logs().is_empty());
+    }
+
+    #[test]
+    fn size_counts_log_data() {
+        let receipt = |data: Vec<u8>| {
+            let mut inner = alloy_receipt();
+            inner.logs.push(Log::new_unchecked(
+                Default::default(),
+                Vec::new(),
+                data.into(),
+            ));
+            ArbReceipt::new(ArbReceiptKind::Legacy(inner))
+        };
+
+        assert_eq!(
+            receipt(vec![0; 1000]).size() - receipt(Vec::new()).size(),
+            1000
+        );
     }
 
     #[test]

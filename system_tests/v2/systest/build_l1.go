@@ -28,7 +28,7 @@ import (
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/headerreader"
@@ -91,7 +91,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	t.Helper()
 	spec := e.Spec
 
-	chainConfig := chainConfigFor(spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, *overrides)
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
@@ -106,11 +106,17 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	}
 
 	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, overrides.RollupConfig)
+	rollupConfig := overrides.RollupConfig
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, rollupConfig)
+	registerRollup(l1.info, addresses)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e.L1 = l1.handle(e)
 	e.L1.rollup = addresses
+	e.L1.redeploy = func(t testing.TB, ctx context.Context) *chaininfo.RollupAddresses {
+		addresses, _ := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, rollupConfig)
+		return addresses
+	}
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
 	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
 	if overrides.coordinator != nil {
@@ -257,14 +263,16 @@ const (
 	fastConfirmPeriodBlocks = 45818
 )
 
-// rollupDeployParams are the two deploy fields fast confirmation sets.
+// rollupDeployParams are the deploy fields fast confirmation and ReferenceDA set.
 type rollupDeployParams struct {
 	ConfirmPeriodBlocks   uint64
 	AnyTrustFastConfirmer common.Address
+	CustomDAOsp           common.Address
 }
 
 // rollupDeployParamsFor returns the deploy params spec asks for, deploying the
-// Safe when SafeConfirms is the fast confirmer.
+// Safe when SafeConfirms is the fast confirmer and the ReferenceDA contracts under
+// DAReferenceDA.
 func rollupDeployParamsFor(
 	t *testing.T,
 	ctx context.Context,
@@ -274,24 +282,27 @@ func rollupDeployParamsFor(
 ) rollupDeployParams {
 	t.Helper()
 
-	if spec.fastConfirm.IsNone() {
-		return rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+	p := rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}
+	if spec.fastConfirm.IsSome() {
+		p = rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress(stakerAccount(0))}
+		if spec.fastConfirm.Unwrap().safe {
+			owners := make([]common.Address, stakerAccounts(spec))
+			for i := range owners {
+				owners[i] = parentInfo.GetAddress(stakerAccount(i))
+			}
+			p.AnyTrustFastConfirmer = deployFastConfirmSafe(t, ctx, parentInfo, parentClient, owners)
+		}
 	}
-	if !spec.fastConfirm.Unwrap().safe {
-		return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: parentInfo.GetAddress(stakerAccount(0))}
+	if spec.DA == DAReferenceDA {
+		p.CustomDAOsp = deployReferenceDAContracts(t, ctx, parentInfo, parentClient)
 	}
-	owners := make([]common.Address, stakerAccounts(spec))
-	for i := range owners {
-		owners[i] = parentInfo.GetAddress(stakerAccount(i))
-	}
-	safe := deployFastConfirmSafe(t, ctx, parentInfo, parentClient, owners)
-	return rollupDeployParams{ConfirmPeriodBlocks: fastConfirmPeriodBlocks, AnyTrustFastConfirmer: safe}
+	return p
 }
 
 // deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
 // plus the parsed init message read back from the parent chain's inbox.
 func deployRollup(
-	t *testing.T,
+	t testing.TB,
 	ctx context.Context,
 	parentInfo *arbtest.BlockchainTestInfo,
 	parentClient *ethclient.Client,
@@ -369,7 +380,7 @@ func deployRollup(
 		&rollupOwnerOpts,
 		parentInfo.GetAddress("Sequencer"),
 		cfg,
-		setup.RollupStackConfig{UseBlobs: useBlobs, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64()},
+		setup.RollupStackConfig{UseBlobs: useBlobs, MinimumAssertionPeriod: cfg.MinimumAssertionPeriod.Int64(), CustomDAOsp: deployParams.CustomDAOsp},
 	)
 	if err != nil {
 		t.Fatalf("DeployFullRollupStack: %v", err)
@@ -387,14 +398,29 @@ func deployRollup(
 		DeployedAt:             boldAddresses.DeployedAt,
 	}
 
-	parentInfo.SetContract("Bridge", addresses.Bridge)
-	parentInfo.SetContract("SequencerInbox", addresses.SequencerInbox)
-	parentInfo.SetContract("Inbox", addresses.Inbox)
-	parentInfo.SetContract("UpgradeExecutor", addresses.UpgradeExecutor)
-
 	initMsg, err := nitroinit.GetConsensusParsedInitMsg(ctx, true, chainConfig.ChainID, parentClient, addresses, chainConfig)
 	if err != nil {
 		t.Fatalf("GetConsensusParsedInitMsg: %v", err)
 	}
 	return addresses, initMsg
+}
+
+// registerRollup names addresses' contracts in parentInfo, which is where
+// scenarios look up the run's rollup.
+func registerRollup(parentInfo *arbtest.BlockchainTestInfo, addresses *chaininfo.RollupAddresses) {
+	parentInfo.SetContract("Bridge", addresses.Bridge)
+	parentInfo.SetContract("SequencerInbox", addresses.SequencerInbox)
+	parentInfo.SetContract("Inbox", addresses.Inbox)
+	parentInfo.SetContract("UpgradeExecutor", addresses.UpgradeExecutor)
+}
+
+// DeployRollup deploys a second rollup for the run's chain with the run's deploy
+// settings, and leaves env.L1.Info naming the run's own rollup. A node reads the
+// second rollup once a Config hook sets the node's NodeConfig.Rollup.
+func DeployRollup(s *PreBuildEnv) chaininfo.RollupAddresses {
+	s.T.Helper()
+	if s.L1 == nil {
+		s.T.Fatalf("systest: DeployRollup needs a parent chain; register the test with WithL1()")
+	}
+	return *s.L1.redeploy(s.T, s.Ctx)
 }

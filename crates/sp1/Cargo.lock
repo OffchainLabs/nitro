@@ -505,6 +505,7 @@ dependencies = [
  "brotli",
  "hex",
  "k256",
+ "prover",
  "rand 0.10.2",
  "rand_pcg",
  "spin 0.10.1",
@@ -3570,6 +3571,7 @@ dependencies = [
  "wasmer",
  "wasmer-compiler-singlepass",
  "wasmer-types",
+ "wasmer-vm",
  "wasmparser 0.245.1",
  "wat",
 ]
@@ -3945,17 +3947,20 @@ dependencies = [
 name = "replay-program"
 version = "0.1.0"
 dependencies = [
+ "arbutil",
  "bytes",
  "caller-env",
  "corosensei",
  "hex",
  "once_cell",
+ "prover",
  "rand 0.10.2",
  "replay-io",
  "sp1-zkvm",
  "thiserror 1.0.63",
  "validation",
  "wasmer",
+ "wasmer-vm",
 ]
 
 [[package]]

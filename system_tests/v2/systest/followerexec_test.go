@@ -17,7 +17,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -32,11 +31,17 @@ func TestFollowerExecEligibility(t *testing.T) {
 	}{
 		{"L2-only", func(b *builder) {}, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"with L1", func(b *builder) { WithL1()(b) }, scheduleParams{}, ""},
-		{"multi-node", func(b *builder) { WithMultiNode()(b) }, scheduleParams{}, ""},
+		{"multi-node", func(b *builder) { WithL1()(b); WithFollower()(b) }, scheduleParams{}, ""},
+		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, scheduleParams{}, "L2-only scenarios assume no parent chain"},
 		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, scheduleParams{}, ""},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "pinned ArbOS version changes the genesis"},
 		{"arbos flag", func(b *builder) { WithL1()(b) }, scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_40))}, ""},
+		{"arbos floor", func(b *builder) { WithL1()(b); MinArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, ""},
+		{"arbos ceiling", func(b *builder) { WithL1()(b); MaxArbOS(params.ArbosVersion_40)(b) }, scheduleParams{}, "an ArbOS range that moves the version changes the genesis"},
+		{"arbos ceiling and flag", func(b *builder) { WithL1()(b); MaxArbOS(params.ArbosVersion_40)(b) }, scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_30))}, ""},
 		{"arbos matrix", func(b *builder) { WithL1()(b); MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b) }, scheduleParams{}, "ArbOS matrix changes the genesis"},
 		{"arbos matrix param", func(b *builder) { WithL1()(b) }, scheduleParams{MatrixArbOS: []uint64{params.ArbosVersion_30, params.ArbosVersion_40}}, "ArbOS matrix changes the genesis"},
 		{"arbos init", func(b *builder) { WithL1()(b); WithArbOSInit(params.ArbOSInit{})(b) }, scheduleParams{}, "custom ArbOS init changes the genesis"},
@@ -47,14 +52,19 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"genesis account", func(b *builder) { WithL1()(b); WithGenesisAccount("Sender", big.NewInt(1))(b) }, scheduleParams{}, "init data override changes the genesis"},
 		{"chain config override", func(b *builder) { WithL1()(b); WithChainConfigOverride(func(*params.ChainConfig) {})(b) }, scheduleParams{}, "chain config override changes the genesis"},
 		{"configured follower", func(b *builder) {
-			WithMultiNode(FollowerExecConfig(func(*gethexec.Config, *Env) {}))(b)
+			WithL1()(b)
+			WithFollower(Config(func(*NodeConfig, *Env) {}))(b)
 		}, scheduleParams{}, "configured or extra followers run in-process"},
-		{"sequencing follower", func(b *builder) { WithMultiNode(FollowerSequences())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"execution-client-only follower", func(b *builder) { WithMultiNode(FollowerExecutionClientOnly())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
-		{"two followers", func(b *builder) { WithMultiNode()(b); WithMultiNode()(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"sequencing follower", func(b *builder) { WithL1()(b); WithFollower(Sequences())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"execution-client-only follower", func(b *builder) { WithL1()(b); WithFollower(ExecutionClientOnly())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, scheduleParams{}, "configured or extra followers run in-process"},
+		{"two followers", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower()(b) }, scheduleParams{}, "configured or extra followers run in-process"},
 		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
-		{"without external follower", func(b *builder) { WithMultiNode()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
+		{"without external follower", func(b *builder) { WithL1()(b); WithFollower()(b); WithoutExternalFollower()(b) }, scheduleParams{}, "the scenario needs an in-process follower"},
 		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, scheduleParams{}, ""},
+		{"onchain DA", func(b *builder) { WithDA(DAOnchain)(b) }, scheduleParams{}, ""},
+		{"AnyTrust", func(b *builder) { WithDA(DAAnyTrust)(b) }, scheduleParams{}, "chain config override changes the genesis"},
+		{"DA matrix", func(b *builder) { MatrixDA(DAOnchain, DAAnyTrust)(b) }, scheduleParams{}, "DA matrix can change the genesis"},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
@@ -71,14 +81,14 @@ func TestApplyFollowerExec(t *testing.T) {
 	t.Run("no params value is a no-op", func(t *testing.T) {
 		b := newBuilder()
 		applyFollowerExec(b, scheduleParams{})
-		if b.followerExec != "" || len(b.postHooks) != 0 || b.topology() != TopologyL2Only {
+		if b.followerExec != "" || len(b.harnessChecks()) != 0 || b.topology() != TopologyL2Only {
 			t.Fatalf("builder mutated without params value: %+v", b)
 		}
 	})
 	t.Run("upgrades eligible topologies", func(t *testing.T) {
 		for name, setup := range map[string]func(*builder){
 			"L1L2":      func(b *builder) { WithL1()(b) },
-			"MultiNode": func(b *builder) { WithMultiNode()(b) },
+			"MultiNode": func(b *builder) { WithL1()(b); WithFollower()(b) },
 		} {
 			t.Run(name, func(t *testing.T) {
 				b := newBuilder()
@@ -90,18 +100,18 @@ func TestApplyFollowerExec(t *testing.T) {
 				if b.topology() != TopologyMultiNode {
 					t.Fatalf("topology = %v, want TopologyMultiNode", b.topology())
 				}
-				if len(b.postHooks) != 1 {
-					t.Fatalf("postHooks = %d, want 1 (waitFollowersSynced)", len(b.postHooks))
+				if checks := b.harnessChecks(); len(checks) != 1 {
+					t.Fatalf("harnessChecks = %d, want 1 (waitFollowersSynced)", len(checks))
 				}
 			})
 		}
 	})
 	t.Run("ineligible test runs unchanged", func(t *testing.T) {
 		b := newBuilder()
-		WithStakingValidation()(b)
-		hooks := len(b.postHooks)
+		WithFollower(Stakes())(b)
+		checks := len(b.harnessChecks())
 		applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-		if b.followerExec != "" || len(b.postHooks) != hooks || len(b.followers) != 1 {
+		if b.followerExec != "" || len(b.harnessChecks()) != checks || len(b.followers) != 1 {
 			t.Fatalf("ineligible builder mutated: %+v", b)
 		}
 	})

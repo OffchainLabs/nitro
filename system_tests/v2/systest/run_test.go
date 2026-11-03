@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -94,9 +93,9 @@ func TestRunOneSuccessRunsHooksAndCleanup(t *testing.T) {
 	rt := &recordingT{}
 	cleanups, hooks := 0, 0
 	item := scheduledTest{
-		Spec:      Spec{Name: "X"},
-		Scenario:  func(*Env) {},
-		PostHooks: []Hook{func(*Env) error { hooks++; return nil }},
+		Spec:     Spec{Name: "X"},
+		Scenario: func(*Env) {},
+		Checks:   []checkFunc{func(*Env) error { hooks++; return nil }},
 	}
 	runOneWith(rt, item, func(context.Context, *Env, overrides) func() {
 		return func() { cleanups++ }
@@ -116,9 +115,9 @@ func TestRunOneScenarioPanicIsolated(t *testing.T) {
 	rt := &recordingT{}
 	cleanups, hooks := 0, 0
 	item := scheduledTest{
-		Spec:      Spec{Name: "X"},
-		Scenario:  func(*Env) { panic("scenario boom") },
-		PostHooks: []Hook{func(*Env) error { hooks++; return nil }},
+		Spec:     Spec{Name: "X"},
+		Scenario: func(*Env) { panic("scenario boom") },
+		Checks:   []checkFunc{func(*Env) error { hooks++; return nil }},
 	}
 	runOneWith(rt, item, func(context.Context, *Env, overrides) func() {
 		return func() { cleanups++ }
@@ -138,9 +137,9 @@ func TestRunOneBuildPanicIsolated(t *testing.T) {
 	rt := &recordingT{}
 	hooks := 0
 	item := scheduledTest{
-		Spec:      Spec{Name: "X"},
-		Scenario:  func(*Env) {},
-		PostHooks: []Hook{func(*Env) error { hooks++; return nil }},
+		Spec:     Spec{Name: "X"},
+		Scenario: func(*Env) {},
+		Checks:   []checkFunc{func(*Env) error { hooks++; return nil }},
 	}
 	runOneWith(rt, item, func(context.Context, *Env, overrides) func() {
 		panic("build boom")
@@ -166,24 +165,6 @@ func TestRunOneBuildGoexitStillReturns(t *testing.T) {
 	<-done
 	if rt.errCount() != 0 {
 		t.Errorf("unexpected errors: %v", rt.errors)
-	}
-}
-
-func TestMatchScenarios(t *testing.T) {
-	a := Scenario(func(*Env) {})
-	b := Scenario(func(*Env) {})
-	c := Scenario(func(*Env) {})
-	items := []scheduledTest{
-		{Spec: Spec{Name: "A"}, Scenario: a},
-		{Spec: Spec{Name: "A[v=1]"}, Scenario: a},
-		{Spec: Spec{Name: "B"}, Scenario: b},
-	}
-	matched, missing := matchScenarios(items, []Scenario{a, a, c})
-	if len(matched) != 2 || matched[0].Spec.Name != "A" || matched[1].Spec.Name != "A[v=1]" {
-		t.Fatalf("want both registrations of a exactly once, got %d matched", len(matched))
-	}
-	if len(missing) != 1 || missing[0] != reflect.ValueOf(c).Pointer() {
-		t.Fatalf("want exactly the unregistered scenario missing, got %v", missing)
 	}
 }
 
@@ -350,7 +331,7 @@ func TestRunOnePostHookSeesLiveCtx(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X", Timeout: time.Minute},
 		Scenario: func(*Env) {},
-		PostHooks: []Hook{func(e *Env) error {
+		Checks: []checkFunc{func(e *Env) error {
 			hookRan = true
 			ctxErr = e.Ctx.Err()
 			return nil
@@ -385,9 +366,9 @@ func TestScenarioAssertionFailureCleansUp(t *testing.T) {
 	cleanedUp := false
 	hooks := 0
 	item := scheduledTest{
-		Spec:      Spec{Name: "X"},
-		Scenario:  func(e *Env) { e.Require(errors.New("boom")) },
-		PostHooks: []Hook{func(*Env) error { hooks++; return nil }},
+		Spec:     Spec{Name: "X"},
+		Scenario: func(e *Env) { e.Require(errors.New("boom")) },
+		Checks:   []checkFunc{func(*Env) error { hooks++; return nil }},
 	}
 	done := make(chan struct{})
 	go func() {
@@ -412,9 +393,9 @@ func TestPostHookGoexitStillCleansUp(t *testing.T) {
 	rt := &recordingT{}
 	cleanedUp := false
 	item := scheduledTest{
-		Spec:      Spec{Name: "X"},
-		Scenario:  func(*Env) {},
-		PostHooks: []Hook{func(*Env) error { runtime.Goexit(); return nil }},
+		Spec:     Spec{Name: "X"},
+		Scenario: func(*Env) {},
+		Checks:   []checkFunc{func(*Env) error { runtime.Goexit(); return nil }},
 	}
 	done := make(chan struct{})
 	go func() {
@@ -435,7 +416,7 @@ func TestPostHookErrorAndPanicIsolated(t *testing.T) {
 	item := scheduledTest{
 		Spec:     Spec{Name: "X"},
 		Scenario: func(*Env) {},
-		PostHooks: []Hook{
+		Checks: []checkFunc{
 			func(*Env) error { ran++; return errors.New("hook boom") },
 			func(*Env) error { ran++; panic("hook panic") },
 			func(*Env) error { ran++; return nil },
@@ -452,18 +433,100 @@ func TestPostHookErrorAndPanicIsolated(t *testing.T) {
 	}
 }
 
+func TestChecksSkipAfterAScenarioGoroutineFails(t *testing.T) {
+	rt := &recordingT{}
+	ran := false
+	item := scheduledTest{
+		Spec: Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(e *Env) {
+			e.Go(func() error { return errors.New("worker failed") })
+			<-e.Ctx.Done()
+		},
+		Checks: []checkFunc{func(*Env) error { ran = true; return nil }},
+	}
+	runOneWith(rt, item, nodesBuild(func() {}))
+	if ran {
+		t.Error("a check ran after a scenario goroutine failed the test")
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("want only the worker's failure, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
+func TestSetupsRunInOrderBeforeTheScenario(t *testing.T) {
+	rt := &recordingT{}
+	var order []string
+	b := newBuilder()
+	WithSetup(func(*Env) { order = append(order, "first setup") })(b)
+	WithSetup(func(*Env) { order = append(order, "second setup") })(b)
+	item := scheduledTest{
+		Spec:     Spec{Name: "X"},
+		Scenario: func(*Env) { order = append(order, "scenario") },
+		Setups:   b.setups,
+	}
+	runOneWith(rt, item, nodesBuild(func() {}))
+	if want := []string{"first setup", "second setup", "scenario"}; !slices.Equal(order, want) {
+		t.Errorf("order %v, want %v", order, want)
+	}
+}
+
+func TestFailedSetupSkipsTheScenarioAndChecks(t *testing.T) {
+	rt := &recordingT{}
+	ran := false
+	b := newBuilder()
+	WithSetup(func(e *Env) { e.Fail("setup") })(b)
+	WithCheck(func(*Env) { ran = true })(b)
+	item := scheduledTest{
+		Spec:     Spec{Name: "X"},
+		Scenario: func(*Env) { ran = true },
+		Setups:   b.setups,
+		Checks:   b.checks,
+	}
+	runIsolated(func() { runOneWith(rt, item, nodesBuild(func() {})) })
+	if ran {
+		t.Error("the scenario or a check ran after a failed setup")
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("want only the setup's failure, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
+func TestFailedCheckLeavesCtxLiveForTheNext(t *testing.T) {
+	rt := &recordingT{}
+	ran := false
+	var ctxErr error
+	item := scheduledTest{
+		Spec:     Spec{Name: "X", Timeout: time.Minute},
+		Scenario: func(*Env) {},
+		Checks: []checkFunc{
+			func(e *Env) error { e.Fail("first check"); return nil },
+			func(e *Env) error { ran, ctxErr = true, e.Ctx.Err(); return nil },
+		},
+	}
+	runOneWith(rt, item, nodesBuild(func() {}))
+	if !ran {
+		t.Fatal("the check after a failed one didn't run")
+	}
+	if ctxErr != nil {
+		t.Errorf("the check after a failed one saw Ctx canceled: %v", ctxErr)
+	}
+	if rt.errCount() != 1 {
+		t.Errorf("want only the first check's failure, got %d: %v", rt.errCount(), rt.errors)
+	}
+}
+
 func TestPostHookCtxErrorSuppression(t *testing.T) {
 	tb := &recordingT{}
 	e := newEnv(tb, context.Background(), Spec{})
 	e.cancel()
-	runPostHook(tb, e, func(*Env) error { return fmt.Errorf("validation head: %w", context.Canceled) })
+	runCheck(tb, e, func(*Env) error { return fmt.Errorf("validation head: %w", context.Canceled) })
 	if tb.errCount() != 0 {
 		t.Fatalf("canceled hook error on a cancelled env.Ctx must be suppressed, got %d", tb.errCount())
 	}
 
 	tb2 := &recordingT{}
 	e2 := newEnv(tb2, context.Background(), Spec{})
-	runPostHook(tb2, e2, func(*Env) error { return fmt.Errorf("spurious: %w", context.Canceled) })
+	runCheck(tb2, e2, func(*Env) error { return fmt.Errorf("spurious: %w", context.Canceled) })
 	if tb2.errCount() != 1 {
 		t.Fatalf("canceled hook error on a live env.Ctx must be reported, got %d", tb2.errCount())
 	}
@@ -472,7 +535,7 @@ func TestPostHookCtxErrorSuppression(t *testing.T) {
 	defer cancel()
 	tb3 := &recordingT{}
 	e3 := newEnv(tb3, ctx, Spec{})
-	runPostHook(tb3, e3, func(*Env) error { return fmt.Errorf("stalled: %w", context.DeadlineExceeded) })
+	runCheck(tb3, e3, func(*Env) error { return fmt.Errorf("stalled: %w", context.DeadlineExceeded) })
 	if tb3.errCount() != 1 {
 		t.Fatalf("deadline hook error must be reported, got %d", tb3.errCount())
 	}
@@ -827,7 +890,7 @@ func TestEnvCleanupRunsInReverseBeforeTeardown(t *testing.T) {
 				})
 			}
 		},
-		PostHooks: []Hook{func(*Env) error { order = append(order, "post-hook"); return nil }},
+		Checks: []checkFunc{func(*Env) error { order = append(order, "post-hook"); return nil }},
 	}
 	runOneWith(rt, item, nodesBuild(func() { order = append(order, "nodes") }))
 	want := []string{"post-hook", "third", "second", "first", "nodes"}
@@ -848,7 +911,7 @@ func TestEnvCleanupRunsAfterScenarioFailure(t *testing.T) {
 			e.Cleanup(func() { order = append(order, "cleanup") })
 			e.Require(errors.New("boom"))
 		},
-		PostHooks: []Hook{func(*Env) error { order = append(order, "post-hook"); return nil }},
+		Checks: []checkFunc{func(*Env) error { order = append(order, "post-hook"); return nil }},
 	}
 	runIsolated(func() {
 		runOneWith(rt, item, nodesBuild(func() { order = append(order, "nodes") }))

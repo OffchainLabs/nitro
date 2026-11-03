@@ -19,7 +19,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -72,7 +71,7 @@ func init() {
 	name := "PGANonceGapCacheRevival"
 	scenario := func(env *systest.Env) {
 		enableCollectTips(env)
-		sequencer := env.L2.ExecNode.Sequencer
+		sequencer := env.L2.Internals().Exec.Sequencer
 
 		n0 := newPGABid(env, "Sender", 10, 0, withLabel("nonce N tip 10"))
 		n1 := newPGABid(env, "Sender", 20, 1, withLabel("nonce N+1 tip 20"))
@@ -90,10 +89,7 @@ func init() {
 		sequencer.Pause()
 		enqueueParked(env, []*pgaBid{n2}, &wg)
 		sequencer.Activate()
-		env.WaitFor("successor left the incoming queue", func() bool {
-			return sequencer.QueuedTxCount() == 0
-		})
-		sequencer.WaitForSequencingPassForTesting()
+		env.L2.WaitForSequencerQuiescent()
 		env.L2.RequireNoReceipt(n2.tx)
 
 		// The predecessors release it.
@@ -113,8 +109,8 @@ func init() {
 
 const shortNonceFailureExpiry = 2 * time.Second
 
-var withShortNonceFailureExpiry = systest.WithExecConfigOverride(func(c *gethexec.Config) {
-	c.Sequencer.NonceFailureCacheExpiry = shortNonceFailureExpiry
+var withShortNonceFailureExpiry = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Sequencer.NonceFailureCacheExpiry = shortNonceFailureExpiry
 })
 
 func init() {
@@ -178,7 +174,7 @@ func init() {
 	name := "PGACalldataPushBack"
 	scenario := func(env *systest.Env) {
 		enableCollectTips(env)
-		sequencer := env.L2.ExecNode.Sequencer
+		sequencer := env.L2.Internals().Exec.Sequencer
 		sequencer.RecordBlockThrottlesForTesting()
 
 		bids := []*pgaBid{newExactSizePGABid(env, 0)}

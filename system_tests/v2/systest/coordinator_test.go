@@ -27,7 +27,6 @@ func TestWithSeqCoordinatorPanics(t *testing.T) {
 			WithSeqCoordinator(r, CoordinatorSwitchTo(other))(b)
 			WithPreBuild(other)(b)
 		}, "WithPreBuild applied twice"},
-		{"no parent chain", func(b *builder) { WithSeqCoordinator(r)(b); b.validate() }, "requires a parent chain"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -36,11 +35,22 @@ func TestWithSeqCoordinatorPanics(t *testing.T) {
 	}
 }
 
+func TestWithSeqCoordinatorWithoutAParentChain(t *testing.T) {
+	b := newBuilder()
+	WithFollower(Sequences())(b)
+	WithSeqCoordinator(NewRedis())(b)
+	b.validate()
+	if b.freeze("").parentChain {
+		t.Fatal("WithSeqCoordinator added a parent chain")
+	}
+}
+
 func TestWithSeqCoordinatorReachesEveryCell(t *testing.T) {
 	r, next := NewRedis(), NewRedis()
 	b := newBuilder()
 	b.name = "X"
-	WithMultiNode(FollowerSequences())(b)
+	WithL1()(b)
+	WithFollower(Sequences())(b)
 	WithSeqCoordinator(r, CoordinatorSwitchTo(next))(b)
 	MatrixStateScheme(StateSchemeHash, StateSchemePath)(b)
 	b.validate()
@@ -57,9 +67,10 @@ func TestWithSeqCoordinatorReachesEveryCell(t *testing.T) {
 
 func TestCoordinatorMembersAreSequencingFollowers(t *testing.T) {
 	b := newBuilder()
-	WithMultiNode(FollowerSequences())(b)
-	WithMultiNode()(b)
-	WithMultiNode(FollowerSequences())(b)
+	WithL1()(b)
+	WithFollower(Sequences())(b)
+	WithFollower()(b)
+	WithFollower(Sequences())(b)
 	got := coordinatorMembers(overrides{Followers: b.followers})
 	if want := []string{"l2", "follower", "follower3"}; !slices.Equal(got, want) {
 		t.Fatalf("members = %v, want %v", got, want)

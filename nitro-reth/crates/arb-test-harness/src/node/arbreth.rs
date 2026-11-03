@@ -2,7 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    fs::{File, OpenOptions},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU16, Ordering},
     time::{Duration, Instant},
@@ -29,13 +30,17 @@ use crate::{
 
 const ARB_BINARY_ENV: &str = "ARB_SPEC_BINARY";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(60);
 
 static NEXT_PORT: AtomicU16 = AtomicU16::new(38545);
 
 pub struct ArbrethProcess {
     rpc_url: String,
+    ws_url: String,
     rpc: JsonRpcClient,
     workdir: PathBuf,
+    binary: String,
+    arguments: Vec<String>,
     child: Option<Child>,
 }
 
@@ -87,62 +92,120 @@ impl ArbrethProcess {
         } else {
             ctx.authrpc_port
         };
-
-        let stdout_path = workdir.join("stdout.log");
-        let stderr_path = workdir.join("stderr.log");
-        let stdout_file = std::fs::File::create(&stdout_path).map_err(HarnessError::Io)?;
-        let stderr_file = std::fs::File::create(&stderr_path).map_err(HarnessError::Io)?;
+        let ws_port = free_tcp_port(&NEXT_PORT)?;
 
         let datadir = workdir.join("db");
+        let arguments = vec![
+            "node".to_string(),
+            format!("--chain={}", chain_path.display()),
+            format!("--genesis={}", genesis_path.display()),
+            format!("--datadir={}", datadir.display()),
+            "--http".to_string(),
+            "--http.addr=127.0.0.1".to_string(),
+            format!("--http.port={http_port}"),
+            "--http.api=eth,web3,net,debug".to_string(),
+            "--ws".to_string(),
+            "--ws.addr=127.0.0.1".to_string(),
+            format!("--ws.port={ws_port}"),
+            "--ws.api=eth".to_string(),
+            "--authrpc.addr=127.0.0.1".to_string(),
+            format!("--authrpc.port={auth_port}"),
+            format!("--authrpc.jwtsecret={}", jwt_path.display()),
+            "--disable-discovery".to_string(),
+            "--port=0".to_string(),
+            "--db.exclusive=true".to_string(),
+            // Tests use HTTP and WS only; disabling IPC avoids the fixed /tmp/reth.ipc
+            // socket colliding when instances run concurrently.
+            "--ipcdisable".to_string(),
+        ];
 
-        let child = Command::new(&binary)
+        let rpc_url = format!("http://127.0.0.1:{http_port}");
+        let rpc = JsonRpcClient::new(rpc_url.clone()).with_timeout(Duration::from_secs(60));
+        let mut process = Self {
+            rpc_url,
+            ws_url: format!("ws://127.0.0.1:{ws_port}"),
+            rpc,
+            workdir,
+            binary,
+            arguments,
+            child: None,
+        };
+        process.launch()?;
+        Ok(process)
+    }
+
+    pub fn ws_url(&self) -> &str {
+        &self.ws_url
+    }
+
+    /// Sends no new messages, so the head rolls back to the block before `first_message_to_add`.
+    pub fn reorg(&mut self, first_message_to_add: u64) -> Result<()> {
+        self.rpc.call(
+            "nitroexecution_reorg",
+            json!([first_message_to_add, [], []]),
+        )?;
+        Ok(())
+    }
+
+    pub fn restart(&mut self) -> Result<()> {
+        if let Some(mut child) = self.child.take() {
+            let status = Command::new("kill")
+                .arg("-TERM")
+                .arg(child.id().to_string())
+                .status()
+                .map_err(HarnessError::Io)?;
+            if !status.success() {
+                return Err(HarnessError::Rpc(format!("kill -TERM failed: {status}")));
+            }
+            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+            while child.try_wait().map_err(HarnessError::Io)?.is_none() {
+                if Instant::now() >= deadline {
+                    return Err(HarnessError::Rpc(format!(
+                        "arbreth did not exit within {SHUTDOWN_TIMEOUT:?} of SIGTERM"
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        self.launch()
+    }
+
+    fn launch(&mut self) -> Result<()> {
+        let stdout_path = self.workdir.join("stdout.log");
+        let stderr_path = self.workdir.join("stderr.log");
+        let child = Command::new(&self.binary)
             .env(
                 "RUST_LOG",
                 std::env::var("ARB_HARNESS_RUST_LOG")
                     .unwrap_or_else(|_| "info,block_producer=warn".to_string()),
             )
-            .arg("node")
-            .arg(format!("--chain={}", chain_path.display()))
-            .arg(format!("--genesis={}", genesis_path.display()))
-            .arg(format!("--datadir={}", datadir.display()))
-            .arg("--http")
-            .arg("--http.addr=127.0.0.1")
-            .arg(format!("--http.port={http_port}"))
-            .arg("--http.api=eth,web3,net,debug")
-            .arg("--authrpc.addr=127.0.0.1")
-            .arg(format!("--authrpc.port={auth_port}"))
-            .arg(format!("--authrpc.jwtsecret={}", jwt_path.display()))
-            .arg("--disable-discovery")
-            .arg("--port=0")
-            .arg("--db.exclusive=true")
-            // Tests use HTTP only; disabling IPC avoids the fixed /tmp/reth.ipc
-            // socket colliding when instances run concurrently.
-            .arg("--ipcdisable")
-            .stdout(Stdio::from(stdout_file))
-            .stderr(Stdio::from(stderr_file))
+            .args(&self.arguments)
+            .stdout(Stdio::from(append_log(&stdout_path)?))
+            .stderr(Stdio::from(append_log(&stderr_path)?))
             .spawn()
-            .map_err(|e| HarnessError::Rpc(format!("spawn arbreth at {binary}: {e}")))?;
-
-        let rpc_url = format!("http://127.0.0.1:{http_port}");
-        let rpc = JsonRpcClient::new(rpc_url.clone()).with_timeout(Duration::from_secs(60));
+            .map_err(|err| HarnessError::Rpc(format!("spawn arbreth at {}: {err}", self.binary)))?;
+        self.child = Some(child);
 
         let deadline = Instant::now() + STARTUP_TIMEOUT;
-        if let Err(e) = rpc.call_with_retry("eth_chainId", json!([]), deadline) {
+        if let Err(err) = self.rpc.call_with_retry("eth_chainId", json!([]), deadline) {
             let stderr_tail = std::fs::read_to_string(&stderr_path).unwrap_or_default();
             return Err(HarnessError::Rpc(format!(
-                "arbreth at {rpc_url} did not respond within {:?}: {e}; stderr_tail:\n{}",
+                "arbreth at {} did not respond within {:?}: {err}; stderr_tail:\n{}",
+                self.rpc_url,
                 STARTUP_TIMEOUT,
                 tail(&stderr_tail, 4096)
             )));
         }
-
-        Ok(Self {
-            rpc_url,
-            rpc,
-            workdir,
-            child: Some(child),
-        })
+        Ok(())
     }
+}
+
+fn append_log(path: &Path) -> Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(HarnessError::Io)
 }
 
 impl ExecutionNode for ArbrethProcess {

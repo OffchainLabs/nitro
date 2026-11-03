@@ -33,7 +33,7 @@ To sync from a snapshot instead of from genesis, see [Snapshots](https://arbreth
 
 ### Build from Source
 
-**Requirements:** Rust 1.93+, clang, cmake
+**Requirements:** Rust 1.95+, clang, cmake
 
 The build scripts pull C and contract sources from git submodules, so fetch them first or the build fails:
 
@@ -54,6 +54,8 @@ Run the node:
   --authrpc.addr=0.0.0.0 \
   --authrpc.jwtsecret=/path/to/jwt.hex
 ```
+
+`--chain` takes a chain spec file or a built-in chain: `arb1`, `nova`, `sepolia`, `robinhood`, `robinhood-testnet` or `dev`. `--dev` is short for `--chain dev`, the same L2-only dev chain as nitro-geth's `--dev`.
 
 | Port | Service |
 |------|---------|

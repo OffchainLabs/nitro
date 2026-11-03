@@ -11,7 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -22,14 +22,15 @@ const (
 
 func delayBufferOptions(threshold uint64) []systest.TestOption {
 	return []systest.TestOption{
-		systest.WithMultiNode(),
+		systest.WithL1(),
+		systest.WithFollower(),
 		// The follower must see a tx only once its batch posts, and an external one reads the feed.
 		systest.WithoutExternalFollower(),
 		systest.WithRollupConfigOverride(func(c *rollupgen.Config) { c.BufferConfig.Threshold = threshold }),
-		systest.WithNodeConfigOverride(func(c *arbnode.Config) {
-			c.BatchPoster.MaxDelay = time.Hour // set high max-delay so we can test the delay buffer
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+			c.Node.BatchPoster.MaxDelay = time.Hour // set high max-delay so we can test the delay buffer
 			// A high poll interval stops continuous polling. The scenario calls MaybePostSequencerBatch itself.
-			c.BatchPoster.PollInterval = time.Hour
+			c.Node.BatchPoster.PollInterval = time.Hour
 		}),
 	}
 }
@@ -51,7 +52,7 @@ func testRunBatchPosterDelayBufferDisabled(env *systest.Env) {
 // stopBatchPosterLoop stops the sequencer's posting loop, which would otherwise race the scenario's
 // own MaybePostSequencerBatch calls, and returns the poster.
 func stopBatchPosterLoop(env *systest.Env) *arbnode.BatchPoster {
-	poster := env.L2.Consensus.BatchPoster
+	poster := env.L2.Consensus().BatchPoster
 	poster.StopAndWait()
 	return poster
 }

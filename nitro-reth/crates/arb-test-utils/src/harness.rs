@@ -24,6 +24,7 @@ pub struct ArbosHarness {
     network_fee_account: Address,
     infra_fee_account: Address,
     l1_initial_base_fee: U256,
+    chain_config: Vec<u8>,
     initialized: bool,
 }
 
@@ -49,6 +50,7 @@ impl ArbosHarness {
             network_fee_account: Address::ZERO,
             infra_fee_account: Address::ZERO,
             l1_initial_base_fee: U256::from(100_000_000u64),
+            chain_config: Vec::new(),
             initialized: false,
         }
     }
@@ -83,6 +85,12 @@ impl ArbosHarness {
         self
     }
 
+    pub fn with_chain_config(mut self, config: Vec<u8>) -> Self {
+        assert!(!self.initialized, "set chain config before initialize()");
+        self.chain_config = config;
+        self
+    }
+
     pub fn initialize(mut self) -> Self {
         assert!(!self.initialized, "initialize() called twice");
 
@@ -100,6 +108,12 @@ impl ArbosHarness {
         .expect("bootstrap ArbOS state");
 
         self.initialized = true;
+        if !self.chain_config.is_empty() {
+            let config = std::mem::take(&mut self.chain_config);
+            self.arbos_state()
+                .set_chain_config(self.state(), &config)
+                .expect("store the chain config");
+        }
         self
     }
 

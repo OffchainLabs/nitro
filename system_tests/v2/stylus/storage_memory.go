@@ -22,7 +22,6 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/programs"
 	"github.com/offchainlabs/nitro/arbos/util"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -34,7 +33,7 @@ var withStylusV2 = systest.WithArbOS(params.ArbosVersion_51)
 
 // withLongCallTimeout raises the eth_call timeout from its 5s default, which flaked the v1
 // program tests on CI.
-var withLongCallTimeout = systest.WithExecConfigOverride(func(c *gethexec.Config) { c.RPC.RPCEVMTimeout = 30 * time.Second })
+var withLongCallTimeout = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.RPC.RPCEVMTimeout = 30 * time.Second })
 
 func init() {
 	validatedCells("ProgramTransientStorage", testRunProgramTransientStorage, withStylusFloor)
@@ -96,7 +95,7 @@ func testRunProgramSdkStorage(env *systest.Env) {
 		env.L2.Succeeds(tx, err)
 		rustTx := env.L2.Info.PrepareTxTo("Owner", &rust, 1e9, nil, tx.Data())
 		env.L2.Send(rustTx)
-		statedb, err := env.L2.ExecNode.Backend.BlockChain().State()
+		statedb, err := env.L2.Internals().Exec.Backend.BlockChain().State()
 		env.Require(err)
 		env.Equal(statedb.GetStorageRoot(solidity), statedb.GetStorageRoot(rust), "storage roots")
 	}

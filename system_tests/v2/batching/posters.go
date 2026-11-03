@@ -20,20 +20,30 @@ import (
 // Sequencer account unless cfg names an external signer. Each poster gets its own copy of cfg,
 // because NewBatchPoster calling Validate() on a shared one would race.
 func newBatchPoster(env *systest.Env, cfg arbnode.BatchPosterConfig) *arbnode.BatchPoster {
+	cfg = posterConfigForL1(env, cfg)
+	return newBatchPosterReading(env, func() *arbnode.BatchPosterConfig { return &cfg })
+}
+
+func posterConfigForL1(env *systest.Env, cfg arbnode.BatchPosterConfig) arbnode.BatchPosterConfig {
 	// The harness makes the same change to node config, because the gas-delta probe is
 	// unreliable on Amsterdam. Only Amsterdam headers carry a block access list hash.
 	if cfg.ParentChainEip7623 == "auto" && env.L1.HeaderByNumber(nil).BlockAccessListHash != nil {
 		cfg.ParentChainEip7623 = "yes"
 	}
-	node := env.L2.Consensus
+	return cfg
+}
+
+// newBatchPosterReading is newBatchPoster for a scenario that changes the poster's config between posts.
+func newBatchPosterReading(env *systest.Env, fetch arbnode.BatchPosterConfigFetcher) *arbnode.BatchPoster {
+	node := env.L2.Consensus()
 	txOpts := env.L1.TransactOpts("Sequencer")
 	poster, err := arbnode.NewBatchPoster(env.Ctx, &arbnode.BatchPosterOpts{
 		L1Reader:             node.L1Reader,
 		BatchMetadataFetcher: node.GetParentChainDataSource(),
 		Streamer:             node.TxStreamer,
-		VersionGetter:        env.L2.ExecNode,
+		VersionGetter:        env.L2.Internals().Exec,
 		SyncMonitor:          node.SyncMonitor,
-		Config:               func() *arbnode.BatchPosterConfig { return &cfg },
+		Config:               fetch,
 		DeployInfo:           node.DeployInfo,
 		TransactOpts:         &txOpts,
 		ParentChain:          node.ParentChain,
@@ -57,7 +67,7 @@ var externalSigner = systest.NewPreBuild(func(s *systest.PreBuildEnv) *externals
 
 // authorizeBatchPoster lets addr post batches to the sequencer inbox and sends addr funds on L1.
 func authorizeBatchPoster(env *systest.Env, addr common.Address, funds *big.Int) {
-	deployInfo := env.L2.Consensus.DeployInfo
+	deployInfo := env.L2.Config().Rollup
 	upgradeExecutor, err := upgrade_executorgen.NewUpgradeExecutor(deployInfo.UpgradeExecutor, env.L1.Client)
 	env.Require(err)
 	sequencerInboxABI, err := bridgegen.SequencerInboxMetaData.GetAbi()

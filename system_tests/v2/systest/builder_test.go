@@ -8,12 +8,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -188,15 +185,54 @@ func TestShouldSkip(t *testing.T) {
 	}
 }
 
+func TestUnpinnedRunMovesIntoArbOSRange(t *testing.T) {
+	type cell struct {
+		arbOS      containers.Option[uint64]
+		skipReason string
+	}
+	none := containers.None[uint64]()
+	tests := []struct {
+		name  string
+		setup TestOption
+		sp    scheduleParams
+		want  []cell
+	}{
+		{"floor below the default", MinArbOS(params.ArbosVersion_40), scheduleParams{}, []cell{{none, ""}}},
+		{"ceiling below the default", MaxArbOS(params.ArbosVersion_40), scheduleParams{}, []cell{{containers.Some(uint64(params.ArbosVersion_40)), ""}}},
+		{
+			"flag pin above the ceiling", MaxArbOS(params.ArbosVersion_40),
+			scheduleParams{ArbOS: containers.Some(uint64(params.ArbosVersion_50))},
+			[]cell{{containers.Some(uint64(params.ArbosVersion_50)), "requires ArbOS<=40, got 50"}},
+		},
+		{
+			"flag matrix across the ceiling", MaxArbOS(params.ArbosVersion_40),
+			scheduleParams{MatrixArbOS: []uint64{params.ArbosVersion_30, params.ArbosVersion_50}},
+			[]cell{{containers.Some(uint64(params.ArbosVersion_30)), ""}, {containers.Some(uint64(params.ArbosVersion_50)), "requires ArbOS<=40, got 50"}},
+		},
+	}
+	for _, c := range tests {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			b.name = "X"
+			c.setup(b)
+			var got []cell
+			for _, run := range expandMatrix(b, c.sp) {
+				got = append(got, cell{run.Spec.ArbOSVersion, run.SkipReason})
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestOverridesRegisterOnBuilder(t *testing.T) {
 	b := newBuilder()
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
-	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
-	WithStackConfigOverride(func(*node.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
 	WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
-	if got := len(b.nodeConfig); got != 3 {
-		t.Errorf("nodeConfig: got %d, want 3", got)
+	if got := len(b.nodeConfig); got != 1 {
+		t.Errorf("nodeConfig: got %d, want 1", got)
 	}
 	if got := len(b.chainConfigOverrides); got != 1 {
 		t.Errorf("chainConfigOverrides: got %d, want 1", got)
@@ -213,6 +249,22 @@ func TestValidateRejectsMinAboveMax(t *testing.T) {
 		MaxArbOS(params.ArbosVersion_30)(b)
 		b.validate()
 	})
+}
+
+func TestValidateRejectsDeclaredArbOSOutsideRange(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		opts []TestOption
+		want string
+	}{
+		{"pin below floor", []TestOption{MinArbOS(params.ArbosVersion_40), WithArbOS(params.ArbosVersion_30)}, "ArbOS 30 is below MinArbOS(40)"},
+		{"pin above ceiling", []TestOption{WithArbOS(params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_40)}, "ArbOS 50 is above MaxArbOS(40)"},
+		{"matrix cell above ceiling", []TestOption{MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_40)}, "ArbOS 50 is above MaxArbOS(40)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mustPanic(t, c.want, func() { registered("X", c.opts...).validate() })
+		})
+	}
 }
 
 func TestValidateAllowsValidArbOSRange(t *testing.T) {
@@ -236,17 +288,17 @@ func TestFreezeCarriesNameAndCategory(t *testing.T) {
 }
 
 func TestCloneIsIndependent(t *testing.T) {
-	hookA := func(*Env) error { return nil }
 	hookB := func(*Env) error { return errClone }
 	b := newBuilder()
-	WithPostHook(hookA)(b)
+	WithCheck(func(*Env) {})(b)
 	SkipOnStateSchemes(StateSchemeHash)(b)
-	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
-	WithStackConfigOverride(func(*node.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
 	MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30)(b)
+
+	WithSetup(func(*Env) {})(b)
+	checkA, setupA := reflect.ValueOf(b.checks[0]).Pointer(), reflect.ValueOf(b.setups[0]).Pointer()
 
 	c := b.clone()
 	if len(c.dims) != 0 {
@@ -259,8 +311,12 @@ func TestCloneIsIndependent(t *testing.T) {
 	if b.skipStateSchemes[0] != StateSchemeHash {
 		t.Fatal("clone shares the skipStateSchemes backing array with the original")
 	}
-	c.postHooks[0] = hookB
-	if reflect.ValueOf(b.postHooks[0]).Pointer() != reflect.ValueOf(hookA).Pointer() {
-		t.Fatal("clone shares the postHooks backing array with the original")
+	c.checks[0] = hookB
+	if reflect.ValueOf(b.checks[0]).Pointer() != checkA {
+		t.Fatal("clone shares the checks backing array with the original")
+	}
+	c.setups[0] = func(*Env) {}
+	if reflect.ValueOf(b.setups[0]).Pointer() != setupA {
+		t.Fatal("clone shares the setups backing array with the original")
 	}
 }

@@ -46,12 +46,16 @@ COPY contracts-legacy/package.json contracts-legacy/yarn.lock contracts-legacy/
 RUN cd contracts-legacy && yarn install
 COPY contracts/package.json contracts/yarn.lock contracts/
 RUN cd contracts && yarn install
+COPY contracts-mel0/package.json contracts-mel0/yarn.lock contracts-mel0/
+RUN cd contracts-mel0 && yarn install
 COPY contracts-legacy contracts-legacy/
 COPY contracts-local contracts-local/
 COPY contracts contracts/
+COPY contracts-mel0 contracts-mel0/
 COPY safe-smart-account safe-smart-account/
 RUN cd safe-smart-account && npm install
 COPY scripts/npm-ci-bounded.sh scripts/
+COPY solgen/generations.json solgen/
 COPY Makefile .
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-solidity
 
@@ -63,8 +67,9 @@ FROM wasm-base AS wasm-libs-builder
 	# clang / lld used by soft-float wasm
 RUN apt-get update && \
     apt-get install -y clang=1:14.0-55.7~deb12u1 lld=1:14.0-55.7~deb12u1 wabt
-    # pinned rust 1.93.0
-RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.93.0 --target x86_64-unknown-linux-gnu,wasm32-unknown-unknown,wasm32-wasip1
+COPY rust-toolchain.toml ./
+RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain none && \
+    . ~/.cargo/env && rustup toolchain install && rustup target add x86_64-unknown-linux-gnu
 COPY ./Makefile ./
 COPY Cargo.* ./
 COPY crates/ crates/
@@ -80,7 +85,7 @@ COPY --from=wasm-libs-builder /workspace/ /
 
 FROM wasm-base AS wasm-bin-builder
 RUN apt update && apt install -y wabt
-# pinned go version
+# The Makefile's GOTOOLCHAIN compiles replay.wasm. This Go only downloads that toolchain.
 RUN curl -fL --retry 3 https://golang.org/dl/go1.25.9.linux-`dpkg --print-architecture`.tar.gz | tar -C /usr/local -xzf -
 COPY ./Makefile ./go.mod ./go.sum ./
 COPY ./arbcompress ./arbcompress
@@ -103,25 +108,33 @@ COPY ./contracts-legacy/package.json ./contracts-legacy/yarn.lock ./contracts-le
 COPY ./contracts-legacy/src/precompiles/ ./contracts-legacy/src/precompiles/
 COPY ./contracts-local/src/precompiles/ ./contracts-local/src/precompiles/
 COPY ./contracts-local/lib/ ./contracts-local/lib/
-COPY ./contracts/src/precompiles/ ./contracts/src/precompiles/
 COPY ./contracts/package.json ./contracts/yarn.lock ./contracts/
 COPY ./safe-smart-account ./safe-smart-account
-COPY ./solgen/gen.go ./solgen/
+COPY ./solgen/gen.go ./solgen/generations.json ./solgen/
 COPY ./go-ethereum ./go-ethereum
 COPY scripts/remove_reference_types.sh scripts/
 COPY --from=brotli-wasm-export / target/
 COPY --from=contracts-builder workspace/contracts-local/out/precompiles/ contracts-local/out/precompiles/
+COPY --from=contracts-builder workspace/contracts/build/contracts/src/ contracts/build/contracts/src/
+COPY --from=contracts-builder workspace/contracts-mel0/build/contracts/src/ contracts-mel0/build/contracts/src/
 COPY --from=contracts-builder workspace/contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/UpgradeExecutor.json contracts/
 COPY --from=contracts-builder workspace/contracts-legacy/build/contracts/src/precompiles/ contracts-legacy/build/contracts/src/precompiles/
 COPY --from=contracts-builder workspace/.make/ .make/
 RUN PATH="$PATH:/usr/local/go/bin" NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-wasm-bin
 
+# rust-toolchain.toml picks the Rust toolchain. A rust: tag at any other version
+# makes rustup download a second toolchain.
 FROM rust:1.93.0-slim-bookworm AS prover-header-builder
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y make clang wabt && \
-    cargo install --force cbindgen --version 0.29.2
+    apt-get install -y make clang wabt
+COPY versions.env /versions/
+COPY scripts/read-version.sh /versions/scripts/
+RUN CBINDGEN_VERSION=$(/versions/scripts/read-version.sh CBINDGEN_VERSION) && \
+    cargo install --force cbindgen --version "$CBINDGEN_VERSION"
 COPY Cargo.* ./
 COPY ./Makefile ./
 COPY crates/ crates/
@@ -136,6 +149,8 @@ COPY --from=prover-header-builder /workspace/target/include/ /include/
 
 FROM rust:1.93.0-slim-bookworm AS prover-builder
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make wget gpg software-properties-common zlib1g-dev libstdc++-12-dev wabt
@@ -181,7 +196,6 @@ COPY --from=wasm-libs-builder /workspace/crates/caller-env crates/caller-env
 COPY --from=wasm-libs-builder /workspace/.make/ .make/
 COPY ./Makefile ./
 COPY ./solgen ./solgen
-COPY ./contracts ./contracts
 COPY ./contracts-legacy ./contracts-legacy
 COPY ./contracts-local ./contracts-local
 COPY ./safe-smart-account ./safe-smart-account
@@ -242,6 +256,9 @@ RUN go mod download
 COPY . ./
 COPY --from=contracts-builder workspace/contracts/build/ contracts/build/
 COPY --from=contracts-builder workspace/contracts/out/ contracts/out/
+COPY --from=contracts-builder workspace/contracts-mel0/build/ contracts-mel0/build/
+COPY --from=contracts-builder workspace/contracts-mel0/out/ contracts-mel0/out/
+# Must come from the current generation named in solgen/generations.json
 COPY --from=contracts-builder workspace/contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/UpgradeExecutor.json contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/
 COPY --from=contracts-builder workspace/contracts-legacy/build/ contracts-legacy/build/
 COPY --from=contracts-builder workspace/contracts-legacy/out/ contracts-legacy/out/
@@ -417,6 +434,8 @@ USER user
 
 FROM rust:1.93.0-slim-bookworm AS prover-builder-stripped
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make wget gpg software-properties-common zlib1g-dev libstdc++-12-dev wabt

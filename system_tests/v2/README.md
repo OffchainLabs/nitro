@@ -18,7 +18,8 @@ make test-go-deps
 ```
 
 `make test-go-deps` includes `make build-replay-env`, which block validation
-needs, and the Stylus test programs.
+needs, and the Stylus test programs. Tests on the published consensus machine
+also need `make download-published-machine`, which downloads it from GitHub.
 
 ## The parent chain
 
@@ -27,10 +28,11 @@ upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
 `make test-go-deps` builds it. `NITRO_TEST_L1_FORK` picks the preset and
 `NITRO_TEST_L1_GETH` a binary of your own, as
 [system_tests/README.md](../README.md) describes.
-`WithL1GenesisOverrides` changes the external L1's genesis chain config, such
-as a fork time, and `RequireL1Fork` skips a test on every other preset.
-`WithL1HTTP` also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a
-process the test starts.
+`WithL1` takes the parent chain's own settings as options.
+`GenesisOverrides` changes the external L1's genesis chain config, such as a
+fork time, and `RequireFork` skips a test on every other preset. `OverHTTP`
+also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a process the
+test starts.
 The node option `ParentChainFaults` lets a scenario hold one node's
 parent-chain transactions or fail its blob reads, through `h.ParentChainFaults()`.
 
@@ -83,20 +85,19 @@ their own. To match CI, start a Redis server and end the `-args` with
 `-args -h` lists every flag, with its default, its skips, and which tests
 `-systest.follower-exec` applies to.
 
-### Running one group from an IDE
+### Running one package from an IDE
 
-Each suite package's `ide_test.go` has a plain Go test per group of scenarios.
-These need no build tag:
+Each suite package's `ide_test.go` has one plain Go test, `TestScenarios`, with
+a subtest per run. It needs no build tag:
 
 ```bash
-go test ./system_tests/v2/smoketest -run TestTransfers -v -count=1
-go test ./system_tests/v2/smoketest -run 'TestTransfers/Transfer$' -v -count=1
+go test ./system_tests/v2/smoketest -run '^TestScenarios$' -v -count=1 -timeout 30m
+go test ./system_tests/v2/smoketest -run '^TestScenarios$/^Transfer$' -v -count=1 -timeout 30m
 ```
 
 A test's registered options, including its matrix and validation, still
-apply. The wrappers ignore `-systest.tests`, `-systest.categories`,
-`-systest.arbos`, `-systest.state-scheme`, `-systest.db-engine`, the
-`-systest.matrix.*` flags, and `-systest.follower-exec`. The wrappers skip themselves when `CI` is set.
+apply. `TestScenarios` ignores every `-systest.*` flag except
+`-systest.test-timeout`. It skips itself when `CI` is set.
 
 ### What CI runs
 
@@ -150,21 +151,20 @@ needs `Env` internals. A helper in `systest` follows the pitfalls in
 [AGENTS.md](AGENTS.md#pitfalls).
 
 Put the scenario in a plain `.go` file in the suite package that fits, not in
-a `_test.go` file. Register it with `systest.Test` in a package-level slice.
-This example is trimmed from `smoketest/transfers.go`:
+a `_test.go` file. Register it with `systest.Test` from the file's `init`
+function. This example is trimmed from `smoketest/transfers.go`:
 
 ```go
-var transferTests = []systest.Scenario{
-	systest.Test(testRunTransfer),
-	systest.Test(testRunSelfDestruct),
+func init() {
+	systest.Test(testRunTransfer)
+	systest.Test(testRunSelfDestruct)
 }
 
 func testRunTransfer(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	bal2 := env.L2.BalanceAt(env.L2.Info.GetAddress("User2"))
 	env.EqualBig(big.NewInt(1e12), bal2, "recipient balance")
@@ -174,24 +174,30 @@ func testRunTransfer(env *systest.Env) {
 Options follow the scenario, as in
 `systest.Test(testRunX, systest.WithL1(), systest.MinArbOS(40))`. The test's
 name is the function's name without `testRun`, so the example registers
-`Transfer`. Use `systest.Named("X")` to register one function twice, or to
-register a closure.
+`Transfer`.
 
-Scenarios built in a loop or by a shared helper register from `func init()`, as
-the scenarios in `sequencer/pga_ordering.go` do, because `systest.Test` panics
-once `TestRunner` has scheduled.
-
-Then add the slice to the package's `ide_test.go`:
+To run one function over a table of parameters, write a factory that returns
+the scenario and register each case with `systest.TestCase`. A case is named
+after the factory with the case name appended. This example, trimmed from
+`smoketest/deployment.go`, registers `ContractDeploy0`, `ContractDeploy1`,
+and `ContractDeploy1000`:
 
 ```go
-func TestTransfers(t *testing.T) { systest.RunScenarios(t, transferTests) }
+func init() {
+	for _, size := range []int{0, 1, 1000} {
+		systest.TestCase(testRunContractDeploy, fmt.Sprint(size), deployCase{size: size})
+	}
+}
 ```
 
-A new suite package needs its own `ide_test.go`, with a `TestMain` that calls
-`systest.RunTestMain(m)`:
+Pass `systest.Named("X")` to `systest.Test` to register one function twice, or
+a closure that `TestCase` can't name.
+
+A new suite package needs its own `ide_test.go` with these two lines:
 
 ```go
-func TestMain(m *testing.M) { systest.RunTestMain(m) }
+func TestMain(m *testing.M)      { systest.RunTestMain(m) }
+func TestScenarios(t *testing.T) { systest.RunPackage(t) }
 ```
 
 It also needs a blank import in `systest/suites_test.go`, or `TestRunner` never
@@ -208,8 +214,9 @@ the import is missing.
 runs a scenario, or runs it on one of the state schemes, DB engines, or ArbOS
 versions some job asks for. A test's own pins and `SkipOn*` options don't
 count. A test a job names for `-systest.follower-exec` must be able to take an
-external follower. No CI job passes `-systest.categories`, so a test with
-`WithCategory` fails it.
+external follower. A test with `WithCategory` fails it unless some job names its
+category in `-systest.categories`, as the v2 challenge step in `_go-tests.yml`
+does for `challenge`.
 
 Run `make fmt` and `make lint` before committing. Add a changelog fragment, as
 the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes. A new
@@ -218,47 +225,50 @@ comment, where `go doc` shows them.
 
 ### Asserting a rejected transaction
 
-`SendTx` fails the test when the node rejects the transaction. To assert a
-rejection, send through the client and check the error, as
-`testRunSequencerNonceTooHigh` does:
+`Send` fails the test when the node rejects the transaction. To assert a
+rejection, send with `TrySend` and check the error it returns:
 
 ```go
-err := env.L2.Client.SendTransaction(env.Ctx, tx)
-env.ErrorContains(err, core.ErrNonceTooHigh.Error())
+env.ErrorContains(env.L2.TrySend(tx), core.ErrNonceTooHigh.Error())
 ```
 
-`PrepareTx` has already advanced the sender's nonce, so the rejected
-transaction leaves a gap. Before the account sends again, set the nonce back
-with `env.L2.Info.GetInfoWithPrivKey(<sender>).Nonce.Store(tx.Nonce())`.
+`PrepareTx` has already advanced the sender's nonce. `TrySend` sets it back
+after a refusal that leaves the nonce free, such as nonce too high, unless the
+sender has prepared another transaction since.
 
 A contract call through a Go binding estimates gas before it sends only when
 `auth.GasLimit` is 0. A revert then comes back as the call's error, starting
 with `execution reverted`. A call that sets the limit, as `ActivateWasmTx`
 does, skips estimation. Its revert is mined, so check it with
-`EnsureTxFailed`.
+`Reverts(tx, nil)`.
 
-`EnsureTxFailed` checks only that a mined transaction reverted. To check the
-revert reason, pass its receipt to `arbutil.DetailTxError`, which replays the
+`Reverts` checks only that a mined transaction reverted. To check the revert
+reason, pass its receipt to `arbutil.DetailTxError`, which replays the
 transaction as a call:
 
 ```go
-receipt := env.L2.EnsureTxFailed(tx)
+receipt := env.L2.Reverts(tx, nil)
 env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "reserved symbol")
 ```
 
 ### Validation
 
-`WithValidation()` runs block validation on the sequencer.
-`FollowerValidates()`, passed to `WithMultiNode`, runs it on that follower.
+`WithSequencer(Validates())` runs block validation on the sequencer.
+`WithFollower(Validates())` runs it on a follower.
 Validation runs on both state schemes. A path cell validates on the chain-tip
 block recorder, though nitro refuses to run a validator on path in production.
 The path cells catch chain-tip regressions before validators move off hashdb.
+`ValidatesOnRequest()` connects a node to the valnode without a block validator,
+and the scenario calls `ValidateMessage` or `ValidationInputsAt` itself.
+`RecordBlockInputs` writes a block's validation inputs to a file when
+`--recordBlockInputs.enable` is set after `--`.
 
 ### Changing a node's config
 
-A test's nodes and their config are fixed once it builds. No follower starts
-mid-scenario. A running node's config can't change. A test that needs a
-second config can do one of these:
+A test's nodes and their config are fixed once it builds. A follower declared
+with `StartsLater()` boots when the scenario calls its `Start`. A running
+node's config can't change. A test that needs a second config can do one of
+these:
 
 - Restart the node with the change, as `testRunRestartWithExecConfig` does,
   using `WithRestartableNode()` and a `RestartWith*Config` option.
@@ -270,10 +280,16 @@ does, then changes what the closure returns.
 
 ### ArbOS version
 
-A test with no ArbOS option runs on the `arb-dev-test` chain's
-`InitialArbOSVersion` in `cmd/chaininfo/arbitrum_chain_info.json`. The dry
+A test with no ArbOS option runs at `params.MaxDebugArbosVersionSupported`,
+the newest version the node supports, unreleased ones included. The dry
 run's `ARBOS` column shows `-` for that default. `-systest.arbos` overrides it
 for those tests.
+
+`MinArbOS` and `MaxArbOS` bound the versions a test supports. A test with no
+pin and a `MaxArbOS` below the default runs at its ceiling. `WithArbOS` is for
+an assertion that holds at one version only. `-systest.arbos` skips a test
+whose pin or range excludes its version, and a `-systest.matrix.arbos` cell
+outside a test's range skips.
 
 ### Quarantining a flaky test
 
@@ -281,7 +297,7 @@ A test whose name contains `Flaky` is quarantined. `TestRunner` skips it
 unless `-systest.flaky` is set. With that flag, `TestRunner` runs only
 quarantined tests. The scheduled Quarantine CI workflow runs them on `master`
 and posts to Slack when one fails its first try and its rerun. PR CI and Merge
-CI skip them. The IDE wrappers run quarantined tests like any other.
+CI skip them. `TestScenarios` runs quarantined tests like any other.
 
 To quarantine a test, end its name with `Flaky`: rename `testRunX` to
 `testRunXFlaky`, or register it with `systest.Named("XFlaky")`. Remove the
@@ -294,5 +310,5 @@ Verify a new scenario in order:
 
 1. `go vet -tags systest ./system_tests/...`
 2. The dry run with `-systest.tests=<Name>`, checking the weight, cells, and skips.
-3. The package's `ide_test.go` wrapper.
+3. The package's `TestScenarios`, with `-run '^TestScenarios$/^<Name>$'`.
 4. `TestRunner` with `-systest.tests=<Name>` under each job's flags in [What CI runs](#what-ci-runs), including the race detector.

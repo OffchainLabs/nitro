@@ -430,7 +430,6 @@ func TestCICoverageFindings(t *testing.T) {
 	race := job("race", true)
 	flaky := job("flaky", false, "-systest.flaky")
 	reth := job("reth", false, "-systest.tests=Reth*", "-systest.follower-exec=arb-reth")
-	future := defaultArbOSVersion() + 1
 	cases := []struct {
 		name  string
 		tests []*builder
@@ -438,16 +437,15 @@ func TestCICoverageFindings(t *testing.T) {
 		want  []string
 	}{
 		{
-			name:  "matrix cell excluded by MaxArbOS",
-			tests: []*builder{registered("Capped", MatrixArbOS(30, 40), MaxArbOS(30))},
-			jobs:  []ciJob{main},
+			name:  "matrix flag cell excluded by MaxArbOS",
+			tests: []*builder{registered("Capped", MaxArbOS(30))},
+			jobs:  []ciJob{job("main", false, "-systest.matrix.arbos=30,40")},
 			want:  []string{"Capped: no CI job runs it with arbos=40 (main: requires ArbOS<=30, got 40)"},
 		},
 		{
-			name:  "MinArbOS above the default",
-			tests: []*builder{registered("Future", MinArbOS(future))},
+			name:  "MaxArbOS below the default",
+			tests: []*builder{registered("Capped", MaxArbOS(30))},
 			jobs:  []ciJob{main},
-			want:  []string{fmt.Sprintf("Future: no CI job runs it (main: requires ArbOS>=%d, got %d)", future, future-1)},
 		},
 		{
 			name:  "category no job enables",
