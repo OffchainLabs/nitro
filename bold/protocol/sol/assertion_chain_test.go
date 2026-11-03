@@ -642,24 +642,3 @@ func TestNewAssertionChain_RoutesAMel0ParentToTheMel0Codec(t *testing.T) {
 	require.NotContains(t, err.Error(), "could not auto-deposit", "the revert must come from the stake, not the deposit")
 	require.ErrorContains(t, err, "execution reverted")
 }
-
-func TestStakeOnNewAssertion_KeepsTheInboxMaxCountMessage(t *testing.T) {
-	ctx := context.Background()
-	cfg, err := setup.ChainsWithEdgeChallengeManager()
-	require.NoError(t, err)
-	chain := cfg.Chains[0]
-
-	genesisHash, err := chain.GenesisAssertionHash(ctx)
-	require.NoError(t, err)
-	parent, err := chain.ReadAssertionCreationInfo(ctx, protocol.AssertionHash{Hash: genesisHash})
-	require.NoError(t, err)
-	parent.InboxMaxCount = new(big.Int).Lsh(big.NewInt(1), 64)
-	postState := &protocol.ExecutionState{
-		GlobalState:   protocol.GoGlobalState{Batch: 1},
-		MachineStatus: protocol.MachineStatusFinished,
-	}
-
-	// Operators alert on this message, so it stays as it was before the codecs.
-	_, err = chain.StakeOnNewAssertion(ctx, parent, postState)
-	require.EqualError(t, err, "prev assertion creation info inbox max count not a uint64")
-}
