@@ -46,7 +46,7 @@ func TestPreBuildRunsBeforeBuildAndReachesScenario(t *testing.T) {
 		s.ExecConfig(func(c *gethexec.Config) { c.TransactionFiltering.FilteringReportRPCClient.URL = "per-run" })
 		return "per-run"
 	})
-	static := WithExecConfigOverride(func(c *gethexec.Config) { c.TransactionFiltering.FilteringReportRPCClient.URL = "static" })
+	static := WithNodeConfig(func(c *NodeConfig, _ *Env) { c.Exec.TransactionFiltering.FilteringReportRPCClient.URL = "static" })
 	item := preBuildItem(func(e *Env) { order = append(order, "scenario "+url.Get(e)) }, static, WithPreBuild(url))
 
 	runOneWith(rt, item, stubBuild(&order, &got))
@@ -72,7 +72,7 @@ func TestPreBuildMutatorsStayPerRun(t *testing.T) {
 		s.ExecConfig(func(c *gethexec.Config) { c.TransactionFiltering.FilteringReportRPCClient.URL = s.Spec.Name })
 		return 0
 	})
-	base := preBuildItem(func(*Env) {}, WithExecConfigOverride(func(*gethexec.Config) {}), WithPreBuild(p)).overrides
+	base := preBuildItem(func(*Env) {}, WithNodeConfig(func(*NodeConfig, *Env) {}), WithPreBuild(p)).overrides
 	// Spare capacity is what an unclipped append would write into.
 	base.NodeConfig = append(make([]func(*NodeConfig, *Env), 0, 4), base.NodeConfig...)
 	for _, name := range []string{"a", "b"} {
