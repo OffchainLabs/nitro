@@ -5,7 +5,6 @@ package sol
 
 import (
 	"math/big"
-	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,13 +38,13 @@ func TestRollupCodec_StakeOnNewAssertion_EncodesForParentGeneration(t *testing.T
 		t.Run(gen.contract.String(), func(t *testing.T) {
 			codec, err := newRollupCodec(gen.contract, common.Address{}, nil)
 			require.NoError(t, err)
+			parent, afterState, a := parentOf(gen.contract), childAfterState(), fixtureArgs()
 
-			tx, err := codec.stakeOnNewAssertion(unsentTxOpts(), parentOf(gen.contract), protocol.ExecutionState{}, common.Hash{})
+			tx, err := codec.stakeOnNewAssertion(unsentTxOpts(), parent, afterState, a.expectedHash)
 			require.NoError(t, err)
-			require.Equal(t, methodID(t, gen.rollupAbi, "stakeOnNewAssertion", 2), tx.Data()[:4])
 
-			args := unpackCallInputs(t, gen.rollupAbi, tx.Data())
-			requireParentEndState(t, gen.contract, reflect.ValueOf(args[0]).FieldByName("BeforeStateData").FieldByName("ConfigData"))
+			requireCalldata(t, gen.rollupAbi, tx.Data(), "stakeOnNewAssertion",
+				gen.assertionInputs(parent, afterState), a.expectedHash)
 		})
 	}
 }
@@ -55,13 +54,13 @@ func TestRollupCodec_NewStakeOnNewAssertion_EncodesForParentGeneration(t *testin
 		t.Run(gen.contract.String(), func(t *testing.T) {
 			codec, err := newRollupCodec(gen.contract, common.Address{}, nil)
 			require.NoError(t, err)
+			parent, afterState, a := parentOf(gen.contract), childAfterState(), fixtureArgs()
 
-			tx, err := codec.newStakeOnNewAssertion(unsentTxOpts(), big.NewInt(1), parentOf(gen.contract), protocol.ExecutionState{}, common.Hash{}, common.Address{})
+			tx, err := codec.newStakeOnNewAssertion(unsentTxOpts(), a.stake, parent, afterState, a.expectedHash, a.withdrawal)
 			require.NoError(t, err)
-			require.Equal(t, methodID(t, gen.rollupAbi, "newStakeOnNewAssertion", 4), tx.Data()[:4])
 
-			args := unpackCallInputs(t, gen.rollupAbi, tx.Data())
-			requireParentEndState(t, gen.contract, reflect.ValueOf(args[1]).FieldByName("BeforeStateData").FieldByName("ConfigData"))
+			requireCalldata(t, gen.rollupAbi, tx.Data(), "newStakeOnNewAssertion",
+				a.stake, gen.assertionInputs(parent, afterState), a.expectedHash, a.withdrawal)
 		})
 	}
 }
@@ -71,17 +70,14 @@ func TestRollupCodec_ConfirmAssertion_EncodesForParentGeneration(t *testing.T) {
 		t.Run(gen.contract.String(), func(t *testing.T) {
 			codec, err := newRollupCodec(gen.contract, common.Address{}, nil)
 			require.NoError(t, err)
-
-			parent := parentOf(gen.contract)
+			parent, a := parentOf(gen.contract), fixtureArgs()
 			assertion := childOf(parent)
-			tx, err := codec.confirmAssertion(unsentTxOpts(), assertion, parent, common.Hash{})
-			require.NoError(t, err)
-			require.Equal(t, methodID(t, gen.rollupAbi, "confirmAssertion", 6), tx.Data()[:4])
 
-			args := unpackCallInputs(t, gen.rollupAbi, tx.Data())
-			require.Equal(t, [32]byte(assertion.AssertionHash.Hash), args[0])
-			require.Equal(t, [32]byte(parent.AssertionHash.Hash), args[1])
-			requireParentEndState(t, gen.contract, reflect.ValueOf(args[4]))
+			tx, err := codec.confirmAssertion(unsentTxOpts(), assertion, parent, a.winningEdge)
+			require.NoError(t, err)
+
+			requireCalldata(t, gen.rollupAbi, tx.Data(), "confirmAssertion",
+				assertion.AssertionHash.Hash, parent.AssertionHash.Hash, gen.state(assertion.AfterState), a.winningEdge, gen.config(parent), assertion.AfterInboxBatchAcc)
 		})
 	}
 }
@@ -91,13 +87,13 @@ func TestChallengeCodec_ConfirmEdgeByOneStepProof_EncodesForParentGeneration(t *
 		t.Run(gen.contract.String(), func(t *testing.T) {
 			codec, err := newChallengeCodec(gen.contract, common.Address{}, nil)
 			require.NoError(t, err)
+			parent, a := parentOf(gen.contract), fixtureArgs()
 
-			tx, err := codec.confirmEdgeByOneStepProof(unsentTxOpts(), common.Hash{}, protocol.OneStepData{}, parentOf(gen.contract), nil, nil)
+			tx, err := codec.confirmEdgeByOneStepProof(unsentTxOpts(), a.edgeId, a.oneStep, parent, a.beforeProof, a.afterProof)
 			require.NoError(t, err)
-			require.Equal(t, methodID(t, gen.challengeAbi, "confirmEdgeByOneStepProof", 5), tx.Data()[:4])
 
-			args := unpackCallInputs(t, gen.challengeAbi, tx.Data())
-			requireParentEndState(t, gen.contract, reflect.ValueOf(args[2]))
+			requireCalldata(t, gen.challengeAbi, tx.Data(), "confirmEdgeByOneStepProof",
+				a.edgeId, gen.oneStep(a.oneStep), gen.challengeConfig(parent), a.beforeProof, a.afterProof)
 		})
 	}
 }
@@ -124,8 +120,9 @@ func TestChallengeCodec_RejectsParentOfOtherGeneration(t *testing.T) {
 		t.Run(gen.contract.String(), func(t *testing.T) {
 			codec, err := newChallengeCodec(gen.contract, common.Address{}, nil)
 			require.NoError(t, err)
+			a := fixtureArgs()
 
-			_, err = codec.confirmEdgeByOneStepProof(unsentTxOpts(), common.Hash{}, protocol.OneStepData{}, parentOf(otherGeneration(gen.contract)), nil, nil)
+			_, err = codec.confirmEdgeByOneStepProof(unsentTxOpts(), a.edgeId, a.oneStep, parentOf(otherGeneration(gen.contract)), a.beforeProof, a.afterProof)
 			require.ErrorIs(t, err, protocol.ErrUnsupportedContractGeneration)
 		})
 	}
@@ -188,8 +185,8 @@ func TestGenerations_SelectorsDiffer(t *testing.T) {
 	} {
 		t.Run(method.name, func(t *testing.T) {
 			require.NotEqual(t,
-				methodID(t, method.abiOf(gens[0]), method.name, method.numInputs),
-				methodID(t, method.abiOf(gens[1]), method.name, method.numInputs),
+				methodByArity(t, method.abiOf(gens[0]), method.name, method.numInputs).ID,
+				methodByArity(t, method.abiOf(gens[1]), method.name, method.numInputs).ID,
 			)
 		})
 	}
@@ -197,10 +194,18 @@ func TestGenerations_SelectorsDiffer(t *testing.T) {
 
 // Fixtures
 
+// generationFixture pairs a generation with its ABIs and with builders for
+// the arguments its codec must encode, in that generation's binding types,
+// from the same parent and state fixtures the codec is given.
 type generationFixture struct {
-	contract     protocol.ContractGeneration
-	rollupAbi    func() (*abi.ABI, error)
-	challengeAbi func() (*abi.ABI, error)
+	contract        protocol.ContractGeneration
+	rollupAbi       func() (*abi.ABI, error)
+	challengeAbi    func() (*abi.ABI, error)
+	config          func(parent *protocol.AssertionCreatedInfo) any
+	challengeConfig func(parent *protocol.AssertionCreatedInfo) any
+	assertionInputs func(parent *protocol.AssertionCreatedInfo, afterState protocol.ExecutionState) any
+	state           func(rollupgen.AssertionState) any
+	oneStep         func(protocol.OneStepData) any
 }
 
 func generations() []generationFixture {
@@ -209,12 +214,81 @@ func generations() []generationFixture {
 			contract:     protocol.ContractGenerationV3_2_0,
 			rollupAbi:    rollupgen.RollupUserLogicMetaData.GetAbi,
 			challengeAbi: challengeV2gen.EdgeChallengeManagerMetaData.GetAbi,
+			config:       func(parent *protocol.AssertionCreatedInfo) any { return v3_2_0ConfigOf(parent) },
+			challengeConfig: func(parent *protocol.AssertionCreatedInfo) any {
+				return challengeV2gen.ConfigData(v3_2_0ConfigOf(parent))
+			},
+			assertionInputs: func(parent *protocol.AssertionCreatedInfo, afterState protocol.ExecutionState) any {
+				return rollupgen.AssertionInputs{
+					BeforeStateData: rollupgen.BeforeStateData{
+						PrevPrevAssertionHash: parent.ParentAssertionHash.Hash,
+						SequencerBatchAcc:     parent.AfterInboxBatchAcc,
+						ConfigData:            v3_2_0ConfigOf(parent),
+					},
+					BeforeState: parent.AfterState,
+					AfterState:  afterState.AsSolidityStruct(),
+				}
+			},
+			state: func(s rollupgen.AssertionState) any { return s },
+			oneStep: func(d protocol.OneStepData) any {
+				return challengeV2gen.OneStepData{BeforeHash: d.BeforeHash, Proof: d.Proof}
+			},
 		},
 		{
 			contract:     protocol.ContractGenerationMel0,
 			rollupAbi:    mel0rollupgen.RollupUserLogicMetaData.GetAbi,
 			challengeAbi: mel0challengeV2gen.EdgeChallengeManagerMetaData.GetAbi,
+			config:       func(parent *protocol.AssertionCreatedInfo) any { return mel0ConfigOf(parent) },
+			challengeConfig: func(parent *protocol.AssertionCreatedInfo) any {
+				return mel0challengeV2gen.ConfigData(mel0ConfigOf(parent))
+			},
+			assertionInputs: func(parent *protocol.AssertionCreatedInfo, afterState protocol.ExecutionState) any {
+				return mel0rollupgen.AssertionInputs{
+					BeforeStateData: mel0rollupgen.BeforeStateData{
+						PrevPrevAssertionHash: parent.ParentAssertionHash.Hash,
+						SequencerBatchAcc:     parent.AfterInboxBatchAcc,
+						ConfigData:            mel0ConfigOf(parent),
+					},
+					BeforeState: mel0StateOf(parent.AfterState),
+					AfterState:  mel0StateOf(afterState.AsSolidityStruct()),
+				}
+			},
+			state: func(s rollupgen.AssertionState) any { return mel0StateOf(s) },
+			oneStep: func(d protocol.OneStepData) any {
+				return mel0challengeV2gen.OneStepData{BeforeHash: d.BeforeHash, Proof: d.Proof}
+			},
 		},
+	}
+}
+
+func v3_2_0ConfigOf(parent *protocol.AssertionCreatedInfo) rollupgen.ConfigData {
+	return rollupgen.ConfigData{
+		WasmModuleRoot:      parent.WasmModuleRoot,
+		RequiredStake:       parent.RequiredStake,
+		ChallengeManager:    parent.ChallengeManager,
+		ConfirmPeriodBlocks: parent.ConfirmPeriodBlocks,
+		NextInboxPosition:   parent.InboxMaxCount.Uint64(),
+	}
+}
+
+func mel0ConfigOf(parent *protocol.AssertionCreatedInfo) mel0rollupgen.ConfigData {
+	return mel0rollupgen.ConfigData{
+		WasmModuleRoot:             parent.WasmModuleRoot,
+		RequiredStake:              parent.RequiredStake,
+		ChallengeManager:           parent.ChallengeManager,
+		ConfirmPeriodBlocks:        parent.ConfirmPeriodBlocks,
+		TargetParentChainBlockHash: parent.TargetParentChainBlockHash,
+	}
+}
+
+func mel0StateOf(s rollupgen.AssertionState) mel0rollupgen.AssertionState {
+	return mel0rollupgen.AssertionState{
+		GlobalState: mel0rollupgen.GlobalState{
+			Bytes32Vals: s.GlobalState.Bytes32Vals,
+			U64Vals:     s.GlobalState.U64Vals,
+		},
+		MachineStatus:  s.MachineStatus,
+		EndHistoryRoot: s.EndHistoryRoot,
 	}
 }
 
@@ -225,27 +299,98 @@ func otherGeneration(gen protocol.ContractGeneration) protocol.ContractGeneratio
 	return protocol.ContractGenerationV3_2_0
 }
 
-// parentOf builds a parent creation info carrying the end-state field of gen.
+// parentOf builds a parent creation info of gen. Every field a codec reads
+// is distinct and non-zero, so that a field read from the wrong place
+// changes the calldata.
 func parentOf(gen protocol.ContractGeneration) *protocol.AssertionCreatedInfo {
 	parent := &protocol.AssertionCreatedInfo{
-		Generation:    gen,
-		RequiredStake: big.NewInt(1),
-		AssertionHash: protocol.AssertionHash{Hash: common.Hash{0x0a}},
+		Generation:          gen,
+		ConfirmPeriodBlocks: 7,
+		RequiredStake:       big.NewInt(11),
+		ParentAssertionHash: protocol.AssertionHash{Hash: common.Hash{0x01}},
+		BeforeState:         solidityState(0x10),
+		AfterState:          solidityState(0x20),
+		AfterInboxBatchAcc:  common.Hash{0x02},
+		AssertionHash:       protocol.AssertionHash{Hash: common.Hash{0x0a}},
+		WasmModuleRoot:      common.Hash{0x03},
+		ChallengeManager:    common.Address{0x04},
 	}
 	switch gen {
 	case protocol.ContractGenerationV3_2_0:
-		parent.InboxMaxCount = big.NewInt(1)
+		parent.InboxMaxCount = big.NewInt(5)
 	case protocol.ContractGenerationMel0:
-		parent.TargetParentChainBlockHash = common.Hash{0x01}
+		parent.TargetParentChainBlockHash = common.Hash{0x05}
 	}
 	return parent
 }
 
+// childOf builds the creation info of a child of parent, to be confirmed.
 func childOf(parent *protocol.AssertionCreatedInfo) *protocol.AssertionCreatedInfo {
 	return &protocol.AssertionCreatedInfo{
 		Generation:          parent.Generation,
 		ParentAssertionHash: parent.AssertionHash,
+		BeforeState:         parent.AfterState,
+		AfterState:          solidityState(0x30),
+		AfterInboxBatchAcc:  common.Hash{0x06},
 		AssertionHash:       protocol.AssertionHash{Hash: common.Hash{0x0b}},
+	}
+}
+
+// childAfterState is the end state of a child to be staked on.
+func childAfterState() protocol.ExecutionState {
+	return protocol.ExecutionState{
+		GlobalState: protocol.GoGlobalState{
+			BlockHash:  common.Hash{0x40},
+			SendRoot:   common.Hash{0x41},
+			Batch:      6,
+			PosInBatch: 3,
+		},
+		MachineStatus:  protocol.MachineStatusFinished,
+		EndHistoryRoot: common.Hash{0x42},
+	}
+}
+
+// solidityState builds a distinct assertion state from a seed, machine
+// status included.
+func solidityState(seed byte) rollupgen.AssertionState {
+	return rollupgen.AssertionState{
+		GlobalState: rollupgen.GlobalState{
+			Bytes32Vals: [2][32]byte{{seed}, {seed + 1}},
+			U64Vals:     [2]uint64{uint64(seed) + 2, uint64(seed) + 3},
+		},
+		MachineStatus:  seed >> 4,
+		EndHistoryRoot: common.Hash{seed + 4},
+	}
+}
+
+// callArgs are the arguments of the codec calls besides the parent, all
+// distinct and non-zero so that a swapped or dropped argument changes the
+// calldata. The two proofs differ in length.
+type callArgs struct {
+	expectedHash common.Hash
+	stake        *big.Int
+	withdrawal   common.Address
+	winningEdge  common.Hash
+	edgeId       common.Hash
+	oneStep      protocol.OneStepData
+	beforeProof  []common.Hash
+	afterProof   []common.Hash
+}
+
+func fixtureArgs() callArgs {
+	return callArgs{
+		expectedHash: common.Hash{0x0c},
+		stake:        big.NewInt(13),
+		withdrawal:   common.Address{0x0d},
+		winningEdge:  common.Hash{0x0e},
+		edgeId:       common.Hash{0x0f},
+		oneStep: protocol.OneStepData{
+			BeforeHash: common.Hash{0x50},
+			AfterHash:  common.Hash{0x51},
+			Proof:      []byte{1, 2, 3},
+		},
+		beforeProof: []common.Hash{{0x60}, {0x61}},
+		afterProof:  []common.Hash{{0x62}},
 	}
 }
 
@@ -255,15 +400,16 @@ type namedCall struct {
 }
 
 func rollupCalls(codec rollupCodec, parent *protocol.AssertionCreatedInfo) []namedCall {
+	a := fixtureArgs()
 	return []namedCall{
 		{name: "stakeOnNewAssertion", call: func() (*types.Transaction, error) {
-			return codec.stakeOnNewAssertion(unsentTxOpts(), parent, protocol.ExecutionState{}, common.Hash{})
+			return codec.stakeOnNewAssertion(unsentTxOpts(), parent, childAfterState(), a.expectedHash)
 		}},
 		{name: "newStakeOnNewAssertion", call: func() (*types.Transaction, error) {
-			return codec.newStakeOnNewAssertion(unsentTxOpts(), big.NewInt(1), parent, protocol.ExecutionState{}, common.Hash{}, common.Address{})
+			return codec.newStakeOnNewAssertion(unsentTxOpts(), a.stake, parent, childAfterState(), a.expectedHash, a.withdrawal)
 		}},
 		{name: "confirmAssertion", call: func() (*types.Transaction, error) {
-			return codec.confirmAssertion(unsentTxOpts(), childOf(parent), parent, common.Hash{})
+			return codec.confirmAssertion(unsentTxOpts(), childOf(parent), parent, a.winningEdge)
 		}},
 	}
 }
@@ -281,42 +427,35 @@ func unsentTxOpts() *bind.TransactOpts {
 	}
 }
 
-// methodID finds a method by raw name and input count, which tells overloads apart.
-func methodID(t *testing.T, getAbi func() (*abi.ABI, error), rawName string, numInputs int) []byte {
+// methodByArity finds the one method with rawName and numInputs inputs,
+// which tells overloads apart; two such methods would make the lookup
+// depend on map order, so the test fails instead.
+func methodByArity(t *testing.T, getAbi func() (*abi.ABI, error), rawName string, numInputs int) abi.Method {
 	t.Helper()
 	parsed, err := getAbi()
 	require.NoError(t, err)
+	var matches []abi.Method
 	for _, method := range parsed.Methods {
 		if method.RawName == rawName && len(method.Inputs) == numInputs {
-			return method.ID
+			matches = append(matches, method)
 		}
 	}
-	t.Fatalf("no method %s with %d inputs", rawName, numInputs)
-	return nil
+	require.Len(t, matches, 1, "methods named %s with %d inputs", rawName, numInputs)
+	return matches[0]
 }
 
-// unpackCallInputs decodes the arguments of calldata against the method its selector names.
-func unpackCallInputs(t *testing.T, getAbi func() (*abi.ABI, error), calldata []byte) []any {
+// requireCalldata checks that calldata calls the method rawName, with the
+// arity of args, and carries exactly args: the expected calldata is packed
+// from args and both are decoded through the ABI, for a readable diff.
+func requireCalldata(t *testing.T, getAbi func() (*abi.ABI, error), calldata []byte, rawName string, args ...any) {
 	t.Helper()
-	parsed, err := getAbi()
+	method := methodByArity(t, getAbi, rawName, len(args))
+	require.Equal(t, method.ID, calldata[:4], "selector of %s", rawName)
+	want, err := method.Inputs.Pack(args...)
 	require.NoError(t, err)
-	method, err := parsed.MethodById(calldata[:4])
+	wantArgs, err := method.Inputs.Unpack(want)
 	require.NoError(t, err)
-	args, err := method.Inputs.Unpack(calldata[4:])
+	gotArgs, err := method.Inputs.Unpack(calldata[4:])
 	require.NoError(t, err)
-	return args
-}
-
-// requireParentEndState checks that an unpacked ConfigData carries the end-state field parentOf(gen) sets.
-func requireParentEndState(t *testing.T, gen protocol.ContractGeneration, config reflect.Value) {
-	t.Helper()
-	parent := parentOf(gen)
-	switch gen {
-	case protocol.ContractGenerationV3_2_0:
-		require.Equal(t, parent.InboxMaxCount.Uint64(), config.FieldByName("NextInboxPosition").Interface())
-	case protocol.ContractGenerationMel0:
-		require.Equal(t, [32]byte(parent.TargetParentChainBlockHash), config.FieldByName("TargetParentChainBlockHash").Interface())
-	default:
-		t.Fatalf("no end-state field for %s", gen)
-	}
+	require.Equal(t, wantArgs, gotArgs, "arguments of %s", rawName)
 }
