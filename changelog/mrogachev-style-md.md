@@ -1,2 +1,2 @@
 ### Ignored
-- Add STYLE.md with naming, comment, and function-shape rules for Go and Rust.
+- Add STYLE.md with naming, comment, and module layout rules for Go and Rust.
