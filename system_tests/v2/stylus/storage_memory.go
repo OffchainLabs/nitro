@@ -58,17 +58,17 @@ func testRunProgramTransientStorage(env *systest.Env) {
 		return args
 	}
 	var keys, values, stored []common.Hash
-	args := argsForMulticall(vm.CALL, storage, nil, transient(argsForStorageWrite(common.Hash{}, common.Hash{})))
+	args := systest.ArgsForMulticall(vm.CALL, storage, nil, transient(argsForStorageWrite(common.Hash{}, common.Hash{})))
 	for i := range 8 {
 		key, value := testhelpers.RandomHash(), testhelpers.RandomHash()
 		keys, values = append(keys, key), append(values, value)
 		if i%2 == 0 {
-			args = multicallAppend(args, vm.CALL, storage, argsForStorageWrite(key, value))
-			args = multicallAppend(args, vm.CALL, storage, argsForStorageRead(key))
+			args = systest.MulticallAppend(args, vm.CALL, storage, argsForStorageWrite(key, value))
+			args = systest.MulticallAppend(args, vm.CALL, storage, argsForStorageRead(key))
 			stored = append(stored, value)
 		} else {
-			args = multicallAppend(args, vm.CALL, storage, transient(argsForStorageWrite(key, value)))
-			args = multicallAppend(args, vm.CALL, storage, transient(argsForStorageRead(key)))
+			args = systest.MulticallAppend(args, vm.CALL, storage, transient(argsForStorageWrite(key, value)))
+			args = systest.MulticallAppend(args, vm.CALL, storage, transient(argsForStorageRead(key)))
 			stored = append(stored, common.Hash{})
 		}
 	}
@@ -149,7 +149,7 @@ func testRunProgramLogs(env *systest.Env) {
 	tx := env.L2.Info.PrepareTxTo("Owner", &logger, 1e9, nil, encode(make([]common.Hash, 5), nil))
 	env.L2.Reverts(tx, env.L2.TrySend(tx))
 
-	tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, argsForMulticall(vm.DELEGATECALL, logger, nil, []byte{0x00}))
+	tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, systest.ArgsForMulticall(vm.DELEGATECALL, logger, nil, []byte{0x00}))
 	env.Equal(multicall, env.L2.Send(tx).Logs[0].Address, "delegated log's address")
 }
 
@@ -187,8 +187,8 @@ func testRunProgramMemory(env *systest.Env) {
 
 	// The two calls expand memory to 128 pages, retract, and expand to 128 again, because
 	// multicall opens one page to start and one more at runtime.
-	args := argsForMulticall(vm.CALL, memory, nil, []byte{127, 50})
-	args = multicallAppend(args, vm.CALL, memory, []byte{126, 80})
+	args := systest.ArgsForMulticall(vm.CALL, memory, nil, []byte{127, 50})
+	args = systest.MulticallAppend(args, vm.CALL, memory, []byte{126, 80})
 	gasCost := send(multicall, nil, args).GasUsedForL2()
 	memCost := model.GasCost(128, 0, 0) + model.GasCost(126, 2, 128)
 	logical := uint64(32_000_000 + 126*programs.InitialPageGas)

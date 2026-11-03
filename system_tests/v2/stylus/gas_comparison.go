@@ -100,13 +100,13 @@ func testRunProgramStorageCost(env *systest.Env) {
 	stylusMulticall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	evmMulticall := deployLocalgen(env, localgen.DeployMultiCallTest)
 
-	read, writeA, writeB, writeZero := multicallEmptyArgs(), multicallEmptyArgs(), multicallEmptyArgs(), multicallEmptyArgs()
+	read, writeA, writeB, writeZero := systest.MulticallEmptyArgs(), systest.MulticallEmptyArgs(), systest.MulticallEmptyArgs(), systest.MulticallEmptyArgs()
 	for range 42 {
 		slot := testhelpers.RandomHash()
-		read = multicallAppendLoad(read, slot, false)
-		writeA = multicallAppendStore(writeA, slot, testhelpers.RandomHash(), false, false)
-		writeB = multicallAppendStore(writeB, slot, testhelpers.RandomHash(), false, false)
-		writeZero = multicallAppendStore(writeZero, slot, common.Hash{}, false, false)
+		read = systest.MulticallAppendLoad(read, slot, false)
+		writeA = systest.MulticallAppendStore(writeA, slot, testhelpers.RandomHash(), false, false)
+		writeB = systest.MulticallAppendStore(writeB, slot, testhelpers.RandomHash(), false, false)
+		writeZero = systest.MulticallAppendStore(writeZero, slot, common.Hash{}, false, false)
 	}
 	write := gasPair{opcode: vm.SSTORE, hostio: "storage_flush_cache", sum: true}
 	load := gasPair{opcode: vm.SLOAD, hostio: "storage_load_bytes32", sum: true}
@@ -156,17 +156,17 @@ func testRunProgramCallCost(env *systest.Env) {
 		{opcode: vm.DELEGATECALL, hostio: "delegate_call_contract"},
 		{opcode: vm.STATICCALL, hostio: "static_call_contract"},
 	} {
-		requireGasClose(env, evmMulticall, stylusMulticall, argsForMulticall(pair.opcode, types.ArbosTestAddress, nil, burnData), nil, pair)
-		requireGasClose(env, evmMulticall, stylusMulticall, argsForMulticall(pair.opcode, evmCallee, nil, msgValue), nil, pair, readReturnData)
-		requireGasClose(env, evmMulticall, stylusMulticall, argsForMulticall(pair.opcode, stylusCallee, nil, msgValue), nil, pair, readReturnData)
-		repeated := multicallEmptyArgs()
+		requireGasClose(env, evmMulticall, stylusMulticall, systest.ArgsForMulticall(pair.opcode, types.ArbosTestAddress, nil, burnData), nil, pair)
+		requireGasClose(env, evmMulticall, stylusMulticall, systest.ArgsForMulticall(pair.opcode, evmCallee, nil, msgValue), nil, pair, readReturnData)
+		requireGasClose(env, evmMulticall, stylusMulticall, systest.ArgsForMulticall(pair.opcode, stylusCallee, nil, msgValue), nil, pair, readReturnData)
+		repeated := systest.MulticallEmptyArgs()
 		for range 9 {
-			repeated = multicallAppend(repeated, pair.opcode, evmCallee, msgValue)
+			repeated = systest.MulticallAppend(repeated, pair.opcode, evmCallee, msgValue)
 		}
 		requireGasClose(env, evmMulticall, stylusMulticall, repeated, nil, pair)
 	}
 	value := big.NewInt(1000)
-	requireGasClose(env, evmMulticall, stylusMulticall, argsForMulticall(vm.CALL, evmCallee, value, msgValue), value, gasPair{opcode: vm.CALL, hostio: "call_contract"})
+	requireGasClose(env, evmMulticall, stylusMulticall, systest.ArgsForMulticall(vm.CALL, evmCallee, value, msgValue), value, gasPair{opcode: vm.CALL, hostio: "call_contract"})
 }
 
 func testRunProgramCreateCost(env *systest.Env) {
