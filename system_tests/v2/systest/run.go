@@ -433,7 +433,7 @@ func goroutineStack(stacks []byte, id uint64) string {
 }
 
 // runCheck runs h in its own goroutine, so a failed assertion's Goexit ends only h.
-func runCheck(t testing.TB, env *Env, h Hook) {
+func runCheck(t testing.TB, env *Env, h checkFunc) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

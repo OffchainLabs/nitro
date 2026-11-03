@@ -50,7 +50,7 @@ jobs:
         continue-on-error: true
         # The hashed paths must cover every input to the arb-reth build. A PR run checks out the base
         # but runs this workflow from $GITHUB_SHA. Hashing the workflow at $GITHUB_SHA covers the
-        # cargo command.
+        # cargo command. Keep the push filter in nitro-reth-baseline-cache.yml in sync with these paths.
         run: |
           set -euo pipefail
           git fetch --quiet --no-tags --depth=1 origin "$GITHUB_SHA"

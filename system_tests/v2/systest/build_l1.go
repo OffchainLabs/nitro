@@ -101,10 +101,16 @@ func deployL2Rollup(r *buildRun) {
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
 	deployParams := rollupDeployParamsFor(t, ctx, e.Spec, r.l1.info, r.l1.client)
-	addresses, initMsg := deployRollup(t, ctx, r.l1.info, r.l1.client, r.chainConfig, r.wasmRoot, deployParams, true, r.o.RollupConfig)
+	l1, chainConfig, wasmRoot, rollupConfig := r.l1, r.chainConfig, r.wasmRoot, r.o.RollupConfig
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmRoot, deployParams, true, rollupConfig)
+	registerRollup(l1.info, addresses)
 	r.initMsg = initMsg
-	e.L1 = r.l1.handle(e)
+	e.L1 = l1.handle(e)
 	e.L1.rollup = addresses
+	e.L1.redeploy = func(t testing.TB, ctx context.Context) *chaininfo.RollupAddresses {
+		addresses, _ := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmRoot, deployParams, true, rollupConfig)
+		return addresses
+	}
 }
 
 // newParentChain builds the parent chain an L2 node's exec and consensus nodes
@@ -247,7 +253,7 @@ func rollupDeployParamsFor(
 // deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
 // plus the parsed init message read back from the parent chain's inbox.
 func deployRollup(
-	t *testing.T,
+	t testing.TB,
 	ctx context.Context,
 	parentInfo *arbtest.BlockchainTestInfo,
 	parentClient *ethclient.Client,
@@ -343,14 +349,29 @@ func deployRollup(
 		DeployedAt:             boldAddresses.DeployedAt,
 	}
 
-	parentInfo.SetContract("Bridge", addresses.Bridge)
-	parentInfo.SetContract("SequencerInbox", addresses.SequencerInbox)
-	parentInfo.SetContract("Inbox", addresses.Inbox)
-	parentInfo.SetContract("UpgradeExecutor", addresses.UpgradeExecutor)
-
 	initMsg, err := nitroinit.GetConsensusParsedInitMsg(ctx, true, chainConfig.ChainID, parentClient, addresses, chainConfig)
 	if err != nil {
 		t.Fatalf("GetConsensusParsedInitMsg: %v", err)
 	}
 	return addresses, initMsg
+}
+
+// registerRollup names addresses' contracts in parentInfo, which is where
+// scenarios look up the run's rollup.
+func registerRollup(parentInfo *arbtest.BlockchainTestInfo, addresses *chaininfo.RollupAddresses) {
+	parentInfo.SetContract("Bridge", addresses.Bridge)
+	parentInfo.SetContract("SequencerInbox", addresses.SequencerInbox)
+	parentInfo.SetContract("Inbox", addresses.Inbox)
+	parentInfo.SetContract("UpgradeExecutor", addresses.UpgradeExecutor)
+}
+
+// DeployRollup deploys a second rollup for the run's chain with the run's deploy
+// settings, and leaves env.L1.Info naming the run's own rollup. A node reads the
+// second rollup once a Config hook sets the node's NodeConfig.Rollup.
+func DeployRollup(s *PreBuildEnv) chaininfo.RollupAddresses {
+	s.T.Helper()
+	if s.L1 == nil {
+		s.T.Fatalf("systest: DeployRollup needs a parent chain; register the test with WithL1()")
+	}
+	return *s.L1.redeploy(s.T, s.Ctx)
 }

@@ -140,6 +140,9 @@ func ParentChainFaults() NodeOption {
 // f's Env has env.L1, nil without a parent chain, and every WithPreBuild result. A
 // follower's Env also has env.L2 and the followers declared before it. f runs once
 // per node in every matrix cell, concurrently across cells.
+//
+// The node runs on a copy of Node and Exec taken after f returns. The copy drops
+// anything f sets in an unexported field, so f should set exported fields only.
 func Config(f func(*NodeConfig, *Env)) NodeOption {
 	return func(s *nodeSpec) { s.config = append(s.config, f) }
 }

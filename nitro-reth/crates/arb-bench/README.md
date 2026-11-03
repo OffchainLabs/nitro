@@ -51,6 +51,32 @@ median/min/max per metric. `<datadir>/genesis.json` in the command line is
 `--genesis` plus the workload's accounts and contracts. Metrics come from
 `bench/metrics/synthetic.json`. A node crash fails the command and writes nothing.
 
+### Compare two bench records
+
+```bash
+arbreth-bench bench-compare first.json second.json --out compare.json
+```
+
+Writes both records' provenance and one entry per stage: the metric statistics
+side by side when both records ran it, or which record it is only in. Metrics
+present in one record only are listed the same way. Different `setup` or a
+stage run twice in one record fails the command.
+
+### Promote a bench record
+
+```bash
+scripts/promote.sh s3://nitro-reth-bench/master/<commit>.json \
+  s3://nitro-reth-bench/baselines/<setup>/
+```
+
+Makes the record the baseline for `<setup>`. Under the prefix it writes
+`<commit>.json`, `latest.json` (the baseline `bench-compare` runs against) and
+`<commit>.compare.json`, the comparison of the previous baseline with the new
+one. No report when there was no baseline; a refused comparison stops the
+promotion. Only `master/` and `baselines/` records are accepted, `latest.json`
+itself is not; promoting an older baseline again reverts. Runs on a bench box:
+`aws` with the instance role and `arbreth-bench` on `PATH`.
+
 ### Compare two saved runs
 
 ```bash

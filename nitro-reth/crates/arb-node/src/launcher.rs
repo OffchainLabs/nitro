@@ -3,9 +3,9 @@
 //! Custom engine node launcher for Arbitrum.
 //!
 //! Extends reth's standard `EngineNodeLauncher` by capturing the engine tree
-//! sender during orchestrator construction. This sender allows the block
-//! producer to inject `InsertExecutedBlock` directly into reth's engine tree
-//! for persistence via `PersistenceService::save_blocks(Full)`.
+//! sender during orchestrator construction, so shutdown can terminate the tree.
+//! The block producer never sends the tree a block. It updates reth's in-memory
+//! canonical state itself and writes blocks to disk through `persistence.rs`.
 //!
 //! This is the reth SDK-native approach: implement `LaunchNode` with custom
 //! orchestrator wiring while reusing all other engine infrastructure.
