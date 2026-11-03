@@ -60,15 +60,14 @@ func InternalTxStartBlock(
 const FloorGasAdditionalTokens uint64 = 172
 
 const (
-	// EIP-7976 counts every calldata byte as 4 tokens, including zero bytes.
-	glamsterdamFloorTokensPerByte uint64 = 4
+	// EIP-7976 counts every calldata byte as TxTokenPerNonZeroByte tokens, including zero bytes.
+	glamsterdamFloorTokensPerByte = params.TxTokenPerNonZeroByte
 
-	// The batch posting call's calldata holds the batch data plus 228 bytes of function selector
-	// and arguments. The raw batch holds the data plus a 40 byte header, so calldata has 188 more bytes.
-	glamsterdamFloorGasAdditionalTokens uint64 = 188 * glamsterdamFloorTokensPerByte
+	// The report gives the batch length with its 40 byte header but the floor prices the L1 calldata
+	// which adds 228 bytes of selector and arguments to the batch data so it is 188 bytes longer
+	glamsterdamFloorGasAdditionalTokens = 188 * glamsterdamFloorTokensPerByte
 
-	// EIP-2780 base cost of a call with no value, 12000 plus 3000 to access the recipient.
-	glamsterdamFloorBaseGas uint64 = 15000
+	glamsterdamFloorBaseGas = params.TxBaseCost2780 + params.ColdAccountAccessAmsterdam
 )
 
 func batchCalldataFloorGas(glamsterdam bool, gasFloorPerToken uint64, calldataLength uint64, calldataNonZeros uint64) uint64 {

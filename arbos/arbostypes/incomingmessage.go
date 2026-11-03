@@ -179,6 +179,7 @@ func GetDataStats(data []byte) *BatchDataStats {
 	}
 }
 
+// LegacyCostForStats can't change since its result is stored in messages.
 func LegacyCostForStats(stats *BatchDataStats) uint64 {
 	return costForStats(stats, params.SstoreSetGasEIP2200)
 }
@@ -192,18 +193,14 @@ func costForStats(stats *BatchDataStats, storageSetGas uint64) uint64 {
 	return gas
 }
 
-// Copied rather than read from go-ethereum's params so a geth change can't alter consensus.
 const (
-	glamsterdamStorageCreationSize uint64 = 64    // EIP-8037
-	glamsterdamCostPerStateByte    uint64 = 1530  // EIP-8037
-	glamsterdamStorageWriteGas     uint64 = 10000 // EIP-8038
+	// the inbox writes new storage slots for every batch and Glamsterdam reprices them
+	GlamsterdamStorageSetGas = params.StorageCreationSize*params.CostPerStateByte + params.StorageWriteAmsterdam
 
-	GlamsterdamStorageSetGas = glamsterdamStorageCreationSize*glamsterdamCostPerStateByte + glamsterdamStorageWriteGas
-
+	// every batch writes two new slots, the inbox accumulator and the batch posting report
 	GlamsterdamBatchPostingGasIncrease = 2 * (GlamsterdamStorageSetGas - params.SstoreSetGasEIP2200)
 )
 
-// LegacyCostForStats can't change since its result is stored in messages.
 func GlamsterdamCostForStats(stats *BatchDataStats) uint64 {
 	return costForStats(stats, GlamsterdamStorageSetGas)
 }

@@ -62,22 +62,6 @@ func TestGlamsterdamCostForStats(t *testing.T) {
 	}
 }
 
-func TestGlamsterdamConstantsMatchGeth(t *testing.T) {
-	checks := []struct {
-		name        string
-		nitro, geth uint64
-	}{
-		{"storage set gas", arbostypes.GlamsterdamStorageSetGas, params.StorageCreationSize*params.CostPerStateByte + params.StorageWriteAmsterdam},
-		{"floor tokens per byte", glamsterdamFloorTokensPerByte, params.TxTokenPerNonZeroByte},
-		{"floor base gas", glamsterdamFloorBaseGas, params.TxBaseCost2780 + params.ColdAccountAccessAmsterdam},
-	}
-	for _, check := range checks {
-		if check.nitro != check.geth {
-			Fail(t, check.name, check.nitro, "go-ethereum", check.geth)
-		}
-	}
-}
-
 func TestBatchPostingReportV2GasSpent(t *testing.T) {
 	type batch struct {
 		length, nonZeros, extraGas uint64

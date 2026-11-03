@@ -217,7 +217,6 @@ type BatchPosterConfig struct {
 	ParentChainWallet              genericconf.WalletConfig          `koanf:"parent-chain-wallet"`
 	L1BlockBound                   string                            `koanf:"l1-block-bound" reload:"hot"`
 	L1BlockBoundBypass             time.Duration                     `koanf:"l1-block-bound-bypass" reload:"hot"`
-	UseAccessLists                 bool                              `koanf:"use-access-lists" reload:"hot"`
 	GasEstimateBaseFeeMultipleBips arbmath.UBips                     `koanf:"gas-estimate-base-fee-multiple-bips"`
 	Dangerous                      BatchPosterDangerousConfig        `koanf:"dangerous"`
 	ReorgResistanceMargin          time.Duration                     `koanf:"reorg-resistance-margin" reload:"hot"`
@@ -238,9 +237,6 @@ func (c *BatchPosterConfig) Validate() error {
 		return fmt.Errorf("invalid gas refunder address \"%v\"", c.GasRefunderAddress)
 	}
 	c.gasRefunder = common.HexToAddress(c.GasRefunderAddress)
-	if c.UseAccessLists {
-		log.Warn("use-access-lists is deprecated and has no effect; batches are posted without access lists")
-	}
 	if c.MaxSize != 0 {
 		log.Error("max-size is deprecated; use max-calldata-batch-size for calldata batches, or data-availability.max-batch-size for AnyTrust; max-size will be removed in a future release")
 		if c.MaxCalldataBatchSize == DefaultBatchPosterConfig.MaxCalldataBatchSize {
@@ -305,7 +301,6 @@ func BatchPosterConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.String(prefix+".redis-url", DefaultBatchPosterConfig.RedisUrl, "if non-empty, the Redis URL to store queued transactions in")
 	f.String(prefix+".l1-block-bound", DefaultBatchPosterConfig.L1BlockBound, "only post messages to batches when they're within the max future block/timestamp as of this L1 block tag (\"safe\", \"finalized\", \"latest\", or \"ignore\" to ignore this check)")
 	f.Duration(prefix+".l1-block-bound-bypass", DefaultBatchPosterConfig.L1BlockBoundBypass, "post batches even if not within the layer 1 future bounds if we're within this margin of the max delay")
-	f.Bool(prefix+".use-access-lists", DefaultBatchPosterConfig.UseAccessLists, "DEPRECATED: has no effect; batches are posted without access lists, which cost more gas than they save")
 	f.Uint64(prefix+".gas-estimate-base-fee-multiple-bips", uint64(DefaultBatchPosterConfig.GasEstimateBaseFeeMultipleBips), "for gas estimation, use this multiple of the basefee (measured in basis points) as the max fee per gas")
 	f.Duration(prefix+".reorg-resistance-margin", DefaultBatchPosterConfig.ReorgResistanceMargin, "do not post batch if its within this duration from layer 1 minimum bounds. Requires l1-block-bound option not be set to \"ignore\"")
 	f.Bool(prefix+".check-batch-correctness", DefaultBatchPosterConfig.CheckBatchCorrectness, "setting this to true will run the batch against an inbox multiplexer and verifies that it produces the correct set of messages")

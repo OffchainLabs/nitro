@@ -78,9 +78,10 @@ const (
 	InitialPerUnitReward      = 10
 	InitialPerBatchGasCostV6  = 100_000
 	InitialPerBatchGasCostV12 = 210_000 // overridden as part of the upgrade
-	// for chains created at ArbOS 70 or later, the per batch charge set to cover Glamsterdam
-	// minus the storage cost that GlamsterdamCostForStats now charges
-	InitialPerBatchGasCostV70 = 480_000 - int64(arbostypes.GlamsterdamBatchPostingGasIncrease)
+	// set on Arbitrum One and Nova by https://github.com/ArbitrumFoundation/governance/pull/384
+	GlamsterdamCompensatedPerBatchGasCost = 480_000
+	// GlamsterdamCostForStats now charges the repriced storage writes itself
+	InitialPerBatchGasCostV70 = GlamsterdamCompensatedPerBatchGasCost - int64(arbostypes.GlamsterdamBatchPostingGasIncrease)
 )
 
 // one minute at 100000 bytes / sec

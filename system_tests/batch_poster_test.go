@@ -16,11 +16,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
@@ -197,44 +195,4 @@ func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
 		Require(t, err)
 		require.Len(t, restoredBlobs, 1)
 	}
-}
-
-// TestBatchPosterIgnoresUseAccessLists checks that the deprecated use-access-lists option has no effect.
-func TestBatchPosterIgnoresUseAccessLists(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.L2Info.GenerateAccount("User2")
-	builder.nodeConfig.BatchPoster.PollInterval = time.Millisecond
-	builder.nodeConfig.BatchPoster.UseAccessLists = true
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	// The batch poster loop keeps running and posts on its own, so look up the batch holding the transfer.
-	postBatchTx := func(phase string) *types.Transaction {
-		t.Helper()
-		_, receipt := builder.L2.TransferBalance(t, "Owner", "User2", common.Big1, builder.L2Info)
-		msgIdx := arbutil.MessageIndex(receipt.BlockNumber.Uint64())
-		batchNum := waitForFindInboxBatch(t, builder.L2.ConsensusNode, msgIdx, 30*time.Second, 100*time.Millisecond)
-		parentBlock, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchParentChainBlock(batchNum)
-		Require(t, err)
-		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(parentBlock)) // #nosec G115
-		Require(t, err)
-		block := new(big.Int).SetUint64(parentBlock)
-		batches, err := seqInbox.LookupBatchesInRange(ctx, block, block)
-		Require(t, err)
-		for _, batch := range batches {
-			if batch.SequenceNumber == batchNum {
-				tx, err := arbutil.GetLogTransaction(ctx, builder.L1.Client, batch.RawLog)
-				Require(t, err)
-				return tx
-			}
-		}
-		t.Fatalf("%s: batch %d not found in L1 block %d", phase, batchNum, parentBlock)
-		return nil
-	}
-
-	tx := postBatchTx("use-access-lists on")
-	require.Empty(t, tx.AccessList(), "batch tx posted with use-access-lists on has an access list")
 }
