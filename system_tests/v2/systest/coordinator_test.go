@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/node"
+
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/util/redisutil"
 )
@@ -85,20 +87,27 @@ func TestCoordinatorWritesPrioritiesAndJoins(t *testing.T) {
 	c := &coordinatorSpec{redis: r, switchTo: next}
 
 	c.writePriorities(e, []string{"l2", "follower"})
+	l2URL, followerURL := e.coordinatorURL("l2"), e.coordinatorURL("follower")
 	for _, p := range []*PreBuild[*Redis]{r, next} {
 		got, err := p.Get(e).Client.Get(t.Context(), redisutil.PRIORITIES_KEY).Result()
-		if err != nil || got != "http://l2.invalid,http://follower.invalid" {
+		if err != nil || got != l2URL+","+followerURL {
 			t.Fatalf("priorities = %q, %v", got, err)
 		}
 	}
 
-	cfg := arbnode.ConfigDefaultL1Test()
+	cfg := &NodeConfig{Node: arbnode.ConfigDefaultL1Test(), Stack: &node.Config{}}
 	c.join(e, cfg, "follower")
-	sc := cfg.SeqCoordinator
-	if !sc.Enable || sc.RedisUrl != r.Get(e).URL || sc.NewRedisUrl != next.Get(e).URL || sc.MyUrl != "http://follower.invalid" {
+	sc := cfg.Node.SeqCoordinator
+	if !sc.Enable || sc.RedisUrl != r.Get(e).URL || sc.NewRedisUrl != next.Get(e).URL || sc.MyUrl != followerURL {
 		t.Fatalf("SeqCoordinator = %+v", sc)
 	}
-	if err := cfg.Validate(); err != nil {
+	if cfg.Stack.IPCPath != followerURL || cfg.Stack.IPCEndpoint() != followerURL {
+		t.Fatalf("IPCPath = %q, endpoint %q, want %q", cfg.Stack.IPCPath, cfg.Stack.IPCEndpoint(), followerURL)
+	}
+	if len(followerURL) >= 104 {
+		t.Fatalf("socket path %q has %d bytes, past macOS's limit", followerURL, len(followerURL))
+	}
+	if err := cfg.Node.Validate(); err != nil {
 		t.Fatalf("joined config fails validation: %v", err)
 	}
 }

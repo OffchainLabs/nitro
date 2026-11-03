@@ -94,6 +94,8 @@ type Env struct {
 	preBuilt map[any]any
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
+	// coordinatorDir holds the coordinator members' IPC sockets.
+	coordinatorDir string
 
 	// checking makes a failed assertion leave Ctx live, so the checks after it still run.
 	checking bool

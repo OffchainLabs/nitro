@@ -291,7 +291,7 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		t.Fatal(err)
 	}
 	if o.coordinator != nil {
-		o.coordinator.join(e, c.Node, "l2")
+		o.coordinator.join(e, c, "l2")
 	}
 	return c, addressFilter
 }
