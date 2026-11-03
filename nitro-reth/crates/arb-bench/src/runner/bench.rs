@@ -91,10 +91,10 @@ fn sample(
     let mut sample = Series::new();
     for definition in &definitions.metrics {
         match definition {
-            MetricDefinition::Series { name } => {
+            MetricDefinition::Series { name, .. } => {
                 sample.insert(name.clone(), reported_value(reported, name)?);
             }
-            MetricDefinition::Histogram { name } => {
+            MetricDefinition::Histogram { name, .. } => {
                 let count = reported_value(reported, &format!("{name}_count"))?;
                 if count == 0.0 {
                     warn!(metric = name, "no observations; omitted");
@@ -105,7 +105,7 @@ fn sample(
                 sample.insert(format!("{name}_mean"), sum / count);
                 sample.insert(format!("{name}_max"), max);
             }
-            MetricDefinition::Rate { name, counter } => {
+            MetricDefinition::Rate { name, counter, .. } => {
                 sample.insert(name.clone(), reported_value(reported, counter)? / seconds);
             }
         }
@@ -148,7 +148,7 @@ mod tests {
 
     fn definitions() -> MetricDefinitions {
         serde_json::from_str(
-            r#"{"metrics":[{"kind":"series","name":"cpu"},{"kind":"histogram","name":"exec"},
+            r#"{"threshold":0.1,"metrics":[{"kind":"series","name":"cpu"},{"kind":"histogram","name":"exec"},
             {"kind":"histogram","name":"flush"},{"kind":"rate","name":"gas_per_second","counter":"gas"}]}"#,
         )
         .unwrap()

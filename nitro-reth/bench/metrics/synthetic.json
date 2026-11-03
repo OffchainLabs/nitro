@@ -1,4 +1,5 @@
 {
+  "threshold": 0.1,
   "metrics": [
     { "kind": "series", "name": "reth_arb_block_producer_blocks_produced_total" },
     { "kind": "series", "name": "reth_arb_block_producer_gas_processed_total" },
