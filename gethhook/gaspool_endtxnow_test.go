@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-package arbtest
+package gethhook
 
 import (
 	"encoding/json"
@@ -20,16 +20,18 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 // newRetryableTestState builds a fresh ArbOS state and its genesis header, for
 // driving arbos.ProduceBlock directly.
-func newRetryableTestState(t *testing.T) (*state.StateDB, *types.Header, core.ChainContext, *params.ChainConfig) {
+func newRetryableTestState(t *testing.T) (*state.StateDB, *types.Header, core.ChainContext) {
 	t.Helper()
 	executionDB := rawdb.NewMemoryDatabase()
-	chainConfig := devTestChainConfig()
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.MaxDebugArbosVersionSupported
 	serializedChainConfig, err := json.Marshal(chainConfig)
 	if err != nil {
 		t.Fatalf("marshalling chain config: %v", err)
@@ -59,7 +61,7 @@ func newRetryableTestState(t *testing.T) (*state.StateDB, *types.Header, core.Ch
 		t.Fatalf("opening statedb: %v", err)
 	}
 	genesis := arbosState.MakeGenesisBlock(common.Hash{}, 0, 0, stateRoot, chainConfig)
-	return statedb, genesis.Header(), noopChainContext{chainConfig: chainConfig}, chainConfig
+	return statedb, genesis.Header(), &TestChainContext{chainConfig: chainConfig}
 }
 
 // submitRetryableMessage builds the delayed-inbox message an L1
@@ -152,7 +154,7 @@ func TestRetryableAutoRedeemSurvivesLargeGasLimit(t *testing.T) {
 		{"above the pool", l2pricing.GethBlockGasLimit + 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			statedb, lastHeader, chainContext, _ := newRetryableTestState(t)
+			statedb, lastHeader, chainContext := newRetryableTestState(t)
 			msg := submitRetryableMessage(sender, tc.gasLimit, maxFeePerGas)
 
 			block, _, _, err := arbos.ProduceBlock(
