@@ -26,6 +26,7 @@ import (
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/inputs"
 	"github.com/offchainlabs/nitro/validator/server_api"
+	"github.com/offchainlabs/nitro/validator/server_arb"
 	"github.com/offchainlabs/nitro/validator/server_common"
 	"github.com/offchainlabs/nitro/validator/valnode"
 	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
@@ -149,7 +150,8 @@ type Valnode struct {
 // nodes stop. Call it from a PreBuild's start. With Redis streams on, it creates
 // the streams that a client on redis.TestValidationClientConfig leaves uncreated.
 // With no module roots in cfg, the valnode serves the root the rollup deploys on.
-func StartValnode(s *PreBuildEnv, cfg valnode.Config) *Valnode {
+// opts configure the valnode's arbitrator spawner, as server_arb.WithWrapper does.
+func StartValnode(s *PreBuildEnv, cfg valnode.Config, opts ...server_arb.SpawnerOption) *Valnode {
 	t := s.T
 	t.Helper()
 	streams := &cfg.Arbitrator.RedisValidationServerConfig
@@ -165,7 +167,7 @@ func StartValnode(s *PreBuildEnv, cfg valnode.Config) *Valnode {
 			t.Fatalf("systest: StartValnode: %v", err)
 		}
 	}
-	h, err := startValnode(t.Context(), &cfg)
+	h, err := startValnode(t.Context(), &cfg, opts...)
 	if err != nil {
 		t.Fatalf("systest: StartValnode: %v", err)
 	}
@@ -197,7 +199,7 @@ func startSharedValnode(ctx context.Context, kind ValidatorKind) (*valnodeHandle
 }
 
 // startValnode brings up a standalone validation node.
-func startValnode(ctx context.Context, conf *valnode.Config) (*valnodeHandle, error) {
+func startValnode(ctx context.Context, conf *valnode.Config, opts ...server_arb.SpawnerOption) (*valnodeHandle, error) {
 	stackConf := node.DefaultConfig
 	stackConf.HTTPPort = 0
 	stackConf.HTTPHost = ""
@@ -215,7 +217,7 @@ func startValnode(ctx context.Context, conf *valnode.Config) (*valnodeHandle, er
 	if err != nil {
 		return nil, fmt.Errorf("valnode node.New: %w", err)
 	}
-	valNode, err := valnode.CreateValidationNode(func() *valnode.Config { return conf }, stack, nil)
+	valNode, err := valnode.CreateValidationNode(func() *valnode.Config { return conf }, stack, nil, opts...)
 	if err != nil {
 		closeStack("valnode", stack)
 		return nil, fmt.Errorf("CreateValidationNode: %w", err)

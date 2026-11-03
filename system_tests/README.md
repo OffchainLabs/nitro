@@ -5,7 +5,7 @@ go-ethereum (geth) process as the parent chain (the "external L1").
 
 Write new system tests in v2, which has its own [README](v2/README.md). A test
 goes here only when it needs a topology v2 can't build yet, such as an AnyTrust
-committee or a BOLD challenge.
+committee.
 
 ## Before the first run
 
