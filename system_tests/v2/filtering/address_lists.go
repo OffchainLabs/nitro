@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/johannesboyne/gofakes3"
@@ -111,7 +110,7 @@ func testRunAddressFilterDirectTransferScheme(lists *systest.PreBuild[*addressLi
 
 		env.L2.TransferBalance("NormalUser", "AnotherUser", big.NewInt(1e12))
 
-		env.Require(endpoint.NoReport(env.Ctx, 500*time.Millisecond))
+		requireNoReport(env, endpoint)
 	}
 }
 
