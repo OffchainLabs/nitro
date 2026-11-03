@@ -776,6 +776,9 @@ func (cm *specChallengeManager) ConfirmEdgeByOneStepProof(
 	if err != nil {
 		return err
 	}
+	if !hasUint64InboxMaxCount(creationInfo) {
+		return errors.New("inbox max count not a uint64")
+	}
 
 	machineStep, _ := edge.Unwrap().StartCommitment()
 	ospEntryAddr, err := cm.caller.OneStepProofEntry(cm.assertionChain.GetCallOptsWithDesiredRpcHeadBlockNumber(&bind.CallOpts{Context: ctx}))
