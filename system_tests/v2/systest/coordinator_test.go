@@ -111,3 +111,28 @@ func TestCoordinatorWritesPrioritiesAndJoins(t *testing.T) {
 		t.Fatalf("joined config fails validation: %v", err)
 	}
 }
+
+func TestSetCoordinatorPrioritiesWritesEveryInstance(t *testing.T) {
+	r, next := NewRedis(), NewRedis()
+	s := &PreBuildEnv{T: t, Ctx: t.Context()}
+	e := newEnv(t, context.Background(), Spec{})
+	e.preBuilt = map[any]any{r: StartRedis(s), next: StartRedis(s)}
+	c := &coordinatorSpec{redis: r, switchTo: next}
+	c.writePriorities(e, []string{"l2", "follower"})
+
+	member := func(name string) *L2Handle {
+		cfg := &NodeConfig{Node: arbnode.ConfigDefaultL1Test(), Stack: &node.Config{}}
+		c.join(e, cfg, name)
+		return &L2Handle{ChainHandle: ChainHandle{name: name, e: e}, boot: &nodeBoot{nodeCfg: cfg.Node}}
+	}
+	l2, follower := member("l2"), member("follower")
+	e.SetCoordinatorPriorities(follower, l2)
+
+	want := e.CoordinatorURL(follower) + "," + e.CoordinatorURL(l2)
+	for _, p := range []*PreBuild[*Redis]{r, next} {
+		got, err := p.Get(e).Client.Get(t.Context(), redisutil.PRIORITIES_KEY).Result()
+		if err != nil || got != want {
+			t.Fatalf("priorities = %q, %v, want %q", got, err, want)
+		}
+	}
+}

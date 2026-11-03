@@ -29,7 +29,8 @@ func CoordinatorSwitchTo(r *PreBuild[*Redis]) CoordinatorOption {
 
 // WithSeqCoordinator puts env.L2 and every Sequences follower behind a
 // sequencer coordinator on r's instance. Priorities follow build order, with
-// env.L2 first. The build returns once env.L2 is chosen.
+// env.L2 first, until env.SetCoordinatorPriorities replaces them. The build
+// returns once env.L2 is chosen.
 //
 // Each member's MyUrl is its IPC socket, so a standby forwards transactions to
 // the chosen sequencer.
@@ -102,14 +103,41 @@ func coordinatorMembers(ov overrides) []string {
 	return members
 }
 
+// CoordinatorURL is h's URL in the sequencer coordinator's priorities, which
+// a node outside the coordinator can dial. Fails the scenario if h isn't a member.
+func (e *Env) CoordinatorURL(h *L2Handle) string {
+	e.t.Helper()
+	e.True(h.boot != nil && h.boot.nodeCfg.SeqCoordinator.Enable,
+		"%s isn't behind the sequencer coordinator; give it Sequences and register the test with WithSeqCoordinator", h.name)
+	return h.boot.nodeCfg.SeqCoordinator.MyUrl
+}
+
+// SetCoordinatorPriorities ranks hs highest first, in every Redis instance
+// WithSeqCoordinator uses. Fails the scenario if any of hs isn't a member.
+func (e *Env) SetCoordinatorPriorities(hs ...*L2Handle) {
+	e.t.Helper()
+	e.NotNil(e.coordinator, "the test has no sequencer coordinator; register it with WithSeqCoordinator")
+	urls := make([]string, len(hs))
+	for i, h := range hs {
+		urls[i] = e.CoordinatorURL(h)
+	}
+	e.coordinator.setPriorities(e, urls)
+}
+
 // writePriorities writes the members' priorities to every instance. Call it
 // before any member starts.
 func (c *coordinatorSpec) writePriorities(e *Env, members []string) {
 	e.t.Helper()
+	e.coordinator = c
 	urls := make([]string, len(members))
 	for i, m := range members {
 		urls[i] = e.coordinatorURL(m)
 	}
+	c.setPriorities(e, urls)
+}
+
+func (c *coordinatorSpec) setPriorities(e *Env, urls []string) {
+	e.t.Helper()
 	for _, r := range c.instances() {
 		e.Require(r.Get(e).Client.Set(e.Ctx, redisutil.PRIORITIES_KEY, strings.Join(urls, ","), 0).Err(), "writing coordinator priorities")
 	}

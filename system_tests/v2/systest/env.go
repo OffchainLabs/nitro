@@ -94,6 +94,8 @@ type Env struct {
 	preBuilt map[any]any
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
+	// coordinator is nil unless the test uses WithSeqCoordinator.
+	coordinator *coordinatorSpec
 	// coordinatorDir holds the coordinator members' IPC sockets.
 	coordinatorDir string
 
