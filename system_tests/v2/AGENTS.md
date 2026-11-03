@@ -57,6 +57,7 @@ A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` 
 - After a harness change, run `go test ./system_tests/v2/systest`, then again with `-race`. The run needs no build tag, but `TestReadWasmRoundTrips` needs the Stylus test programs from `make test-go-deps`.
 - Scenarios must pass under every `TestRunner` flag set in `.github/workflows/_go-tests.yml`.
 - `TestCIRunsEveryScenario` fails when a scenario, or one of its runs, skips in every CI job. Fix the skip or pin the axis explicitly. A test the reth step names must stay eligible for its external follower.
+- Before pinning `hash` or calling `h.Internals()`, read the README's [State scheme](README.md#state-scheme) and [Reaching a node's components](README.md#reaching-a-nodes-components).
 - Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes.
 
 ## Pitfalls

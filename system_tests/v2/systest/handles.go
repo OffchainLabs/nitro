@@ -361,8 +361,8 @@ func (h *L2Handle) HTTPEndpoint() string {
 	return h.stack.HTTPEndpoint()
 }
 
-// Internals returns the node's in-process objects, for what no method covers. A scenario that
-// calls it can only run on the in-process geth client.
+// Internals returns the node's in-process objects, for what no method covers. A test that reads
+// Exec on a follower needs WithoutExternalFollower, because the external follower has none.
 func (h *L2Handle) Internals() NodeInternals {
 	return NodeInternals{Stack: h.stack, Exec: h.execNode}
 }

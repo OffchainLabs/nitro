@@ -259,6 +259,8 @@ env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "r
 
 `WithSequencer(Validates())` runs block validation on the sequencer.
 `WithFollower(Validates())` runs it on a follower.
+`Stakes()` in place of `Validates()` runs a BOLD staker on the node, which
+also validates. Its doc comment says what the harness checks after the scenario.
 Validation runs on both state schemes. A path cell validates on the chain-tip
 block recorder, though nitro refuses to run a validator on path in production.
 The path cells catch chain-tip regressions before validators move off hashdb.
@@ -282,6 +284,15 @@ A config that reloads while the node runs gets a unit test instead. The test
 hands the component a config-fetcher closure, as `broadcastclients_test.go`
 does, then changes what the closure returns.
 
+### Reaching a node's components
+
+Use a handle method where one exists. For a component no method covers,
+`h.Consensus()` returns the node's `*arbnode.Node` on every execution client,
+as `batching/batch_poster.go` reads `env.L2.Consensus().BatchPoster`.
+
+`h.Internals()` returns the node's geth stack and execution node. Its doc
+comment says when a test that calls it needs `WithoutExternalFollower()`.
+
 ### ArbOS version
 
 A test with no ArbOS option runs at `params.MaxDebugArbosVersionSupported`,
@@ -294,6 +305,15 @@ pin and a `MaxArbOS` below the default runs at its ceiling. `WithArbOS` is for
 an assertion that holds at one version only. `-systest.arbos` skips a test
 whose pin or range excludes its version, and a `-systest.matrix.arbos` cell
 outside a test's range skips.
+
+### State scheme
+
+A test with no state-scheme option runs on both `hash` and `path` in CI. Pin
+`WithStateScheme(StateSchemeHash)` only when the behavior under test exists
+only on hash, as in the recreate-state scenarios in `rpc/recreate_state.go`.
+When one check expects different results on the two schemes, write one
+scenario that reads `env.StateScheme()` for the expectation, not one scenario
+per scheme.
 
 ### Quarantining a flaky test
 
