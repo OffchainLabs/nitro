@@ -204,9 +204,9 @@ func TestGenerations_SelectorsDiffer(t *testing.T) {
 
 // Fixtures
 
-// generationFixture pairs a generation with its ABIs and with builders for
-// the arguments its codec must encode, in that generation's binding types,
-// from the same parent and state fixtures the codec is given.
+// generationFixture holds, for one generation, its ABIs and builders for the
+// arguments its codec must encode. The builders produce the generation's
+// binding types from the same parent and state fixtures the codec receives.
 type generationFixture struct {
 	contract        protocol.ContractGeneration
 	rollupAbi       func() (*abi.ABI, error)
@@ -309,9 +309,9 @@ func otherGeneration(gen protocol.ContractGeneration) protocol.ContractGeneratio
 	return protocol.ContractGenerationV3_2_0
 }
 
-// parentOf builds a parent creation info of gen. Every field a codec reads
-// is distinct and non-zero, so that a field read from the wrong place
-// changes the calldata.
+// parentOf builds the creation info of a parent assertion of generation gen.
+// Every field a codec reads is distinct and non-zero, so a value read from
+// the wrong field changes the calldata.
 func parentOf(gen protocol.ContractGeneration) *protocol.AssertionCreatedInfo {
 	parent := &protocol.AssertionCreatedInfo{
 		Generation:          gen,
@@ -334,7 +334,7 @@ func parentOf(gen protocol.ContractGeneration) *protocol.AssertionCreatedInfo {
 	return parent
 }
 
-// childOf builds the creation info of a child of parent, to be confirmed.
+// childOf builds the creation info of a child of parent, for the confirm calls.
 func childOf(parent *protocol.AssertionCreatedInfo) *protocol.AssertionCreatedInfo {
 	return &protocol.AssertionCreatedInfo{
 		Generation:          parent.Generation,
@@ -346,7 +346,7 @@ func childOf(parent *protocol.AssertionCreatedInfo) *protocol.AssertionCreatedIn
 	}
 }
 
-// childAfterState is the end state of a child to be staked on.
+// childAfterState is the end state of the child the stake calls create.
 func childAfterState() protocol.ExecutionState {
 	return protocol.ExecutionState{
 		GlobalState: protocol.GoGlobalState{
@@ -360,8 +360,8 @@ func childAfterState() protocol.ExecutionState {
 	}
 }
 
-// solidityState builds a distinct assertion state from a seed, machine
-// status included.
+// solidityState builds an assertion state from seed. Every field, the
+// machine status included, depends on seed.
 func solidityState(seed byte) rollupgen.AssertionState {
 	return rollupgen.AssertionState{
 		GlobalState: rollupgen.GlobalState{
@@ -373,9 +373,9 @@ func solidityState(seed byte) rollupgen.AssertionState {
 	}
 }
 
-// callArgs are the arguments of the codec calls besides the parent, all
-// distinct and non-zero so that a swapped or dropped argument changes the
-// calldata. The two proofs differ in length.
+// callArgs holds the codec call arguments other than the parent. All are
+// distinct and non-zero, so a swapped or dropped argument changes the
+// calldata. The two proofs have different lengths.
 type callArgs struct {
 	expectedHash common.Hash
 	stake        *big.Int
@@ -424,7 +424,7 @@ func rollupCalls(codec rollupCodec, parent *protocol.AssertionCreatedInfo) []nam
 	}
 }
 
-// v3_2_0Calls lists every codec call that encodes the v3_2_0 config of parent.
+// v3_2_0Calls lists every codec call that encodes parent's v3_2_0 config.
 func v3_2_0Calls(t *testing.T, parent *protocol.AssertionCreatedInfo) []namedCall {
 	t.Helper()
 	rollup, err := newRollupCodec(protocol.ContractGenerationV3_2_0, common.Address{}, nil)
@@ -437,7 +437,8 @@ func v3_2_0Calls(t *testing.T, parent *protocol.AssertionCreatedInfo) []namedCal
 	}})
 }
 
-// unsentTxOpts builds a transaction locally, with no backend calls.
+// unsentTxOpts returns options that build a transaction locally, without
+// any backend call.
 func unsentTxOpts() *bind.TransactOpts {
 	return &bind.TransactOpts{
 		Nonce:    big.NewInt(0),
@@ -450,9 +451,9 @@ func unsentTxOpts() *bind.TransactOpts {
 	}
 }
 
-// methodByArity finds the one method with rawName and numInputs inputs,
-// which tells overloads apart; two such methods would make the lookup
-// depend on map order, so the test fails instead.
+// methodByArity returns the one ABI method named rawName with numInputs
+// inputs. The input count tells overloads apart. The test fails if there is
+// more than one such method, because the choice would depend on map order.
 func methodByArity(t *testing.T, getAbi func() (*abi.ABI, error), rawName string, numInputs int) abi.Method {
 	t.Helper()
 	parsed, err := getAbi()
@@ -467,9 +468,9 @@ func methodByArity(t *testing.T, getAbi func() (*abi.ABI, error), rawName string
 	return matches[0]
 }
 
-// requireCalldata checks that calldata calls the method rawName, with the
-// arity of args, and carries exactly args: the expected calldata is packed
-// from args and both are decoded through the ABI, for a readable diff.
+// requireCalldata checks that calldata calls the method rawName with exactly
+// args. It packs the expected calldata from args and decodes both through
+// the ABI, so a mismatch shows a readable diff.
 func requireCalldata(t *testing.T, getAbi func() (*abi.ABI, error), calldata []byte, rawName string, args ...any) {
 	t.Helper()
 	method := methodByArity(t, getAbi, rawName, len(args))

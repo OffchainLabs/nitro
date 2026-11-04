@@ -416,8 +416,8 @@ type specChallengeManager struct {
 	numBigStepLevel       uint8
 }
 
-// NewSpecChallengeManager returns an adapter for the challenge manager at addr,
-// sending confirmEdgeByOneStepProof through the bindings of gen.
+// NewSpecChallengeManager returns an adapter for the challenge manager at addr.
+// It sends confirmEdgeByOneStepProof through the bindings of gen.
 func NewSpecChallengeManager(
 	ctx context.Context,
 	addr common.Address,
@@ -793,9 +793,6 @@ func (cm *specChallengeManager) ConfirmEdgeByOneStepProof(
 	if err != nil {
 		return err
 	}
-	// The execution context is the v3_2_0 one, like the manager this adapter
-	// is built for; a mel0 manager's context comes with the manager selected
-	// per assertion from the parent's config.
 	execCtx := ospgen.ExecutionContext{
 		MaxInboxMessagesRead:  creationInfo.InboxMaxCount,
 		Bridge:                bridgeAddr,

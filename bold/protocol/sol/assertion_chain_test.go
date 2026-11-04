@@ -626,9 +626,9 @@ func TestNewAssertionChain_RoutesAMel0ParentToTheMel0Codec(t *testing.T) {
 	require.NoError(t, err)
 	parent, err := chain.ReadAssertionCreationInfo(ctx, protocol.AssertionHash{Hash: genesisHash})
 	require.NoError(t, err)
-	// Tag the genesis as a mel0 parent. The v3_2_0 rollup then rejects the
-	// mel0 calldata, which shows the write reached the mel0 codec instead of
-	// being refused as an unsupported generation.
+	// Tag the genesis assertion as mel0. The test rollup is v3_2_0, so it
+	// rejects the mel0 calldata. That shows the write went through the mel0
+	// codec rather than failing as an unsupported generation.
 	parent.Generation = protocol.ContractGenerationMel0
 	parent.InboxMaxCount = nil
 	parent.TargetParentChainBlockHash = common.Hash{0x01}

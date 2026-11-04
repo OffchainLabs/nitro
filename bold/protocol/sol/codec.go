@@ -24,23 +24,25 @@ var (
 	ErrInboxMaxCountOverflow = errors.New("inbox max count does not fit in a uint64")
 )
 
-// rollupCodec sends the rollup writes BoLD makes whose ABI differs between
-// contract generations, because each carries the config the parent recorded.
-// A codec reads that config from the parent's creation info and refuses a
-// parent of another generation.
+// rollupCodec encodes the rollup writes whose ABI differs between contract
+// generations. These writes carry the parent assertion's config, whose type
+// differs per generation. A codec takes the config from the parent's creation
+// info and rejects a parent of another generation.
 type rollupCodec interface {
-	// stakeOnNewAssertion creates a child of parent ending at afterState.
+	// stakeOnNewAssertion creates a child of parent that ends at afterState.
 	stakeOnNewAssertion(opts *bind.TransactOpts, parent *protocol.AssertionCreatedInfo, afterState protocol.ExecutionState, expected common.Hash) (*types.Transaction, error)
-	// newStakeOnNewAssertion is stakeOnNewAssertion with a fresh stake.
+	// newStakeOnNewAssertion places a new stake of amount, then does what
+	// stakeOnNewAssertion does.
 	newStakeOnNewAssertion(opts *bind.TransactOpts, amount *big.Int, parent *protocol.AssertionCreatedInfo, afterState protocol.ExecutionState, expected common.Hash, withdrawal common.Address) (*types.Transaction, error)
 	// confirmAssertion confirms assertion, a child of parent.
 	confirmAssertion(opts *bind.TransactOpts, assertion, parent *protocol.AssertionCreatedInfo, winningEdge common.Hash) (*types.Transaction, error)
 }
 
-// challengeCodec sends the challenge-manager write whose ABI differs between
+// challengeCodec encodes the challenge manager write whose ABI differs between
 // contract generations.
 type challengeCodec interface {
-	// confirmEdgeByOneStepProof proves one step of an edge disputing a child of parent.
+	// confirmEdgeByOneStepProof confirms edge with a one-step proof. The edge
+	// disputes a child of parent.
 	confirmEdgeByOneStepProof(opts *bind.TransactOpts, edgeId common.Hash, data protocol.OneStepData, parent *protocol.AssertionCreatedInfo, beforeHistoryInclusionProof, afterHistoryInclusionProof []common.Hash) (*types.Transaction, error)
 }
 
@@ -82,7 +84,7 @@ func newChallengeCodec(gen protocol.ContractGeneration, manager common.Address, 
 	}
 }
 
-// v3_2_0: the parent's config carries nextInboxPosition.
+// The v3_2_0 codec. The parent's config has nextInboxPosition.
 
 type rollupCodecV3_2_0 struct {
 	userLogic *rollupgen.RollupUserLogicTransactor
@@ -131,8 +133,9 @@ func (c *challengeCodecV3_2_0) confirmEdgeByOneStepProof(opts *bind.TransactOpts
 	)
 }
 
-// mel0: the parent's config carries targetParentChainBlockHash. Every method
-// here encodes that config, so none is shared with the v3_2_0 codec.
+// The mel0 codec. The parent's config has targetParentChainBlockHash. Every
+// write here encodes the config, so this codec shares no method with the
+// v3_2_0 codec.
 
 type rollupCodecMel0 struct {
 	userLogic *mel0rollupgen.RollupUserLogicTransactor
@@ -218,8 +221,8 @@ func v3_2_0AssertionInputs(parent *protocol.AssertionCreatedInfo, afterState pro
 	}, nil
 }
 
-// toMel0AssertionState copies a v3_2_0 state into the mel0 bindings'
-// AssertionState, which has the same shape.
+// toMel0AssertionState copies a v3_2_0 AssertionState into the mel0
+// AssertionState type. The two types have the same fields.
 func toMel0AssertionState(s rollupgen.AssertionState) mel0rollupgen.AssertionState {
 	return mel0rollupgen.AssertionState{
 		GlobalState:    mel0rollupgen.GlobalState(s.GlobalState),

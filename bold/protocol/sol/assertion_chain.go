@@ -103,9 +103,9 @@ type AssertionChain struct {
 	backend   protocol.ChainBackend
 	rollup    *rollupgen.RollupCore
 	userLogic *rollupgen.RollupUserLogic
-	// rollupCodecs holds one codec per contract generation. A write selects
-	// the codec of its parent's generation, since the rollup judges a child
-	// by the parent's config type.
+	// rollupCodecs holds one codec per contract generation. A write uses the
+	// codec of the parent assertion's generation, because the rollup checks a
+	// child against its parent's config.
 	rollupCodecs                             map[protocol.ContractGeneration]rollupCodec
 	txOpts                                   *bind.TransactOpts
 	rollupAddr                               common.Address
@@ -905,8 +905,8 @@ func (a *AssertionChain) SpecChallengeManager() protocol.SpecChallengeManager {
 	return a.specChallengeManager
 }
 
-// rollupCodecFor returns the codec that speaks the ABI the rollup expects for
-// a child of parent.
+// rollupCodecFor returns the codec for the writes that create or confirm a
+// child of parent.
 func (a *AssertionChain) rollupCodecFor(parent *protocol.AssertionCreatedInfo) (rollupCodec, error) {
 	codec, ok := a.rollupCodecs[parent.Generation]
 	if !ok {
