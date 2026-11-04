@@ -157,10 +157,23 @@ func (e *Env) waitFailed(w waitSpec, last string, start time.Time, err error, l1
 	} else {
 		fmt.Fprintf(&b, " (after %v)", time.Since(start).Round(time.Second))
 	}
-	if l1Hint {
-		return fmt.Errorf("%s: %w\nno parent-chain block was mined during the wait; if this condition needs parent-chain blocks, use WaitForL1State or advance the L1", b.String(), err)
+	var fatal string
+	if f := e.recordedFatal(w.node); f != nil {
+		fatal = fmt.Sprintf("\n%s had a fatal: %v", w.node, f)
 	}
-	return fmt.Errorf("%s: %w", b.String(), err)
+	if l1Hint {
+		return fmt.Errorf("%s: %w\nno parent-chain block was mined during the wait; if this condition needs parent-chain blocks, use WaitForL1State or advance the L1%s", b.String(), err, fatal)
+	}
+	return fmt.Errorf("%s: %w%s", b.String(), err, fatal)
+}
+
+func (e *Env) recordedFatal(node string) error {
+	for _, f := range e.L2Followers {
+		if f != nil && f.name == node && f.boot != nil {
+			return f.boot.fatals.get()
+		}
+	}
+	return nil
 }
 
 // l1Head reads the L1 head, and reports false when the run has no L1 or the read fails.

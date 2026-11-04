@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
@@ -70,5 +71,16 @@ func TestWaitForFatalFails(t *testing.T) {
 				t.Fatalf("recorded %q, want one error containing %q", tb.errors, tc.want)
 			}
 		})
+	}
+}
+
+func TestWaitFailedNamesTheRecordedFatal(t *testing.T) {
+	e := newEnv(&recordingT{}, context.Background(), Spec{})
+	fatals := newExpectedFatals()
+	fatals.record(errors.New("inbox reader: halted"))
+	e.L2Followers = []*L2Handle{expectingFollower(e, fatals, false)}
+	err := e.waitFailed(waitSpec{node: "follower", desc: "a block"}, "", time.Now(), context.DeadlineExceeded, false)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "follower had a fatal: inbox reader: halted") {
+		t.Fatalf("waitFailed = %v, want the deadline and the follower's fatal", err)
 	}
 }
