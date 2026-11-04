@@ -74,11 +74,11 @@ jobs:
       run:
         working-directory: nitro-reth
     steps:
-      - name: Remove leftover bench containers
-        run: docker ps -aq --filter name=bench- | xargs -r docker rm -f
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.request.outputs.ref }}
+      - name: Remove leftover bench containers
+        run: docker ps -aq --filter name=bench- | xargs -r docker rm -f
       - uses: actions/download-artifact@v8
         with:
           name: bench-binaries
