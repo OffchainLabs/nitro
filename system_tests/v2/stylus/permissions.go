@@ -6,8 +6,10 @@ package stylus
 import (
 	"math/big"
 	"slices"
+	"time"
 
 	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -18,12 +20,15 @@ import (
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
 func init() {
 	systest.Test(testRunPermissionedActivation, systest.WithArbOS(params.ArbosVersion_70), withMinedReverts)
 	validatedCells("ProgramDeactivation", testRunProgramDeactivation, systest.WithArbOS(params.ArbosVersion_70), withMinedReverts)
 	systest.Test(testRunPermissionedActivationUpgrade, systest.WithArbOS(params.ArbosVersion_61), withMinedReverts)
+	systest.Test(testRunOutdatedProgramPermissions, systest.WithArbOS(params.ArbosVersion_50), withMinedReverts)
+	systest.Test(testRunExpiredProgramPermissions, systest.WithArbOS(params.ArbosVersion_70), withMinedReverts)
 }
 
 var permissionKeccakArgs = append([]byte{0x01}, []byte("permissioned stylus")...)
@@ -54,6 +59,10 @@ func testRunPermissionedActivation(env *systest.Env) {
 	requireCall(env, program, permissionKeccakArgs, "")
 
 	env.L2.Succeeds(arbOwner.RemoveWasmActivator(&owner, stranger))
+	env.L2.Reverts(arbOwner.RemoveWasmActivator(revertingOpts(env, "Owner"), stranger))
+	isActivator, err = arbWasm.IsActivator(env.L2.CallOpts(), stranger)
+	env.Require(err)
+	env.True(!isActivator, "stranger is still an activator")
 	sameCode := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
 	requireActivationFails(env, "Stranger", sameCode, "ProgramUpToDate")
 	other := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("storage"))
@@ -80,14 +89,21 @@ func testRunProgramDeactivation(env *systest.Env) {
 	fundAccount(env, "Stranger")
 	deactivator := fundAccount(env, "Deactivator")
 	env.L2.Succeeds(arbOwner.AddWasmDeactivator(&owner, deactivator))
+	isDeactivator, err := arbWasm.IsDeactivator(env.L2.CallOpts(), deactivator)
+	env.Require(err)
+	env.True(isDeactivator, "deactivator is a deactivator")
+	deactivators, err := arbWasm.AllDeactivators(env.L2.CallOpts())
+	env.Require(err)
+	env.Equal([]common.Address{deactivator}, deactivators, "deactivators")
 
 	program := env.L2.DeployWasm("Owner", systest.RustProgram("keccak"))
+	untouched := env.L2.DeployWasm("Owner", systest.RustProgram("storage"))
 	sameCode := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
 	codehash := crypto.Keccak256Hash(env.L2.CodeAt(program, nil))
 	env.L2.Succeeds(arbWasmCache.CacheProgram(&owner, program))
 	requireCall(env, sameCode, permissionKeccakArgs, "")
 
-	requireDeactivationFails(env, arbWasm, "Stranger", codehash)
+	requireDeactivationFails(env, arbWasm, "Stranger", codehash, "ProgramDeactivationNotPermitted")
 
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	deactivate, _ := util.NewCallParser(precompilesgen.ArbWasmABI, "deactivateCodehash")
@@ -124,14 +140,24 @@ func testRunProgramDeactivation(env *systest.Env) {
 	env.True(!cached, "program cached after deactivation")
 	_, err = arbWasm.ProgramVersion(env.L2.CallOpts(), program)
 	env.ErrorContains(err, "ProgramNotActivated", "program version after deactivation")
+	_, err = arbWasm.ProgramVersion(env.L2.CallOpts(), untouched)
+	env.Require(err, "another program's version after deactivation")
 
 	requireActivationFails(env, "Stranger", program, "ProgramActivationNotPermitted")
 	env.L2.ActivateWasm("Owner", program)
 	requireCall(env, program, permissionKeccakArgs, "")
 
 	env.L2.Succeeds(arbOwner.RemoveWasmDeactivator(&owner, deactivator))
-	requireDeactivationFails(env, arbWasm, "Deactivator", codehash)
+	env.L2.Reverts(arbOwner.RemoveWasmDeactivator(revertingOpts(env, "Owner"), deactivator))
+	isDeactivator, err = arbWasm.IsDeactivator(env.L2.CallOpts(), deactivator)
+	env.Require(err)
+	env.True(!isDeactivator, "deactivator is still a deactivator")
+	requireDeactivationFails(env, arbWasm, "Deactivator", codehash, "ProgramDeactivationNotPermitted")
 	requireCall(env, program, permissionKeccakArgs, "")
+
+	env.L2.Succeeds(arbWasm.DeactivateCodehash(&owner, codehash))
+	requireCall(env, program, permissionKeccakArgs, "ProgramNotActivated")
+	requireDeactivationFails(env, arbWasm, "Owner", codehash, "ProgramNotActivated")
 }
 
 func testRunPermissionedActivationUpgrade(env *systest.Env) {
@@ -164,6 +190,55 @@ func testRunPermissionedActivationUpgrade(env *systest.Env) {
 	env.L2.ActivateWasm("Owner", after)
 }
 
+func testRunOutdatedProgramPermissions(env *systest.Env) {
+	arbWasm := systest.Bind(env.L2, precompilesgen.NewArbWasm, types.ArbWasmAddress)
+	owner := env.L2.TransactOpts("Owner")
+	fundAccount(env, "Stranger")
+	reactivated := env.L2.DeployWasm("Owner", systest.RustProgram("keccak"))
+	deactivated := env.L2.DeployWasm("Owner", systest.RustProgram("storage"))
+	deactivatedHash := crypto.Keccak256Hash(env.L2.CodeAt(deactivated, nil))
+
+	upgradeArbOS(env, params.ArbosVersion_70)
+	requireCall(env, reactivated, permissionKeccakArgs, "ProgramNeedsUpgrade")
+
+	env.L2.ActivateWasm("Stranger", reactivated)
+	requireCall(env, reactivated, permissionKeccakArgs, "")
+
+	env.L2.Succeeds(arbWasm.DeactivateCodehash(&owner, deactivatedHash))
+	_, err := arbWasm.ProgramVersion(env.L2.CallOpts(), deactivated)
+	env.ErrorContains(err, "ProgramNotActivated", "program version after deactivation")
+	requireActivationFails(env, "Stranger", deactivated, "ProgramActivationNotPermitted")
+}
+
+func testRunExpiredProgramPermissions(env *systest.Env) {
+	arbOwner := systest.Bind(env.L2, precompilesgen.NewArbOwner, types.ArbOwnerAddress)
+	arbWasm := systest.Bind(env.L2, precompilesgen.NewArbWasm, types.ArbWasmAddress)
+	owner := env.L2.TransactOpts("Owner")
+	fundAccount(env, "Stranger")
+	reactivated := env.L2.DeployWasm("Owner", systest.RustProgram("keccak"))
+	deactivated := env.L2.DeployWasm("Owner", systest.RustProgram("storage"))
+	deactivatedHash := crypto.Keccak256Hash(env.L2.CodeAt(deactivated, nil))
+	expiryDays, err := arbWasm.ExpiryDays(env.L2.CallOpts())
+	env.Require(err)
+
+	receipt := env.L2.Succeeds(arbOwner.SetWasmExpiryDays(&owner, 0))
+	header, err := env.L2.Client.HeaderByNumber(env.Ctx, receipt.BlockNumber)
+	env.Require(err)
+	if header.Time%3600 == 0 {
+		env.WaitForWallClock(time.Unix(arbmath.SaturatingCast[int64](header.Time)+1, 0))
+	}
+	requireCall(env, reactivated, permissionKeccakArgs, "ProgramExpired")
+
+	requireActivationFails(env, "Stranger", reactivated, "ProgramActivationNotPermitted")
+	env.L2.ActivateWasm("Owner", reactivated)
+	env.L2.Succeeds(arbWasm.DeactivateCodehash(&owner, deactivatedHash))
+
+	env.L2.Succeeds(arbOwner.SetWasmExpiryDays(&owner, expiryDays))
+	requireCall(env, reactivated, permissionKeccakArgs, "")
+	_, err = arbWasm.ProgramVersion(env.L2.CallOpts(), deactivated)
+	env.ErrorContains(err, "ProgramNotActivated", "program version after deactivation")
+}
+
 func fundAccount(env *systest.Env, name string) common.Address {
 	env.L2.Info.GenerateAccount(name)
 	env.L2.TransferBalance("Owner", name, new(big.Int).Mul(oneEth, big.NewInt(10)))
@@ -176,10 +251,14 @@ func requireActivationFails(env *systest.Env, from string, program common.Addres
 	env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), reason)
 }
 
-func requireDeactivationFails(env *systest.Env, arbWasm *precompilesgen.ArbWasm, from string, codehash common.Hash) {
+func requireDeactivationFails(env *systest.Env, arbWasm *precompilesgen.ArbWasm, from string, codehash common.Hash, reason string) {
+	tx, err := arbWasm.DeactivateCodehash(revertingOpts(env, from), codehash)
+	receipt := env.L2.Reverts(tx, err)
+	env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), reason)
+}
+
+func revertingOpts(env *systest.Env, from string) *bind.TransactOpts {
 	auth := env.L2.TransactOpts(from)
 	auth.GasLimit = 32_000_000
-	tx, err := arbWasm.DeactivateCodehash(&auth, codehash)
-	receipt := env.L2.Reverts(tx, err)
-	env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "ProgramDeactivationNotPermitted")
+	return &auth
 }
