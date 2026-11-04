@@ -199,9 +199,9 @@ func (e *Env) Fail(msgAndArgs ...any) {
 }
 
 // RevertedWith fails the scenario unless err reads exactly "execution reverted: "
-// plus reason, or the bare "execution reverted" when reason is empty. A node also
-// answers bare for revert data it can't decode. A binding call with GasLimit 0 returns
-// this err from gas estimation and never sends. Check a mined revert with Reverts.
+// plus reason. With an empty reason, err must read only "execution reverted". A node
+// also returns that for revert data it can't decode. A binding call with GasLimit 0
+// returns this err from gas estimation and never sends. Check a mined revert with Reverts.
 func (e *Env) RevertedWith(err error, reason string, msgAndArgs ...any) {
 	e.t.Helper()
 	want := vm.ErrExecutionReverted.Error()
