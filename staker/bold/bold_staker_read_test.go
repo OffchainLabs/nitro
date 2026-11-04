@@ -39,7 +39,6 @@ func TestReadBoldAssertionCreationInfo_DecodesPreMelLog(t *testing.T) {
 	rollup, err := rollupgen.NewRollupUserLogic(rollupAddr, backend)
 	require.NoError(t, err)
 
-	// A pre-MEL log carries its children's bound.
 	got, err := ReadBoldAssertionCreationInfo(ctx, rollup, backend, rollupAddr, assertionHash)
 	require.NoError(t, err)
 	require.Equal(t, protocol.ContractGenerationV3_2_0, got.Generation)
@@ -77,10 +76,10 @@ func TestReadBoldAssertionCreationInfo_DecodesMel0Log(t *testing.T) {
 	require.Equal(t, [][]common.Hash{sol.AssertionCreatedTopics(), {assertionHash}}, backend.query.Topics)
 }
 
-// assertionCreatedLog packs the AssertionCreated event of meta's ABI.
-// childBound is the event's third non-indexed field: inboxMaxCount in v3_2_0,
-// the target parent chain block hash in mel0.
-func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash common.Hash, block uint64, assertion any, childBound any) types.Log {
+// assertionCreatedLog builds an AssertionCreated log in meta's ABI. The third
+// non-indexed argument is inboxMaxCount in v3_2_0 and
+// targetParentChainBlockHash in mel0.
+func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash common.Hash, block uint64, assertion any, inboxMaxCountOrTarget any) types.Log {
 	t.Helper()
 	parsed, err := meta.GetAbi()
 	require.NoError(t, err)
@@ -88,7 +87,7 @@ func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash common
 	data, err := event.Inputs.NonIndexed().Pack(
 		assertion,
 		common.HexToHash("0xacc"),
-		childBound,
+		inboxMaxCountOrTarget,
 		common.HexToHash("0xee"),
 		big.NewInt(1_000),
 		common.HexToAddress("0xc1"),
@@ -102,8 +101,9 @@ func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash common
 	}
 }
 
-// fakeRollupBackend answers contract calls by selector and serves its logs to
-// any filter, recording the query. Any other backend call panics.
+// fakeRollupBackend answers contract calls by method selector, returns its
+// logs for any filter query and records the query. Every other backend
+// method panics.
 type fakeRollupBackend struct {
 	bind.ContractBackend
 	outputs map[[4]byte][]byte

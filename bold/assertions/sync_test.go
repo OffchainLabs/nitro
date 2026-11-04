@@ -382,8 +382,9 @@ func Test_respondToAnyInvalidAssertions(t *testing.T) {
 func Test_assertionsCreatedInRange_ReadsEveryGeneration(t *testing.T) {
 	ctx := context.Background()
 	rollupAddr := common.HexToAddress("0x1234")
-	// Genesis is pre-MEL; the chain was upgraded between assertions 2 and 3,
-	// so 3 carries the transitional log and 4 the first mel0 log.
+	// Genesis is a pre-MEL assertion. The chain upgraded to MEL0 between
+	// assertions 2 and 3, so assertion 3 has the transitional event and
+	// assertion 4 the first MEL0 event.
 	infos := make(map[protocol.AssertionHash]*protocol.AssertionCreatedInfo)
 	for i := 1; i <= 4; i++ {
 		info := &protocol.AssertionCreatedInfo{AssertionHash: numToHash(i)}
@@ -432,7 +433,7 @@ func Test_assertionsCreatedInRange_FailsTheRangeOnAnUndecodableLog(t *testing.T)
 	bad.Data = bad.Data[:len(bad.Data)/2]
 	m := &Manager{chain: &mocks.MockProtocol{}, backend: &recordingLogBackend{logs: []types.Log{bad}}, rollupAddr: common.HexToAddress("0x1234")}
 
-	// The range fails rather than dropping the log, so the retry loop logs it.
+	// A log that does not decode fails the whole range instead of being skipped.
 	got, err := m.assertionsCreatedInRange(ctx, 10, 20)
 	require.ErrorContains(t, err, "could not decode assertion creation log in block")
 	require.Nil(t, got)
@@ -458,8 +459,9 @@ func (m *mockRivalPoster) maybePostRivalAssertionAndChallenge(
 	panic("must have been able to post")
 }
 
-// assertionCreatedLog packs an AssertionCreated event's data through meta's
-// ABI, under its topic.
+// assertionCreatedLog builds an AssertionCreated log in meta's ABI, with
+// assertionHash and parentHash as the indexed topics and data as the other
+// arguments.
 func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash, parentHash protocol.AssertionHash, data ...any) types.Log {
 	t.Helper()
 	parsed, err := meta.GetAbi()
@@ -473,8 +475,8 @@ func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash, paren
 	}
 }
 
-// recordingLogBackend serves its logs to any filter, recording the query. Any
-// other backend call panics.
+// recordingLogBackend returns its logs for any filter query and records the
+// query. Every other backend method panics.
 type recordingLogBackend struct {
 	protocol.ChainBackend
 	logs  []types.Log

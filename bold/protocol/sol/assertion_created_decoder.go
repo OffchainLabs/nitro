@@ -19,30 +19,36 @@ import (
 
 var ErrUnknownAssertionCreatedTopic = errors.New("unknown AssertionCreated topic")
 
-// An upgraded chain holds three AssertionCreated shapes, told apart by topic0.
-// The v3_2_0 log carries the children's batch bound, inboxMaxCount. The
-// transitional log, emitted for any child of a pre-MEL parent after the
-// upgrade, embeds that parent's legacy config and names the children's target
-// block beside it. The
-// mel0 log names the target block throughout. The last two both fix a target
-// for the children, so both tag the assertion mel0.
+// A chain that upgrades to MEL0 emits three versions of the AssertionCreated
+// event, which the decoder tells apart by topic0. Each version announces one
+// assertion and carries the target its child assertion must reach.
+//
+//   - The pre-MEL event carries inboxMaxCount, the inbox position the child
+//     assertion must reach.
+//   - The transitional event is emitted after the upgrade for a child of a
+//     pre-MEL assertion. It carries the parent's pre-MEL config and
+//     targetParentChainBlockHash, the parent chain block the child assertion
+//     must target.
+//   - The MEL0 event carries targetParentChainBlockHash.
+//
+// The transitional and MEL0 events both give the child assertion a target
+// block, so the decoder tags both as mel0.
 var (
 	preMelAssertionCreatedTopic       = assertionCreatedTopic(rollupgen.RollupCoreMetaData)
 	transitionalAssertionCreatedTopic = assertionCreatedTopic(rollup_transitiongen.IRollupCoreTransitionMetaData)
 	mel0AssertionCreatedTopic         = assertionCreatedTopic(mel0rollupgen.RollupCoreMetaData)
 )
 
-// AssertionCreatedTopics lists the topic0 of every AssertionCreated shape, for
-// an OR filter on the first topic.
+// AssertionCreatedTopics returns the topic0 of each version of the
+// AssertionCreated event, for log filters.
 func AssertionCreatedTopics() []common.Hash {
 	return []common.Hash{preMelAssertionCreatedTopic, transitionalAssertionCreatedTopic, mel0AssertionCreatedTopic}
 }
 
 // DecodeAssertionCreated decodes an AssertionCreated log of any contract
-// generation, tagging the assertion's Generation by the log's topic. It fills
-// what the log carries: a v3_2_0 log yields InboxMaxCount, a mel0 one
-// TargetParentChainBlockHash. CreationL1Block needs a chain read and is left
-// to the caller.
+// generation. It sets Generation from the log's topic0. A v3_2_0 log sets
+// InboxMaxCount; a mel0 log sets TargetParentChainBlockHash. The caller sets
+// CreationL1Block, which needs a chain read.
 func DecodeAssertionCreated(log types.Log) (*protocol.AssertionCreatedInfo, error) {
 	if len(log.Topics) == 0 {
 		return nil, ErrUnknownAssertionCreatedTopic
@@ -151,8 +157,8 @@ func assertionCreatedTopic(meta *bind.MetaData) common.Hash {
 	return event.ID
 }
 
-// The generations' AssertionState shapes are identical. The protocol keeps
-// the v3_2_0 one, so these convert to it; toMel0AssertionState converts the
+// The AssertionState types of all generations have the same fields. BoLD uses
+// the v3_2_0 type, so these convert to it. toMel0AssertionState converts the
 // other way.
 
 func fromMel0State(s mel0rollupgen.AssertionState) rollupgen.AssertionState {

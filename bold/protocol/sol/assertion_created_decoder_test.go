@@ -63,7 +63,8 @@ func TestDecodeAssertionCreated_RejectsUnknownTopic(t *testing.T) {
 
 // Fixtures
 
-// createdFixture is one assertion's creation, as any generation's log emits it.
+// createdFixture holds the values of one AssertionCreated event. It can build
+// the event in any generation's format.
 type createdFixture struct {
 	assertionHash, parentHash          common.Hash
 	before, after                      rollupgen.AssertionState
@@ -71,7 +72,7 @@ type createdFixture struct {
 	requiredStake                      *big.Int
 	challengeManager                   common.Address
 	confirmPeriodBlocks                uint64
-	// A pre-MEL log carries inboxMaxCount, the mel0 logs target.
+	// A pre-MEL event has inboxMaxCount. Transitional and MEL0 events have target.
 	inboxMaxCount *big.Int
 	target        common.Hash
 	block         uint64
@@ -96,7 +97,8 @@ func newCreatedFixture() createdFixture {
 	}
 }
 
-// stateAt builds a state whose every field differs from any other seed's.
+// stateAt builds an assertion state in which every field depends on the
+// arguments.
 func stateAt(batch uint64, blockHash common.Hash, status uint8, endHistoryRoot common.Hash) rollupgen.AssertionState {
 	return rollupgen.AssertionState{
 		GlobalState: rollupgen.GlobalState{
@@ -108,7 +110,8 @@ func stateAt(batch uint64, blockHash common.Hash, status uint8, endHistoryRoot c
 	}
 }
 
-// info is what the fixture's log decodes to, before any chain read.
+// info returns the creation info the fixture's event decodes to. The decoder
+// does not set CreationL1Block, which needs a chain read.
 func (f createdFixture) info(gen protocol.ContractGeneration) *protocol.AssertionCreatedInfo {
 	info := &protocol.AssertionCreatedInfo{
 		ConfirmPeriodBlocks: f.confirmPeriodBlocks,
@@ -133,8 +136,8 @@ func (f createdFixture) info(gen protocol.ContractGeneration) *protocol.Assertio
 	return info
 }
 
-// The three log builders pack the embedded parent config with only its stake
-// set; the decoder unpacks it and copies nothing from it.
+// The three event builders fill only requiredStake in the embedded parent
+// config. The decoder decodes that config but copies nothing from it.
 
 func (f createdFixture) preMelLog(t *testing.T) types.Log {
 	return f.log(t, rollupgen.RollupCoreMetaData,
@@ -166,7 +169,8 @@ func (f createdFixture) mel0Log(t *testing.T) types.Log {
 		f.afterInboxBatchAcc, f.target, f.wasmModuleRoot, f.requiredStake, f.challengeManager, f.confirmPeriodBlocks)
 }
 
-// log packs the event's data through meta's ABI, under its topic.
+// log builds the AssertionCreated log in meta's ABI. data holds the
+// non-indexed arguments.
 func (f createdFixture) log(t *testing.T, meta *bind.MetaData, data ...any) types.Log {
 	t.Helper()
 	parsed, err := meta.GetAbi()

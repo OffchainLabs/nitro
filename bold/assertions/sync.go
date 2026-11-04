@@ -175,13 +175,15 @@ func (m *Manager) processAllAssertionsInRange(ctx context.Context, fromBlock, to
 	return nil
 }
 
-// assertionsCreatedInRange reads the assertions created in the block range,
-// under every contract generation's AssertionCreated log, each with its
-// parent. A scanned log supplies the hash; the infos come from the chain
-// read, which skips genesis and zero-hash logs.
+// assertionsCreatedInRange returns the assertions created in the block range,
+// each with its parent's creation info. It filters the rollup's logs on the
+// AssertionCreated topic of every contract generation, then reads each
+// assertion's creation info from the chain by the hash the log carries.
+// Genesis and zero-hash logs are skipped.
 func (m *Manager) assertionsCreatedInRange(ctx context.Context, fromBlock, toBlock uint64) ([]assertionAndParentCreationInfo, error) {
-	// The two wildcard positions keep the binding filter's rule that a log
-	// has the event's two indexed topics; a shorter log does not match.
+	// The two empty positions match any value of the event's two indexed
+	// arguments. A log with fewer than three topics does not match. The
+	// generated binding's filter has the same rule.
 	logs, err := m.backend.FilterLogs(ctx, ethereum.FilterQuery{
 		FromBlock: new(big.Int).SetUint64(fromBlock),
 		ToBlock:   new(big.Int).SetUint64(toBlock),
@@ -232,8 +234,8 @@ func (m *Manager) assertionsCreatedInRange(ctx context.Context, fromBlock, toBlo
 	return assertions, nil
 }
 
-// Extracts a valid assertion creation from a decoded event log. Returns none
-// if the assertion is genesis or if the hash is the zero hash.
+// Extracts a valid assertion creation from a decoded AssertionCreated event.
+// Returns none if the assertion is genesis or if the hash is the zero hash.
 func (m *Manager) extractAssertionFromEvent(
 	ctx context.Context,
 	event *protocol.AssertionCreatedInfo,

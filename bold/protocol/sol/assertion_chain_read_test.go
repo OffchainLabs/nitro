@@ -35,8 +35,8 @@ func TestAssertionChain_ReadAssertionCreationInfo_DecodesEveryGeneration(t *test
 		{"mel0 log names a target, not a bound", f.mel0Log(t), protocol.ContractGenerationMel0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The fake answers only the log lookup and the assertion node, so
-			// the read reaches no header, Bridge or batch record.
+			// The fake backend answers only the two calls the read makes: the
+			// block for the log lookup and the assertion node.
 			backend := newFakeRollupBackend(tc.log)
 			backend.answer(t, rollupgen.RollupUserLogicMetaData, "getAssertionCreationBlockForLogLookup", new(big.Int).SetUint64(f.block))
 			backend.answer(t, rollupgen.RollupCoreMetaData, "getAssertion", rollupgen.AssertionNode{CreatedAtBlock: createdAtL1Block})
@@ -74,8 +74,8 @@ func TestAssertionChain_ReadAssertionCreationInfo_GenesisFiltersEveryTopic(t *te
 	require.Equal(t, big.NewInt(deploymentBlock), query.ToBlock)
 }
 
-// chainOver binds an assertion chain to the fake, skipping the constructor's
-// chain reads.
+// chainOver returns an AssertionChain over the fake backend, built without
+// the constructor's chain reads.
 func chainOver(t *testing.T, backend *fakeRollupBackend) *AssertionChain {
 	t.Helper()
 	rollupAddr := common.HexToAddress("0x1234")
@@ -91,8 +91,9 @@ func chainOver(t *testing.T, backend *fakeRollupBackend) *AssertionChain {
 	}
 }
 
-// fakeRollupBackend answers contract calls by selector and serves its logs to
-// any filter, recording each query. Any other backend call panics.
+// fakeRollupBackend answers contract calls by method selector, returns its
+// logs for any filter query and records each query. Every other backend
+// method panics.
 type fakeRollupBackend struct {
 	protocol.ChainBackend
 	outputs map[[4]byte][]byte
