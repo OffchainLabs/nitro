@@ -373,9 +373,9 @@ func solidityState(seed byte) rollupgen.AssertionState {
 	}
 }
 
-// callArgs holds the codec call arguments other than the parent. All are
-// distinct and non-zero, so a swapped or dropped argument changes the
-// calldata. The two proofs have different lengths.
+// callArgs holds the codec call arguments other than the creation infos and
+// the assertion state. All are distinct and non-zero, so a swapped or dropped
+// argument changes the calldata. The two proofs have different lengths.
 type callArgs struct {
 	expectedHash common.Hash
 	stake        *big.Int

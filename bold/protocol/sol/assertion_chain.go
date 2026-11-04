@@ -235,7 +235,8 @@ func NewAssertionChain(
 		}
 		chain.rollupCodecs[gen] = codec
 	}
-	// The adapter is built for the v3_2_0 challenge manager, which a pre-MEL rollup's challengeManager() view names.
+	// The adapter assumes the challenge manager at chalManagerAddr is a v3_2_0
+	// contract.
 	specChallengeManager, err := NewSpecChallengeManager(
 		ctx,
 		chain.chalManagerAddr,
@@ -904,8 +905,9 @@ func (a *AssertionChain) rollupCodecFor(parent *protocol.AssertionCreatedInfo) (
 }
 
 // hasValidInboxMaxCount reports whether parent's InboxMaxCount is valid for
-// its contract generation: a v3_2_0 assertion must carry one that fits a
-// uint64; an assertion of any other generation carries none.
+// its contract generation. A v3_2_0 assertion must carry one that fits a
+// uint64. For any other generation the function returns true without looking
+// at the field, because only the v3_2_0 codec reads it.
 func hasValidInboxMaxCount(parent *protocol.AssertionCreatedInfo) bool {
 	if parent.Generation != protocol.ContractGenerationV3_2_0 {
 		return true
