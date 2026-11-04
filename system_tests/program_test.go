@@ -292,6 +292,15 @@ func multicallEmptyArgs() []byte {
 	return []byte{0} // number of actions
 }
 
+// Used only by stylustest- and block_recording-tagged files; the linter doesn't see those callers in default builds.
+//
+//nolint:unused
+func multicallAppend(calls []byte, opcode vm.OpCode, address common.Address, inner []byte) []byte {
+	calls[0] += 1 // add another call
+	calls = append(calls, argsForMulticall(opcode, address, nil, inner)[1:]...)
+	return calls
+}
+
 func multicallAppendStore(args []byte, key, value common.Hash, emitLog bool, notFlush bool) []byte {
 	var action byte = 0x10
 	if emitLog {
