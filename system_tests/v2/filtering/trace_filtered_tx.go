@@ -10,18 +10,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
-)
-
-var withFilteredDelayedSequencing = systest.Compose(
-	systest.WithL1(),
-	systest.WithArbOS(params.ArbosVersion_TransactionFiltering),
-	systest.WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true}),
-	systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.DelayedSequencer.FinalizeDistance = 1 }),
-	systest.WithAddressFilter(),
 )
 
 func init() {

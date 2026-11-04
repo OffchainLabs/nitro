@@ -27,11 +27,11 @@ pub mod validator;
 
 use std::sync::Arc;
 
-use alloy_consensus::Header;
+use alloy_consensus::{Block, Header};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::ArbEvmConfig;
 use arb_payload::ArbEngineTypes;
-use arb_primitives::{ArbPrimitives, ArbTransactionSigned};
+use arb_primitives::{ArbPrimitives, ArbReceipt, ArbTransactionSigned};
 use arb_rpc::{
     ArbApiHandler, ArbApiServer, ArbEthApiBuilder, NitroExecutionApiServer, NitroExecutionHandler,
     stylus_debug::{StylusDebugHandler, StylusDebugServer},
@@ -227,8 +227,10 @@ where
     N: FullNodeComponents<
             Types: NodeTypes<ChainSpec = ArbChainSpec, Primitives = ArbPrimitives>,
             Provider: BlockNumReader
-                          + BlockReaderIdExt
-                          + HeaderProvider
+                          + BlockReaderIdExt<
+                Block = Block<ArbTransactionSigned>,
+                Receipt = ArbReceipt,
+            > + HeaderProvider
                           + StateProviderFactory
                           + InMemoryStateAccess<Primitives = ArbPrimitives>
                           + CanonChainTracker<Header = Header>,

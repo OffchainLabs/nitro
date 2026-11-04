@@ -8,11 +8,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -231,13 +228,11 @@ func TestUnpinnedRunMovesIntoArbOSRange(t *testing.T) {
 
 func TestOverridesRegisterOnBuilder(t *testing.T) {
 	b := newBuilder()
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
-	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
-	WithStackConfigOverride(func(*node.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
 	WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
-	if got := len(b.nodeConfig); got != 3 {
-		t.Errorf("nodeConfig: got %d, want 3", got)
+	if got := len(b.nodeConfig); got != 1 {
+		t.Errorf("nodeConfig: got %d, want 1", got)
 	}
 	if got := len(b.chainConfigOverrides); got != 1 {
 		t.Errorf("chainConfigOverrides: got %d, want 1", got)
@@ -293,14 +288,11 @@ func TestFreezeCarriesNameAndCategory(t *testing.T) {
 }
 
 func TestCloneIsIndependent(t *testing.T) {
-	hookA := func(*Env) error { return nil }
 	hookB := func(*Env) error { return errClone }
 	b := newBuilder()
-	WithPostHook(hookA)(b)
+	WithCheck(func(*Env) {})(b)
 	SkipOnStateSchemes(StateSchemeHash)(b)
-	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
-	WithStackConfigOverride(func(*node.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
 	MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30)(b)

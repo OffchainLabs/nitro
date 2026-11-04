@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/johannesboyne/gofakes3"
 
@@ -430,6 +431,8 @@ type L1Handle struct {
 	miner *externall1.MiningClient
 	// rollup is the deployed rollup, where every L2 node's NodeConfig.Rollup starts.
 	rollup *chaininfo.RollupAddresses
+	// redeploy deploys another rollup with the settings rollup was deployed with.
+	redeploy func(testing.TB, context.Context) *chaininfo.RollupAddresses
 
 	httpURL string
 }

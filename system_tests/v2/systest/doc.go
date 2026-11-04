@@ -47,7 +47,7 @@
 // Validation is opt-in, through [Validates] or [Stakes] on a node.
 // It runs after the scenario returns and validates through the last block that
 // holds a non-internal transaction.
-// It uses JIT unless [WithValidator] or [MatrixValidator] picks another validator.
+// It uses JIT unless [WithValidatorKind] or [MatrixValidatorKind] picks another validator.
 // [ValidatesOnRequest] connects a node to the valnode without a block validator, for
 // a scenario that validates chosen messages.
 // [L2Handle.RecordBlockInputs] writes a block's validation inputs to a file when

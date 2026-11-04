@@ -15,12 +15,12 @@ import (
 // Scenario is a test function. Fails the test via env assertions.
 type Scenario func(*Env)
 
-// Hook runs after the scenario completed without a fatal assertion (runtime.Goexit).
+// checkFunc runs after the scenario completed without a fatal assertion (runtime.Goexit).
 // Returns an error which the runner reports via t.Errorf, so siblings still
 // attempt and failures aggregate at the end of the run. Scenario failures
-// (Goexit) skip all hooks. Distinct from Scenario: the type system
-// prevents passing a Scenario where a Hook is expected (and vice versa).
-type Hook func(*Env) error
+// (Goexit) skip all checks. Distinct from Scenario: the type system
+// prevents passing a Scenario where a checkFunc is expected (and vice versa).
+type checkFunc func(*Env) error
 
 // weight is how many scheduler slots a scenario consumes, derived from its
 // topology and capabilities (see specWeight). Never set directly.

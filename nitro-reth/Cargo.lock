@@ -1290,6 +1290,7 @@ dependencies = [
  "eyre",
  "futures",
  "futures-util",
+ "jsonrpsee",
  "parking_lot",
  "rayon",
  "reth-chain-state",

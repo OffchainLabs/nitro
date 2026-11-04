@@ -94,17 +94,10 @@ impl BenchComparison {
             .map(|run| StageComparison::OnlyInSecond {
                 stage: run.stage.clone(),
             });
-        let stages: Vec<_> = matched.chain(unmatched).collect();
-        ensure!(
-            stages
-                .iter()
-                .any(|stage| matches!(stage, StageComparison::Compared { .. })),
-            "no stage in common"
-        );
         Ok(Self {
             first: first.provenance.clone(),
             second: second.provenance.clone(),
-            stages,
+            stages: matched.chain(unmatched).collect(),
         })
     }
 }
@@ -282,11 +275,21 @@ mod tests {
     }
 
     #[test]
-    fn no_common_stage_is_refused() {
+    fn no_common_stage_lists_both_sides() {
         let first = record("local", vec![run("x", &[&[("gas", 1.0)]])]);
         let second = record("local", vec![run("y", &[&[("gas", 1.0)]])]);
-        let err = BenchComparison::new(&first, &second).unwrap_err();
-        assert!(err.to_string().contains("no stage in common"), "{err}");
+        let comparison = BenchComparison::new(&first, &second).unwrap();
+        assert_eq!(
+            comparison.stages,
+            vec![
+                StageComparison::OnlyInFirst {
+                    stage: stage("x", "keccak256:1")
+                },
+                StageComparison::OnlyInSecond {
+                    stage: stage("y", "keccak256:1")
+                },
+            ]
+        );
     }
 
     #[test]
