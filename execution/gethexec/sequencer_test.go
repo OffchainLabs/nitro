@@ -979,7 +979,7 @@ func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
 	}
 }
 
-func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
+func TestPublishTransactionKeepsItemAfterCallerHangsUp(t *testing.T) {
 	engine := newTestRecorderEngine(t, 0)
 	config := DefaultSequencerConfig
 	configFetcher := func() *SequencerConfig { return &config }
@@ -1007,12 +1007,15 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	if res := awaitResult(t, firstResult, "canceled submission"); !errors.Is(res, context.Canceled) {
 		t.Errorf("canceled submission = %v, want context.Canceled", res)
 	}
-	waitForPendingTxsLen(t, seq, 0)
-	stale := <-seq.txQueue
-	if stale.ctx.Err() == nil {
-		t.Error("the stale queue item ctx is not canceled")
+	if err := publishForCompletion(seq, context.Background(), tx); !errors.Is(err, txpool.ErrAlreadyKnown) {
+		t.Errorf("resubmitting after the caller hung up = %v, want ErrAlreadyKnown", err)
 	}
-	stale.returnResult(stale.ctx.Err())
+	queued := <-seq.txQueue
+	if err := queued.ctx.Err(); err != nil {
+		t.Errorf("hanging up ended the queue item ctx: %v", err)
+	}
+	queued.returnResult(nil)
+	waitForPendingTxsLen(t, seq, 0)
 
 	secondResult := make(chan error, 1)
 	go func() { secondResult <- publishForCompletion(seq, context.Background(), tx) }()
@@ -1091,18 +1094,16 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 	}
 }
 
-func TestPublishTransactionFreesNonceWhenHandlerGivesUp(t *testing.T) {
+func TestPublishTransactionFreesNonceWhenItemExpires(t *testing.T) {
 	completion := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}
 	for _, tc := range []struct {
 		name           string
 		requestTimeout time.Duration
 		queueTimeout   time.Duration // the abort deadline is twice this
-		cancelCaller   bool
-		wantErr        error
+		wantCause      error
 	}{
-		{name: "canceled caller", cancelCaller: true, wantErr: context.Canceled},
-		{name: "request timeout", requestTimeout: time.Millisecond, wantErr: context.DeadlineExceeded},
-		{name: "abort deadline", queueTimeout: 5 * time.Millisecond, wantErr: context.DeadlineExceeded},
+		{name: "client timeout", requestTimeout: time.Millisecond, wantCause: errClientTimeout},
+		{name: "abort deadline", queueTimeout: 5 * time.Millisecond, wantCause: context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seq, config := newPublishTestSequencer(t)
@@ -1112,30 +1113,28 @@ func TestPublishTransactionFreesNonceWhenHandlerGivesUp(t *testing.T) {
 				config.QueueTimeout = tc.queueTimeout
 			}
 
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
 			params := completion
 			params.Timeout = tc.requestTimeout
-			first := submit(seq, ctx, sign(10, 100), params)
+			first := submit(seq, context.Background(), sign(10, 100), params)
 			waitForQueuedTxCount(t, seq, 1)
 			item := <-seq.txQueue
-			if tc.cancelCaller {
-				cancel()
-			}
-			if res := awaitResult(t, first, "first submission"); !errors.Is(res, tc.wantErr) {
-				t.Fatalf("first submission = %v, want %v", res, tc.wantErr)
+			if res := awaitResult(t, first, "first submission"); !errors.Is(res, context.DeadlineExceeded) {
+				t.Fatalf("first submission = %v, want context.DeadlineExceeded", res)
 			}
 
 			waitForPendingTxsLen(t, seq, 0)
+			if cause := context.Cause(item.ctx); !errors.Is(cause, tc.wantCause) {
+				t.Errorf("expired item ctx cause = %v, want %v", cause, tc.wantCause)
+			}
 			config.QueueTimeout = DefaultSequencerConfig.QueueTimeout
 			second := submit(seq, context.Background(), sign(11, 110), completion)
 			waitForQueuedTxCount(t, seq, 1)
-			// Returning the stale copy only now shows that giving up freed the nonce, not the return.
-			item.returnResult(nil)
+			// Returning the expired copy only now shows that its deadline freed the nonce, not its return.
+			item.returnResult(item.ctx.Err())
 			item = <-seq.txQueue
 			item.returnResult(nil)
 			if res := awaitResult(t, second, "resubmission"); res != nil {
-				t.Errorf("same-nonce tx after the first handler gave up = %v, want nil", res)
+				t.Errorf("same-nonce tx after the first item expired = %v, want nil", res)
 			}
 		})
 	}
