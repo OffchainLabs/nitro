@@ -5,11 +5,13 @@ package arbtest
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"math/big"
 	"testing"
 	"time"
 
+	"github.com/andybalholm/brotli"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -22,6 +24,58 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
+
+func TestBatchPosterKeepsUp(t *testing.T) {
+	t.Skip("This test is for manual inspection and would be unreliable in CI even if automated")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder.nodeConfig.BatchPoster.CompressionLevel = brotli.BestCompression
+	builder.nodeConfig.BatchPoster.MaxDelay = time.Hour
+	builder.execConfig.RPC.RPCTxFeeCap = 1000.
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	builder.L2Info.GasPrice = big.NewInt(100e9)
+
+	go func() {
+		data := make([]byte, 90000)
+		_, err := rand.Read(data)
+		if goroutineErrorf(t, ctx, cancel, err, "rand.Read failed: %v", err) {
+			return
+		}
+		for ctx.Err() == nil {
+			gas := builder.L2Info.TransferGas + 20000*uint64(len(data))
+			tx := builder.L2Info.PrepareTx("Faucet", "Faucet", gas, common.Big0, data)
+			err = builder.L2.Client.SendTransaction(ctx, tx)
+			if goroutineErrorf(t, ctx, cancel, err, "SendTransaction failed: %v", err) {
+				return
+			}
+			_, err := builder.L2.EnsureTxSucceeded(tx)
+			if goroutineErrorf(t, ctx, cancel, err, "EnsureTxSucceeded failed: %v", err) {
+				return
+			}
+		}
+	}()
+
+	start := time.Now()
+	for {
+		time.Sleep(time.Second)
+		batches, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchCount()
+		Require(t, err)
+		if batches == 0 {
+			continue
+		}
+		postedMessages, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchMessageCount(batches - 1)
+		Require(t, err)
+		haveMessages, err := builder.L2.ConsensusNode.TxStreamer.GetMessageCount()
+		Require(t, err)
+		duration := time.Since(start)
+		fmt.Printf("batches posted: %v over %v (%.2f batches/second)\n", batches, duration, float64(batches)/(float64(duration)/float64(time.Second)))
+		fmt.Printf("backlog: %v message\n", haveMessages-postedMessages)
+	}
+}
 
 func GetBatchCount(t *testing.T, builder *NodeBuilder) uint64 {
 	t.Helper()
