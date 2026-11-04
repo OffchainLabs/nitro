@@ -20,7 +20,6 @@ const NOISE_LEGEND: &str = "`±` is (max - min) / median over the runs.";
 const MARKS_LEGEND: &str = "**bold**: beyond the metric's threshold. \
 `~`: either side's noise exceeds the threshold, delta not meaningful.";
 
-/// One stage of a report: heading, quoted lines, metric table, notes under it.
 struct Section {
     title: String,
     quote: Vec<String>,
@@ -44,7 +43,7 @@ pub fn render_record(record: &BenchRecord) -> String {
         Section {
             title: format!("`{corpus}` · {} runs", run.result.samples.len()),
             quote: vec![format!("`{}`", run.command)],
-            table: table(&["Metric", "median"], rows),
+            table: markdown_table(&["Metric", "median"], rows),
             notes: vec![],
         }
     });
@@ -58,8 +57,8 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
         first.commit, first.date, second.commit, second.date, first.setup
     );
     let mut sections = vec![];
-    let mut only_in_a = BTreeMap::new();
-    let mut only_in_b = BTreeMap::new();
+    let mut only_in_baseline = BTreeMap::new();
+    let mut only_in_current = BTreeMap::new();
     for stage in &comparison.stages {
         match stage {
             StageComparison::Compared {
@@ -91,19 +90,19 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
                 sections.push(Section {
                     title: format!("`{corpus}` · {first_repetitions} vs {second_repetitions} runs"),
                     quote,
-                    table: table(&["Metric", "baseline", "current", "delta"], rows),
+                    table: markdown_table(&["Metric", "baseline", "current", "delta"], rows),
                     notes: metric_notes(metrics),
                 });
             }
             StageComparison::OnlyInFirst {
                 stage: BenchStage::Synthetic { corpus, digest },
             } => {
-                only_in_a.insert(corpus, digest);
+                only_in_baseline.insert(corpus, digest);
             }
             StageComparison::OnlyInSecond {
                 stage: BenchStage::Synthetic { corpus, digest },
             } => {
-                only_in_b.insert(corpus, digest);
+                only_in_current.insert(corpus, digest);
             }
         }
     }
@@ -111,7 +110,7 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
     if sections.is_empty() {
         trailer.push("No stage in common, nothing compared.".into());
     }
-    trailer.extend(stage_notes(only_in_a, only_in_b));
+    trailer.extend(stage_notes(only_in_baseline, only_in_current));
     let legend: &[&str] = if sections.is_empty() {
         &[]
     } else {
@@ -126,36 +125,36 @@ fn render(
     trailer: Vec<String>,
     legend: &[&str],
 ) -> String {
-    let mut s = String::new();
-    let _ = writeln!(s, "{header}");
+    let mut report = String::new();
+    let _ = writeln!(report, "{header}");
     for section in sections {
-        let _ = writeln!(s);
-        let _ = writeln!(s, "#### {}", section.title);
+        let _ = writeln!(report);
+        let _ = writeln!(report, "#### {}", section.title);
         if !section.quote.is_empty() {
-            let _ = writeln!(s);
+            let _ = writeln!(report);
             for line in &section.quote {
-                let _ = writeln!(s, "> {line}");
+                let _ = writeln!(report, "> {line}");
             }
         }
-        let _ = writeln!(s);
-        let _ = writeln!(s, "{}", section.table);
+        let _ = writeln!(report);
+        let _ = writeln!(report, "{}", section.table);
         if !section.notes.is_empty() {
-            let _ = writeln!(s);
-            let _ = writeln!(s, "{}", section.notes.join("\n"));
+            let _ = writeln!(report);
+            let _ = writeln!(report, "{}", section.notes.join("\n"));
         }
     }
     if !trailer.is_empty() {
-        let _ = writeln!(s);
-        let _ = writeln!(s, "{}", trailer.join("\n"));
+        let _ = writeln!(report);
+        let _ = writeln!(report, "{}", trailer.join("\n"));
     }
     if !legend.is_empty() {
-        let _ = writeln!(s);
-        let _ = writeln!(s, "{}", legend.join(" "));
+        let _ = writeln!(report);
+        let _ = writeln!(report, "{}", legend.join(" "));
     }
-    s
+    report
 }
 
-fn table(header: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> Table {
+fn markdown_table(header: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> Table {
     let mut table = Table::new();
     table.load_preset(ASCII_MARKDOWN).set_header(header);
     for row in rows {
@@ -164,7 +163,6 @@ fn table(header: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> Table 
     table
 }
 
-/// Median with its noise floor, padded so the `±` lines up down the column.
 fn measurement(statistic: &MetricStatistic) -> String {
     if statistic.median == 0.0 {
         return "`0`".into();
@@ -180,16 +178,16 @@ fn noise(statistic: &MetricStatistic) -> f64 {
     (statistic.max - statistic.min) / statistic.median
 }
 
-fn delta(a: &MetricStatistic, b: &MetricStatistic, threshold: f64) -> String {
-    if a.median == 0.0 || b.median == 0.0 {
+fn delta(baseline: &MetricStatistic, current: &MetricStatistic, threshold: f64) -> String {
+    if baseline.median == 0.0 || current.median == 0.0 {
         return String::new();
     }
-    let delta = (b.median - a.median) / a.median;
+    let delta = (current.median - baseline.median) / baseline.median;
     let mut cell = format!("{:+.1}%", delta * 100.0).replace("-0.0%", "+0.0%");
     if delta.abs() > threshold {
         cell = format!("**{cell}**");
     }
-    if noise(a) > threshold || noise(b) > threshold {
+    if noise(baseline) > threshold || noise(current) > threshold {
         cell.push_str(" ~");
     }
     cell
@@ -218,27 +216,30 @@ fn metric_notes(metrics: &BTreeMap<String, MetricComparison>) -> Vec<String> {
 
 /// Same corpus on both sides means its inputs changed.
 fn stage_notes(
-    only_in_a: BTreeMap<&String, &String>,
-    mut only_in_b: BTreeMap<&String, &String>,
+    only_in_baseline: BTreeMap<&String, &String>,
+    mut only_in_current: BTreeMap<&String, &String>,
 ) -> Vec<String> {
-    let mut notes: Vec<String> = only_in_a
+    let mut notes: Vec<String> = only_in_baseline
         .into_iter()
-        .map(|(corpus, digest_a)| match only_in_b.remove(corpus) {
-            Some(digest_b) => {
-                format!("- `{corpus}` inputs changed: `{digest_a}` vs `{digest_b}`")
-            }
-            None => format!("- `{corpus}` only in baseline"),
-        })
+        .map(
+            |(corpus, baseline_digest)| match only_in_current.remove(corpus) {
+                Some(current_digest) => {
+                    format!(
+                        "- `{corpus}` inputs changed: `{baseline_digest}` vs `{current_digest}`"
+                    )
+                }
+                None => format!("- `{corpus}` only in baseline"),
+            },
+        )
         .collect();
     notes.extend(
-        only_in_b
+        only_in_current
             .keys()
             .map(|corpus| format!("- `{corpus}` only in current")),
     );
     notes
 }
 
-/// One decimal below 10%, none above.
 fn percent(ratio: f64) -> String {
     let value = ratio * 100.0;
     if value < 9.95 {
@@ -248,7 +249,6 @@ fn percent(ratio: f64) -> String {
     }
 }
 
-/// Rounded to `SIGNIFICANT_DIGITS`, with an SI prefix, no unit.
 fn si(value: f64) -> String {
     if value == 0.0 {
         return "0".into();
@@ -270,6 +270,8 @@ fn si(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{from_value, json};
+
     use super::*;
     use crate::{
         record::{Provenance, StageRun},
@@ -316,7 +318,7 @@ mod tests {
     #[test]
     fn notes_and_command_diff() {
         let definitions: MetricDefinitions =
-            serde_json::from_value(serde_json::json!({ "threshold": 0.1, "metrics": [] })).unwrap();
+            from_value(json!({ "threshold": 0.1, "metrics": [] })).unwrap();
         let provenance = |commit: &str| Provenance {
             commit: commit.into(),
             setup: "local".into(),
@@ -424,7 +426,7 @@ mod tests {
             }],
         };
         let definitions: MetricDefinitions =
-            serde_json::from_value(serde_json::json!({ "threshold": 0.1, "metrics": [] })).unwrap();
+            from_value(json!({ "threshold": 0.1, "metrics": [] })).unwrap();
         let report = render_comparison(&comparison, &definitions);
         assert!(
             report.contains("No stage in common, nothing compared."),

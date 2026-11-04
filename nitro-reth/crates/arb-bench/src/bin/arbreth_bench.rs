@@ -3,6 +3,7 @@
 //! arbreth-bench CLI.
 
 use std::{
+    fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
 };
@@ -179,7 +180,6 @@ struct BenchCommand {
     genesis: PathBuf,
     #[arg(long, default_value = "record.json")]
     out: PathBuf,
-    /// Also render the record as markdown.
     #[arg(long)]
     report: Option<PathBuf>,
 }
@@ -190,7 +190,6 @@ struct BenchCompareCommand {
     second: PathBuf,
     #[arg(long, default_value = "compare.json")]
     out: PathBuf,
-    /// Also render the comparison as markdown, thresholds from `bench/metrics`.
     #[arg(long)]
     report: Option<PathBuf>,
 }
@@ -495,7 +494,7 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let Some(report) = cmd.report {
-        std::fs::write(&report, bench::render_record(&record))?;
+        fs::write(&report, bench::render_record(&record))?;
         println!("{}", report.display());
     }
     Ok(())
@@ -513,7 +512,7 @@ fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
     write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let (Some(report), Some(definitions)) = (cmd.report, definitions) {
-        std::fs::write(&report, bench::render_comparison(&comparison, &definitions))?;
+        fs::write(&report, bench::render_comparison(&comparison, &definitions))?;
         println!("{}", report.display());
     }
     Ok(())

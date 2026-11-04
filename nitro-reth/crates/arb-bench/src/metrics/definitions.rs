@@ -33,23 +33,6 @@ pub enum MetricDefinition {
     },
 }
 
-impl MetricDefinitions {
-    pub fn from_path(path: &Path) -> eyre::Result<Self> {
-        let bytes = std::fs::read(path)
-            .map_err(|e| eyre::eyre!("read metric definitions {}: {e}", path.display()))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| eyre::eyre!("parse metric definitions {}: {e}", path.display()))
-    }
-
-    pub fn threshold(&self, metric: &str) -> f64 {
-        self.metrics
-            .iter()
-            .find(|definition| definition.produces(metric))
-            .and_then(MetricDefinition::threshold)
-            .unwrap_or(self.threshold)
-    }
-}
-
 impl MetricDefinition {
     fn produces(&self, metric: &str) -> bool {
         match self {
@@ -69,13 +52,32 @@ impl MetricDefinition {
     }
 }
 
+impl MetricDefinitions {
+    pub fn from_path(path: &Path) -> eyre::Result<Self> {
+        let bytes = std::fs::read(path)
+            .map_err(|e| eyre::eyre!("read metric definitions {}: {e}", path.display()))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|e| eyre::eyre!("parse metric definitions {}: {e}", path.display()))
+    }
+
+    pub fn threshold(&self, metric: &str) -> f64 {
+        self.metrics
+            .iter()
+            .find(|definition| definition.produces(metric))
+            .and_then(MetricDefinition::threshold)
+            .unwrap_or(self.threshold)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::{from_value, json};
+
     use super::*;
 
     #[test]
     fn threshold_by_recorded_metric_name() {
-        let definitions: MetricDefinitions = serde_json::from_value(serde_json::json!({
+        let definitions: MetricDefinitions = from_value(json!({
             "threshold": 0.1,
             "metrics": [
                 { "kind": "series", "name": "rss" },
