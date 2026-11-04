@@ -119,17 +119,17 @@ type AssertionCreatedInfo struct {
 	BeforeState         rollupgen.AssertionState
 	AfterState          rollupgen.AssertionState
 	// Generation is the generation of the contracts that emitted this
-	// assertion's log. It selects which config the children are judged by:
-	// v3_2_0 uses InboxMaxCount, mel0 uses TargetParentChainBlockHash.
+	// assertion's AssertionCreated event. It says which config field is set:
+	// InboxMaxCount for v3_2_0, TargetParentChainBlockHash for mel0.
 	Generation ContractGeneration
-	// InboxMaxCount is the sequencer inbox position a child of this assertion
-	// is expected to reach, the nextInboxPosition of the v3_2_0 config this
-	// assertion recorded; a child that stops short is an overflow assertion.
-	// It is nil for a mel0 assertion.
+	// InboxMaxCount is the inbox position a child of this assertion must
+	// reach. It is the nextInboxPosition of the v3_2_0 config this assertion
+	// stores. A child that stops short of it is an overflow assertion. It is
+	// nil for a mel0 assertion.
 	InboxMaxCount *big.Int
 	// TargetParentChainBlockHash is the parent chain block a child of this
-	// assertion extracts messages up to, from the mel0 config this assertion
-	// recorded. It is zero for a v3_2_0 assertion.
+	// assertion must target. It is the targetParentChainBlockHash of the mel0
+	// config this assertion stores. It is zero for a v3_2_0 assertion.
 	TargetParentChainBlockHash common.Hash
 	AfterInboxBatchAcc         common.Hash
 	AssertionHash              AssertionHash

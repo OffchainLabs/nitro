@@ -89,9 +89,9 @@ type AssertionChain struct {
 	backend   protocol.ChainBackend
 	rollup    *rollupgen.RollupCore
 	userLogic *rollupgen.RollupUserLogic
-	// rollupCodecs holds one codec per contract generation. A write selects
-	// the codec of its parent's generation, since the rollup judges a child
-	// by the parent's config type.
+	// rollupCodecs holds one codec per contract generation. A write uses the
+	// codec of the parent assertion's generation, because the rollup checks a
+	// child against its parent's config.
 	rollupCodecs                             map[protocol.ContractGeneration]rollupCodec
 	txOpts                                   *bind.TransactOpts
 	rollupAddr                               common.Address
@@ -235,9 +235,7 @@ func NewAssertionChain(
 		}
 		chain.rollupCodecs[gen] = codec
 	}
-	// chalManagerAddr is the manager the rollup's challengeManager() view named
-	// when the caller read it. It is taken to be a v3_2_0 manager until the
-	// manager is selected per assertion from the parent's config.
+	// The adapter is built for the v3_2_0 challenge manager, which a pre-MEL rollup's challengeManager() view names.
 	specChallengeManager, err := NewSpecChallengeManager(
 		ctx,
 		chain.chalManagerAddr,
@@ -614,7 +612,7 @@ func (a *AssertionChain) createAndStakeOnAssertion(
 	if err != nil {
 		return nil, err
 	}
-	if !hasUint64InboxMaxCount(parentAssertionCreationInfo) {
+	if !hasValidInboxMaxCount(parentAssertionCreationInfo) {
 		return nil, errors.New("prev assertion creation info inbox max count not a uint64")
 	}
 	if postState.GlobalState.Batch == 0 {
@@ -849,7 +847,7 @@ func (a *AssertionChain) ConfirmAssertionByChallengeWinner(
 	if err != nil {
 		return err
 	}
-	if !hasUint64InboxMaxCount(prevCreationInfo) {
+	if !hasValidInboxMaxCount(prevCreationInfo) {
 		return errors.New("assertion prev creation info inbox max count was not a uint64")
 	}
 	receipt, err := a.transact(ctx, a.backend, func(opts *bind.TransactOpts) (*types.Transaction, error) {
@@ -895,8 +893,8 @@ func (a *AssertionChain) SpecChallengeManager() protocol.SpecChallengeManager {
 	return a.specChallengeManager
 }
 
-// rollupCodecFor returns the codec that speaks the ABI the rollup expects for
-// a child of parent.
+// rollupCodecFor returns the codec for the writes that create or confirm a
+// child of parent.
 func (a *AssertionChain) rollupCodecFor(parent *protocol.AssertionCreatedInfo) (rollupCodec, error) {
 	codec, ok := a.rollupCodecs[parent.Generation]
 	if !ok {
@@ -905,11 +903,10 @@ func (a *AssertionChain) rollupCodecFor(parent *protocol.AssertionCreatedInfo) (
 	return codec, nil
 }
 
-// hasUint64InboxMaxCount reports whether parent carries the inbox max count
-// the v3_2_0 bindings need. A mel0 parent carries none and passes. The call
-// sites check this before any chain read, with the messages they have always
-// logged, which operators alert on; the codec's own check is a backstop.
-func hasUint64InboxMaxCount(parent *protocol.AssertionCreatedInfo) bool {
+// hasValidInboxMaxCount reports whether parent's InboxMaxCount is valid for
+// its contract generation: a v3_2_0 assertion must carry one that fits a
+// uint64; an assertion of any other generation carries none.
+func hasValidInboxMaxCount(parent *protocol.AssertionCreatedInfo) bool {
 	if parent.Generation != protocol.ContractGenerationV3_2_0 {
 		return true
 	}
