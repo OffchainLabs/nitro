@@ -18,7 +18,7 @@ const SIGNIFICANT_DIGITS: i32 = 3;
 const NOISE_LEGEND: &str = "`±` is (max - min) / median over the runs.";
 
 const MARKS_LEGEND: &str = "**bold**: beyond the metric's threshold. \
-`~`: a side's noise exceeds the threshold, delta not meaningful.";
+`~`: either side's noise exceeds the threshold, delta not meaningful.";
 
 /// One stage of a report: heading, quoted lines, metric table, notes under it.
 struct Section {
@@ -54,7 +54,7 @@ pub fn render_record(record: &BenchRecord) -> String {
 pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefinitions) -> String {
     let (first, second) = (&comparison.first, &comparison.second);
     let header = format!(
-        "a `{:.10}` {:.10} · b `{:.10}` {:.10} · setup `{}`",
+        "baseline `{:.10}` {:.10} · current `{:.10}` {:.10} · setup `{}`",
         first.commit, first.date, second.commit, second.date, first.setup
     );
     let mut sections = vec![];
@@ -84,14 +84,14 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
                 } else {
                     vec![
                         "Node command differs.".into(),
-                        format!("a: `{first_command}`"),
-                        format!("b: `{second_command}`"),
+                        format!("baseline: `{first_command}`"),
+                        format!("current: `{second_command}`"),
                     ]
                 };
                 sections.push(Section {
                     title: format!("`{corpus}` · {first_repetitions} vs {second_repetitions} runs"),
                     quote,
-                    table: table(&["Metric", "a", "b", "delta"], rows),
+                    table: table(&["Metric", "baseline", "current", "delta"], rows),
                     notes: metric_notes(metrics),
                 });
             }
@@ -185,7 +185,7 @@ fn delta(a: &MetricStatistic, b: &MetricStatistic, threshold: f64) -> String {
         return String::new();
     }
     let delta = (b.median - a.median) / a.median;
-    let mut cell = format!("{:+.1}%", (delta * 1000.0).round() / 10.0 + 0.0);
+    let mut cell = format!("{:+.1}%", delta * 100.0).replace("-0.0%", "+0.0%");
     if delta.abs() > threshold {
         cell = format!("**{cell}**");
     }
@@ -201,16 +201,16 @@ fn metric_notes(metrics: &BTreeMap<String, MetricComparison>) -> Vec<String> {
         .filter_map(|(name, metric)| match metric {
             MetricComparison::Compared { .. } => None,
             MetricComparison::OnlyInFirst { statistic } => {
-                Some(format!("- `{name}` only in a: {}", si(statistic.median)))
+                Some(format!("- `{name}` only in baseline: {}", si(statistic.median)))
             }
             MetricComparison::OnlyInSecond { statistic } => {
-                Some(format!("- `{name}` only in b: {}", si(statistic.median)))
+                Some(format!("- `{name}` only in current: {}", si(statistic.median)))
             }
             MetricComparison::Partial {
                 first_samples,
                 second_samples,
             } => Some(format!(
-                "- `{name}` missing in some runs: a {first_samples}, b {second_samples}"
+                "- `{name}` missing in some runs: baseline {first_samples}, current {second_samples}"
             )),
         })
         .collect()
@@ -227,13 +227,13 @@ fn stage_notes(
             Some(digest_b) => {
                 format!("- `{corpus}` inputs changed: `{digest_a}` vs `{digest_b}`")
             }
-            None => format!("- `{corpus}` only in a"),
+            None => format!("- `{corpus}` only in baseline"),
         })
         .collect();
     notes.extend(
         only_in_b
             .keys()
-            .map(|corpus| format!("- `{corpus}` only in b")),
+            .map(|corpus| format!("- `{corpus}` only in current")),
     );
     notes
 }
@@ -365,11 +365,11 @@ mod tests {
         };
         let report = render_comparison(&comparison, &definitions);
         for line in [
-            "a `aaaaaaaaaa` 2026-11-03 · b `bbbbbbbbbb` 2026-11-03 · setup `local`",
+            "baseline `aaaaaaaaaa` 2026-11-03 · current `bbbbbbbbbb` 2026-11-03 · setup `local`",
             "#### `synthetic/x/short` · 3 vs 1 runs",
-            "> a: `arb-reth node`\n> b: `arb-reth node --flag`",
-            "- `cpu` only in a: 2.00\n- `rss` missing in some runs: a 1, b 3",
-            "- `synthetic/y/short` inputs changed: `keccak256:1` vs `keccak256:2`\n- `synthetic/z/short` only in a",
+            "> baseline: `arb-reth node`\n> current: `arb-reth node --flag`",
+            "- `cpu` only in baseline: 2.00\n- `rss` missing in some runs: baseline 1, current 3",
+            "- `synthetic/y/short` inputs changed: `keccak256:1` vs `keccak256:2`\n- `synthetic/z/short` only in baseline",
             MARKS_LEGEND,
         ] {
             assert!(report.contains(line), "missing {line:?} in:\n{report}");
@@ -431,7 +431,7 @@ mod tests {
             "{report}"
         );
         assert!(
-            report.contains("- `synthetic/x/short` only in b"),
+            report.contains("- `synthetic/x/short` only in current"),
             "{report}"
         );
         assert!(!report.contains(NOISE_LEGEND), "{report}");
