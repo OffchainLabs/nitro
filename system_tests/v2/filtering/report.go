@@ -22,16 +22,20 @@ import (
 	"github.com/offchainlabs/nitro/cmd/filtering-report/forwarder"
 	"github.com/offchainlabs/nitro/cmd/filtering-report/signer/signertest"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/sqsclient"
 )
 
+type reportService struct {
+	rpcURL   string
+	endpoint *forwarder.MockExternalEndpoint
+}
+
 // filteringReport starts a service for the node's filtered-tx reports. Its
-// forwarder signs each report and posts it to the returned endpoint.
-var filteringReport = systest.NewPreBuild(func(s *systest.PreBuildEnv) *forwarder.MockExternalEndpoint {
+// forwarder signs each report and posts it to the result's endpoint.
+var filteringReport = systest.NewPreBuild(func(s *systest.PreBuildEnv) reportService {
 	queue := &sqsclient.MockQueueClient{}
 	pair := signertest.NewSigningPair(s.T)
 	endpoint := forwarder.NewMockExternalEndpoint(s.T, pair.Verifier)
@@ -39,13 +43,17 @@ var filteringReport = systest.NewPreBuild(func(s *systest.PreBuildEnv) *forwarde
 	fwd := forwarder.NewTestForwarder(s.T, queue, nil, endpoint.URL(), pair.Signer)
 	fwd.Start(s.T.Context())
 	s.T.Cleanup(fwd.StopAndWait)
-	s.ExecConfig(func(c *gethexec.Config) {
-		c.TransactionFiltering.FilteringReportRPCClient.URL = stack.HTTPEndpoint()
-	})
-	return endpoint
+	return reportService{rpcURL: stack.HTTPEndpoint(), endpoint: endpoint}
 })
 
-var withReportedAddressFilter = systest.Compose(systest.WithAddressFilter(), systest.WithPreBuild(filteringReport))
+var withFilteringReport = systest.Compose(
+	systest.WithPreBuild(filteringReport),
+	systest.WithNodeConfig(func(c *systest.NodeConfig, env *systest.Env) {
+		c.Exec.TransactionFiltering.FilteringReportRPCClient.URL = filteringReport.Get(env).rpcURL
+	}),
+)
+
+var withReportedAddressFilter = systest.Compose(systest.WithAddressFilter(), withFilteringReport)
 
 func init() {
 	systest.Test(testRunAddressFilterTopLevelDeployment, withReportedAddressFilter)
@@ -67,7 +75,7 @@ type innerCall struct {
 
 func testRunAddressFilter(c innerCall) systest.Scenario {
 	return func(env *systest.Env) {
-		endpoint := filteringReport.Get(env)
+		endpoint := filteringReport.Get(env).endpoint
 
 		auth := env.L2.TransactOpts("Owner")
 		_, caller := deployAddressFilterTest(env, &auth)
@@ -100,7 +108,7 @@ func testRunAddressFilter(c innerCall) systest.Scenario {
 }
 
 func testRunAddressFilterTopLevelDeployment(env *systest.Env) {
-	endpoint := filteringReport.Get(env)
+	endpoint := filteringReport.Get(env).endpoint
 
 	senderAddr := env.L2.Info.GetAddress("Owner")
 	senderNonce, err := env.L2.Client.NonceAt(env.Ctx, senderAddr, nil)

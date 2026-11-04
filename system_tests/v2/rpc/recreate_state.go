@@ -30,8 +30,7 @@ import (
 // #nosec G115
 var depthGasLimit = int64(256 * util.NormalizeL2GasForL1GasInitial(800_000, params.GWei))
 
-var hashSmallBlocksOpts = systest.Compose(
-	systest.WithStateScheme(systest.StateSchemeHash),
+var smallBlocksOpts = systest.Compose(
 	systest.WithoutChainOwner(),
 	systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 		cfg.Exec.Sequencer.MaxBlockSpeed = 5 * time.Millisecond
@@ -40,7 +39,8 @@ var hashSmallBlocksOpts = systest.Compose(
 )
 
 var recreateStateOpts = systest.Compose(
-	hashSmallBlocksOpts,
+	smallBlocksOpts,
+	systest.WithStateScheme(systest.StateSchemeHash),
 	systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 		cfg.Exec.Caching.Archive = true
 		// disable trie/Database.cleans cache, so as states removed from ChainDb won't be cached there
@@ -85,7 +85,7 @@ func init() {
 }
 
 var gettingStateOpts = systest.Compose(
-	hashSmallBlocksOpts,
+	smallBlocksOpts,
 	systest.WithL1(),
 	systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 		cfg.Exec.Caching.SnapshotCache = 0 // disable snapshots
@@ -114,7 +114,8 @@ func testRecreateStateForRPC(wantErr error) systest.Scenario {
 
 		balance, err := env.L2.Client.BalanceAt(env.Ctx, user2, lastBlockBig)
 		if wantErr != nil {
-			env.ErrorContains(err, wantErr.Error())
+			env.Error(err)
+			env.Equal(wantErr.Error(), err.Error())
 			return
 		}
 		env.Require(err)

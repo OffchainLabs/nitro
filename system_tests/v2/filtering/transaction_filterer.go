@@ -13,15 +13,19 @@ import (
 	"github.com/offchainlabs/nitro/cmd/transaction-filterer/api"
 	"github.com/offchainlabs/nitro/cmd/transaction-filterer/pruner"
 	"github.com/offchainlabs/nitro/cmd/transaction-filterer/submitter"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// transactionFilterer starts a transaction-filterer service and points the
-// sequencer at it. Once the scenario hands it a sequencer client, the service
-// adds each hash the delayed sequencer halts on to the onchain filter as Filterer.
-var transactionFilterer = systest.NewPreBuild(func(s *systest.PreBuildEnv) *submitter.Submitter {
+type filtererService struct {
+	sub    *submitter.Submitter
+	rpcURL string
+}
+
+// transactionFilterer starts a transaction-filterer service. Once the scenario
+// hands it a sequencer client, the service adds each hash the delayed sequencer
+// halts on to the onchain filter as Filterer.
+var transactionFilterer = systest.NewPreBuild(func(s *systest.PreBuildEnv) filtererService {
 	s.L2Info.GenerateAccount("Filterer")
 	opts := s.L2Info.GetDefaultTransactOpts("Filterer", s.Ctx)
 	sub := submitter.New(&opts, nil)
@@ -37,14 +41,19 @@ var transactionFilterer = systest.NewPreBuild(func(s *systest.PreBuildEnv) *subm
 		s.T.Fatalf("start transaction-filterer stack: %v", err)
 	}
 	s.T.Cleanup(func() { _ = stack.Close() })
-	s.ExecConfig(func(c *gethexec.Config) {
-		c.TransactionFiltering.TransactionFiltererRPCClient.URL = stack.HTTPEndpoint()
-	})
-	return sub
+	return filtererService{sub: sub, rpcURL: stack.HTTPEndpoint()}
 })
 
+// withTransactionFilterer starts transactionFilterer and points the sequencer at it.
+var withTransactionFilterer = systest.Compose(
+	systest.WithPreBuild(transactionFilterer),
+	systest.WithNodeConfig(func(c *systest.NodeConfig, env *systest.Env) {
+		c.Exec.TransactionFiltering.TransactionFiltererRPCClient.URL = transactionFilterer.Get(env).rpcURL
+	}),
+)
+
 func init() {
-	systest.Test(testRunTransactionFiltererPruner, withFilteredDelayedSequencing, systest.WithPreBuild(transactionFilterer))
+	systest.Test(testRunTransactionFiltererPruner, withFilteredDelayedSequencing, withTransactionFilterer)
 }
 
 // startTransactionFilterer funds Filterer and makes it a transaction filterer, so
@@ -52,7 +61,7 @@ func init() {
 func startTransactionFilterer(env *systest.Env) *submitter.Submitter {
 	env.L2.TransferBalance("Owner", "Filterer", big.NewInt(1e18))
 	env.L2.AddTransactionFilterer("Filterer")
-	return transactionFilterer.Get(env)
+	return transactionFilterer.Get(env).sub
 }
 
 // testRunTransactionFiltererPruner checks that the pruner removes an onchain filter

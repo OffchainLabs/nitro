@@ -64,9 +64,7 @@ type overrides struct {
 	Followers    []nodeSpec
 	L3Followers  []nodeSpec
 	preBuilds    []preBuilder
-	// preBuilt holds what each of preBuilds returned.
-	preBuilt    map[any]any
-	coordinator *coordinatorSpec
+	coordinator  *coordinatorSpec
 }
 
 // buildNode constructs the node layout selected by e.Spec.Topology and e.Spec.L3
@@ -84,9 +82,9 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	t.Helper()
 	switch e.Spec.Topology {
 	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, &overrides)
+		return buildL2Node(t, ctx, e, overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, &overrides)
+		return buildL1L2Node(t, ctx, e, overrides)
 	case TopologyMultiNode:
 		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
@@ -95,22 +93,21 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	}
 }
 
-// buildL2Node spins up the sequencer of a test with no parent chain. overrides gains
-// the pre-builds' config mutators, which the followers apply too.
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
+// buildL2Node spins up the sequencer of a test with no parent chain.
+func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	chainConfig := chainConfigFor(t, spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
+	e.startPreBuilds(ctx, overrides.preBuilds, l2Info)
 	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL2Test(), nil)
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,

@@ -34,7 +34,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 	if spec.parentChain {
 		buildSequencer = buildL1L2Node
 	}
-	seqCleanup := buildSequencer(t, ctx, env, &overrides)
+	seqCleanup := buildSequencer(t, ctx, env, overrides)
 	var parentInfo *arbtest.BlockchainTestInfo
 	var rollup *chaininfo.RollupAddresses
 	if env.L1 != nil {
@@ -233,7 +233,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	if err != nil {
 		t.Fatalf("systest: sequencer init message: %v", err)
 	}
-	reth, release := followerExecs.acquire(t, ctx, spec.FollowerExec, initMsg)
+	reth, release := followerExecs.acquire(t, ctx, spec.FollowerExec, initMsg, &env.L2.boot.initData, env.L2.boot.arbOSInit)
 	rb := rollbackGuard{e: env}
 	rb.stage(release)
 	defer rb.run()

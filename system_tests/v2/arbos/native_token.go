@@ -107,9 +107,9 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 
 	// tries to mint and burn without being a native token owner
 	_, err = arbNativeTokenManager.MintNativeToken(&authOwner, big.NewInt(100))
-	env.ErrorContains(err, "execution reverted", "expected minting to fail")
+	env.RevertedWith(err, "", "expected minting to fail")
 	_, err = arbNativeTokenManager.BurnNativeToken(&authOwner, big.NewInt(100))
-	env.ErrorContains(err, "execution reverted", "expected burning to fail")
+	env.RevertedWith(err, "", "expected burning to fail")
 
 	// funds the native token owner
 	tx := env.L2.Info.PrepareTx("Owner", nativeTokenOwnerName, env.L2.Info.TransferGas, big.NewInt(500000000000000000), nil)
@@ -142,7 +142,7 @@ func testRunArbNativeTokenManager(env *systest.Env) {
 	env.Require(err)
 	authNativeTokenOwner.Value = big.NewInt(100)
 	_, err = arbSys.SendTxToL1(&authNativeTokenOwner, common.Address{}, []byte{})
-	env.ErrorContains(err, "execution reverted", "expected sending L2 to L1 value to fail")
+	env.RevertedWith(err, "", "expected sending L2 to L1 value to fail")
 
 	// After clearing the native token owners, sending L2 to L1 value should
 	// work again.
@@ -174,7 +174,7 @@ func testRunNativeTokenManagementDisabledByDefault(env *systest.Env) {
 
 	// attempts to add native token owners before the feature is enabled
 	_, err = arbOwner.AddNativeTokenOwner(&authOwner, nativeTokenOwnerAddr)
-	env.ErrorContains(err, "execution reverted", "expected adding native token owner to fail")
+	env.RevertedWith(err, "", "expected adding native token owner to fail")
 
 	now := time.Now()
 	// #nosec G115
@@ -186,7 +186,7 @@ func testRunNativeTokenManagementDisabledByDefault(env *systest.Env) {
 
 	// attempts to enable the feature too early (6 days from now, instead of 7)
 	_, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, sixDaysFromNow)
-	env.ErrorContains(err, "execution reverted", "expected enabling native token management to fail")
+	env.RevertedWith(err, "", "expected enabling native token management to fail")
 
 	// succeeds to enable the feature enough in the future (8 days from now)
 	env.L2.Succeeds(arbOwner.SetNativeTokenManagementFrom(&authOwner, eightDaysFromNow))
@@ -198,7 +198,7 @@ func testRunNativeTokenManagementDisabledByDefault(env *systest.Env) {
 	// fails to shorten the time to enable the feature if it is too close to
 	// the current time (6 days from now)
 	_, err = arbOwner.SetNativeTokenManagementFrom(&authOwner, sixDaysFromNow)
-	env.ErrorContains(err, "execution reverted", "expected enabling native token management to fail")
+	env.RevertedWith(err, "", "expected enabling native token management to fail")
 }
 
 func testRunArbNativeTokenManagerThroughSolidityContract(env *systest.Env) {
