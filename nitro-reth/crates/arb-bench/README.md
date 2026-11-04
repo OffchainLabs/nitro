@@ -146,9 +146,8 @@ back to the harness's own CPU time.
 
 ## CI workflows
 
-- `.github/workflows/bench-pr.yml` — PR gate, ABBA × 3 over `pr-gate` preset
-- `.github/workflows/bench-nightly.yml` — full short+medium matrix, daily
-- `.github/workflows/bench-soak.yml` — weekly endurance with rolling-window
-  monotonic-slowdown / RSS-growth detection
-- `.github/workflows/bench-release-gate.yml` — manual full-matrix sweep before
-  releases
+- `.github/workflows/_nitro-reth-bench-pr.yml`: PR gate, ABBA x 3 over the
+  `pr-gate` preset.
+- `.github/workflows/nitro-reth-bench.yml`: `/bench` comment on a PR runs the
+  synthetic stage on `nitro-reth-bench-synthetic`, compares against its
+  baseline and updates one comment with the report.
