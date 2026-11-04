@@ -185,7 +185,8 @@ func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt 
 	return receipt
 }
 
-// Reverts requires a sent tx to be mined and revert, with err as in Succeeds.
+// Reverts requires a sent tx to be mined and revert, with err as in Succeeds. To check
+// the revert reason, pass the receipt to arbutil.DetailTxError.
 func (c *ChainHandle) Reverts(tx *types.Transaction, err error) *types.Receipt {
 	c.e.t.Helper()
 	c.requireSent(tx, err)

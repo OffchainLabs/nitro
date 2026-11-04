@@ -1,2 +1,2 @@
 ### Ignored
-- Correct the system tests v2 docs and teach staking, node internals, and state-scheme pins
+- Rewrite the system tests v2 README around the basics of running and adding tests
