@@ -12,7 +12,7 @@ import (
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 )
 
-func NewFakeS3(t *testing.T, bucket string, objects map[string][]byte) (string, gofakes3.Backend) {
+func NewFakeS3(t testing.TB, bucket string, objects map[string][]byte) (string, gofakes3.Backend) {
 	t.Helper()
 	backend := s3mem.New()
 	if err := backend.CreateBucket(bucket); err != nil {

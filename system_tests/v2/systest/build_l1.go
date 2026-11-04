@@ -85,13 +85,12 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 }
 
 // buildL1L2Node brings up an L1 parent chain, deploys the rollup, and starts a
-// sequencer L2 wired to it, filling e.L1 and e.L2. overrides gains the
-// pre-builds' config mutators, which the followers apply too.
-func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
+// sequencer L2 wired to it, filling e.L1 and e.L2.
+func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
-	chainConfig := chainConfigFor(t, spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, overrides)
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
@@ -106,17 +105,23 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	}
 
 	deployParams := rollupDeployParamsFor(t, ctx, spec, l1.info, l1.client)
-	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, overrides.RollupConfig)
+	rollupConfig := overrides.RollupConfig
+	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, rollupConfig)
+	registerRollup(l1.info, addresses)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, l1.info)
 	e.L1 = l1.handle(e)
 	e.L1.rollup = addresses
-	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
-	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+	e.L1.redeploy = func(t testing.TB, ctx context.Context) *chaininfo.RollupAddresses {
+		addresses, _ := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmModuleRoot, deployParams, true, rollupConfig)
+		return addresses
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL1Test(), addresses)
+	l2Info := newL2Info(t, chainConfig, overrides.InitData)
+	e.startPreBuilds(ctx, overrides.preBuilds, l2Info)
+	if overrides.coordinator != nil {
+		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
+	}
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL1Test(), addresses)
 	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
 	// unreliable on Amsterdam.
 	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
@@ -296,7 +301,7 @@ func rollupDeployParamsFor(
 // deployRollup deploys the BOLD rollup contracts and returns the rollup addresses
 // plus the parsed init message read back from the parent chain's inbox.
 func deployRollup(
-	t *testing.T,
+	t testing.TB,
 	ctx context.Context,
 	parentInfo *arbtest.BlockchainTestInfo,
 	parentClient *ethclient.Client,
@@ -392,14 +397,29 @@ func deployRollup(
 		DeployedAt:             boldAddresses.DeployedAt,
 	}
 
-	parentInfo.SetContract("Bridge", addresses.Bridge)
-	parentInfo.SetContract("SequencerInbox", addresses.SequencerInbox)
-	parentInfo.SetContract("Inbox", addresses.Inbox)
-	parentInfo.SetContract("UpgradeExecutor", addresses.UpgradeExecutor)
-
 	initMsg, err := nitroinit.GetConsensusParsedInitMsg(ctx, true, chainConfig.ChainID, parentClient, addresses, chainConfig)
 	if err != nil {
 		t.Fatalf("GetConsensusParsedInitMsg: %v", err)
 	}
 	return addresses, initMsg
+}
+
+// registerRollup names addresses' contracts in parentInfo, which is where
+// scenarios look up the run's rollup.
+func registerRollup(parentInfo *arbtest.BlockchainTestInfo, addresses *chaininfo.RollupAddresses) {
+	parentInfo.SetContract("Bridge", addresses.Bridge)
+	parentInfo.SetContract("SequencerInbox", addresses.SequencerInbox)
+	parentInfo.SetContract("Inbox", addresses.Inbox)
+	parentInfo.SetContract("UpgradeExecutor", addresses.UpgradeExecutor)
+}
+
+// DeployRollup deploys a second rollup for the run's chain with the run's deploy
+// settings, and leaves env.L1.Info naming the run's own rollup. A node reads the
+// second rollup once a Config hook sets the node's NodeConfig.Rollup.
+func DeployRollup(s *PreBuildEnv) chaininfo.RollupAddresses {
+	s.T.Helper()
+	if s.L1 == nil {
+		s.T.Fatalf("systest: DeployRollup needs a parent chain; register the test with WithL1()")
+	}
+	return *s.L1.redeploy(s.T, s.Ctx)
 }

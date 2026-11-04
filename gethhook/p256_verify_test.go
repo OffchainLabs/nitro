@@ -1,7 +1,7 @@
-// Copyright 2021-2026, Offchain Labs, Inc.
+// Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-package arbtest
+package gethhook
 
 import (
 	"testing"
@@ -9,12 +9,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
-
-	"github.com/offchainlabs/nitro/gethhook"
 )
 
 func TestP256VerifyEnabled(t *testing.T) {
-	gethhook.RequireHookedGeth()
 	for _, tc := range []struct {
 		stylusEnabled  bool
 		wantP256Verify bool

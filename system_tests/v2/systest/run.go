@@ -11,7 +11,6 @@ import (
 	"log"
 	"math"
 	"os"
-	"reflect"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -134,57 +133,6 @@ func runPackage(t *testing.T, pkgPath string, items []scheduledTest, run func(*t
 	if !ran {
 		t.Errorf("systest: package %s registered no tests", pkgPath)
 	}
-}
-
-// RunScenario runs every registration of scenario — each Named/matrix variant
-// the func was registered under, with its own options.
-//
-// Deprecated: register from init and use RunPackage.
-func RunScenario(t *testing.T, scenario Scenario) {
-	RunScenarios(t, []Scenario{scenario})
-}
-
-// RunScenarios schedules the registered tests through the same schedule the
-// runner uses, then runs those matching the given scenario funcs. Filters,
-// pins, and category gating are ignored; registered options (matrix,
-// WithValidation, …) are honored; dedupes by func.
-//
-// Deprecated: register from init and use RunPackage.
-func RunScenarios(t *testing.T, scenarios []Scenario) {
-	if os.Getenv("CI") != "" {
-		t.Skip("IDE wrapper: covered by TestRunner on CI")
-	}
-	sp := scheduleParams{AllCategories: true, DefaultStateScheme: envDefaultScheme()}
-	matched, missing := matchScenarios(schedule(sp), scenarios)
-	for _, item := range matched {
-		t.Run(item.Spec.Name, func(t *testing.T) { runOne(t, item) })
-	}
-	for _, p := range missing {
-		t.Errorf("systest: scenario %s not registered", runtime.FuncForPC(p).Name())
-	}
-}
-
-func matchScenarios(items []scheduledTest, scenarios []Scenario) (matched []scheduledTest, missing []uintptr) {
-	want := map[uintptr]bool{}
-	for _, s := range scenarios {
-		want[reflect.ValueOf(s).Pointer()] = true
-	}
-	ran := map[uintptr]bool{}
-	for _, item := range items {
-		p := reflect.ValueOf(item.Scenario).Pointer()
-		if !want[p] {
-			continue
-		}
-		ran[p] = true
-		matched = append(matched, item)
-	}
-	for _, s := range scenarios {
-		p := reflect.ValueOf(s).Pointer()
-		if !ran[p] {
-			missing = append(missing, p)
-		}
-	}
-	return matched, missing
 }
 
 func scheduleStats(items []scheduledTest) (skipped int) {
@@ -485,7 +433,7 @@ func goroutineStack(stacks []byte, id uint64) string {
 }
 
 // runCheck runs h in its own goroutine, so a failed assertion's Goexit ends only h.
-func runCheck(t testing.TB, env *Env, h Hook) {
+func runCheck(t testing.TB, env *Env, h checkFunc) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

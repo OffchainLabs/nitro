@@ -294,6 +294,25 @@ func TestNodeConfigRollupPointsOnlyItsOwnNodeAtAPreBuiltInbox(t *testing.T) {
 		WithFollower(Config(readStub))))
 }
 
+func TestDeployRollupGivesAFollowerItsOwnRollup(t *testing.T) {
+	second := NewPreBuild(DeployRollup)
+	readSecond := func(c *NodeConfig, env *Env) {
+		rollup := second.Get(env)
+		c.Rollup = &rollup
+	}
+	runOne(t, preBuildItem(func(env *Env) {
+		rollup, follower := second.Get(env), env.Followers()[0]
+		env.Equal(rollup.SequencerInbox, follower.Consensus().DeployInfo.SequencerInbox, "follower's inbox")
+		env.True(rollup.Rollup != env.L2.Config().Rollup.Rollup, "second rollup reuses the run's address")
+		env.Equal(env.L2.Config().Rollup.SequencerInbox, env.L1.Info.GetAddress("SequencerInbox"), "L1 info's inbox")
+		env.WaitForL1State("follower reads the second rollup's init message", func() bool {
+			count, err := follower.Consensus().InboxTracker.GetDelayedCount()
+			env.Require(err)
+			return count > 0
+		})
+	}, WithL1(), WithPreBuild(second), WithFollower(Config(readSecond))))
+}
+
 func TestStakingNodesTakeAccountsInNodeOrder(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
@@ -332,9 +351,9 @@ func TestSafeConfirmsOwnsEveryStakerAndItsExtraOwners(t *testing.T) {
 		opts []TestOption
 		want []string
 	}{
-		{"validator", []TestOption{WithStakingValidation(), WithFastConfirmation(ValidatorConfirms())}, []string{"Validator"}},
-		{"Safe of two stakers", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"Validator", "Validator2"}},
-		{"Safe without quorum", []TestOption{WithStakingValidation(), WithSafeFastConfirmationWithoutQuorum()}, []string{"Validator", "Validator2"}},
+		{"validator", []TestOption{WithFollower(Stakes()), WithFastConfirmation(ValidatorConfirms())}, []string{"Validator"}},
+		{"Safe of two stakers", []TestOption{WithFollower(Stakes()), WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(0))}, []string{"Validator", "Validator2"}},
+		{"Safe without quorum", []TestOption{WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(1))}, []string{"Validator", "Validator2"}},
 		{"Safe with a staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(2))},
 			[]string{"Validator", "Validator2", "Validator3", "Validator4"}},
 	}
@@ -376,35 +395,5 @@ func TestOnlyAConfirmingStakerFastConfirms(t *testing.T) {
 	}
 	if fastConfirms(Spec{stakers: 1}, 0) {
 		t.Error("a staker fast-confirms with no fast confirmer")
-	}
-}
-
-func TestSafeFastConfirmationAddsOnlyAResolver(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		opts []TestOption
-		want []string
-	}{
-		{"alone", []TestOption{WithSafeFastConfirmation()}, []string{"ResolveNodes"}},
-		{"beside a staking follower", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"MakeNodes", "ResolveNodes"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b := newBuilder()
-			b.name = "X"
-			Compose(tc.opts...)(b)
-			b.validate()
-			var got []string
-			for i, f := range b.followers {
-				c := &NodeConfig{Node: arbnode.ConfigDefaultL1NonSequencerTest()}
-				enableStaker(c, Spec{}, followerName("follower", i), i)
-				for _, hook := range f.config {
-					hook(c, nil)
-				}
-				got = append(got, c.Node.Staker.Strategy)
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("staker strategies = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }

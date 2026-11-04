@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, mem};
 
 use alloy_consensus::{Transaction, TransactionEnvelope, TxReceipt};
-use alloy_eips::eip2718::{Encodable2718, Typed2718};
+use alloy_eips::eip2718::{Decodable2718, Encodable2718, Typed2718};
 use alloy_evm::{
     Database, Evm, EvmFactory, RecoveredTx,
     block::{
@@ -602,12 +602,19 @@ where
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
-    pub fn next_scheduled_tx(&mut self) -> Result<Option<Vec<u8>>, BlockExecutionError> {
+    pub fn next_scheduled_tx(&mut self) -> Result<Option<R::Transaction>, BlockExecutionError>
+    where
+        R::Transaction: Decodable2718,
+    {
         while let Some(encoded) = self.redeem_queue.pop_front() {
-            let retry = decode_retry_tx(&encoded)
-                .ok_or_else(|| BlockExecutionError::msg("scheduled tx is not a retry tx"))?;
-            if self.retryable_exists(retry.ticket_id)? {
-                return Ok(Some(encoded));
+            let retry = R::Transaction::decode_2718(&mut &encoded[..])
+                .map_err(|_| BlockExecutionError::msg("scheduled tx is not decodable"))?;
+            let ticket_id = retry
+                .retry_tx_info()
+                .ok_or_else(|| BlockExecutionError::msg("scheduled tx is not a retry tx"))?
+                .ticket_id;
+            if self.retryable_exists(ticket_id)? {
+                return Ok(Some(retry));
             }
         }
         Ok(None)

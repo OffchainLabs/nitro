@@ -277,7 +277,7 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags systest --packages './system_tests/v2/systest'
           --timeout 20m --junitfile test-results/junit-systest-reth.xml
-          --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH -systest.arbos=60 -systest.follower-exec=${{ github.workspace }}/nitro-reth/target/release/arb-reth'
+          --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH,TooBigBatchGetsRejected,SimpleL3,TraceFilteredTxBalancedCallstack,MultiGasValidationReads -systest.arbos=60 -systest.follower-exec=${{ github.workspace }}/nitro-reth/target/release/arb-reth'
 
       - name: run v2 system tests (race)
         if: inputs.run-systest-race
@@ -345,12 +345,11 @@ jobs:
       # --------------------- CHALLENGE MODES ---------------------
 
       # Three shards balanced on measured time, not on what the tests are about:
-      # eight heavy TestChallengeProtocolBOLD* run serially at 5.3-6.3 min each,
+      # six heavy TestChallengeProtocolBOLD* run serially at 5.3-6.3 min each,
       # A and B name three apiece and C sweeps the rest, so a new TestChallenge*
       # still runs somewhere. C's --skip must list exactly the names A and B run,
-      # or a test is dropped or runs twice. The anchors are load-bearing:
-      # unanchored, TestChallengeProtocolBOLDReadInboxChallenge also matches
-      # ...ReadInboxChallengeWithExternalSigner, running it in two shards. Each
+      # or a test is dropped or runs twice. The anchors stop a name from matching
+      # a longer test name too, which would run that test in two shards. Each
       # pattern stays on one line because `run: >-` folds a newline into a space.
       - name: run challenge tests (A-batch)
         if: inputs.run-challenge-a
@@ -364,7 +363,7 @@ jobs:
         if: inputs.run-challenge-b
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
-          --run '^(TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
+          --run '^(TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDCustomDA_EvilDataEvilCert|TestChallengeProtocolBOLDWithRedisReadInboxChallenge)$'
           --timeout 70m $COVER
           --junitfile test-results/junit-challenge-b.xml
 
@@ -373,9 +372,18 @@ jobs:
         run: >-
           ${{ github.workspace }}/.github/workflows/gotestsum.sh --tags challengetest
           --run TestChallenge
-          --skip '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner|TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDReadInboxChallenge|TestChallengeProtocolBOLDStartStepChallenge)$'
+          --skip '^(TestChallengeProtocolBOLDCustomDA_UntrustedSignerCert|TestChallengeProtocolBOLDCustomDA_ValidCertClaimedInvalid|TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner|TestChallengeProtocolBOLDCustomDA_EvilDataGoodCert|TestChallengeProtocolBOLDCustomDA_EvilDataEvilCert|TestChallengeProtocolBOLDWithRedisReadInboxChallenge)$'
           --timeout 70m $COVER
           --junitfile test-results/junit-challenge-c.xml
+
+      - name: run v2 system tests (challenge)
+        if: inputs.run-challenge-c
+        run: >-
+          ${{ github.workspace }}/.github/workflows/gotestsum.sh
+          --tags systest --packages './system_tests/v2/systest'
+          --timeout 70m $COVER --coverprofile systests-v2-challenge.txt
+          --junitfile test-results/junit-systest-challenge.xml
+          --systest-args '-systest.categories=challenge -systest.matrix.state-scheme=hash,path'
 
       - name: run L3 challenge tests
         if: inputs.run-l3challenge
@@ -482,7 +490,7 @@ jobs:
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v7.0.0
         with:
           fail_ci_if_error: false
-          files: ./coverage.txt,./coverage-a.txt,./coverage-b.txt,./coverage-redis.txt,./systests-v2.txt,./systests-v2-rpc.txt
+          files: ./coverage.txt,./coverage-a.txt,./coverage-b.txt,./coverage-redis.txt,./systests-v2.txt,./systests-v2-rpc.txt,./systests-v2-challenge.txt
           verbose: false
           token: ${{ secrets.CODECOV_TOKEN }}
 

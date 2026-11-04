@@ -3,9 +3,8 @@
 //! Custom engine orchestrator builder that exposes the tree sender.
 //!
 //! This is a thin wrapper around reth's `EngineOrchestratorBuilder::build` pattern
-//! that also returns a clone of the tree sender channel, allowing our
-//! block producer to send `InsertExecutedBlock` and `ForkchoiceUpdated`
-//! directly to the engine tree for persistence.
+//! that also returns a clone of the tree sender channel, which the launcher uses
+//! to terminate the engine tree at shutdown.
 
 use std::sync::Arc;
 

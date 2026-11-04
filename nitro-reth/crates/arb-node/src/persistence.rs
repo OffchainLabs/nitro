@@ -13,7 +13,8 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded};
 use eyre::eyre;
 use reth_chain_state::ExecutedBlock;
 use reth_provider::{
-    DatabaseProviderFactory, ProviderFactory, SaveBlocksInput, providers::ProviderNodeTypes,
+    BlockNumReader, DatabaseProviderFactory, ProviderFactory, SaveBlocksInput,
+    providers::ProviderNodeTypes,
 };
 use reth_storage_api::{BlockExecutionWriter, DBProvider};
 use reth_storage_overlay::OverlayManager;
@@ -247,6 +248,11 @@ where
 
     fn unwind(&self, target_block_number: u64) -> Result<(), LauncherError> {
         let provider_rw = self.provider_factory.database_provider_rw()?;
+        // `remove_block_and_execution_above` panics when no block above the target is on disk,
+        // which happens when a Nitro reorg drops only blocks still in memory.
+        if provider_rw.last_block_number()? <= target_block_number {
+            return Ok(());
+        }
         provider_rw.remove_block_and_execution_above(target_block_number)?;
         provider_rw.commit()?;
         Ok(())
