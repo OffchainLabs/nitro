@@ -1210,42 +1210,27 @@ func TestQuiescentForTesting(t *testing.T) {
 	}
 }
 
-func TestPublishTransactionFreesNonceWhenQueueItemExpires(t *testing.T) {
+func TestPublishTransactionFreesNonceWhenSequencerStops(t *testing.T) {
 	seq, _ := newPublishTestSequencer(t)
+	seq.StopWaiter.Start(context.Background(), seq)
+	defer seq.StopWaiter.StopOnly()
 	tx := newTestAccount(t, seq)(10, 100)
 	completion := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}
 
-	result := submit(seq, context.Background(), tx, completion)
-	waitForQueuedTxCount(t, seq, 1)
-	item := <-seq.txQueue
-	item.returnResult(context.DeadlineExceeded)
-	if res := awaitResult(t, result, "expired submission"); !errors.Is(res, context.DeadlineExceeded) {
-		t.Fatalf("expired submission = %v, want context.DeadlineExceeded", res)
-	}
-	waitForPendingTxsLen(t, seq, 0)
-
-	resubmitted := submit(seq, context.Background(), tx, completion)
-	waitForQueuedTxCount(t, seq, 1)
-	item = <-seq.txQueue
-	item.returnResult(nil)
-	if res := awaitResult(t, resubmitted, "resubmission"); res != nil {
-		t.Errorf("resubmitting after the item expired = %v, want nil", res)
-	}
-}
-
-func TestReleaseWhenReturnedStopsWithCtx(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	released := make(chan struct{})
-	releaseWhenReturned(ctx, make(chan error), func() { close(released) })
-	select {
-	case <-released:
-		t.Fatal("released before the item returned or ctx was done")
-	default:
-	}
+	defer cancel()
+	result := submit(seq, ctx, tx, completion)
+	waitForQueuedTxCount(t, seq, 1)
+	// Drained but never returned: a stop path without failQueuedItems leaves such an item behind.
+	<-seq.txQueue
 	cancel()
-	select {
-	case <-released:
-	case <-time.After(5 * time.Second):
-		t.Fatal("release did not run after ctx was canceled")
+	if res := awaitResult(t, result, "canceled submission"); !errors.Is(res, context.Canceled) {
+		t.Fatalf("canceled submission = %v, want context.Canceled", res)
 	}
+	if err := publishForCompletion(seq, context.Background(), tx); !errors.Is(err, txpool.ErrAlreadyKnown) {
+		t.Fatalf("resubmitting while the drained item is held = %v, want ErrAlreadyKnown", err)
+	}
+
+	seq.StopWaiter.StopOnly()
+	waitForPendingTxsLen(t, seq, 0)
 }
