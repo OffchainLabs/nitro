@@ -362,20 +362,19 @@ func (h *L2Handle) HTTPEndpoint() string {
 	return h.stack.HTTPEndpoint()
 }
 
-// Internals returns the node's in-process objects, for what no method covers. A test that reads
-// Exec on a follower needs WithoutExternalFollower, because the external follower has none.
+// Internals returns the node's in-process objects, used when a test needs something the
+// handle's methods don't provide.
 func (h *L2Handle) Internals() NodeInternals {
 	return NodeInternals{Stack: h.stack, Exec: h.execNode}
 }
 
-// NodeInternals holds the geth-specific objects behind an L2 node.
+// NodeInternals holds geth-specific in-process objects on an L2 node.
 type NodeInternals struct {
 	Stack *node.Node
-	Exec  *gethexec.ExecutionNode // nil on the external execution client
+	Exec  *gethexec.ExecutionNode // nil for a follower that -systest.follower-exec runs on arb-reth
 }
 
-// Consensus returns the node's in-process consensus node, for what no method covers. Unlike
-// Internals, Consensus works on every execution client.
+// Consensus returns the node's in-process consensus node.
 func (h *L2Handle) Consensus() *arbnode.Node {
 	return h.consensus
 }
