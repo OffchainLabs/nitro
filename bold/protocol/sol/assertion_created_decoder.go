@@ -46,9 +46,9 @@ func AssertionCreatedTopics() []common.Hash {
 }
 
 // DecodeAssertionCreated decodes an AssertionCreated log of any contract
-// generation. It sets Generation from the log's topic0. A v3_2_0 log sets
-// InboxMaxCount; a mel0 log sets TargetParentChainBlockHash. The caller sets
-// CreationL1Block, which needs a chain read.
+// generation. It sets Generation from the log's topic0. A pre-MEL log sets
+// InboxMaxCount; a transitional or MEL0 log sets TargetParentChainBlockHash.
+// The caller sets CreationL1Block, which needs a chain read.
 func DecodeAssertionCreated(log types.Log) (*protocol.AssertionCreatedInfo, error) {
 	if len(log.Topics) == 0 {
 		return nil, ErrUnknownAssertionCreatedTopic

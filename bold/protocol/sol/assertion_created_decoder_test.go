@@ -64,7 +64,7 @@ func TestDecodeAssertionCreated_RejectsUnknownTopic(t *testing.T) {
 // Fixtures
 
 // createdFixture holds the values of one AssertionCreated event. It can build
-// the event in any generation's format.
+// the event in each of the three versions.
 type createdFixture struct {
 	assertionHash, parentHash          common.Hash
 	before, after                      rollupgen.AssertionState

@@ -102,8 +102,8 @@ func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash common
 }
 
 // fakeRollupBackend answers contract calls by method selector, returns its
-// logs for any filter query and records the query. Every other backend
-// method panics.
+// logs for any filter query and records the query, and answers HeaderByNumber
+// with a header of the requested number. Every other backend method panics.
 type fakeRollupBackend struct {
 	bind.ContractBackend
 	outputs map[[4]byte][]byte
