@@ -22,7 +22,7 @@
 // A test declares its nodes, and the topology and weight follow from them:
 //
 //   - the L2 sequencer alone, weight 1
-//   - a parent chain, from [WithL1] or an option that needs one, weight 2
+//   - a parent chain, from [WithL1] or an option that provides one, weight 2
 //   - an L2 follower from [WithFollower], weight 3, which reads the sequencer's
 //     feed when the test has no parent chain
 //
@@ -30,8 +30,9 @@
 // sets weight directly. [WithSequencer] and [WithFollower] take node options
 // such as [Validates] and [Config]. [WithNodeConfig] changes every node.
 //
-// [WithL3] adds an L3 sequencer on the L2 but not the L2's parent chain, and
-// [WithL3Follower] an L3 follower. Each L3 node adds 1 to the weight, up to 4.
+// [WithL3] adds an L3 sequencer whose parent chain is the L2. It requires an L1,
+// from [WithL1] or an option that provides one. [WithL3Follower] adds an L3
+// follower. Each L3 node adds 1 to the weight, up to 4.
 //
 // The L1 is a separate process running the pinned upstream geth for the
 // NITRO_TEST_L1_FORK preset in l1-forks.json.
