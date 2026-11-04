@@ -744,14 +744,14 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	resultChan := make(chan submissionResult, 2)
 	// Not deferred: only the exits that give up on tx may free its nonce before the queue item
 	// closes resultChan.
-	release, giveUp, err := s.holdNonce(config, tx, resultChan)
+	releaseNonce, giveUpWaitingForResult, err := s.holdNonce(config, tx, resultChan)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer releaseNonce()
 	err = s.publishTransactionToQueue(queueCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
-		giveUp()
+		giveUpWaitingForResult()
 		return nil, err
 	}
 
@@ -777,10 +777,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		}
 		return res.Receipt, nil
 	case <-waitCtx.Done():
-		giveUp()
+		giveUpWaitingForResult()
 		return nil, waitCtx.Err()
 	case <-abortCtx.Done():
-		giveUp()
+		giveUpWaitingForResult()
 		// We use abortCtx here and not queueCtx, because the QueueTimeout only applies to the background queue.
 		// We want to give the background queue as much time as possible to make a response.
 		err := abortCtx.Err()
@@ -818,36 +818,45 @@ func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction, re
 	return release, giveUp, nil
 }
 
-// releaseWhenReturned never blocks the caller: it releases now if resultChan is already closed or
-// ctx is done, otherwise from a goroutine once either happens. Values read on the way are dropped:
-// release runs after the handler took the one message it wanted, so the only value left is the
-// terminal result nobody reads, and the channel closing is the item's only "done" signal.
+// releaseWhenReturned never blocks the caller: it releases now unless the item is still running,
+// and then from a goroutine once the channel closes or ctx is done.
 func releaseWhenReturned(ctx context.Context, resultChan <-chan submissionResult, release func()) {
+	if !wouldBlock(ctx, resultChan) {
+		release()
+		return
+	}
+	go func() {
+		defer release()
+		for {
+			select {
+			case _, ok := <-resultChan:
+				if ok {
+					continue
+				}
+			case <-ctx.Done():
+			}
+			break
+		}
+	}()
+}
+
+// wouldBlock reports, without blocking, whether resultChan is still open and ctx still live. A
+// value found in the buffer is dropped and the check repeats: release runs after the handler took
+// the one message it wanted, so that value is the terminal result nobody reads, and only the
+// channel closing means the item is done.
+func wouldBlock(ctx context.Context, resultChan <-chan submissionResult) bool {
 	for {
 		select {
 		case _, ok := <-resultChan:
 			if ok {
 				continue
 			}
+			return false
 		case <-ctx.Done():
+			return false
 		default:
-			go func() {
-				for {
-					select {
-					case _, ok := <-resultChan:
-						if ok {
-							continue
-						}
-					case <-ctx.Done():
-					}
-					break
-				}
-				release()
-			}()
-			return
+			return true
 		}
-		release()
-		return
 	}
 }
 
