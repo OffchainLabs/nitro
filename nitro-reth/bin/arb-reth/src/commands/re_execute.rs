@@ -12,9 +12,10 @@ use std::{
 
 use alloy_consensus::{BlockHeader, TxReceipt, transaction::TxHashRef};
 use alloy_primitives::{Address, B256, U256};
-use arb_node::chainspec::ArbChainSpec;
+use arb_node::{args::RollupArgs, chainspec::ArbChainSpec, genesis::resolve_chain_spec_at};
 use clap::Parser;
 use eyre::{WrapErr, bail, ensure, eyre};
+use reth_chainspec::EthChainSpec;
 use reth_cli::chainspec::ChainSpecParser;
 use reth_cli_commands::common::{
     AccessRights, CliComponentsBuilder, CliNodeComponents, CliNodeTypes, Environment,
@@ -69,12 +70,6 @@ pub struct Command<C: ChainSpecParser> {
     skip_invalid_blocks: bool,
 }
 
-impl<C: ChainSpecParser> Command<C> {
-    pub(crate) fn chain_spec(&self) -> &C::ChainSpec {
-        &self.env.chain
-    }
-}
-
 impl<C: ChainSpecParser<ChainSpec = ArbChainSpec>> Command<C> {
     /// Execute the `re-execute` command.
     pub async fn execute<N>(
@@ -85,6 +80,7 @@ impl<C: ChainSpecParser<ChainSpec = ArbChainSpec>> Command<C> {
     where
         N: CliNodeTypes<ChainSpec = C::ChainSpec>,
     {
+        resolve_chain_spec(&mut self.env, runtime.clone()).await?;
         let min_block = first_block(self.from, self.env.chain.nitro_genesis_block_number())?;
 
         if self.env.db.rocksdb_block_cache_size.is_none() {
@@ -382,6 +378,29 @@ impl<C: ChainSpecParser<ChainSpec = ArbChainSpec>> Command<C> {
 
 fn results_dropped<T>(_: mpsc::error::SendError<T>) -> eyre::Report {
     eyre!("re-execute stopped collecting results")
+}
+
+async fn resolve_chain_spec<C>(
+    env: &mut EnvironmentArgs<C>,
+    runtime: reth_tasks::Runtime,
+) -> eyre::Result<()>
+where
+    C: ChainSpecParser<ChainSpec = ArbChainSpec>,
+{
+    let data_dir = env.datadir.clone().resolve_datadir(env.chain.chain());
+    let resolution = resolve_chain_spec_at(
+        &env.chain,
+        &RollupArgs::default(),
+        &data_dir,
+        env.db.database_args(),
+        runtime,
+        |provider| Ok(provider.best_block_number()?),
+    )
+    .await
+    .wrap_err("re-execute needs a datadir that stores the chain genesis, or chain-info with embedded genesis")?;
+    info!(target: "reth::cli", source = %resolution.source, "Resolved chain genesis");
+    env.chain = resolution.chain_spec;
+    Ok(())
 }
 
 fn first_block(from: Option<u64>, nitro_genesis: u64) -> eyre::Result<u64> {

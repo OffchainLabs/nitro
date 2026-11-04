@@ -680,6 +680,69 @@ mod tests {
         );
     }
 
+    fn import_classic_export(datadir: &Path, export: &Path, runner: &CliRunner) {
+        let index = write_export(export);
+        let mut command = ClassicImportCommand::try_parse_from([
+            "arb-reth",
+            "--chain",
+            test_chain_info(),
+            "--datadir",
+            datadir.to_str().expect("UTF-8 temporary path"),
+            "--state-import-file",
+            index.to_str().expect("UTF-8 temporary path"),
+            "--parent-chain-url",
+            "http://127.0.0.1:1",
+        ])
+        .expect("parse classic-import flags");
+        let pending = command.env.chain.clone();
+        let tip = SealedHeader::new(
+            alloy_consensus::Header {
+                number: ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1,
+                timestamp: 0x630f70f6,
+                ..Default::default()
+            },
+            B256::repeat_byte(0xa9),
+        );
+        command.env.chain = classic_tip_genesis(&pending, tip).expect("Classic tip genesis");
+        drop(
+            command
+                .env
+                .init::<ArbNode>(AccessRights::RW, runner.runtime())
+                .expect("commit the Classic tip as genesis"),
+        );
+        command.env.chain = pending;
+        command
+            .import(runner.runtime(), init_message(test_chain_info()))
+            .expect("import the Classic export");
+    }
+
+    #[test]
+    fn re_execute_resolves_the_classic_genesis_from_the_datadir() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let datadir = dir.path().join("datadir");
+        let runner = CliRunner::try_default_runtime().expect("create runtime");
+        import_classic_export(&datadir, &dir.path().join("export"), &runner);
+
+        let command = crate::commands::re_execute::Command::<ArbChainSpecParser>::try_parse_from([
+            "arb-reth",
+            "--chain",
+            test_chain_info(),
+            "--datadir",
+            datadir.to_str().expect("UTF-8 temporary path"),
+        ])
+        .expect("parse re-execute flags");
+        let error = runner
+            .block_on(command.execute::<ArbNode>(arb_node::cli_components, runner.runtime()))
+            .expect_err("the import block is the head, so there is nothing to re-execute");
+        assert!(
+            format!("{error:#}").contains(&format!(
+                "--from ({}) is beyond --to ({ARBITRUM_ONE_NITRO_GENESIS_BLOCK})",
+                ARBITRUM_ONE_NITRO_GENESIS_BLOCK + 1
+            )),
+            "{error:#}"
+        );
+    }
+
     #[test]
     fn checking_at_an_unwind_target_keeps_the_stored_classic_chain_config() {
         let dir = tempfile::tempdir().expect("temporary directory");
