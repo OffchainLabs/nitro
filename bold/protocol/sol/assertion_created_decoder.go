@@ -21,18 +21,24 @@ var ErrUnknownAssertionCreatedTopic = errors.New("unknown AssertionCreated topic
 
 // A chain that upgrades to MEL0 emits three versions of the AssertionCreated
 // event, which the decoder tells apart by topic0. Each version announces one
-// assertion and carries the target its child assertion must reach.
+// assertion and carries the config that assertion stores for its child
+// assertion. An assertion is itself judged by its parent's config: a challenge
+// on it runs in the parent's challenge manager against the parent's wasm
+// module root.
 //
-//   - The pre-MEL event carries inboxMaxCount, the inbox position the child
-//     assertion must reach.
-//   - The transitional event is emitted after the upgrade for a child of a
-//     pre-MEL assertion. It carries the parent's pre-MEL config and
-//     targetParentChainBlockHash, the parent chain block the child assertion
-//     must target.
-//   - The MEL0 event carries targetParentChainBlockHash.
+//   - The pre-MEL event carries a pre-MEL config, with inboxMaxCount, the
+//     inbox position the child assertion must reach.
+//   - The transitional event announces an assertion created after the upgrade
+//     whose parent is a pre-MEL assertion. That assertion is judged by the
+//     parent's pre-MEL config, which the event embeds. It stores a MEL0 config
+//     for its child assertion, with targetParentChainBlockHash, the parent
+//     chain block the child assertion must target.
+//   - The MEL0 event carries a MEL0 config with targetParentChainBlockHash.
 //
-// The transitional and MEL0 events both give the child assertion a target
-// block, so the decoder tags both as mel0.
+// The Generation tag says which type of config an assertion stores, because
+// that type decides the ABI of the writes that create or confirm its child
+// assertion (see rollupCodec). The transitional and MEL0 events both store a
+// MEL0 config, so the decoder tags both assertions mel0.
 var (
 	preMelAssertionCreatedTopic       = assertionCreatedTopic(rollupgen.RollupCoreMetaData)
 	transitionalAssertionCreatedTopic = assertionCreatedTopic(rollup_transitiongen.IRollupCoreTransitionMetaData)
