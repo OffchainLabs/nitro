@@ -148,8 +148,6 @@ type NodeConfig struct {
 	// and nil without a parent chain.
 	Rollup *chaininfo.RollupAddresses
 
-	// TrieNoAsyncFlush and NoHistoryIndexDelay set the blockchain flags of the same
-	// names, which no production config holds.
 	TrieNoAsyncFlush    bool
 	NoHistoryIndexDelay bool
 }
