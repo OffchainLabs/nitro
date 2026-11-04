@@ -1059,6 +1059,7 @@ dependencies = [
  "brotli 0.1.0",
  "chrono",
  "clap",
+ "comfy-table",
  "criterion",
  "csv",
  "eyre",

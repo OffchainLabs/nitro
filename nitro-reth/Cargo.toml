@@ -228,6 +228,7 @@ tracing = { version = "0.1" }
 rustc-hash = { version = "2.1" }
 rayon = { version = "1.11" }
 clap = { version = "4" }
+comfy-table = { version = "7", default-features = false }
 async-trait = { version = "0.1.68" }
 eyre = { version = "0.6" }
 anyhow = { version = "1" }

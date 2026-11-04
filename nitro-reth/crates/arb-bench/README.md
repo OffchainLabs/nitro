@@ -54,13 +54,17 @@ median/min/max per metric. `<datadir>/genesis.json` in the command line is
 ### Compare two bench records
 
 ```bash
-arbreth-bench bench-compare first.json second.json --out compare.json
+arbreth-bench bench-compare first.json second.json \
+  --out compare.json --report report.md
 ```
 
 Writes both records' provenance and one entry per stage: the metric statistics
 side by side when both records ran it, or which record it is only in. Metrics
 present in one record only are listed the same way. Different `setup` or a
 stage run twice in one record fails the command.
+
+`--report` renders it as markdown: per stage, each median with its noise floor
+and the delta. Thresholds come from `bench/metrics/<stage>.json`.
 
 ### Promote a bench record
 
