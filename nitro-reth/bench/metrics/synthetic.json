@@ -4,7 +4,6 @@
     { "kind": "series", "name": "reth_arb_block_producer_blocks_produced_total" },
     { "kind": "series", "name": "reth_arb_block_producer_gas_processed_total" },
     { "kind": "series", "name": "reth_arb_block_producer_transactions_processed_total" },
-    { "kind": "series", "name": "reth_arb_block_producer_backpressure_stall_seconds_sum" },
     { "kind": "series", "name": "reth_process_resident_memory_bytes" },
     { "kind": "series", "name": "reth_process_cpu_seconds_total" },
     { "kind": "series", "name": "reth_arb_block_producer_cache_account_hits_total" },

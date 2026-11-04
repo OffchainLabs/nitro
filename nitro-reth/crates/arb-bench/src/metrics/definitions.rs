@@ -37,9 +37,7 @@ impl MetricDefinition {
     fn produces(&self, metric: &str) -> bool {
         match self {
             Self::Series { name, .. } | Self::Rate { name, .. } => name == metric,
-            Self::Histogram { name, .. } => {
-                metric == format!("{name}_mean") || metric == format!("{name}_max")
-            }
+            Self::Histogram { name, .. } => metric == format!("{name}_mean"),
         }
     }
 
@@ -90,6 +88,5 @@ mod tests {
         assert_eq!(definitions.threshold("unknown"), 0.1);
         assert_eq!(definitions.threshold("gas_per_second"), 0.05);
         assert_eq!(definitions.threshold("flush_mean"), 0.25);
-        assert_eq!(definitions.threshold("flush_max"), 0.25);
     }
 }

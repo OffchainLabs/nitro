@@ -101,9 +101,7 @@ fn sample(
                     continue;
                 }
                 let sum = reported_value(reported, &format!("{name}_sum"))?;
-                let max = reported_value(reported, &format!("{name}{{quantile=\"1\"}}"))?;
                 sample.insert(format!("{name}_mean"), sum / count);
-                sample.insert(format!("{name}_max"), max);
             }
             MetricDefinition::Rate { name, counter, .. } => {
                 sample.insert(name.clone(), reported_value(reported, counter)? / seconds);
@@ -159,21 +157,15 @@ mod tests {
     }
 
     #[test]
-    fn sample_takes_series_histogram_mean_max_and_rates() {
+    fn sample_takes_series_histogram_mean_and_rates() {
         let reported = series(&[
             ("cpu", 1.0),
             ("gas", 8.0),
             ("exec_count", 2.0),
             ("exec_sum", 3.0),
-            (r#"exec{quantile="1"}"#, 2.5),
             ("flush_count", 0.0),
         ]);
-        let expected = series(&[
-            ("cpu", 1.0),
-            ("exec_mean", 1.5),
-            ("exec_max", 2.5),
-            ("gas_per_second", 4.0),
-        ]);
+        let expected = series(&[("cpu", 1.0), ("exec_mean", 1.5), ("gas_per_second", 4.0)]);
         assert_eq!(sample(&definitions(), &reported, 2.0).unwrap(), expected);
     }
 

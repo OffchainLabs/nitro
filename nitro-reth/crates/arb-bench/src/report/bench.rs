@@ -34,15 +34,22 @@ pub fn render_record(record: &BenchRecord) -> String {
     );
     let sections = record.runs.iter().map(|run| {
         let BenchStage::Synthetic { corpus, .. } = &run.stage;
-        let rows = run
+        let (zero, measured): (Vec<_>, Vec<_>) = run
             .result
             .metrics
             .iter()
+            .partition(|(_, statistic)| statistic.median == 0.0);
+        let rows = measured
+            .into_iter()
             .map(|(name, statistic)| vec![name.clone(), measurement(statistic)]);
+        let zero_note = (!zero.is_empty()).then(|| {
+            let names: Vec<_> = zero.into_iter().map(|(name, _)| name.as_str()).collect();
+            format!("- zero: {}", names.join(", "))
+        });
         Section {
             title: format!("<code>{corpus}</code> · {} runs", run.result.samples.len()),
             table: markdown_table(&["Metric", "median"], rows),
-            notes: vec![],
+            notes: zero_note.into_iter().collect(),
         }
     });
     render(&header, sections, vec![], &[NOISE_LEGEND])
@@ -377,8 +384,8 @@ mod tests {
             },
             command: "arb-reth node".into(),
             result: BenchResult::new(vec![
-                [("gas".to_string(), 99.0)].into(),
-                [("gas".to_string(), 101.0)].into(),
+                [("gas".to_string(), 99.0), ("stall".to_string(), 0.0)].into(),
+                [("gas".to_string(), 101.0), ("stall".to_string(), 0.0)].into(),
             ]),
         };
         let record = BenchRecord::new("aaaaaaaaaaaa".into(), "local".into(), vec![run]);
@@ -388,10 +395,12 @@ mod tests {
             "<summary><code>synthetic/x/short</code> · 2 runs</summary>",
             "| gas ",
             "`100     ±2.0%`",
+            "- zero: stall\n</details>",
             NOISE_LEGEND,
         ] {
             assert!(report.contains(line), "missing {line:?} in:\n{report}");
         }
+        assert!(!report.contains("| stall"), "{report}");
     }
 
     #[test]
