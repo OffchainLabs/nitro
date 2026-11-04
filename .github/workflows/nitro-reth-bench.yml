@@ -122,33 +122,43 @@ jobs:
             nitro-reth/compare.json
             nitro-reth/report.md
           if-no-files-found: error
+      - if: always()
+        run: docker rm -f "bench-$GITHUB_RUN_ID" 2>/dev/null || true
 
   publish:
     needs: [request, bench]
+    if: ${{ !cancelled() && needs.request.outputs.fork == 'false' }}
     runs-on: ubuntu-latest
     environment: bench-pr
     permissions:
       id-token: write
       pull-requests: write
     steps:
-      - uses: actions/download-artifact@v8
+      - if: needs.bench.result == 'success'
+        uses: actions/download-artifact@v8
         with:
           name: bench
           path: bench
-      - uses: aws-actions/configure-aws-credentials@v4
+      - if: needs.bench.result == 'success'
+        uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::760118096408:role/nitro-reth-bench-gha-pr
           aws-region: us-west-2
-      - run: aws s3 cp bench/record.json "s3://$BUCKET/pr/${{ needs.request.outputs.number }}/$SETUP/${{ needs.request.outputs.ref }}.json"
+      - if: needs.bench.result == 'success'
+        run: aws s3 cp bench/record.json "s3://$BUCKET/pr/${{ needs.request.outputs.number }}/$SETUP/${{ needs.request.outputs.ref }}.json"
       - uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ needs.request.outputs.number }}
+          BENCH_RESULT: ${{ needs.bench.result }}
         with:
           script: |
             const fs = require('fs');
             const marker = `<!-- nitro-reth-bench ${process.env.SETUP} -->`;
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const body = `${marker}\n### nitro-reth bench · \`${process.env.SETUP}\`\n\n${fs.readFileSync('bench/report.md', 'utf8')}\n[run](${run})`;
+            const report = process.env.BENCH_RESULT === 'success'
+              ? fs.readFileSync('bench/report.md', 'utf8')
+              : `Bench did not complete: ${process.env.BENCH_RESULT}.`;
+            const body = `${marker}\n### nitro-reth bench · \`${process.env.SETUP}\`\n\n${report}\n[run](${run})`;
             const issue_number = Number(process.env.PR_NUMBER);
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
