@@ -115,23 +115,8 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	batchL1Block := env.L1.HeaderByNumber(batchReceipt.BlockNumber)
 	postCost, _ := new(big.Int).Mul(batchL1Block.BaseFee, new(big.Int).SetUint64(batchReceipt.GasUsed)).Float64()
 
-	// The delayed sequencer reads the batch posting report only once L1 finalizes it.
-	env.L1.AdvanceBlocks(2)
-
-	// A header's nonce is its delayed message count, which this batch's report brings to batchNum+1.
-	var reportBlock uint64
-	next := l2Block
-	env.WaitFor("L2 block that reads the batch posting report", func() bool {
-		latest, err := env.L2.Client.BlockNumber(env.Ctx)
-		env.Require(err)
-		for ; next <= latest; next++ {
-			if env.L2.HeaderByNumber(new(big.Int).SetUint64(next)).Nonce.Uint64() == batchNum+1 {
-				reportBlock = next
-				return true
-			}
-		}
-		return false
-	})
+	// This batch's report brings the delayed message count to batchNum+1.
+	reportBlock := env.L2.WaitForDelayedMessagesRead(batchNum + 1).Number.Uint64()
 
 	gasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
 	env.Require(err)
@@ -172,11 +157,9 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 	// The poster posts only once its clock passes the timestamp plus MaxEmptyBatchDelay.
 	l1Head := time.Unix(int64(env.L1.HeaderByNumber(nil).Time), 0) // #nosec G115 -- block timestamps fit in int64
 
-	// A header's nonce is its delayed message count, which the first batch's report brings to
-	// initialBatchCount+1. Waiting for it first leaves the post attempt below depending only on the poster's clock.
-	env.WaitFor("L2 block that reads the batch posting report", func() bool {
-		return env.L2.HeaderByNumber(nil).Nonce.Uint64() > initialBatchCount.Uint64()
-	})
+	// The first batch's report brings the delayed message count to initialBatchCount+1. Waiting
+	// for it first leaves the post attempt below depending only on the poster's clock.
+	env.L2.WaitForDelayedMessagesRead(initialBatchCount.Uint64() + 1)
 
 	poster.AdvanceClockForTest(nil, max(time.Until(l1Head.Add(maxEmptyBatchDelay)), 0))
 	posted, err = poster.MaybePostSequencerBatch(env.Ctx)
