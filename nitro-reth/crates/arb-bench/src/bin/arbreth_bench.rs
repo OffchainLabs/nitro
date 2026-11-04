@@ -14,7 +14,7 @@ use arb_bench::{
     metrics::{RunResult, definitions::MetricDefinitions},
     record::BenchRecord,
     report::{
-        self, bench_compare,
+        self, bench,
         compare::{ComparisonReport, Verdict, compare},
         json::{read_json, write_json},
         markdown,
@@ -179,6 +179,9 @@ struct BenchCommand {
     genesis: PathBuf,
     #[arg(long, default_value = "record.json")]
     out: PathBuf,
+    /// Also render the record as markdown.
+    #[arg(long)]
+    report: Option<PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -491,6 +494,10 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     let record = BenchRecord::new(cmd.commit, cmd.setup, runs);
     write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
+    if let Some(report) = cmd.report {
+        std::fs::write(&report, bench::render_record(&record))?;
+        println!("{}", report.display());
+    }
     Ok(())
 }
 
@@ -506,7 +513,7 @@ fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
     write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let (Some(report), Some(definitions)) = (cmd.report, definitions) {
-        std::fs::write(&report, bench_compare::render(&comparison, &definitions))?;
+        std::fs::write(&report, bench::render_comparison(&comparison, &definitions))?;
         println!("{}", report.display());
     }
     Ok(())

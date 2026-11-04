@@ -47,9 +47,10 @@ arbreth-bench bench --commit $(git rev-parse HEAD) --setup local \
 Runs every `--synthetic` manifest (file or directory, repeatable) `-k` times,
 each on a fresh `arb-reth`, and writes `record.json`: commit, setup, date, and
 per manifest the workload digest, the node command line and every sample with
-median/min/max per metric. `<datadir>/genesis.json` in the command line is
-`--genesis` plus the workload's accounts and contracts. Metrics come from
-`bench/metrics/synthetic.json`. A node crash fails the command and writes nothing.
+median/min/max per metric. `--report report.md` renders it as markdown.
+`<datadir>/genesis.json` in the command line is `--genesis` plus the workload's
+accounts and contracts. Metrics come from `bench/metrics/synthetic.json`. A
+node crash fails the command and writes nothing.
 
 ### Compare two bench records
 
