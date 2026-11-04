@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/offchainlabs/nitro/arbnode"
@@ -13,11 +14,11 @@ import (
 )
 
 // expectingFollower reads from a feed, so its waits mine no blocks on the parent chain the test lacks.
-func expectingFollower(e *Env, fatals *expectedFatals) *L2Handle {
+func expectingFollower(e *Env, fatals *expectedFatals, unstarted bool) *L2Handle {
 	nodeCfg := &arbnode.Config{}
 	nodeCfg.Feed.Input.URL = []string{"ws://feed.invalid"}
 	boot := &nodeBoot{nodeCfg: nodeCfg, execCfg: &gethexec.Config{}, fatals: fatals}
-	return &L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, boot: boot}
+	return &L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, boot: boot, unstarted: unstarted}
 }
 
 // waitForFatal runs h.WaitForFatal on its own goroutine, so a failure's Goexit ends only that goroutine.
@@ -41,7 +42,7 @@ func TestWaitForFatalReturnsTheFirstFatal(t *testing.T) {
 	fatalCh <- first
 	fatalCh <- second
 	startFatalWatcher(context.Background(), fatalCh, fatals.record)()
-	err, returned := waitForFatal(expectingFollower(e, fatals))
+	err, returned := waitForFatal(expectingFollower(e, fatals, false))
 	if !returned || !errors.Is(err, first) {
 		t.Fatalf("WaitForFatal = %v, returned %v, want the first fatal", err, returned)
 	}
@@ -49,21 +50,24 @@ func TestWaitForFatalReturnsTheFirstFatal(t *testing.T) {
 
 func TestWaitForFatalFails(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		fatals *expectedFatals
+		name      string
+		fatals    *expectedFatals
+		unstarted bool
+		want      string
 	}{
-		{"without ExpectsFatal", nil},
-		{"when env.Ctx ends", newExpectedFatals()},
+		{"without ExpectsFatal", nil, false, "didn't declare ExpectsFatal"},
+		{"before Start", newExpectedFatals(), true, "call Start before WaitForFatal"},
+		{"when env.Ctx ends", newExpectedFatals(), false, "waiting for follower a fatal error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tb := &recordingT{}
 			e := newEnv(tb, context.Background(), Spec{})
 			e.cancel()
-			if _, returned := waitForFatal(expectingFollower(e, tc.fatals)); returned {
+			if _, returned := waitForFatal(expectingFollower(e, tc.fatals, tc.unstarted)); returned {
 				t.Fatal("WaitForFatal returned")
 			}
-			if tb.errCount() != 1 {
-				t.Fatalf("recorded %d errors, want 1", tb.errCount())
+			if tb.errCount() != 1 || !strings.Contains(tb.errors[0], tc.want) {
+				t.Fatalf("recorded %q, want one error containing %q", tb.errors, tc.want)
 			}
 		})
 	}

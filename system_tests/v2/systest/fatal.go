@@ -44,6 +44,7 @@ func (f *expectedFatals) get() error {
 func (h *L2Handle) WaitForFatal() error {
 	h.e.t.Helper()
 	h.e.True(h.boot != nil && h.boot.fatals != nil, "%s didn't declare ExpectsFatal", h.name)
+	h.e.False(h.notStarted(), "systest: %s hasn't started; call Start before WaitForFatal", h.name)
 	f := h.boot.fatals
 	var err error
 	h.e.Require(h.e.await(waitSpec{
