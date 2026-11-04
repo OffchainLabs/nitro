@@ -150,4 +150,5 @@ back to the harness's own CPU time.
   `pr-gate` preset.
 - `.github/workflows/nitro-reth-bench.yml`: `/bench` comment on a PR runs the
   synthetic stage on `nitro-reth-bench-synthetic`, compares against its
-  baseline and updates one comment with the report.
+  baseline and updates one comment with the report. A PR that edits the
+  workflow runs it too.

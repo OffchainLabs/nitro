@@ -22,7 +22,6 @@ const MARKS_LEGEND: &str = "**bold**: beyond the metric's threshold. \
 
 struct Section {
     title: String,
-    quote: Vec<String>,
     table: Table,
     notes: Vec<String>,
 }
@@ -39,10 +38,9 @@ pub fn render_record(record: &BenchRecord) -> String {
             .result
             .metrics
             .iter()
-            .map(|(name, statistic)| vec![format!("`{name}`"), measurement(statistic)]);
+            .map(|(name, statistic)| vec![name.clone(), measurement(statistic)]);
         Section {
-            title: format!("`{corpus}` · {} runs", run.result.samples.len()),
-            quote: vec![format!("`{}`", run.command)],
+            title: format!("<code>{corpus}</code> · {} runs", run.result.samples.len()),
             table: markdown_table(&["Metric", "median"], rows),
             notes: vec![],
         }
@@ -71,27 +69,24 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
             } => {
                 let rows = metrics.iter().filter_map(|(name, metric)| match metric {
                     MetricComparison::Compared { first, second } => Some(vec![
-                        format!("`{name}`"),
+                        name.clone(),
                         measurement(first),
                         measurement(second),
                         delta(first, second, definitions.threshold(name)),
                     ]),
                     _ => None,
                 });
-                let quote = if first_command == second_command {
-                    vec![]
-                } else {
-                    vec![
-                        "Node command differs.".into(),
-                        format!("baseline: `{first_command}`"),
-                        format!("current: `{second_command}`"),
-                    ]
-                };
+                let command_note =
+                    (first_command != second_command).then(|| "- node command differs".to_string());
                 sections.push(Section {
-                    title: format!("`{corpus}` · {first_repetitions} vs {second_repetitions} runs"),
-                    quote,
+                    title: format!(
+                        "<code>{corpus}</code> · {first_repetitions} vs {second_repetitions} runs"
+                    ),
                     table: markdown_table(&["Metric", "baseline", "current", "delta"], rows),
-                    notes: metric_notes(metrics),
+                    notes: command_note
+                        .into_iter()
+                        .chain(metric_notes(metrics))
+                        .collect(),
                 });
             }
             StageComparison::OnlyInFirst {
@@ -129,19 +124,15 @@ fn render(
     let _ = writeln!(report, "{header}");
     for section in sections {
         let _ = writeln!(report);
-        let _ = writeln!(report, "#### {}", section.title);
-        if !section.quote.is_empty() {
-            let _ = writeln!(report);
-            for line in &section.quote {
-                let _ = writeln!(report, "> {line}");
-            }
-        }
+        let _ = writeln!(report, "<details>");
+        let _ = writeln!(report, "<summary>{}</summary>", section.title);
         let _ = writeln!(report);
         let _ = writeln!(report, "{}", section.table);
         if !section.notes.is_empty() {
             let _ = writeln!(report);
             let _ = writeln!(report, "{}", section.notes.join("\n"));
         }
+        let _ = writeln!(report, "</details>");
     }
     if !trailer.is_empty() {
         let _ = writeln!(report);
@@ -169,7 +160,7 @@ fn measurement(statistic: &MetricStatistic) -> String {
     }
     format!(
         "`{:<7} ±{}`",
-        si(statistic.median),
+        format_compact(statistic.median),
         percent(noise(statistic))
     )
 }
@@ -199,10 +190,10 @@ fn metric_notes(metrics: &BTreeMap<String, MetricComparison>) -> Vec<String> {
         .filter_map(|(name, metric)| match metric {
             MetricComparison::Compared { .. } => None,
             MetricComparison::OnlyInFirst { statistic } => {
-                Some(format!("- `{name}` only in baseline: {}", si(statistic.median)))
+                Some(format!("- `{name}` only in baseline: {}", format_compact(statistic.median)))
             }
             MetricComparison::OnlyInSecond { statistic } => {
-                Some(format!("- `{name}` only in current: {}", si(statistic.median)))
+                Some(format!("- `{name}` only in current: {}", format_compact(statistic.median)))
             }
             MetricComparison::Partial {
                 first_samples,
@@ -249,7 +240,7 @@ fn percent(ratio: f64) -> String {
     }
 }
 
-fn si(value: f64) -> String {
+fn format_compact(value: f64) -> String {
     if value == 0.0 {
         return "0".into();
     }
@@ -304,15 +295,15 @@ mod tests {
     }
 
     #[test]
-    fn si_formatting() {
-        assert_eq!(si(1_647_048_305.0), "1.65 G");
-        assert_eq!(si(78_509.3), "78.5 k");
-        assert_eq!(si(750.24), "750");
-        assert_eq!(si(0.190584), "191 m");
-        assert_eq!(si(0.000143), "143 µ");
-        assert_eq!(si(-0.25), "-250 m");
-        assert_eq!(si(999.6), "1.00 k");
-        assert_eq!(si(0.9995), "1.00");
+    fn compact_formatting() {
+        assert_eq!(format_compact(1_647_048_305.0), "1.65 G");
+        assert_eq!(format_compact(78_509.3), "78.5 k");
+        assert_eq!(format_compact(750.24), "750");
+        assert_eq!(format_compact(0.190584), "191 m");
+        assert_eq!(format_compact(0.000143), "143 µ");
+        assert_eq!(format_compact(-0.25), "-250 m");
+        assert_eq!(format_compact(999.6), "1.00 k");
+        assert_eq!(format_compact(0.9995), "1.00");
     }
 
     #[test]
@@ -368,9 +359,8 @@ mod tests {
         let report = render_comparison(&comparison, &definitions);
         for line in [
             "baseline `aaaaaaaaaa` 2026-11-03 · current `bbbbbbbbbb` 2026-11-03 · setup `local`",
-            "#### `synthetic/x/short` · 3 vs 1 runs",
-            "> baseline: `arb-reth node`\n> current: `arb-reth node --flag`",
-            "- `cpu` only in baseline: 2.00\n- `rss` missing in some runs: baseline 1, current 3",
+            "<summary><code>synthetic/x/short</code> · 3 vs 1 runs</summary>",
+            "- node command differs\n- `cpu` only in baseline: 2.00\n- `rss` missing in some runs: baseline 1, current 3",
             "- `synthetic/y/short` inputs changed: `keccak256:1` vs `keccak256:2`\n- `synthetic/z/short` only in baseline",
             MARKS_LEGEND,
         ] {
@@ -395,9 +385,8 @@ mod tests {
         let report = render_record(&record);
         for line in [
             "`aaaaaaaaaa` ",
-            "#### `synthetic/x/short` · 2 runs",
-            "> `arb-reth node`",
-            "| `gas`",
+            "<summary><code>synthetic/x/short</code> · 2 runs</summary>",
+            "| gas ",
             "`100     ±2.0%`",
             NOISE_LEGEND,
         ] {

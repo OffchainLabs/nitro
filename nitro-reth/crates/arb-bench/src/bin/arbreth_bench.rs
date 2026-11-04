@@ -15,7 +15,8 @@ use arb_bench::{
     metrics::{RunResult, definitions::MetricDefinitions},
     record::BenchRecord,
     report::{
-        self, bench,
+        self,
+        bench::{render_comparison, render_record},
         compare::{ComparisonReport, Verdict, compare},
         json::{read_json, write_json},
         markdown,
@@ -494,7 +495,7 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let Some(report) = cmd.report {
-        fs::write(&report, bench::render_record(&record))?;
+        fs::write(&report, render_record(&record))?;
         println!("{}", report.display());
     }
     Ok(())
@@ -512,7 +513,7 @@ fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
     write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let (Some(report), Some(definitions)) = (cmd.report, definitions) {
-        fs::write(&report, bench::render_comparison(&comparison, &definitions))?;
+        fs::write(&report, render_comparison(&comparison, &definitions))?;
         println!("{}", report.display());
     }
     Ok(())
