@@ -53,7 +53,7 @@ func TestTxQueueItemComputePgaPriority(t *testing.T) {
 				Value:     big.NewInt(0),
 			})
 			resultChan := make(chan error, 1)
-			item := newTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, resultChan)
+			item := newTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, resultChan)
 			ok := item.ComputePgaPriority(tc.baseFee)
 			if tc.wantErr != nil {
 				if ok {

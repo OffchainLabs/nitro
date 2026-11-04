@@ -574,7 +574,7 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 
 	pendingChan := make(chan error, 1)
 	tx := types.NewTx(&types.DynamicFeeTx{Gas: 21000})
-	seq.txQueue <- newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, pendingChan, false, 0)
+	seq.txQueue <- newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, pendingChan, false, 0)
 
 	parkedChan := make(chan error, 1)
 	seq.nonceFailures.cache.Add(
@@ -786,7 +786,7 @@ func awaitResult(t *testing.T, resultChan chan error, label string) error {
 
 // publishForCompletion submits tx as eth_sendRawTransaction does and returns its outcome.
 func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transaction) error {
-	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion})
+	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted})
 	return err
 }
 

@@ -67,7 +67,7 @@ func (f *nonceCheckerFixture) signedItem(t *testing.T, nonce uint64, tip int64, 
 		t.Fatal(err)
 	}
 	resultChan := make(chan error, 1)
-	item := newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, resultChan, false, 0)
+	item := newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, resultChan, false, 0)
 	item.txSize = txSize
 	return item, resultChan
 }

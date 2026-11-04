@@ -440,7 +440,7 @@ func publishTransaction() publishOp {
 		accepts:    sequencerAccepts,
 		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion})
+			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted})
 			return err
 		},
 	}

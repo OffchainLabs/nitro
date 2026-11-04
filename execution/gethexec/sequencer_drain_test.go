@@ -33,7 +33,7 @@ func makeTestQueueItem(t *testing.T, nonce uint64, gasFeeCap int64) (txQueueItem
 		Gas:       21000,
 	})
 	resultChan := make(chan error, 1)
-	item := newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, resultChan, false, 0)
+	item := newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, resultChan, false, 0)
 	return item, resultChan
 }
 

@@ -33,7 +33,7 @@ func makePGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) txQueueItem {
 		GasTipCap: big.NewInt(gasTipCap),
 		Gas:       21000,
 	})
-	return newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, make(chan error, 1), false, 0)
+	return newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, make(chan error, 1), false, 0)
 }
 
 // makeExpiredPGAQueueItem builds a queue item whose submission context is already cancelled,
@@ -49,7 +49,7 @@ func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQue
 		Gas:       21000,
 	})
 	resultChan := make(chan error, 1)
-	item := newRegularTxQueueItem(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, resultChan, false, 0)
+	item := newRegularTxQueueItem(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, resultChan, false, 0)
 	return item, resultChan
 }
 
