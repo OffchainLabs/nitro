@@ -443,7 +443,7 @@ func (h *L2Handle) WaitForDelayedMessagesRead(n uint64) *types.Header {
 		},
 	}))
 	// The count never falls along the canonical chain, so a binary search finds its first block.
-	lo, hi := uint64(0), head.Number.Uint64()
+	lo, hi := h.e.ChainConfig().ArbitrumChainParams.GenesisBlockNum, head.Number.Uint64()
 	for lo < hi {
 		mid := lo + (hi-lo)/2
 		if h.HeaderByNumber(new(big.Int).SetUint64(mid)).Nonce.Uint64() >= n {
