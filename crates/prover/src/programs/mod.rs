@@ -40,6 +40,7 @@ pub mod start;
 pub const STYLUS_ENTRY_POINT: &str = "user_entrypoint";
 pub const STYLUS_VERSION_DISABLE_MULTIVALUE: u16 = 3;
 pub const DEFAULT_SINGLEPASS_OUTPUT_SIZE_LIMIT: usize = 10 * 1024 * 1024;
+const MAX_WAVM_OPS: usize = 1 << 20;
 
 pub trait ModuleMod {
     fn add_global(&mut self, name: &str, ty: Type, init: GlobalInit) -> Result<GlobalIndex>;
@@ -455,6 +456,28 @@ impl Module {
         page_limit: u16,
         debug: bool,
         gas: &mut u64,
+    ) -> Result<(Self, StylusData)> {
+        Self::activate_with_op_limit(
+            wasm,
+            codehash,
+            stylus_version,
+            arbos_version_for_activation,
+            page_limit,
+            debug,
+            gas,
+            MAX_WAVM_OPS,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn activate_with_op_limit(
+        wasm: &[u8],
+        codehash: &Bytes32,
+        stylus_version: u16,
+        arbos_version_for_activation: u64,
+        page_limit: u16,
+        debug: bool,
+        gas: &mut u64,
         op_limit: usize,
     ) -> Result<(Self, StylusData)> {
         let compile = CompileConfig::version(stylus_version, debug);
@@ -650,5 +673,35 @@ mod test {
             let result = binary::parse_with_stylus_version(&wasm, Path::new("test"), version);
             assert_eq!(result.is_ok(), allowed, "stylus_version={version}");
         }
+    }
+
+    #[test]
+    fn test_wavm_op_limit_rejects_larger_modules() {
+        let wasm = wat::parse_str(
+            r#"(module
+            (memory (export "memory") 1 1)
+            (func (export "user_entrypoint") (param i32) (result i32) i32.const 0)
+        )"#,
+        )
+        .unwrap();
+        let activate = |op_limit| {
+            let mut gas = u64::MAX;
+            Module::activate_with_op_limit(
+                &wasm,
+                &Bytes32::default(),
+                STYLUS_VERSION_DISABLE_MULTIVALUE,
+                0,
+                128,
+                false,
+                &mut gas,
+                op_limit,
+            )
+        };
+        let err = activate(1).expect_err("one opcode is below any real module");
+        assert!(
+            format!("{err:?}").contains("too many wavm opcodes"),
+            "{err:?}"
+        );
+        activate(MAX_WAVM_OPS).expect("small module fits the real limit");
     }
 }
