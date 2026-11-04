@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
@@ -38,8 +39,12 @@ var defaultBackoff = backoff{
 // until polls fn until done=true, fn errs, or ctx cancels. fn's error is
 // treated as permanent and returned immediately. done=false + err=nil means
 // "not ready yet; keep polling".
-func (b backoff) until(ctx context.Context, fn func() (done bool, err error)) error {
+func (b backoff) until(ctx context.Context, fn func() (done bool, err error), wake ...<-chan struct{}) error {
+	signal, stop := mergeSignals(wake...)
+	defer stop()
 	delay := b.initial
+	timer := time.NewTimer(delay) //nolint:forbidigo // backoff for conditions with no signal
+	defer timer.Stop()
 	for {
 		done, err := fn()
 		if err != nil {
@@ -51,12 +56,15 @@ func (b backoff) until(ctx context.Context, fn func() (done bool, err error)) er
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(delay): //nolint:forbidigo // backoff for conditions with no signal
+		case <-signal:
+			continue
+		case <-timer.C:
 		}
 		delay = time.Duration(float64(delay) * b.factor)
 		if delay > b.max {
 			delay = b.max
 		}
+		timer.Reset(delay)
 	}
 }
 
@@ -222,8 +230,12 @@ func mergeSignals(chs ...<-chan struct{}) (<-chan struct{}, func()) {
 // subscribeHeads signals each new head on c. With no subscription, it returns
 // a nil channel and the wait falls back to its backoff.
 func (c *ChainHandle) subscribeHeads(ctx context.Context) (<-chan struct{}, func()) {
+	return subscribeHeads(ctx, c.Client)
+}
+
+func subscribeHeads(ctx context.Context, client *ethclient.Client) (<-chan struct{}, func()) {
 	heads := make(chan *types.Header, 16)
-	sub, err := c.Client.SubscribeNewHead(ctx, heads)
+	sub, err := client.SubscribeNewHead(ctx, heads)
 	if err != nil {
 		return nil, func() {}
 	}

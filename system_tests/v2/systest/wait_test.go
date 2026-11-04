@@ -42,6 +42,26 @@ func TestBackoffUntilReturnsFnError(t *testing.T) {
 	}
 }
 
+func TestBackoffUntilWakesOnSignal(t *testing.T) {
+	wake := make(chan struct{}, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	calls := 0
+	// With an hour-long delay, only the wake can cause a second check.
+	b := backoff{initial: time.Hour, max: time.Hour, factor: 1}
+	err := b.until(ctx, func() (bool, error) {
+		calls++
+		if calls == 1 {
+			wake <- struct{}{}
+			return false, nil
+		}
+		return true, nil
+	}, wake)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestBackoffUntilReturnsCtxErrOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
