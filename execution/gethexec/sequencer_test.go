@@ -1007,13 +1007,12 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	if res := awaitResult(t, firstResult, "canceled submission"); !errors.Is(res, context.Canceled) {
 		t.Errorf("canceled submission = %v, want context.Canceled", res)
 	}
-	waitForPendingTxsLen(t, seq, 1)
+	waitForPendingTxsLen(t, seq, 0)
 	stale := <-seq.txQueue
 	if stale.ctx.Err() == nil {
 		t.Error("the stale queue item ctx is not canceled")
 	}
 	stale.returnResult(stale.ctx.Err())
-	waitForPendingTxsLen(t, seq, 0)
 
 	secondResult := make(chan error, 1)
 	go func() { secondResult <- publishForCompletion(seq, context.Background(), tx) }()
@@ -1092,7 +1091,7 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 	}
 }
 
-func TestPublishTransactionRejectsSameNonceWhileItemOutlivesHandler(t *testing.T) {
+func TestPublishTransactionFreesNonceWhenHandlerGivesUp(t *testing.T) {
 	completion := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}
 	for _, tc := range []struct {
 		name           string
@@ -1127,20 +1126,16 @@ func TestPublishTransactionRejectsSameNonceWhileItemOutlivesHandler(t *testing.T
 				t.Fatalf("first submission = %v, want %v", res, tc.wantErr)
 			}
 
-			replacement := sign(11, 110)
-			if err := publishForCompletion(seq, context.Background(), replacement); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
-				t.Errorf("same-nonce tx while the first item is live = %v, want ErrReplaceUnderpriced", err)
-			}
-
-			item.returnResult(nil)
 			waitForPendingTxsLen(t, seq, 0)
 			config.QueueTimeout = DefaultSequencerConfig.QueueTimeout
-			second := submit(seq, context.Background(), replacement, completion)
+			second := submit(seq, context.Background(), sign(11, 110), completion)
 			waitForQueuedTxCount(t, seq, 1)
+			// The stale copy returns after the replacement was admitted; its nonce was already free.
+			item.returnResult(nil)
 			item = <-seq.txQueue
 			item.returnResult(nil)
 			if res := awaitResult(t, second, "resubmission"); res != nil {
-				t.Errorf("same-nonce tx after the first item returned = %v, want nil", res)
+				t.Errorf("same-nonce tx after the first handler gave up = %v, want nil", res)
 			}
 		})
 	}
@@ -1208,29 +1203,4 @@ func TestQuiescentForTesting(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestPublishTransactionFreesNonceWhenSequencerStops(t *testing.T) {
-	seq, _ := newPublishTestSequencer(t)
-	seq.StopWaiter.Start(context.Background(), seq)
-	defer seq.StopWaiter.StopOnly()
-	tx := newTestAccount(t, seq)(10, 100)
-	completion := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	result := submit(seq, ctx, tx, completion)
-	waitForQueuedTxCount(t, seq, 1)
-	// Drained but never returned: a stop path without failQueuedItems leaves such an item behind.
-	<-seq.txQueue
-	cancel()
-	if res := awaitResult(t, result, "canceled submission"); !errors.Is(res, context.Canceled) {
-		t.Fatalf("canceled submission = %v, want context.Canceled", res)
-	}
-	if err := publishForCompletion(seq, context.Background(), tx); !errors.Is(err, txpool.ErrAlreadyKnown) {
-		t.Fatalf("resubmitting while the drained item is held = %v, want ErrAlreadyKnown", err)
-	}
-
-	seq.StopWaiter.StopOnly()
-	waitForPendingTxsLen(t, seq, 0)
 }

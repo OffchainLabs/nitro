@@ -715,9 +715,11 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 }
 
 // PublishTransaction forwards while this sequencer is on standby. Returning cancels the queued
-// tx, so a tx answered at execution is dropped if its block is retried; a tx already drained
-// still executes, so its nonce stays reserved until the queue item returns its result, which
-// can be after this call. A zero params.Timeout leaves the queue timeout and the abort deadline.
+// tx, so a tx answered at execution is dropped if its block is retried. Giving up on the tx
+// (wait timeout, abort deadline, disconnect) or failing to queue it frees its nonce at once; a
+// tx answered at execution is inside a block, so its nonce stays reserved until the queue item
+// returns its result, which can be after this call. A zero params.Timeout leaves the queue
+// timeout and the abort deadline.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -737,18 +739,16 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	if params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
 		executionChan = make(chan submissionResult, 1)
 	}
-	holdCtx, err := s.GetContextSafe()
-	if err != nil {
-		holdCtx = context.Background() // not started
-	}
-	release, err := s.holdNonce(holdCtx, config, tx, resultChan)
+	// giveUp is called by hand, not deferred: only the exits that give up on tx may free its
+	// nonce before the queue item returns.
+	release, giveUp, err := s.holdNonce(config, tx, resultChan)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 	err = s.publishTransactionToQueue(queueCtx, tx, params, resultChan, executionChan, false /* delay tx if express lane is active */)
 	if err != nil {
-		close(resultChan) // never queued
+		giveUp()
 		return nil, err
 	}
 
@@ -776,8 +776,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	case err := <-resultChan:
 		return nil, err
 	case <-waitCtx.Done():
+		giveUp()
 		return nil, waitCtx.Err()
 	case <-abortCtx.Done():
+		giveUp()
 		// We use abortCtx here and not queueCtx, because the QueueTimeout only applies to the background queue.
 		// We want to give the background queue as much time as possible to make a response.
 		err := abortCtx.Err()
@@ -789,31 +791,40 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// holdNonce reserves tx's (sender, nonce) until resultChan yields a value or is closed, or ctx is
-// done. The caller must close resultChan if tx is never queued. ctx must be the sequencer's
-// lifetime, not the request's: a request ends while its drained tx may still execute, and only a
-// stop can leave a drained item without a result.
-func (s *Sequencer) holdNonce(ctx context.Context, config *SequencerConfig, tx *types.Transaction, resultChan <-chan error) (func(), error) {
+// holdNonce reserves tx's (sender, nonce). release frees it once resultChan yields a value or is
+// closed, or once giveUp was called; it never blocks the caller. The caller calls giveUp only when
+// it gives up on tx, and leaves the hold alone while tx is inside a block, where only the item's
+// result says when the nonce is free.
+func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction, resultChan <-chan error) (release, giveUp func(), err error) {
 	if !config.RejectNoopReplacements {
-		return func() {}, nil
+		return func() {}, func() {}, nil
 	}
 	sender, err := types.Sender(s.currentSigner(), tx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	release, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
+	free, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func() { releaseWhenReturned(ctx, resultChan, release) }, nil
+	holdCtx, giveUp := context.WithCancel(context.Background())
+	release = func() {
+		releaseWhenReturned(holdCtx, resultChan, func() {
+			giveUp() // the hold is over either way; a canceled ctx costs nothing to cancel again
+			free()
+		})
+	}
+	return release, giveUp, nil
 }
 
 // releaseWhenReturned never blocks the caller: it releases at once if resultChan already holds
-// the result, so a never-queued tx's nonce can be reused immediately, and otherwise from a
-// goroutine once resultChan yields a value or is closed, or ctx is done.
+// the result or ctx is already done, so a nonce given up on can be reused immediately, and
+// otherwise from a goroutine once resultChan yields a value or is closed, or ctx is done.
 func releaseWhenReturned(ctx context.Context, resultChan <-chan error, release func()) {
 	select {
 	case <-resultChan:
+		release()
+	case <-ctx.Done():
 		release()
 	default:
 		go func() {

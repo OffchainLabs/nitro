@@ -1,2 +1,2 @@
 ### Fixed
-- Same-nonce rejection now lasts until the tx leaves the queue, not until its RPC call returns
+- Same-nonce rejection now lasts until a tx answered at execution leaves the queue
