@@ -61,8 +61,7 @@ type PreBuildEnv struct {
 	// L1 is the parent chain with the rollup deployed, nil in a test without one.
 	// It closes before T.Context() ends and T's Cleanup functions run.
 	L1 *L1Handle
-	// L2Info is the scenario's env.L2.Info. A genesis account goes through
-	// WithGenesisAccount, because -systest.follower-exec can't see one added here.
+	// L2Info is the scenario's env.L2.Info.
 	L2Info *arbtest.BlockchainTestInfo
 	ov     *overrides
 }
