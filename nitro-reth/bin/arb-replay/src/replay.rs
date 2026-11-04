@@ -4,7 +4,7 @@
 use core::fmt::Debug;
 
 use alloy_consensus::Header;
-use arb_chain_state::{BlockStateDb, OracleResolver};
+use arb_chain_state::{BlockStateDb, CachingResolver, OracleResolver};
 use arb_inbox::{DaReaderRegistry, mux::InboxMultiplexer};
 use arb_wavmio::WavmioOracle;
 use arbos::header::{BlockDerivation, ParentBlock, derive_block};
@@ -45,8 +45,11 @@ pub struct ReplayedBlock {
 /// the message, derives the header it implies, and executes it.
 pub fn replay_block<O: WavmioOracle + Clone + Debug>(oracle: O) -> ReplayedBlock {
     let last_block_hash = oracle.last_block_hash();
-    let db = BlockStateDb::open(OracleResolver::new(oracle.clone()), last_block_hash)
-        .expect("the host must serve the block it pinned in register 0");
+    let db = BlockStateDb::open(
+        CachingResolver::new(OracleResolver::new(oracle.clone())),
+        last_block_hash,
+    )
+    .expect("the host must serve the block it pinned in register 0");
     let parent = db.header().clone();
     let chain_spec = ReplayChainSpec::read(&db);
 
@@ -68,5 +71,23 @@ pub fn replay_block<O: WavmioOracle + Clone + Debug>(oracle: O) -> ReplayedBlock
         parent,
         derived,
         executed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use arb_test_utils::ChainFixtureBuilder;
+
+    use super::*;
+
+    #[test]
+    fn preimages_are_cached() {
+        let oracle = ChainFixtureBuilder::transfer().build().oracle();
+        replay_block(oracle.clone());
+        let requests = oracle.preimage_requests();
+        let distinct: HashSet<_> = requests.iter().collect();
+        assert_eq!(requests.len(), distinct.len());
     }
 }
