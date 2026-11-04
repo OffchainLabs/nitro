@@ -295,10 +295,9 @@ To quarantine a flaky test, end its name with `Flaky`. Either rename `testRunX`
 to `testRunXFlaky`, or register it with `systest.Named("XFlaky")`. Remove the
 suffix to end the quarantine.
 
-PR CI and Merge CI skip a quarantined test. The scheduled Quarantine CI
-workflow runs quarantined tests on `master`. It posts to Slack when a test
-fails both its first try and its rerun. To run one locally, pass
-`-args -systest.flaky -systest.tests=XFlaky`.
+The `CI` and `Merge CI` workflows skip a quarantined test. The scheduled
+`Quarantine CI` workflow runs quarantined tests on `master`. To run one
+locally, pass `-args -systest.flaky -systest.tests=XFlaky`.
 
 ### Adding a suite package
 
