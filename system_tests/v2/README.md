@@ -128,18 +128,6 @@ go test ./system_tests/v2/smoketest -run '^TestScenarios$/^Transfer$' -v -count=
 Each test still runs with its own options, including its matrix. When the `CI`
 environment variable is set, `TestScenarios` skips itself.
 
-### What CI runs
-
-CI runs `TestRunner` in these jobs from `.github/workflows/_go-tests.yml`:
-
-| Job | Runs |
-|---|---|
-| `systest` | Every test on `hash` and `path`, against a Redis server. A second step runs them with consensus and execution talking over RPC. |
-| `systest-race` | Every test under `-race` on `hash`. |
-| `flaky` | Quarantined tests only, from the scheduled Quarantine CI workflow on `master`. |
-| `systest-reth` | The tests the job names, with an `arb-reth` follower. |
-| `systest-pebble` | Every test on the pebble DB engine, nightly only. |
-
 ### Rerunning a CI failure
 
 To rerun a CI failure, copy the flags from the command in the job's log. Then
@@ -340,7 +328,7 @@ Verify a new test in this order:
 4. The dry run with `-systest.tests=<Name>`. Check the weight, runs, and skips.
 5. The package's `TestScenarios`, with `-run '^TestScenarios$/^<Name>$'`.
 6. `TestRunner` with `-systest.tests=<Name>`, once with each CI job's flags from
-   `_go-tests.yml`, including `-race`.
+   `.github/workflows/_go-tests.yml`, including `-race`.
 
 Add a changelog fragment, as the
 [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes.
