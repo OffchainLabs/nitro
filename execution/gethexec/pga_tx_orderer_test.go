@@ -33,12 +33,12 @@ func makePGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) txQueueItem {
 		GasTipCap: big.NewInt(gasTipCap),
 		Gas:       21000,
 	})
-	return newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, make(chan error, 1), false, 0)
+	return newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, make(chan submissionResult, 2), false, 0)
 }
 
 // makeExpiredPGAQueueItem builds a queue item whose submission context is already cancelled,
 // returning its result channel.
-func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQueueItem, <-chan error) {
+func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQueueItem, <-chan submissionResult) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -48,8 +48,8 @@ func makeExpiredPGAQueueItem(t *testing.T, nonce uint64, gasTipCap int64) (txQue
 		GasTipCap: big.NewInt(gasTipCap),
 		Gas:       21000,
 	})
-	resultChan := make(chan error, 1)
-	item := newRegularTxQueueItem(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, resultChan, false, 0)
+	resultChan := make(chan submissionResult, 2)
+	item := newRegularTxQueueItem(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, resultChan, false, 0)
 	return item, resultChan
 }
 
@@ -638,11 +638,11 @@ func TestPGATxOrdererStartBlockAllFeeCapRejected(t *testing.T) {
 	if o.StartBlock() {
 		t.Fatal("StartBlock = true with only rejected txs, want false")
 	}
-	for i, resultChan := range []<-chan error{firstResult, secondResult} {
+	for i, resultChan := range []<-chan submissionResult{firstResult, secondResult} {
 		select {
 		case res := <-resultChan:
-			if !errors.Is(res, core.ErrFeeCapTooLow) {
-				t.Fatalf("tx %d result = %v, want fee-cap-too-low", i, res)
+			if !errors.Is(res.Err, core.ErrFeeCapTooLow) {
+				t.Fatalf("tx %d result = %v, want fee-cap-too-low", i, res.Err)
 			}
 		default:
 			t.Fatalf("tx %d got no result, want fee-cap-too-low", i)
@@ -763,8 +763,8 @@ func TestPGATxOrdererExpiredEntriesDontEndBlock(t *testing.T) {
 		}
 		select {
 		case res := <-expiredResult:
-			if !errors.Is(res, context.Canceled) {
-				t.Fatalf("expired tx result = %v, want context.Canceled", res)
+			if !errors.Is(res.Err, context.Canceled) {
+				t.Fatalf("expired tx result = %v, want context.Canceled", res.Err)
 			}
 		default:
 			t.Fatal("expired tx got no result, want context.Canceled")
@@ -853,8 +853,8 @@ func TestPGATxOrdererNonceGapResolvedFeeCapRejected(t *testing.T) {
 
 	select {
 	case res := <-revivedResult:
-		if !errors.Is(res, core.ErrFeeCapTooLow) {
-			t.Fatalf("revived tx result = %v, want fee-cap-too-low", res)
+		if !errors.Is(res.Err, core.ErrFeeCapTooLow) {
+			t.Fatalf("revived tx result = %v, want fee-cap-too-low", res.Err)
 		}
 	default:
 		t.Fatal("revived tx got no result, want fee-cap-too-low")
@@ -892,8 +892,8 @@ func TestPGATxOrdererMidBlockRejectedDrainKeepsWaiting(t *testing.T) {
 		}
 		select {
 		case res := <-rejectedResult:
-			if !errors.Is(res, core.ErrFeeCapTooLow) {
-				t.Fatalf("rejected tx result = %v, want fee-cap-too-low", res)
+			if !errors.Is(res.Err, core.ErrFeeCapTooLow) {
+				t.Fatalf("rejected tx result = %v, want fee-cap-too-low", res.Err)
 			}
 		default:
 			t.Fatal("rejected tx got no result, want fee-cap-too-low")

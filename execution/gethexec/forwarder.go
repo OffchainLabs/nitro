@@ -175,7 +175,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 			}
 		})
 
-	case arbitrum_types.NoReceiptAtCompletion:
+	case arbitrum_types.NoReceiptAtBlockPersisted:
 		if params.Conditional != nil {
 			return f.forwardAs(func(
 				ctx context.Context,

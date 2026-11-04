@@ -52,8 +52,8 @@ func TestTxQueueItemComputePgaPriority(t *testing.T) {
 				To:        &common.Address{},
 				Value:     big.NewInt(0),
 			})
-			resultChan := make(chan error, 1)
-			item := newTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtCompletion}, resultChan)
+			resultChan := make(chan submissionResult, 2)
+			item := newTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, resultChan)
 			ok := item.ComputePgaPriority(tc.baseFee)
 			if tc.wantErr != nil {
 				if ok {
@@ -61,8 +61,8 @@ func TestTxQueueItemComputePgaPriority(t *testing.T) {
 				}
 				select {
 				case res := <-resultChan:
-					if !errors.Is(res, tc.wantErr) {
-						t.Fatalf("result error = %v, want errors.Is(%v)", res, tc.wantErr)
+					if !errors.Is(res.Err, tc.wantErr) {
+						t.Fatalf("result error = %v, want errors.Is(%v)", res.Err, tc.wantErr)
 					}
 				default:
 					t.Fatalf("no result reported, want %v", tc.wantErr)
