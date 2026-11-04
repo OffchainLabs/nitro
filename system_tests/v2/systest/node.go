@@ -137,7 +137,7 @@ func ParentChainFaults() NodeOption {
 }
 
 // ExpectsFatal sends this follower's consensus fatals to WaitForFatal instead of failing the
-// scenario. A failed start counts as a fatal and leaves the handle's clients nil.
+// scenario. A failed start counts as a fatal and leaves the handle without usable clients.
 func ExpectsFatal() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.expectsFatal, "ExpectsFatal") }
 }
