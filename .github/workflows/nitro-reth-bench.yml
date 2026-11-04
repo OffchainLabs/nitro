@@ -82,8 +82,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: bench-binaries
-          path: nitro-reth/bin
-      - run: chmod +x bin/arb-reth bin/arbreth-bench
+          path: nitro-reth/target/release
+      - run: chmod +x target/release/arb-reth target/release/arbreth-bench
       - name: Bench
         env:
           REF: ${{ needs.request.outputs.ref }}
@@ -95,8 +95,8 @@ jobs:
           done
           docker run --rm --name "bench-$GITHUB_RUN_ID" \
             -v "$GITHUB_WORKSPACE:/w" -w /w/nitro-reth -e TMPDIR=/w/nitro-reth/tmp ubuntu:24.04 \
-            bin/arbreth-bench bench --commit "$REF" --setup "$SETUP" -k 3 $synthetic \
-              --arbreth-binary bin/arb-reth --genesis genesis/arbitrum-sepolia.json \
+            target/release/arbreth-bench bench --commit "$REF" --setup "$SETUP" -k 3 $synthetic \
+              --arbreth-binary target/release/arb-reth --genesis genesis/arbitrum-sepolia.json \
               --out record.json --report report.md
       - name: Compare against the baseline
         run: |
@@ -105,7 +105,7 @@ jobs:
             aws s3 cp "s3://$BUCKET/$key" latest.json
             docker run --rm --name "bench-$GITHUB_RUN_ID" \
               -v "$GITHUB_WORKSPACE:/w" -w /w/nitro-reth ubuntu:24.04 \
-              bin/arbreth-bench bench-compare latest.json record.json \
+              target/release/arbreth-bench bench-compare latest.json record.json \
                 --out compare.json --report report.md
           elif grep -q 'Not Found' <<<"$head"; then
             { echo "No baseline for \`$SETUP\` yet; this is the record."; echo; cat report.md; } > full.md
