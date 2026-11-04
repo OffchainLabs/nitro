@@ -801,7 +801,8 @@ func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transac
 	return err
 }
 
-// The returned config is live: changes apply to seq.
+// The returned config is live for the settings seq reads through config() per call; the queue
+// size and the PGA price bump are fixed at construction.
 func newPublishTestSequencer(t *testing.T) (*Sequencer, *SequencerConfig) {
 	t.Helper()
 	config := DefaultSequencerConfig

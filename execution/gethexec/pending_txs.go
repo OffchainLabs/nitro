@@ -41,7 +41,8 @@ func newPendingTxs(priceBump uint64) *pendingTxs {
 	}
 }
 
-// admit returns the release func the caller must run once its submission has returned.
+// admit returns the release func the caller must run once tx can no longer execute: when its
+// queue item has returned its result, not when the RPC call returns.
 func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strategy orderingStrategy) (func(), error) {
 	key := addressAndNonce{sender, tx.Nonce()}
 	f.mutex.Lock()

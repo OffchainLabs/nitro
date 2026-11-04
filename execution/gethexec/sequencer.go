@@ -714,10 +714,10 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// PublishTransaction forwards while this sequencer is on standby. The queued tx lives as long
-// as this call: returning withdraws it, so a tx answered at execution is dropped if its block
-// is retried. Its nonce stays reserved until the queue item returns its result. A zero
-// params.Timeout leaves the queue timeout and the abort deadline.
+// PublishTransaction forwards while this sequencer is on standby. Returning cancels the queued
+// tx, so a tx answered at execution is dropped if its block is retried; a tx already drained
+// still executes, so its nonce stays reserved until the queue item returns its result, which
+// can be after this call. A zero params.Timeout leaves the queue timeout and the abort deadline.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -789,9 +789,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// holdNonce reserves tx's (sender, nonce) until resultChan is closed or ctx is done. The caller
-// must close resultChan if tx is never queued; ctx must outlive the request, or the nonce is
-// freed while tx may still execute.
+// holdNonce reserves tx's (sender, nonce) until resultChan yields a value or is closed, or ctx is
+// done. The caller must close resultChan if tx is never queued. ctx must be the sequencer's
+// lifetime, not the request's: a request ends while its drained tx may still execute, and only a
+// stop can leave a drained item without a result.
 func (s *Sequencer) holdNonce(ctx context.Context, config *SequencerConfig, tx *types.Transaction, resultChan <-chan error) (func(), error) {
 	if !config.RejectNoopReplacements {
 		return func() {}, nil
@@ -807,8 +808,9 @@ func (s *Sequencer) holdNonce(ctx context.Context, config *SequencerConfig, tx *
 	return func() { releaseWhenReturned(ctx, resultChan, release) }, nil
 }
 
-// releaseWhenReturned never blocks: it calls release once resultChan is closed or ctx is done,
-// possibly on its own goroutine.
+// releaseWhenReturned never blocks the caller: it releases at once if resultChan already holds
+// the result, so a never-queued tx's nonce can be reused immediately, and otherwise from a
+// goroutine once resultChan yields a value or is closed, or ctx is done.
 func releaseWhenReturned(ctx context.Context, resultChan <-chan error, release func()) {
 	select {
 	case <-resultChan:
