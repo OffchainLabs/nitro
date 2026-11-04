@@ -801,8 +801,8 @@ func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transac
 	return err
 }
 
-// The returned config is live for the settings seq reads through config() per call; the queue
-// size and the PGA price bump are fixed at construction.
+// Changing the returned config reaches seq only for settings read through config() per call; the
+// queue size and the PGA price bump are copied at construction.
 func newPublishTestSequencer(t *testing.T) (*Sequencer, *SequencerConfig) {
 	t.Helper()
 	config := DefaultSequencerConfig
@@ -813,7 +813,7 @@ func newPublishTestSequencer(t *testing.T) (*Sequencer, *SequencerConfig) {
 	return seq, &config
 }
 
-// newTestAccount signs nonce-0 txs from one fresh key.
+// Every tx is nonce 0 from one fresh key, so any two of them compete for the same pending slot.
 func newTestAccount(t *testing.T, seq *Sequencer) func(tipCap, feeCap int64) *types.Transaction {
 	t.Helper()
 	key, err := crypto.GenerateKey()
@@ -1130,7 +1130,7 @@ func TestPublishTransactionFreesNonceWhenHandlerGivesUp(t *testing.T) {
 			config.QueueTimeout = DefaultSequencerConfig.QueueTimeout
 			second := submit(seq, context.Background(), sign(11, 110), completion)
 			waitForQueuedTxCount(t, seq, 1)
-			// The stale copy returns after the replacement was admitted; its nonce was already free.
+			// Returning the stale copy only now shows that giving up freed the nonce, not the return.
 			item.returnResult(nil)
 			item = <-seq.txQueue
 			item.returnResult(nil)

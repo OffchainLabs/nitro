@@ -723,11 +723,10 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 }
 
 // PublishTransaction forwards while this sequencer is on standby. Returning cancels the queued
-// tx, so a tx answered at execution is dropped if its block is retried. Giving up on the tx
-// (wait timeout, abort deadline, disconnect) or failing to queue it frees its nonce at once; a
-// tx answered at execution is inside a block, so its nonce stays reserved until the queue item
-// closes resultChan, which can be after this call. A zero params.Timeout leaves the queue
-// timeout and the abort deadline.
+// tx, so a tx answered at execution is dropped if its block is retried. The nonce reservation
+// outlives this call only after an execution answer: the tx is then inside a block, so it stays
+// reserved until the queue item closes resultChan. A zero params.Timeout leaves the queue timeout
+// and the abort deadline.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -743,8 +742,8 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	defer cancelFunc()
 
 	resultChan := make(chan submissionResult, 2)
-	// giveUp is called by hand, not deferred: only the exits that give up on tx may free its
-	// nonce before the queue item closes resultChan.
+	// Not deferred: only the exits that give up on tx may free its nonce before the queue item
+	// closes resultChan.
 	release, giveUp, err := s.holdNonce(config, tx, resultChan)
 	if err != nil {
 		return nil, err
@@ -793,13 +792,13 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// holdNonce reserves tx's (sender, nonce). release frees it once the queue item has closed
-// resultChan, or once giveUp was called; it never blocks the caller. The caller calls giveUp only
-// when it gives up on tx, and leaves the hold alone while tx is inside a block, where only the
-// item's terminal result says when the nonce is free.
+// holdNonce reserves tx's (sender, nonce) until the queue item closes resultChan or the caller
+// calls giveUp. giveUp is for the exits that abandon tx; after an execution answer the tx is
+// inside a block, and only the channel closing says the nonce is free.
 func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction, resultChan <-chan submissionResult) (release, giveUp func(), err error) {
+	var noop = func() {}
 	if !config.RejectNoopReplacements {
-		return func() {}, func() {}, nil
+		return noop, noop, nil
 	}
 	sender, err := types.Sender(s.currentSigner(), tx)
 	if err != nil {
@@ -812,18 +811,17 @@ func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction, re
 	holdCtx, giveUp := context.WithCancel(context.Background())
 	release = func() {
 		releaseWhenReturned(holdCtx, resultChan, func() {
-			giveUp() // the hold is over either way; a canceled ctx costs nothing to cancel again
+			giveUp() // nothing waits on the ctx any more; free it
 			free()
 		})
 	}
 	return release, giveUp, nil
 }
 
-// releaseWhenReturned never blocks the caller: it releases at once if resultChan is already
-// closed or ctx is already done, so a nonce given up on can be reused immediately, and otherwise
-// from a goroutine once the channel closes or ctx is done. Values read on the way are dropped:
-// the handler already took the one message it wanted before release runs, so the only value left
-// is the terminal result nobody reads, and closing is the item's sole "done" signal.
+// releaseWhenReturned never blocks the caller: it releases now if resultChan is already closed or
+// ctx is done, otherwise from a goroutine once either happens. Values read on the way are dropped:
+// release runs after the handler took the one message it wanted, so the only value left is the
+// terminal result nobody reads, and the channel closing is the item's only "done" signal.
 func releaseWhenReturned(ctx context.Context, resultChan <-chan submissionResult, release func()) {
 	for {
 		select {
