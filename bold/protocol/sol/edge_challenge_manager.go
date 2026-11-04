@@ -776,7 +776,7 @@ func (cm *specChallengeManager) ConfirmEdgeByOneStepProof(
 	if err != nil {
 		return err
 	}
-	if !hasUint64InboxMaxCount(creationInfo) {
+	if !hasValidInboxMaxCount(creationInfo) {
 		return errors.New("inbox max count not a uint64")
 	}
 
