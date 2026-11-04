@@ -44,11 +44,11 @@ func init() {
 		c.Exec.TransactionFiltering.TransactionFiltererRPCClient.URL = gethexec.TransactionFiltererURLNone
 		c.Exec.TransactionFiltering.AddressFilter.StaticList = string(hashListJSON(addressfilter.HashingSchemeRawBytesInput, staticListed))
 	}))
-	systest.Test(testRunAddressFilterMultiFile, systest.WithPreBuild(twoFileLists))
+	systest.Test(testRunAddressFilterMultiFile, withAddressLists(twoFileLists))
 	systest.Test(testRunAddressFilterDirectTransferScheme(plaintextLists), systest.Named("AddressFilterDirectTransferPlaintextScheme"),
-		systest.WithPreBuild(plaintextLists), systest.WithPreBuild(filteringReport))
+		withAddressLists(plaintextLists), withFilteringReport)
 	systest.Test(testRunAddressFilterDirectTransferScheme(stringInputLists), systest.Named("AddressFilterDirectTransferStringInputScheme"),
-		systest.WithPreBuild(stringInputLists), systest.WithPreBuild(filteringReport))
+		withAddressLists(stringInputLists), withFilteringReport)
 }
 
 // testRunAddressFilterEmptyList checks that a filter seeded with an empty list filters nothing.
@@ -95,7 +95,7 @@ func testRunAddressFilterMultiFile(env *systest.Env) {
 // in the scheme lists serves.
 func testRunAddressFilterDirectTransferScheme(lists *systest.PreBuild[*addressLists]) systest.Scenario {
 	return func(env *systest.Env) {
-		endpoint := filteringReport.Get(env)
+		endpoint := filteringReport.Get(env).endpoint
 		l := lists.Get(env)
 		env.L2.Info.GenerateAccount("FilteredUser")
 		env.L2.Info.GenerateAccount("NormalUser")
@@ -121,12 +121,12 @@ type addressLists struct {
 	backend gofakes3.Backend
 	scheme  addressfilter.HashingScheme
 	keys    []string
+	files   []addressfilter.FileConfig
 }
 
 const addressListsBucket = "addressfilter-test"
 
-// newAddressLists returns a pre-build that seeds files empty lists in scheme
-// and points the node's address filter at them.
+// newAddressLists returns a pre-build that seeds files empty lists in scheme.
 func newAddressLists(scheme addressfilter.HashingScheme, files int) *systest.PreBuild[*addressLists] {
 	return systest.NewPreBuild(func(s *systest.PreBuildEnv) *addressLists {
 		keys := make([]string, files)
@@ -157,15 +157,22 @@ func newAddressLists(scheme addressfilter.HashingScheme, files int) *systest.Pre
 				PollInterval: addressfilter.DefaultFileConfig.PollInterval,
 			}
 		}
-		s.ExecConfig(func(c *gethexec.Config) {
-			c.TransactionFiltering.Enable = true
-			if c.TransactionFiltering.TransactionFiltererRPCClient.URL == "" {
-				c.TransactionFiltering.TransactionFiltererRPCClient.URL = gethexec.TransactionFiltererURLNone
-			}
-			c.TransactionFiltering.AddressFilter.Files = fileConfigs
-		})
-		return &addressLists{backend: backend, scheme: scheme, keys: keys}
+		return &addressLists{backend: backend, scheme: scheme, keys: keys, files: fileConfigs}
 	})
+}
+
+// withAddressLists starts lists and points the node's address filter at them.
+func withAddressLists(lists *systest.PreBuild[*addressLists]) systest.TestOption {
+	return systest.Compose(
+		systest.WithPreBuild(lists),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, env *systest.Env) {
+			c.Exec.TransactionFiltering.Enable = true
+			if c.Exec.TransactionFiltering.TransactionFiltererRPCClient.URL == "" {
+				c.Exec.TransactionFiltering.TransactionFiltererRPCClient.URL = gethexec.TransactionFiltererURLNone
+			}
+			c.Exec.TransactionFiltering.AddressFilter.Files = lists.Get(env).files
+		}),
+	)
 }
 
 // set replaces file i's list with addrs and returns once the node has synced it.

@@ -65,9 +65,7 @@ type overrides struct {
 	Followers    []nodeSpec
 	L3Followers  []nodeSpec
 	preBuilds    []preBuilder
-	// preBuilt holds what each of preBuilds returned.
-	preBuilt    map[any]any
-	coordinator *coordinatorSpec
+	coordinator  *coordinatorSpec
 }
 
 // buildNode builds the run's nodes into e and returns a cleanup the runner owns.
@@ -77,12 +75,11 @@ func buildNode(t *testing.T, ctx context.Context, e *Env, o overrides) func() {
 	return runPlan(r, planFor(e.Spec, o))
 }
 
-// prepareL2 creates the L2 accounts, then starts the pre-builds, which read those
-// accounts. r.o gains the pre-builds' config mutators, which every L2 node applies.
+// prepareL2 creates the L2 accounts, then starts the pre-builds, which read them.
 func prepareL2(r *buildRun) {
 	r.t.Helper()
 	r.l2Info = newL2Info(r.t, r.chainConfig, r.o.InitData)
-	r.o = r.e.startPreBuilds(r.ctx, r.o, r.l2Info)
+	r.e.startPreBuilds(r.ctx, r.o.preBuilds, r.l2Info)
 }
 
 // buildSequencer starts env.L2, wired to the parent chain when the run has one.

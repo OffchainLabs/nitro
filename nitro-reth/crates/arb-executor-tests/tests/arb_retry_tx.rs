@@ -2,8 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
-use alloy_consensus::transaction::{Recovered, SignerRecoverable};
-use alloy_eips::eip2718::Decodable2718;
+use alloy_consensus::transaction::{Recovered, SignerRecoverable, TxHashRef};
 use alloy_evm::{
     Evm, EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
@@ -407,8 +406,7 @@ fn scheduled_redeems_execute_in_fifo_order_across_generations() {
     // Drain like the producer: pop one, execute, commit; retries scheduled along the way
     // (r1 redeems t3, scheduling r3) join the back.
     let mut executed = Vec::new();
-    while let Some(encoded) = executor.next_scheduled_tx().expect("next scheduled tx") {
-        let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..]).expect("decode retry");
+    while let Some(retry) = executor.next_scheduled_tx().expect("next scheduled tx") {
         let ArbTypedTransaction::Retry(inner) = retry.inner() else {
             panic!("scheduled tx is not a retry");
         };
@@ -504,8 +502,7 @@ fn retry_for_ticket_redeemed_earlier_in_block_is_skipped() {
         .expect("double redeem commit");
 
     let mut executed_tickets = Vec::new();
-    while let Some(encoded) = executor.next_scheduled_tx().expect("next scheduled tx") {
-        let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..]).expect("decode retry");
+    while let Some(retry) = executor.next_scheduled_tx().expect("next scheduled tx") {
         let ArbTypedTransaction::Retry(retry_transaction) = retry.inner() else {
             panic!("scheduled tx is not a retry");
         };
@@ -601,7 +598,7 @@ fn redeem_returns_the_scheduled_retry_tx_hash() {
         .next_scheduled_tx()
         .expect("next scheduled tx")
         .expect("scheduled retry");
-    let scheduled_hash = keccak256(&scheduled);
+    let scheduled_hash = *scheduled.tx_hash();
     let _ = executor.finish().expect("finish");
 
     assert_eq!(event_hash, scheduled_hash);

@@ -11,7 +11,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/daprovider/data_streaming"
 	"github.com/offchainlabs/nitro/daprovider/referenceda"
@@ -25,14 +24,14 @@ import (
 // referenceDAProvider is WithDA(DAReferenceDA)'s backend. arbnode stores batches through it only on
 // a node whose batch poster is on.
 var referenceDAProvider = NewPreBuild(func(s *PreBuildEnv) string {
-	url := startReferenceDAProvider(s.T, s.L1)
-	s.NodeConfig(func(c *arbnode.Config) {
-		c.DA.ExternalProvider.Enable = true
-		c.DA.ExternalProvider.RPC.URL = url
-		c.DA.ExternalProvider.WithWriter = true
-	})
-	return url
+	return startReferenceDAProvider(s.T, s.L1)
 })
+
+func configureReferenceDA(c *NodeConfig, env *Env) {
+	c.Node.DA.ExternalProvider.Enable = true
+	c.Node.DA.ExternalProvider.RPC.URL = referenceDAProvider.Get(env)
+	c.Node.DA.ExternalProvider.WithWriter = true
+}
 
 // startReferenceDAProvider serves certificates signed with the Sequencer account's key at the URL it
 // returns. The server runs on t.Context(), which outlives the nodes.

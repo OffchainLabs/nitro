@@ -19,8 +19,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/ethereum/go-ethereum/params"
-
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -280,7 +278,7 @@ func ciCoverageFindings(jobs []ciJob) []string {
 				if it.Spec.FollowerExec != "" {
 					covered[follower] = true
 				} else if askFollower {
-					missed[follower] = append(missed[follower], job.name+": "+b.followerExecEligible(job.params))
+					missed[follower] = append(missed[follower], job.name+": "+b.followerExecEligible())
 				}
 				continue
 			}
@@ -484,11 +482,11 @@ func TestCICoverageFindings(t *testing.T) {
 			name: "external follower",
 			tests: []*builder{
 				registered("RethPlain", WithL1()),
-				registered("RethOverride", WithL1(), WithChainConfigOverride(func(*params.ChainConfig) {})),
+				registered("RethLateFollower", WithL1(), WithFollower(StartsLater())),
 				registered("RethOptOut", WithL1(), WithoutExternalFollower()),
 			},
 			jobs: []ciJob{main, reth},
-			want: []string{"RethOverride: no CI job runs it with an external follower (reth: chain config override changes the genesis)"},
+			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: configured or extra followers run in-process)"},
 		},
 		{
 			name:  "follower job that names no test",
