@@ -61,7 +61,8 @@ pub struct NitroExecutionHandler<Provider, BP> {
     provider: Provider,
     block_producer: Arc<BP>,
     state: Arc<RwLock<NitroExecutionState>>,
-    /// Genesis block number (0 for Arbitrum Sepolia, 22207817 for Arbitrum One).
+    /// Genesis block number (0 for Arbitrum Sepolia,
+    /// [`arb_chainspec::ARBITRUM_ONE_NITRO_GENESIS_BLOCK`] for Arbitrum One).
     genesis_block_num: u64,
     metrics: NitroExecutionMetrics,
 }

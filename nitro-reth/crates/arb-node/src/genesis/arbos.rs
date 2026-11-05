@@ -391,6 +391,7 @@ pub fn apply_cached_init<D: Database>(
 #[cfg(test)]
 mod tests {
     use ::arbos::arbos_state::arbos_from_input;
+    use arb_chainspec::ARBITRUM_ONE_NITRO_GENESIS_BLOCK;
     use revm::database::{EmptyDB, StateBuilder};
 
     use super::*;
@@ -401,7 +402,7 @@ mod tests {
             .with_database(EmptyDB::default())
             .with_bundle_update()
             .build();
-        let genesis_block_number = 22_207_817;
+        let genesis_block_number = ARBITRUM_ONE_NITRO_GENESIS_BLOCK;
         apply_cached_init(
             &mut state,
             &ParsedInitMessage {

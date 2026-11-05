@@ -2,14 +2,14 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Cross-block overlay→bundle persistence under re-execution.
 //!
-//! Re-execution reuses one `State` across a chunk of blocks, committing each
-//! with `merge_transitions(PlainState)`. An account credited via the state
+//! Re-execution reuses one `batch_executor` across a chunk of blocks, committing
+//! each with `merge_transitions(Reverts)`. An account credited via the state
 //! overlay (deposits, fee mints, internal-tx transfers) in block N is held by
 //! the bundle as `Changed`; when block N+1 re-touches it the overlay must emit
 //! a transition that is a valid successor of the bundle status, or the credit
-//! is dropped/corrupted in the committed state. This drives the exact
-//! `executor_for_block` + `execute_block` entrypoint across two blocks and
-//! asserts the recipient's balance accumulates in the bundle.
+//! is dropped/corrupted in the committed state. This drives the
+//! `re-execute` entrypoint, `batch_executor` + `execute_one`, across three
+//! blocks and asserts the recipient's balance accumulates in the bundle.
 
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
@@ -26,7 +26,7 @@ use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_test_utils::ArbosHarness;
 use arbos::header::compute_arbos_mixhash;
 use reth_chainspec::ChainSpec;
-use reth_evm::{ConfigureEvm, block::BlockExecutor};
+use reth_evm::{ConfigureEvm, execute::Executor};
 use reth_primitives_traits::{RecoveredBlock, SealedBlock};
 use revm::database::states::bundle_state::BundleRetention;
 
@@ -96,27 +96,18 @@ fn reexecute_overlay_credit_accumulates_across_blocks() {
     let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
     let cfg = ArbEvmConfig::new(chain_spec);
 
+    let mut executor = cfg.batch_executor(harness.state());
     let mut parent_hash = B256::repeat_byte(0x11);
     for l2_block in 1u64..=3 {
         let block = deposit_block(l2_block, parent_hash);
         let sealed = SealedBlock::seal_slow(block);
         parent_hash = sealed.hash();
         let recovered = RecoveredBlock::try_recover_sealed(sealed).expect("recover");
-        {
-            let executor = cfg
-                .executor_for_block(harness.state(), recovered.sealed_block())
-                .expect("executor_for_block");
-            executor
-                .execute_block(recovered.transactions_recovered())
-                .expect("execute_block");
-        }
-        harness
-            .state()
-            .merge_transitions(BundleRetention::PlainState);
+        executor.execute_one(&recovered).expect("execute_one");
     }
 
-    let bundled = harness
-        .state()
+    let bundled = executor
+        .into_state()
         .bundle_state
         .state
         .get(&RECIPIENT)
