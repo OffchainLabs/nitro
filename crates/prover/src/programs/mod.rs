@@ -704,4 +704,36 @@ mod test {
         );
         activate(MAX_WAVM_OPS).expect("small module fits the real limit");
     }
+
+    #[test]
+    fn test_activate_enforces_max_wavm_ops() {
+        let activate = |functions: usize| {
+            let function = format!("(func {})", "loop end ".repeat(2400));
+            let wasm = wat::parse_str(format!(
+                r#"(module
+                (memory (export "memory") 1 1)
+                {}
+                (func (export "user_entrypoint") (param i32) (result i32) i32.const 0)
+            )"#,
+                function.repeat(functions)
+            ))
+            .unwrap();
+            let mut gas = u64::MAX;
+            Module::activate(
+                &wasm,
+                &Bytes32::default(),
+                STYLUS_VERSION_DISABLE_MULTIVALUE,
+                0,
+                128,
+                false,
+                &mut gas,
+            )
+        };
+        activate(16).expect("about 920k wavm opcodes fit the limit");
+        let err = activate(20).expect_err("about 1.15M wavm opcodes exceed the limit");
+        assert!(
+            format!("{err:?}").contains("too many wavm opcodes"),
+            "{err:?}"
+        );
+    }
 }
