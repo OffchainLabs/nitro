@@ -58,7 +58,7 @@ import (
 	"github.com/offchainlabs/nitro/nitroversion"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	legacystaker "github.com/offchainlabs/nitro/staker/legacy"
 	"github.com/offchainlabs/nitro/staker/validatorwallet"
 	nitroutil "github.com/offchainlabs/nitro/util"
@@ -456,9 +456,14 @@ func mainImpl() int {
 		return 1
 	}
 
+	persistentConfig, err := nitroinit.ResolvePersistentConfig(stack, nodeConfig)
+	if err != nil {
+		log.Error("error resolving persistent config", "err", err)
+		return 1
+	}
 	cacheConfig := gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching)
 	cacheConfig.TrieJournalDirectory = stack.ResolvePath("triedb")
-	executionDB, initDataReader, l2BlockChain, dbFreshlyCreated, err := nitroinit.OpenInitializeExecutionDB(ctx, stack, nodeConfig, new(big.Int).SetUint64(nodeConfig.Chain.ID), cacheConfig, tracer, &nodeConfig.Persistent, l1Client, rollupAddrs)
+	executionDB, initDataReader, l2BlockChain, dbFreshlyCreated, err := nitroinit.OpenInitializeExecutionDB(ctx, stack, nodeConfig, new(big.Int).SetUint64(nodeConfig.Chain.ID), cacheConfig, tracer, persistentConfig, l1Client, rollupAddrs)
 	deferFuncs = append(deferFuncs, func() { closeDb(executionDB, "executionDB") })
 	if l2BlockChain != nil {
 		deferFuncs = append(deferFuncs, func() { l2BlockChain.Stop() })
@@ -488,7 +493,7 @@ func mainImpl() int {
 		}
 	}
 
-	consensusDB, err := nitroinit.OpenConsensusDB(stack, nodeConfig)
+	consensusDB, err := nitroinit.OpenConsensusDB(stack, persistentConfig)
 	if consensusDB != nil {
 		deferFuncs = append(deferFuncs, func() { closeDb(consensusDB, "consensusDB") })
 	}

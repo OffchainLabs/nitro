@@ -13,11 +13,11 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 use ::arbos::{
     header::compute_arbos_mixhash,
     l2_pricing::{GETH_BLOCK_GAS_LIMIT, INITIAL_BASE_FEE_WEI},
-    types::ParsedInitMessage,
+    types::{DEFAULT_INITIAL_L1_BASE_FEE, ParsedInitMessage},
 };
 use alloy_consensus::Header;
 use alloy_genesis::{ChainConfig, Genesis, GenesisAccount};
-use alloy_primitives::{Address, B64, B256, Bytes, U256};
+use alloy_primitives::{Address, B64, B256, Bytes, U256, address, utils::Unit};
 use arb_chainspec::ArbitrumChainConfig;
 pub use arbos::{
     ArbOSInit, DEFAULT_CHAIN_OWNER, INITIAL_ARBOS_VERSION, apply_cached_init,
@@ -47,6 +47,10 @@ use crate::{
     args::RollupArgs,
     chainspec::{ArbChainSpec, ensure_chain_config_compatible},
 };
+
+const DEV_ACCOUNT: Address = address!("0x3f1Eae7D46d88F08fc2F8ed27FCb2AB183EB2d0E");
+const DEV_ACCOUNT_BALANCE_ETHER: u64 = 1000;
+const DEV_SERIALIZED_CHAIN_CONFIG: &str = r#"{"chainId":412346,"homesteadBlock":0,"daoForkSupport":true,"eip150Block":0,"eip155Block":0,"eip158Block":0,"byzantiumBlock":0,"constantinopleBlock":0,"petersburgBlock":0,"istanbulBlock":0,"muirGlacierBlock":0,"berlinBlock":0,"londonBlock":0,"depositContractAddress":"0x0000000000000000000000000000000000000000","clique":{"period":0,"epoch":0},"arbitrum":{"EnableArbOS":true,"AllowDebugPrecompiles":true,"DataAvailabilityCommittee":false,"InitialArbOSVersion":59,"InitialChainOwner":"0x0000000000000000000000000000000000000000","GenesisBlockNum":0}}"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GenesisSource {
@@ -209,6 +213,28 @@ fn chain_spec_from_init_message(
         arbos_init,
     )
     .map(Arc::new)
+}
+
+pub(crate) fn dev_chain_spec(chain_config: ChainConfig) -> eyre::Result<Arc<ArbChainSpec>> {
+    let genesis = Genesis::default().extend_accounts([(
+        DEV_ACCOUNT,
+        GenesisAccount::default()
+            .with_balance(Unit::ETHER.wei() * U256::from(DEV_ACCOUNT_BALANCE_ETHER)),
+    )]);
+    let init_message = ParsedInitMessage {
+        chain_id: U256::from(chain_config.chain_id),
+        initial_l1_base_fee: U256::from(DEFAULT_INITIAL_L1_BASE_FEE),
+        serialized_chain_config: DEV_SERIALIZED_CHAIN_CONFIG.as_bytes().to_vec(),
+    };
+    chain_spec_from_init_message(
+        chain_config,
+        genesis,
+        init_message,
+        ArbOSInit {
+            additional_chain_owner: Some(DEV_ACCOUNT),
+            ..Default::default()
+        },
+    )
 }
 
 pub fn classic_import_header(

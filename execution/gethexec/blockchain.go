@@ -79,7 +79,7 @@ func CachingConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".max-amount-of-gas-to-skip-state-saving", DefaultCachingConfig.MaxAmountOfGasToSkipStateSaving, "maximum amount of gas in blocks to skip saving state to Persistent storage (archive node only) -- warning: this option seems to cause issues")
 	f.Uint32(prefix+".stylus-lru-cache-capacity", DefaultCachingConfig.StylusLRUCacheCapacity, "capacity, in megabytes, of the LRU cache that keeps initialized stylus programs")
 	f.Bool(prefix+".disable-stylus-cache-metrics-collection", DefaultCachingConfig.DisableStylusCacheMetricsCollection, "disable metrics collection for the stylus cache")
-	f.String(prefix+".state-scheme", DefaultCachingConfig.StateScheme, "scheme to use for state trie storage (hash, path)")
+	f.String(prefix+".state-scheme", DefaultCachingConfig.StateScheme, "scheme to use for state trie storage (hash, path); unset follows the existing database, hash for a new one")
 	f.Uint64(prefix+".state-history", DefaultCachingConfig.StateHistory, "number of recent blocks to retain state history for (path state-scheme only)")
 	f.Int64(prefix+".trienode-history", DefaultCachingConfig.TrienodeHistory, "number of recent blocks to retain trienode history for (path state-scheme only). 0: full chain, negative: disable")
 	f.Bool(prefix+".enable-preimages", DefaultCachingConfig.EnablePreimages, "enable recording of preimages")
@@ -111,7 +111,7 @@ var DefaultCachingConfig = CachingConfig{
 	MaxNumberOfBlocksToSkipStateSaving:  0,
 	MaxAmountOfGasToSkipStateSaving:     0,
 	StylusLRUCacheCapacity:              256,
-	StateScheme:                         rawdb.HashScheme,
+	StateScheme:                         "",
 	StateHistory:                        UninitializedStateHistory,
 	TrienodeHistory:                     -1,
 	EnablePreimages:                     false,
@@ -158,7 +158,7 @@ func DefaultCacheConfigWithExtraFor(cachingConfig *CachingConfig, trieNoAsyncFlu
 
 func (c *CachingConfig) validateStateScheme() error {
 	switch c.StateScheme {
-	case rawdb.HashScheme:
+	case "", rawdb.HashScheme:
 	case rawdb.PathScheme:
 		if c.Archive && c.StateHistory != 0 {
 			log.Warn("Path scheme archive mode enabled, but state-history is not zero - the persisted state history will be limited to recent blocks", "StateHistory", c.StateHistory)

@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -79,10 +78,10 @@ import (
 	"github.com/offchainlabs/nitro/execution_consensus"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
-	"github.com/offchainlabs/nitro/solgen/go/ospgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/solgen/go/upgrade_executorgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/ospgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -95,7 +94,6 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
-	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/inputs"
 	"github.com/offchainlabs/nitro/validator/server_api"
 	"github.com/offchainlabs/nitro/validator/server_arb"
@@ -126,7 +124,6 @@ type TestClient struct {
 	Stack                  *node.Node
 	ConsensusNode          *arbnode.Node
 	ExecNode               *gethexec.ExecutionNode
-	ClientWrapper          *ClientWrapper
 	ConsensusConfigFetcher ConfigFetcher[arbnode.Config]
 	ExecutionConfigFetcher ConfigFetcher[gethexec.Config]
 	ExternalL1Mining       *externall1.MiningClient
@@ -397,17 +394,11 @@ type NodeBuilder struct {
 	delayBufferThreshold       uint64
 	genesisAssertionState      *rollupgen.AssertionState
 	genesisInboxCount          *big.Int
-	withL1ClientWrapper        bool
 	deployReferenceDAContracts bool
-	withReferenceDAProvider    bool
 	externalL1GenesisOverrides map[string]interface{}
 	TrieNoAsyncFlush           bool
 	NoHistoryIndexDelay        bool
 	WithPrestateTracerChecks   bool
-
-	// ReferenceDA server (created if withReferenceDAProvider is true)
-	referenceDAServer *http.Server
-	referenceDAURL    string
 
 	// Created nodes
 	L1 *TestClient
@@ -625,29 +616,6 @@ func (b *NodeBuilder) WithReferenceDAContractsOnly() *NodeBuilder {
 	return b
 }
 
-// WithReferenceDA enables ReferenceDA with an external provider server.
-// The server is created after L1 is built and configured automatically.
-func (b *NodeBuilder) WithReferenceDA() *NodeBuilder {
-	b.deployReferenceDAContracts = true
-	b.withReferenceDAProvider = true
-	return b
-}
-
-// setupReferenceDAServer creates the ReferenceDA provider server and configures the node.
-// Must be called after BuildL1 completes (needs L1 client and deployed contracts).
-func (b *NodeBuilder) setupReferenceDAServer(t *testing.T) {
-	validatorAddr := b.L1Info.GetAddress("ReferenceDAProofValidator")
-	dataSigner := signature.DataSignerFromPrivateKey(b.L1Info.GetInfoWithPrivKey("Sequencer").PrivateKey)
-
-	b.referenceDAServer, b.referenceDAURL =
-		createReferenceDAProviderServer(t, b.ctx, b.L1.Client, validatorAddr, dataSigner, 0)
-
-	// Configure the node to use the ReferenceDA provider
-	b.nodeConfig.DA.ExternalProvider.Enable = true
-	b.nodeConfig.DA.ExternalProvider.RPC.URL = b.referenceDAURL
-	b.nodeConfig.DA.ExternalProvider.WithWriter = true
-}
-
 func (b *NodeBuilder) RequireScheme(t *testing.T, scheme string) *NodeBuilder {
 	if testflag.StateSchemeFlag != nil && *testflag.StateSchemeFlag != "" && *testflag.StateSchemeFlag != scheme {
 		t.Skip("skipping because db scheme is set and not ", scheme)
@@ -665,15 +633,6 @@ func (b *NodeBuilder) ExecConfigDefaultTest(t *testing.T, sequencer bool) *gethe
 		ExecConfigDefaultTest(t, b.defaultStateScheme)
 	}
 	return ExecConfigDefaultNonSequencerTest(t, b.defaultStateScheme)
-}
-
-// WithL1ClientWrapper creates a ClientWrapper for the L1 RPC client before passing it to the L2 node.
-func (b *NodeBuilder) WithL1ClientWrapper(t *testing.T) *NodeBuilder {
-	if !b.withL1 {
-		Fatal(t, "WithL1ClientWrapper only works when L1 is enabled")
-	}
-	b.withL1ClientWrapper = true
-	return b
 }
 
 // WithExternalL1GenesisOverrides changes the external geth genesis chain
@@ -758,9 +717,6 @@ func (b *NodeBuilder) Build(t *testing.T) func() {
 	b.CheckConfig(t)
 	if b.withL1 {
 		b.BuildL1(t)
-		if b.withReferenceDAProvider {
-			b.setupReferenceDAServer(t)
-		}
 		return b.BuildL2OnL1(t)
 	}
 	return b.BuildL2(t)
@@ -936,15 +892,13 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	}
 	b.L1 = NewTestClient(b.ctx)
 	extL1 := CreateExternalL1(t, b.ctx, ExternalL1Params{
-		Info:              b.L1Info,
-		Fork:              fork,
-		WithClientWrapper: b.withL1ClientWrapper,
-		GenesisOverrides:  b.externalL1GenesisOverrides,
+		Info:             b.L1Info,
+		Fork:             fork,
+		GenesisOverrides: b.externalL1GenesisOverrides,
 	})
 	b.L1Info = extL1.Info
 	b.L1.Client = extL1.Client
 	b.L1.GethClient = extL1.GethClient
-	b.L1.ClientWrapper = extL1.ClientWrapper
 	b.L1.ExternalL1Mining = extL1.MiningClient
 	b.L1.L1BlobReader = extL1.BlobReader
 	b.L1.cleanup = extL1.Close
@@ -1208,11 +1162,6 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 		b.L2.cleanup()
 		if b.L1 != nil && b.L1.cleanup != nil {
 			b.L1.cleanup()
-		}
-		if b.referenceDAServer != nil {
-			if err := b.referenceDAServer.Shutdown(context.Background()); err != nil {
-				t.Logf("Error shutting down ReferenceDA server: %v", err)
-			}
 		}
 	}
 }
@@ -2603,10 +2552,6 @@ func setupConfigWithAnyTrust(
 		chainConfig = devTestAnyTrustChainConfig()
 	case "onchain":
 		enableAnyTrust = false
-	case "referenceda":
-		// For referenceda, we use the standard dev chain config (not AnyTrust)
-		// chainConfig already initialized to ArbitrumDevTestChainConfig() above
-		enableAnyTrust = false // We'll use external referenceda provider instead of AnyTrust
 	default:
 		Fatal(t, "unknown storage type")
 	}
@@ -2629,7 +2574,7 @@ func setupConfigWithAnyTrust(
 	var daWriter anytrustutil.Writer
 	var daHealthChecker anytrust.ServiceHealthChecker
 	var signatureVerifier *anytrust.SignatureVerifier
-	if daModeString != "onchain" && daModeString != "referenceda" {
+	if daModeString != "onchain" {
 		daReader, daWriter, signatureVerifier, daHealthChecker, lifecycleManager, err = anytrust.CreateDAComponentsForAnyTrustServer(ctx, &anyTrustConfig, nil, nil)
 
 		Require(t, err)
@@ -2651,11 +2596,6 @@ func setupConfigWithAnyTrust(
 		l1NodeConfigA.DA.AnyTrust.RestAggregator = anytrust.DefaultRestfulClientAggregatorConfig
 		l1NodeConfigA.DA.AnyTrust.RestAggregator.Enable = true
 		l1NodeConfigA.DA.AnyTrust.RestAggregator.Urls = []string{"http://" + restLis.Addr().String()}
-	} else if daModeString == "referenceda" {
-		// For referenceda mode, we'll use external provider
-		// The URL will be configured after the validator contract is deployed and server is created
-		l1NodeConfigA.DA.ExternalProvider.Enable = true
-		l1NodeConfigA.DA.AnyTrust.Enable = false
 	}
 
 	return chainConfig, l1NodeConfigA, lifecycleManager, dbPath, anyTrustSignerKey
@@ -2930,54 +2870,25 @@ func recordBlock(t *testing.T, block uint64, builder *NodeBuilder, targets ...ra
 	}
 }
 
-func populateMachineDir(t *testing.T, cr *github.ConsensusRelease) string {
-	assets, err := cr.RequiredAssets()
-	Require(t, err)
-	baseDir := t.TempDir()
-	machineDir := baseDir + "/machines"
-	err = os.Mkdir(machineDir, 0755)
-	Require(t, err)
-	latestDir := machineDir + "/latest"
-	err = os.Mkdir(latestDir, 0755)
-	Require(t, err)
-	mrFile, err := os.Create(machineDir + "/latest/module-root.txt")
-	Require(t, err)
-	_, err = mrFile.WriteString(cr.WavmModuleRoot)
-	Require(t, err)
-	for name, assetURL := range assets {
-		downloadFile(t, assetURL, latestDir+"/"+name)
-	}
-	return machineDir
-}
-
-func downloadFile(t *testing.T, source url.URL, path string) {
-	resp, err := http.Get(source.String())
-	Require(t, err)
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		Fatal(t, "failed to download", source.String(), resp.Status)
-	}
-	file, err := os.Create(path)
-	Require(t, err)
-	defer file.Close()
-	_, err = io.Copy(file, resp.Body)
-	Require(t, err)
-}
 func sequenceTransactions(
 	t *testing.T,
 	builder *NodeBuilder,
 	header *arbostypes.L1IncomingMessageHeader,
 	hooks *gethexec.FullSequencingHooks,
 ) (*types.Block, []gethexec.TxResult) {
-	sequencedMsg, block, err := builder.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
-	Require(t, err)
-	if sequencedMsg == nil {
-		Fatal(t, "sequencedMsg is nil")
-	}
-	err = builder.L2.ConsensusNode.TxStreamer.WriteSequencedMsg(sequencedMsg)
-	Require(t, err)
-	err = builder.L2.ExecNode.AppendLastSequencedBlock()
-	Require(t, err)
+	var block *types.Block
+	builder.L2.ConsensusNode.TxStreamer.RunAsSequencingTurnForTest(t, func() {
+		sequencedMsg, sequencedBlock, err := builder.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
+		Require(t, err)
+		block = sequencedBlock
+		if sequencedMsg == nil {
+			Fatal(t, "sequencedMsg is nil")
+		}
+		err = builder.L2.ConsensusNode.TxStreamer.WriteSequencedMsg(sequencedMsg)
+		Require(t, err)
+		err = builder.L2.ExecNode.AppendLastSequencedBlock()
+		Require(t, err)
+	})
 	return block, hooks.SequencedTxes()
 }
 

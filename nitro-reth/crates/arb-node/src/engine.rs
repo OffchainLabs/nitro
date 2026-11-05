@@ -2,10 +2,9 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Custom engine orchestrator builder that exposes the tree sender.
 //!
-//! This is a thin wrapper around reth's `build_engine_orchestrator` pattern
-//! that also returns a clone of the tree sender channel, allowing our
-//! block producer to send `InsertExecutedBlock` and `ForkchoiceUpdated`
-//! directly to the engine tree for persistence.
+//! This is a thin wrapper around reth's `EngineOrchestratorBuilder::build` pattern
+//! that also returns a clone of the tree sender channel, which the launcher uses
+//! to terminate the engine tree at shutdown.
 
 use std::sync::Arc;
 
@@ -22,7 +21,7 @@ use reth_engine_tree::{
     tree::{EngineApiTreeHandler, EngineValidator, TreeConfig, WaitForCaches},
 };
 use reth_evm::ConfigureEvm;
-use reth_network_p2p::BlockClient;
+use reth_network_p2p::{BlockAccessListsClient, BlockClient};
 use reth_payload_builder::PayloadBuilderHandle;
 use reth_primitives_traits::NodePrimitives;
 use reth_provider::{
@@ -31,8 +30,8 @@ use reth_provider::{
 };
 use reth_prune::PrunerWithFactory;
 use reth_stages_api::{MetricEventsSender, Pipeline};
+use reth_storage_overlay::OverlayManager;
 use reth_tasks::Runtime;
-use reth_trie_db::ChangesetCache;
 
 /// The sender type for injecting blocks and FCU into the engine tree.
 pub type TreeSender<T, N> =
@@ -40,7 +39,7 @@ pub type TreeSender<T, N> =
 
 /// Builds the engine orchestrator AND returns a clone of the tree sender.
 ///
-/// This is identical to reth's `build_engine_orchestrator` but clones
+/// This is identical to reth's `EngineOrchestratorBuilder::build` but clones
 /// `to_tree_tx` before passing it to the request handler, allowing
 /// external code (our block producer) to send `InsertExecutedBlock`
 /// and `ForkchoiceUpdated` directly.
@@ -57,10 +56,10 @@ pub fn build_arb_engine_orchestrator<N, Client, S, V, C>(
     pruner: PrunerWithFactory<ProviderFactory<N>>,
     payload_builder: PayloadBuilderHandle<N::Payload>,
     payload_validator: V,
+    overlay_manager: OverlayManager<N::Primitives>,
     tree_config: TreeConfig,
     sync_metrics_tx: MetricEventsSender,
     evm_config: C,
-    changeset_cache: ChangesetCache,
     runtime: Runtime,
 ) -> (
     ChainOrchestrator<
@@ -75,7 +74,9 @@ pub fn build_arb_engine_orchestrator<N, Client, S, V, C>(
 )
 where
     N: ProviderNodeTypes,
-    Client: BlockClient<Block = <N::Primitives as NodePrimitives>::Block> + 'static,
+    Client: BlockClient<Block = <N::Primitives as NodePrimitives>::Block>
+        + BlockAccessListsClient
+        + 'static,
     S: Stream<Item = BeaconEngineMessage<N::Payload>> + Send + Sync + Unpin + 'static,
     V: EngineValidator<N::Payload> + WaitForCaches,
     C: ConfigureEvm<Primitives = N::Primitives> + 'static,
@@ -94,10 +95,10 @@ where
         persistence_handle,
         payload_builder,
         canonical_in_memory_state,
+        overlay_manager,
         tree_config,
         engine_kind,
         evm_config,
-        changeset_cache,
         runtime,
     );
 

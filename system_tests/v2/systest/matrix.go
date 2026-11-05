@@ -14,18 +14,19 @@ import (
 
 // Matrix expansion model
 //
-// A test can declare multiple axes (ArbOS version, state scheme, db engine, validator).
+// A test can declare multiple axes (ArbOS version, state scheme, db engine, DA mode, validator).
 // The runner expands one scheduled test per cell in the cartesian product of
 // axis variants. Example: MatrixArbOS(30, 40) × MatrixStateScheme("hash") =
 // two scheduled tests (arbos30/hash, arbos40/hash).
 //
 // scheduleParams matrix axes can supply variants at runtime;
 // they override a declared axis on the same key unless the test pinned the
-// axis with WithArbOS / WithStateScheme / WithDBEngine / WithValidatorKind.
+// axis with WithArbOS / WithStateScheme / WithDBEngine / WithValidatorKind. No param
+// supplies DA modes.
 // The validator axis applies only to a test that validates.
 
 // axis identifies one matrix dimension over which a test can be expanded.
-// Possible values: ArbOS version, state scheme, db engine, validator. Used as the key
+// Possible values: ArbOS version, state scheme, db engine, DA mode, validator. Used as the key
 // into builder.dims so pin/matrix conflict detection is a single map lookup.
 type axis int
 
@@ -34,11 +35,12 @@ const (
 	axisStateScheme
 	axisDBEngine
 	axisValidator
+	axisDA
 )
 
 // axisOrder is the deterministic iteration order for matrix expansion —
 // guarantees stable subtest names across runs.
-var axisOrder = []axis{axisArbOS, axisStateScheme, axisDBEngine, axisValidator}
+var axisOrder = []axis{axisArbOS, axisStateScheme, axisDBEngine, axisDA, axisValidator}
 
 // axisVariant is one value along an axis: a display name plus a mutator that
 // applies the value to a cloned builder during expansion.
@@ -75,6 +77,17 @@ func mkDBEngineAxis(es []DBEngine) []axisVariant {
 		out = append(out, axisVariant{
 			name:  string(e),
 			apply: func(b *builder) { b.dbEngine = containers.Some(e) },
+		})
+	}
+	return out
+}
+
+func mkDAAxis(ms []DAMode) []axisVariant {
+	var out []axisVariant
+	for _, m := range ms {
+		out = append(out, axisVariant{
+			name:  string(m),
+			apply: func(b *builder) { applyDA(b, m) },
 		})
 	}
 	return out
@@ -119,18 +132,13 @@ func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 			parts = append(parts, v.name)
 		}
 		clone.mergeParams(sp)
-		hooks := clone.postHooks
-		if clone.stakers() > 0 {
-			hooks = append([]Hook{verifyStaked}, hooks...)
-		}
-		if clone.validates() {
-			hooks = append([]Hook{validateToHead}, hooks...)
-		}
+		checks := append(clone.harnessChecks(), clone.checks...)
 		reason, optedOut := clone.shouldSkip(sp)
 		out = append(out, scheduledTest{
 			Spec:       clone.freeze(strings.Join(parts, "/")),
 			Scenario:   base.scenario,
-			PostHooks:  hooks,
+			Setups:     clone.setups,
+			Checks:     checks,
 			SkipReason: reason,
 			OptedOut:   optedOut,
 			pkgPath:    base.pkgPath,
@@ -163,7 +171,7 @@ func effectiveAxes(base *builder, sp scheduleParams) [][]axisVariant {
 	if len(sp.MatrixDBs) > 0 && base.dbEngine.IsNone() {
 		replaceAxis(axisDBEngine, "db-engine", mkDBEngineAxis(sp.MatrixDBs))
 	}
-	if len(sp.MatrixValidators) > 0 && base.validator.IsNone() && base.validates() {
+	if len(sp.MatrixValidators) > 0 && base.validator.IsNone() && base.usesValnode() {
 		replaceAxis(axisValidator, "validator", mkValidatorAxis(sp.MatrixValidators))
 	}
 	var out [][]axisVariant

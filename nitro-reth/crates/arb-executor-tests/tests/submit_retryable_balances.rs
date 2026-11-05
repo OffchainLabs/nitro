@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use alloy_consensus::transaction::{Recovered, SignerRecoverable};
-use alloy_eips::eip2718::{Decodable2718, Encodable2718};
+use alloy_eips::eip2718::Encodable2718;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
@@ -134,14 +134,17 @@ fn auto_redeem_redeemer_is_coinbase_changeset_baseline() {
 
     let scheduled = executor
         .next_scheduled_tx()
+        .expect("next scheduled tx")
         .expect("submit should schedule an auto-redeem");
     assert!(
-        executor.next_scheduled_tx().is_none(),
+        executor
+            .next_scheduled_tx()
+            .expect("next scheduled tx")
+            .is_none(),
         "submit should schedule exactly one auto-redeem"
     );
-    let redeem = ArbTransactionSigned::decode_2718(&mut &scheduled[..]).expect("decode redeem");
     let redeem_res = executor
-        .execute_transaction_without_commit(redeem.try_into_recovered().expect("recover"))
+        .execute_transaction_without_commit(scheduled.try_into_recovered().expect("recover"))
         .expect("redeem exec");
     assert!(
         redeem_res.result.result.is_success(),

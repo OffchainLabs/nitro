@@ -88,6 +88,58 @@ func TestWaitFor(t *testing.T) {
 	}
 }
 
+func TestWaitForWallClockReturnsAfterT(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	want := time.Now().Add(100 * time.Millisecond)
+	e.WaitForWallClock(want)
+	if time.Now().Before(want) {
+		t.Fatalf("returned before %v", want)
+	}
+	if tb.errCount() != 0 {
+		t.Fatalf("recorded %d errors, want none", tb.errCount())
+	}
+}
+
+func TestWaitForWallClockReturnsAtOnceForAPastTime(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	start := time.Now()
+	e.WaitForWallClock(start.Add(-time.Second))
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("waited %v for a time already past", waited)
+	}
+	if tb.errCount() != 0 {
+		t.Fatalf("recorded %d errors, want none", tb.errCount())
+	}
+}
+
+func TestWaitForWallClockFailsPastTheDeadline(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	e := &Env{t: tb, Ctx: ctx}
+	start := time.Now()
+	runIsolated(func() { e.WaitForWallClock(time.Now().Add(time.Hour)) })
+	if waited := time.Since(start); waited > 10*time.Second {
+		t.Fatalf("waited %v before failing", waited)
+	}
+	if tb.errCount() != 1 {
+		t.Fatalf("recorded %d errors, want 1", tb.errCount())
+	}
+}
+
+func TestWaitForWallClockFailsWhenCtxEndsFirst(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e := &Env{t: tb, Ctx: ctx}
+	runIsolated(func() { e.WaitForWallClock(time.Now().Add(time.Hour)) })
+	if tb.errCount() != 1 {
+		t.Fatalf("recorded %d errors, want 1", tb.errCount())
+	}
+}
+
 func TestEnvGoAssertionRecordsAndExits(t *testing.T) {
 	tb := &recordingT{}
 	e := &Env{t: tb, Ctx: context.Background()}
@@ -574,10 +626,10 @@ func TestL1HTTPEndpointWithoutOptionFails(t *testing.T) {
 	e.L1.e = e
 	runIsolated(func() { e.L1.HTTPEndpoint() })
 	if tb.errCount() != 1 {
-		t.Fatalf("HTTPEndpoint without WithL1HTTP must record exactly 1 error, got %d", tb.errCount())
+		t.Fatalf("HTTPEndpoint without OverHTTP must record exactly 1 error, got %d", tb.errCount())
 	}
-	if !strings.Contains(tb.errors[0], "systest.WithL1HTTP()") {
-		t.Fatalf("failure must point at WithL1HTTP, got %q", tb.errors[0])
+	if !strings.Contains(tb.errors[0], "systest.WithL1(systest.OverHTTP())") {
+		t.Fatalf("failure must point at OverHTTP, got %q", tb.errors[0])
 	}
 }
 

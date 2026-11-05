@@ -10,11 +10,11 @@ import (
 )
 
 func init() {
-	systest.Test(testRunExecutionClientOnly, systest.WithMultiNode(systest.FollowerExecutionClientOnly()))
+	systest.Test(testRunExecutionClientOnly, systest.WithL1(), systest.WithFollower(systest.ExecutionClientOnly()))
 }
 
 func testRunExecutionClientOnly(env *systest.Env) {
-	env.True(env.Follower().Consensus.ExecutionRecorder == nil, "replica consensus has an execution recorder")
+	env.True(env.Follower().Consensus().ExecutionRecorder == nil, "replica consensus has an execution recorder")
 	env.L2.Info.GenerateAccount("User2")
 	for range 3 {
 		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))

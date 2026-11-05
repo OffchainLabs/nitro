@@ -6,22 +6,28 @@ use std::{num::NonZeroUsize, path::PathBuf};
 
 use arb_bench::{
     capture::synthetic::generate,
+    compare::BenchComparison,
     corpus::manifest::{Manifest, MessageSource},
-    metrics::{RunResult, definitions::MetricDefinitions},
+    metrics::RunResult,
+    record::BenchRecord,
     report::{
         self,
         compare::{ComparisonReport, Verdict, compare},
+        json::{read_json, write_json},
         markdown,
     },
     runner::{
         BenchRunner, RunnerConfig, Workload,
         abba::{AbbaConfig, AbbaResult, run_abba},
-        bench::{BenchConfig, run_bench},
+        bench::BenchConfig,
         in_process::InProcessRunner,
         subprocess::{SubprocessConfig, SubprocessRunner},
     },
+    stage::synthetic::SyntheticStage,
 };
 use clap::{Parser, Subcommand, ValueEnum};
+use eyre::{bail, eyre};
+use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Parser, Debug)]
@@ -51,6 +57,8 @@ enum Commands {
     Profile(ProfileCommand),
     /// Run a manifest K times, each on a fresh `arb-reth`, and record the node's metrics.
     Bench(BenchCommand),
+    /// Compare two bench records.
+    BenchCompare(BenchCompareCommand),
 }
 
 #[derive(Parser, Debug)]
@@ -151,18 +159,30 @@ struct ProfileCommand {
 
 #[derive(Parser, Debug)]
 struct BenchCommand {
-    /// Manifest path.
-    manifest: PathBuf,
-    /// Metric definitions.
-    #[arg(long, default_value = "bench/metrics/synthetic.json")]
-    metrics: PathBuf,
+    /// nitro-private commit the binaries were built from.
+    #[arg(long)]
+    commit: String,
+    /// Machine configuration label, e.g. `i7ie-3xlarge`.
+    #[arg(long)]
+    setup: String,
+    /// Synthetic manifest file or directory; repeatable.
+    #[arg(long = "synthetic", required = true)]
+    synthetic: Vec<PathBuf>,
     #[arg(short = 'k', long, default_value_t = NonZeroUsize::MIN)]
     repetitions: NonZeroUsize,
     #[arg(long, default_value = "target/release/arb-reth")]
     arbreth_binary: PathBuf,
     #[arg(long, default_value = "genesis/arbitrum-sepolia.json")]
     genesis: PathBuf,
-    #[arg(long, default_value = "report_bench_synthetic.json")]
+    #[arg(long, default_value = "record.json")]
+    out: PathBuf,
+}
+
+#[derive(Parser, Debug)]
+struct BenchCompareCommand {
+    first: PathBuf,
+    second: PathBuf,
+    #[arg(long, default_value = "compare.json")]
     out: PathBuf,
 }
 
@@ -216,6 +236,7 @@ fn main() -> eyre::Result<()> {
         Commands::Compare(c) => compare_cmd(c),
         Commands::Profile(c) => profile_cmd(c),
         Commands::Bench(c) => bench_cmd(c),
+        Commands::BenchCompare(c) => bench_compare_cmd(c),
     }
 }
 
@@ -227,11 +248,11 @@ fn init_logging(level: &str) {
 fn run_cmd(cmd: RunCommand) -> eyre::Result<()> {
     let manifests = expand_manifests(&cmd.manifests)?;
     if manifests.is_empty() {
-        eyre::bail!("no manifests found");
+        bail!("no manifests found");
     }
     std::fs::create_dir_all(&cmd.out)?;
     for (path, manifest) in &manifests {
-        tracing::info!(manifest = %path.display(), mode = ?cmd.mode, "running");
+        info!(manifest = %path.display(), mode = ?cmd.mode, "running");
         let workload = build_workload(manifest)?;
         let runner_cfg = RunnerConfig {
             rolling_window_blocks: cmd.window.unwrap_or(manifest.metrics.rolling_window_blocks),
@@ -259,7 +280,7 @@ fn run_cmd(cmd: RunCommand) -> eyre::Result<()> {
         let json_out = cmd.out.join(format!("{safe_name}.json"));
         let csv_out = cmd.out.join(format!("{safe_name}-blocks.csv"));
         let win_out = cmd.out.join(format!("{safe_name}-windows.csv"));
-        report::json::write_run_result(&result, &json_out)?;
+        write_json(&result, &json_out)?;
         report::csv::write_run_blocks_csv(&result, &csv_out)?;
         report::csv::write_run_windows_csv(&result, &win_out)?;
         let summary = markdown::render_run_summary(&result);
@@ -275,10 +296,10 @@ fn abba_cmd(cmd: AbbaCommand) -> eyre::Result<()> {
         cmd.manifests.clone()
     };
     if manifests_paths.is_empty() {
-        eyre::bail!("supply --manifests or --preset");
+        bail!("supply --manifests or --preset");
     }
     if cmd.baseline_bin.is_some() != cmd.feature_bin.is_some() {
-        eyre::bail!("--baseline-bin and --feature-bin must be supplied together");
+        bail!("--baseline-bin and --feature-bin must be supplied together");
     }
     let subprocess_mode = cmd.baseline_bin.is_some();
     let manifests = expand_manifests(&manifests_paths)?;
@@ -286,7 +307,7 @@ fn abba_cmd(cmd: AbbaCommand) -> eyre::Result<()> {
     let mut full_md = String::new();
     let mut any_regression = false;
     for (path, manifest) in &manifests {
-        tracing::info!(manifest = %path.display(), "abba");
+        info!(manifest = %path.display(), "abba");
         let cfg = AbbaConfig {
             iterations: cmd.iterations,
             bootstrap_iters: cmd.bootstrap_iters,
@@ -305,7 +326,7 @@ fn abba_cmd(cmd: AbbaCommand) -> eyre::Result<()> {
         let safe_name = manifest.name.replace('/', "__");
         let json_out = cmd.out.join(format!("{safe_name}-abba.json"));
         let csv_out = cmd.out.join(format!("{safe_name}-abba.csv"));
-        report::json::write_abba_result(&result, &json_out)?;
+        write_json(&result, &json_out)?;
         report::csv::write_abba_deltas_csv(&result, &csv_out)?;
         let md = markdown::render_abba(&result);
         println!("{md}");
@@ -322,7 +343,7 @@ fn abba_cmd(cmd: AbbaCommand) -> eyre::Result<()> {
         std::fs::write(&out, full_md)?;
     }
     if any_regression && cmd.fail_on_regression {
-        eyre::bail!("at least one manifest regressed beyond tolerance");
+        bail!("at least one manifest regressed beyond tolerance");
     }
     Ok(())
 }
@@ -403,8 +424,8 @@ fn run_abba_subprocess(
 }
 
 fn compare_cmd(cmd: CompareCommand) -> eyre::Result<()> {
-    let baseline: RunResult = report::json::read_run_result(&cmd.baseline)?;
-    let feature: RunResult = report::json::read_run_result(&cmd.feature)?;
+    let baseline: RunResult = read_json(&cmd.baseline)?;
+    let feature: RunResult = read_json(&cmd.feature)?;
     let report: ComparisonReport = compare(
         &baseline,
         &feature,
@@ -415,10 +436,10 @@ fn compare_cmd(cmd: CompareCommand) -> eyre::Result<()> {
     let md = markdown::render_comparison(&report);
     println!("{md}");
     if let Some(out) = cmd.out {
-        report::json::write_comparison(&report, &out)?;
+        write_json(&report, &out)?;
     }
     if matches!(report.verdict, Verdict::Regression { .. }) {
-        eyre::bail!("regression detected");
+        bail!("regression detected");
     }
     Ok(())
 }
@@ -436,18 +457,42 @@ fn profile_cmd(cmd: ProfileCommand) -> eyre::Result<()> {
 }
 
 fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
-    let manifest = Manifest::from_path(&cmd.manifest)?;
-    let definitions = MetricDefinitions::from_path(&cmd.metrics)?;
-    let workload = build_workload(&manifest)?;
+    let manifests = expand_manifests(&cmd.synthetic)?;
+    if manifests.is_empty() {
+        bail!("no manifests found");
+    }
+    // Build every workload before the first node run so a bad manifest fails fast.
+    let stages = manifests
+        .iter()
+        .map(|(_, manifest)| {
+            Ok(SyntheticStage {
+                workload: build_workload(manifest)?,
+                genesis: cmd.genesis.clone(),
+            })
+        })
+        .collect::<eyre::Result<Vec<_>>>()?;
     let work_dir = tempfile::tempdir()?;
     let config = BenchConfig {
         repetitions: cmd.repetitions,
         arbreth_binary: cmd.arbreth_binary,
-        genesis: cmd.genesis,
         work_dir: work_dir.path().to_path_buf(),
     };
-    let result = run_bench(&config, &definitions, &workload)?;
-    report::json::write_bench_result(&result, &cmd.out)?;
+    let mut runs = Vec::with_capacity(stages.len());
+    for stage in &stages {
+        info!(manifest = stage.workload.manifest_name, "bench");
+        runs.push(stage.run(&config)?);
+    }
+    let record = BenchRecord::new(cmd.commit, cmd.setup, runs);
+    write_json(&record, &cmd.out)?;
+    println!("{}", cmd.out.display());
+    Ok(())
+}
+
+fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
+    let first = BenchRecord::read(&cmd.first)?;
+    let second = BenchRecord::read(&cmd.second)?;
+    let comparison = BenchComparison::new(&first, &second)?;
+    write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
     Ok(())
 }
@@ -455,7 +500,7 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
 fn expand_manifests(paths: &[PathBuf]) -> eyre::Result<Vec<(PathBuf, Manifest)>> {
     let mut out = Vec::new();
     for p in paths {
-        let meta = std::fs::metadata(p).map_err(|e| eyre::eyre!("stat {}: {e}", p.display()))?;
+        let meta = std::fs::metadata(p).map_err(|e| eyre!("stat {}: {e}", p.display()))?;
         if meta.is_dir() {
             out.extend(Manifest::discover(p)?);
         } else {
@@ -492,5 +537,40 @@ fn parse_wei(s: &str) -> eyre::Result<alloy_primitives::U256> {
         Ok(alloy_primitives::U256::from_str_radix(stripped, 16)?)
     } else {
         Ok(alloy_primitives::U256::from_str_radix(s, 10)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn cli_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn bench_requires_a_stage() {
+        let base = [
+            "arbreth-bench",
+            "bench",
+            "--commit",
+            "abc",
+            "--setup",
+            "local",
+        ];
+        assert!(Cli::try_parse_from(base).is_err());
+        let with_stage = base.into_iter().chain(["--synthetic", "bench/corpus"]);
+        assert!(Cli::try_parse_from(with_stage).is_ok());
+    }
+
+    #[test]
+    fn bench_compare_takes_two_records() {
+        let base = ["arbreth-bench", "bench-compare", "a.json"];
+        assert!(Cli::try_parse_from(base).is_err());
+        let two = base.into_iter().chain(["b.json"]);
+        assert!(Cli::try_parse_from(two).is_ok());
     }
 }

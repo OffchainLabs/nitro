@@ -642,7 +642,9 @@ func (con ArbOwner) SetMultiGasPricingConstraints(
 	if len(constraints) > 0 {
 		return errors.New("multi-gas pricing constraints are not supported")
 	}
-	return nil
+	// ArbOS 60 and 61 read the count again when computing exponents but ignore that
+	// read's error, so one read records the same state and fails at the same gas limit.
+	return c.State.L2PricingState().ReadMultiGasConstraintsLength()
 }
 
 // SetCollectTips enables or disables tip collection.

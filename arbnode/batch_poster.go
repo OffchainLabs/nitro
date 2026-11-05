@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -121,7 +122,6 @@ type BatchPoster struct {
 	seqInboxABI        *abi.ABI
 	seqInboxAddr       common.Address
 	bridgeAddr         common.Address
-	gasRefunderAddr    common.Address
 	building           *buildingBatch
 	dapWriters         []daprovider.Writer
 	dapReaders         *daprovider.DAProviderRegistry
@@ -145,6 +145,25 @@ type BatchPoster struct {
 	parentChain  *parent.ParentChain
 	checkEip7623 bool
 	useEip7623   bool
+
+	clockOffsetForTest atomic.Int64 // a time.Duration, added by AdvanceClockForTest
+}
+
+// now is the clock the MaxDelay and MaxEmptyBatchDelay checks read.
+func (b *BatchPoster) now() time.Time {
+	return time.Now().Add(time.Duration(b.clockOffsetForTest.Load()))
+}
+
+// AdvanceClockForTest moves the clock the MaxDelay and MaxEmptyBatchDelay checks read forward by d,
+// because a test parent chain stamps its blocks ahead of wall clock. The method panics outside a test binary.
+func (b *BatchPoster) AdvanceClockForTest(_ *testing.T, d time.Duration) {
+	if !testing.Testing() {
+		panic("AdvanceClockForTest called outside a test binary")
+	}
+	if d < 0 {
+		panic(fmt.Sprintf("AdvanceClockForTest can't move the clock back by %v", -d))
+	}
+	b.clockOffsetForTest.Add(int64(d))
 }
 
 type l1BlockBound int
@@ -440,7 +459,6 @@ func NewBatchPoster(ctx context.Context, opts *BatchPosterOpts) (*BatchPoster, e
 		seqInbox:           seqInbox,
 		seqInboxABI:        seqInboxABI,
 		seqInboxAddr:       opts.DeployInfo.SequencerInbox,
-		gasRefunderAddr:    opts.Config().gasRefunder,
 		bridgeAddr:         opts.DeployInfo.Bridge,
 		dapWriters:         opts.DAPWriters,
 		redisLock:          redisLock,
@@ -475,22 +493,34 @@ func NewBatchPoster(ctx context.Context, opts *BatchPosterOpts) (*BatchPoster, e
 	}
 	// Dataposter sender may be external signer address, so we should initialize
 	// access list after initializing dataposter.
-	b.accessList = func(SequencerInboxAccs, AfterDelayedMessagesRead uint64) types.AccessList {
-		if !b.config().UseAccessLists || opts.L1Reader.IsParentChainArbitrum() {
+	b.accessList = newBatchPosterAccessList(opts.Config, opts.L1Reader.IsParentChainArbitrum, AccessListOpts{
+		SequencerInboxAddr: opts.DeployInfo.SequencerInbox,
+		BridgeAddr:         opts.DeployInfo.Bridge,
+		DataPosterAddr:     b.dataPoster.Sender(),
+	})
+	return b, nil
+}
+
+// newBatchPosterAccessList returns a function that reads config each time it runs.
+// A hot reload of UseAccessLists or the gas refunder applies from the next batch.
+func newBatchPosterAccessList(
+	config BatchPosterConfigFetcher,
+	parentChainIsArbitrum func() bool,
+	addrs AccessListOpts,
+) func(seqInboxAccs, afterDelayedMessagesRead uint64) types.AccessList {
+	return func(seqInboxAccs, afterDelayedMessagesRead uint64) types.AccessList {
+		cfg := config()
+		if !cfg.UseAccessLists || parentChainIsArbitrum() {
 			// Access lists cost gas instead of saving gas when posting to L2s,
 			// because data is expensive in comparison to computation.
 			return nil
 		}
-		return AccessList(&AccessListOpts{
-			SequencerInboxAddr:       opts.DeployInfo.SequencerInbox,
-			DataPosterAddr:           b.dataPoster.Sender(),
-			BridgeAddr:               opts.DeployInfo.Bridge,
-			GasRefunderAddr:          opts.Config().gasRefunder,
-			SequencerInboxAccs:       SequencerInboxAccs,
-			AfterDelayedMessagesRead: AfterDelayedMessagesRead,
-		})
+		opts := addrs
+		opts.GasRefunderAddr = cfg.gasRefunder
+		opts.SequencerInboxAccs = seqInboxAccs
+		opts.AfterDelayedMessagesRead = afterDelayedMessagesRead
+		return AccessList(&opts)
 	}
-	return b, nil
 }
 
 type simulatedBlobReader struct {
@@ -1674,7 +1704,7 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 			}
 		}
 		// #nosec G115
-		timeSinceMsg := time.Since(time.Unix(int64(msg.Message.Header.Timestamp), 0))
+		timeSinceMsg := b.now().Sub(time.Unix(int64(msg.Message.Header.Timestamp), 0))
 		if (msg.Message.Header.Kind != arbostypes.L1MessageType_BatchPostingReport) ||
 			(config.MaxEmptyBatchDelay > 0 && timeSinceMsg >= config.MaxEmptyBatchDelay) {
 			b.building.haveUsefulMessage = true
@@ -1699,13 +1729,13 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 	if b.building.firstUsefulMsg != nil {
 		// #nosec G115
 		feeEscalationBaseTime = time.Unix(int64(b.building.firstUsefulMsg.Message.Header.Timestamp), 0)
-		if time.Since(feeEscalationBaseTime) >= config.MaxDelay {
+		if b.now().Sub(feeEscalationBaseTime) >= config.MaxDelay {
 			forcePostBatch = true
 		}
 	} else if b.building.firstDelayedMsg != nil && config.MaxEmptyBatchDelay > 0 {
 		// #nosec G115
 		feeEscalationBaseTime = time.Unix(int64(b.building.firstDelayedMsg.Message.Header.Timestamp), 0)
-		if time.Since(feeEscalationBaseTime) >= config.MaxEmptyBatchDelay {
+		if b.now().Sub(feeEscalationBaseTime) >= config.MaxEmptyBatchDelay {
 			forcePostBatch = true
 			b.building.haveUsefulMessage = true
 		}

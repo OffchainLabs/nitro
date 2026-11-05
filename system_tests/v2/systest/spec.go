@@ -15,12 +15,12 @@ import (
 // Scenario is a test function. Fails the test via env assertions.
 type Scenario func(*Env)
 
-// Hook runs after the scenario completed without a fatal assertion (runtime.Goexit).
+// checkFunc runs after the scenario completed without a fatal assertion (runtime.Goexit).
 // Returns an error which the runner reports via t.Errorf, so siblings still
 // attempt and failures aggregate at the end of the run. Scenario failures
-// (Goexit) skip all hooks. Distinct from Scenario: the type system
-// prevents passing a Scenario where a Hook is expected (and vice versa).
-type Hook func(*Env) error
+// (Goexit) skip all checks. Distinct from Scenario: the type system
+// prevents passing a Scenario where a checkFunc is expected (and vice versa).
+type checkFunc func(*Env) error
 
 // weight is how many scheduler slots a scenario consumes, derived from its
 // topology and capabilities (see specWeight). Never set directly.
@@ -79,13 +79,31 @@ func (e DBEngine) Valid() bool {
 	return false
 }
 
+// DAMode is where the batch poster stores batch data.
+type DAMode string
+
+const (
+	DAOnchain     DAMode = "onchain"     // the parent chain, as calldata or blobs
+	DAAnyTrust    DAMode = "anytrust"    // a one-member AnyTrust committee storing local files
+	DAReferenceDA DAMode = "referenceda" // a ReferenceDA provider signing with the Sequencer account's key
+)
+
+// Valid reports whether m is a known DA mode.
+func (m DAMode) Valid() bool {
+	switch m {
+	case DAOnchain, DAAnyTrust, DAReferenceDA:
+		return true
+	}
+	return false
+}
+
 // Topology selects which node layout buildNode constructs.
 type Topology int
 
 const (
 	TopologyL2Only    Topology = iota // L2-only sequencer, no parent chain
 	TopologyL1L2                      // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                 // L1 + sequencer L2 + follower L2
+	TopologyMultiNode                 // sequencer L2 + follower L2, plus L1 when the test has a parent chain
 )
 
 // Spec is the resolved per-variant config. Scenarios receive it by value on
@@ -96,6 +114,7 @@ type Spec struct {
 	ArbOSVersion containers.Option[uint64]
 	StateScheme  containers.Option[StateScheme]
 	DBEngine     containers.Option[DBEngine]
+	DA           DAMode
 	Category     string
 	Topology     Topology
 	// L3 builds an L3 sequencer on the L2 (WithL3).
@@ -112,18 +131,18 @@ type Spec struct {
 	// ExposeRPC exposes HTTP+WS on the L2 stack, populating L2Handle.HTTPClient/WSClient
 	// (Off by default — tests use the in-process Client).
 	ExposeRPC bool
-	// AddressFilter enables transaction filtering on the sequencer, backed by a fake S3 list.
-	AddressFilter bool
 	// arbOSInit seeds ArbOS init params into the L2 genesis. Nil = defaults.
 	arbOSInit *params.ArbOSInit
 	// l1GenesisOverrides merges into the external L1's genesis chain config.
 	l1GenesisOverrides map[string]any
 	l1HTTP             bool
+	parentChain        bool
 	// moduleRoot names the target/machines directory the rollup deploys on. Empty means the
 	// `latest` machine.
 	moduleRoot string
 	// Validate requests block validation for this node.
-	Validate bool
+	Validate           bool
+	validatesOnRequest bool
 	// validator is None when no node in the test validates.
 	validator containers.Option[ValidatorKind]
 	// ChainTipRecorder puts every validating node on the chain-tip block recorder. A validating

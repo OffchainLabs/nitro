@@ -15,6 +15,7 @@ import (
 	_ "github.com/offchainlabs/nitro/system_tests/v2/arbos"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/batching"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/blocks"
+	_ "github.com/offchainlabs/nitro/system_tests/v2/feed"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/filtering"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/gas"
 	_ "github.com/offchainlabs/nitro/system_tests/v2/genesis"

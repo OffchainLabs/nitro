@@ -70,10 +70,12 @@ reth-primitives-traits = { workspace = true }
 reth-provider = { workspace = true }
 reth-prune = { workspace = true }
 reth-revm = { workspace = true }
+reth-rpc-builder = { workspace = true }
 reth-rpc-eth-api = { workspace = true }
 reth-stages-api = { workspace = true }
 reth-storage-api = { workspace = true }
 reth-storage-errors = { workspace = true }
+reth-storage-overlay = { workspace = true, features = ["rayon"] }
 reth-tasks = { workspace = true }
 reth-tokio-util = { workspace = true }
 reth-tracing = { workspace = true }
@@ -81,12 +83,12 @@ reth-transaction-pool = { workspace = true }
 reth-trie = { workspace = true }
 reth-trie-common = { workspace = true, features = ["std"] }
 reth-trie-db = { workspace = true }
-reth-trie-parallel = { workspace = true }
 revm = { workspace = true }
 revm-database = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
+strum = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tokio-stream = { workspace = true }
@@ -96,10 +98,15 @@ tracing = { workspace = true }
 revm = { workspace = true, features = ["secp256k1", "c-kzg", "blst", "portable"] }
 
 [dev-dependencies]
+arb-test-harness = { workspace = true }
+jsonrpsee = { workspace = true, features = ["ws-client"] }
 reth-db-common = { workspace = true }
-reth-revm = { workspace = true, features = ["test-utils"] }
+reth-provider = { workspace = true, features = ["test-utils"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[features]
+binary-tests = []
 
 [lints]
 workspace = true

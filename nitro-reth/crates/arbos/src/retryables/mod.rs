@@ -1,10 +1,12 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256, keccak256};
+use alloy_rlp::Encodable;
+use arb_alloy_consensus::tx::{ArbRetryTx, ArbTxType};
 use arb_storage::{
-    ARBOS_STATE_ADDRESS, Detached, Queue, Storage, StorageBackedAddress, StorageBackedAddressOrNil,
-    StorageBackedBigUint, StorageBackedBytes, StorageBackedUint64, StorageBackend,
-    SystemStateBackend, initialize_queue, layout::RETRYABLES_SUBSPACE, open_queue,
+    Queue, Storage, StorageBackedAddress, StorageBackedAddressOrNil, StorageBackedBigUint,
+    StorageBackedBytes, StorageBackedUint64, StorageBackend, SystemStateBackend, initialize_queue,
+    open_queue,
 };
 use revm::Database;
 
@@ -91,13 +93,6 @@ pub fn open_retryable_state<D>(sto: Storage<'_, D>, arbos_version: u64) -> Retry
         timeout_queue: open_queue(queue_sto),
         retryables: sto,
         arbos_version,
-    }
-}
-
-impl RetryableState<'static, Detached> {
-    pub fn detached(arbos_version: u64) -> Self {
-        let root = Storage::detached(ARBOS_STATE_ADDRESS, B256::ZERO);
-        Self::open(root.open_sub_storage(RETRYABLES_SUBSPACE), arbos_version)
     }
 }
 
@@ -278,25 +273,6 @@ impl<'a, D> RetryableState<'a, D> {
             None => 0,
         };
         Ok((size, extra_gas))
-    }
-
-    /// Increments `num_tries` on an open retryable and returns the *previous*
-    /// value (i.e. the nonce used by the retry transaction).
-    ///
-    /// Returns `NoTicketWithId` if the ticket is missing or expired.
-    pub fn increment_num_tries_for<B: StorageBackend>(
-        &self,
-        backend: &mut B,
-        ticket_id: B256,
-        current_timestamp: u64,
-    ) -> Result<RetryableLookup<u64>, RetryableError> {
-        let (opened, extra_gas) =
-            self.open_retryable_metered(backend, ticket_id, current_timestamp)?;
-        let outcome = match opened {
-            Some(ret) => LookupOutcome::Found(ret.increment_num_tries(backend)? - 1),
-            None => LookupOutcome::NoTicket,
-        };
-        Ok(RetryableLookup { outcome, extra_gas })
     }
 
     /// Extends the lifetime of a retryable ticket.
@@ -630,6 +606,12 @@ impl<D> Retryable<'_, D> {
             submission_fee_refund,
         })
     }
+}
+
+pub fn encode_retry_tx(retry_tx: &ArbRetryTx) -> Vec<u8> {
+    let mut encoded = vec![ArbTxType::ArbitrumRetryTx.as_u8()];
+    retry_tx.encode(&mut encoded);
+    encoded
 }
 
 /// Computes the escrow address for a retryable ticket.

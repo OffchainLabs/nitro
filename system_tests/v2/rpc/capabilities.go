@@ -10,25 +10,30 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var archiveNode = systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
-	cfg.Caching.Archive = true
-	cfg.Caching.StateHistory = gethexec.DefaultArchiveNodeStateHistory
+var archiveNode = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Caching.Archive = true
+	c.Exec.Caching.StateHistory = gethexec.DefaultArchiveNodeStateHistory
 })
 
 const inMemoryBlocks = 256
 
-var inMemoryWindow = systest.WithExecConfigOverride(func(cfg *gethexec.Config) {
-	cfg.Caching.BlockCount = inMemoryBlocks
-	cfg.Caching.PathdbMaxDiffLayers = inMemoryBlocks
+var inMemoryWindow = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
+	c.Exec.Caching.BlockCount = inMemoryBlocks
+	c.Exec.Caching.PathdbMaxDiffLayers = inMemoryBlocks
 })
 
 func init() {
-	systest.Test(testCapabilities(0, uint64(gethexec.DefaultCachingConfig.PathdbMaxDiffLayers)), // #nosec G115
-		systest.Named("CapabilitiesPathArchive"), systest.WithStateScheme(systest.StateSchemePath), archiveNode)
-	systest.Test(testCapabilities(0, 0),
-		systest.Named("CapabilitiesHashArchive"), systest.WithStateScheme(systest.StateSchemeHash), archiveNode)
+	systest.Test(testRunCapabilitiesArchive, archiveNode)
 	systest.Test(testCapabilities(inMemoryBlocks, inMemoryBlocks),
 		systest.Named("CapabilitiesFullNode"), inMemoryWindow)
+}
+
+func testRunCapabilitiesArchive(env *systest.Env) {
+	var stateProofsRetention uint64
+	if env.StateScheme() == systest.StateSchemePath {
+		stateProofsRetention = uint64(gethexec.DefaultCachingConfig.PathdbMaxDiffLayers) // #nosec G115
+	}
+	testCapabilities(0, stateProofsRetention)(env)
 }
 
 type capabilityResource struct {

@@ -14,7 +14,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
-	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -94,6 +93,12 @@ func TestSequencerConfigValidate(t *testing.T) {
 		}, true},
 		{"negative max block tx candidates", func(c *SequencerConfig) {
 			c.MaxBlockTxCandidates = -1
+		}, true},
+		{"zero queue size", func(c *SequencerConfig) {
+			c.QueueSize = 0
+		}, true},
+		{"negative queue size", func(c *SequencerConfig) {
+			c.QueueSize = -1
 		}, true},
 	}
 	for _, tt := range tests {
@@ -325,6 +330,33 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 	})
 }
 
+func TestEndSequencingReturnsNonceTooLow(t *testing.T) {
+	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+	seq, err := NewSequencer(&ExecutionEngine{}, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, resultChan := makeTestQueueItem(t, 1, testBaseFee)
+	tooLow := NonceError{sender: common.Address{1}, txNonce: 1, stateNonce: 3}
+	seq.pendingQueueItemsResults = &pendingQueueItemsResults{
+		hooks: &FullSequencingHooks{sequencedTxs: []sequencedTx{{queueItem: item, err: tooLow}}},
+	}
+
+	seq.EndSequencing(context.Background(), nil)
+
+	select {
+	case res := <-resultChan:
+		if !errors.Is(res, core.ErrNonceTooLow) {
+			t.Errorf("nonce-too-low tx got %v, want ErrNonceTooLow", res)
+		}
+	default:
+		t.Error("nonce-too-low tx was never resolved")
+	}
+	if n := seq.txRetryQueue.Len(); n != 0 {
+		t.Errorf("txRetryQueue.Len() = %d, want 0", n)
+	}
+}
+
 func TestCheckHealthChosenSequencerDeadline(t *testing.T) {
 	past := time.Now().Add(-time.Second)
 	future := time.Now().Add(time.Hour)
@@ -368,7 +400,7 @@ func TestCheckHealthChosenSequencerDeadline(t *testing.T) {
 // A block-creation turn that exits after the orderer is armed must leave the never-attempted
 // txs in txRetryQueue via the deferred sweep, not fail them back to their submitters.
 func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
-	engine := newTestRecorderEngine(t, 0) // genesis-only chain so the pre-StartBlock state fetch succeeds
+	engine := newTestRecorderEngine(t, 0)
 	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
 	// A non-nil l1Reader with no known L1 block forces the early exit after StartBlock.
 	seq, err := NewSequencer(engine, &headerreader.HeaderReader{}, configFetcher, nil, nil, nil)
@@ -385,11 +417,7 @@ func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
 	}
 	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultFIFOConfig, DefaultSequencerConfig.PollInterval, 0)
 
-	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader.Root, ordererConfig.latestHeader.Number, ordererConfig.latestHeader.Time)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sequencedMsg, _ := seq.createBlockWithTxOrderer(context.Background(), orderer, statedb)
+	sequencedMsg, _ := seq.createBlockWithTxOrderer(context.Background(), orderer)
 
 	if sequencedMsg != nil {
 		t.Fatal("expected no block to be sequenced")
@@ -408,8 +436,8 @@ func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
 // panic anywhere in block creation while the orderer still holds txs.
 type panicAfterArmOrderer struct{ *fifoTxOrderer }
 
-func (p panicAfterArmOrderer) StartBlock(statedb *state.StateDB) bool {
-	p.fifoTxOrderer.StartBlock(statedb)
+func (p panicAfterArmOrderer) StartBlock() bool {
+	p.fifoTxOrderer.StartBlock()
 	panic("test-injected block creation panic")
 }
 
@@ -432,11 +460,7 @@ func TestCreateBlockPanicFailsTxsInsteadOfRequeueing(t *testing.T) {
 	}
 	orderer := newFIFOTxOrderer(newStubOrdererSequencer(item), ordererConfig, DefaultFIFOConfig, DefaultSequencerConfig.PollInterval, 0)
 
-	statedb, err := engine.bc.StateAt(ordererConfig.latestHeader.Root, ordererConfig.latestHeader.Number, ordererConfig.latestHeader.Time)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sequencedMsg, throttle := seq.createBlockWithTxOrderer(context.Background(), panicAfterArmOrderer{orderer}, statedb)
+	sequencedMsg, throttle := seq.createBlockWithTxOrderer(context.Background(), panicAfterArmOrderer{orderer})
 
 	if sequencedMsg != nil {
 		t.Fatal("expected no block to be sequenced")
@@ -793,8 +817,8 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	}
 	bumped := sign(11, 110)
 	seq.orderingStrategy.Store(orderingStrategyFIFO)
-	if err := seq.PublishTransaction(ctx, bumped, nil); !errors.Is(err, core.ErrNonceTooLow) {
-		t.Errorf("same nonce under FIFO = %v, want ErrNonceTooLow", err)
+	if err := seq.PublishTransaction(ctx, bumped, nil); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
+		t.Errorf("same nonce under FIFO = %v, want ErrReplaceUnderpriced", err)
 	}
 
 	seq.orderingStrategy.Store(orderingStrategyPGA)
@@ -835,6 +859,70 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	}
 	if n := seq.pendingTxs.len(); n != 0 {
 		t.Errorf("pendingTxs.len() = %d, want 0 after both calls returned", n)
+	}
+}
+
+func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
+	ctx := context.Background()
+	engine := newTestRecorderEngine(t, 0)
+	config := DefaultSequencerConfig
+	config.QueueSize = 1
+	configFetcher := func() *SequencerConfig { return &config }
+	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := types.LatestSigner(engine.bc.Config())
+	newTx := func() *types.Transaction {
+		key, err := crypto.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
+			ChainID:   engine.bc.Config().ChainID,
+			Nonce:     0,
+			GasTipCap: big.NewInt(10),
+			GasFeeCap: big.NewInt(100),
+			Gas:       21000,
+		})
+	}
+
+	first := newTx()
+	firstResult := make(chan error, 1)
+	go func() { firstResult <- seq.PublishTransaction(ctx, first, nil) }()
+	waitForQueuedTxCount(t, seq, 1)
+
+	start := time.Now()
+	if err := seq.PublishTransaction(ctx, newTx(), nil); !errors.Is(err, ErrQueueFull) {
+		t.Errorf("publishing into a full queue = %v, want ErrQueueFull", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("rejection took %v, want an immediate return", elapsed)
+	}
+	if n := seq.pendingTxs.len(); n != 1 {
+		t.Errorf("pendingTxs.len() = %d, want 1 after the rejected tx released its nonce", n)
+	}
+
+	drain := func(want *types.Transaction) {
+		t.Helper()
+		item := <-seq.txQueue
+		if item.tx.Hash() != want.Hash() {
+			t.Fatalf("drained item is %s, want %s", item.tx.Hash(), want.Hash())
+		}
+		item.returnResult(nil)
+	}
+	drain(first)
+	if res := awaitResult(t, firstResult, "first submission"); res != nil {
+		t.Errorf("first submission = %v, want nil", res)
+	}
+
+	third := newTx()
+	thirdResult := make(chan error, 1)
+	go func() { thirdResult <- seq.PublishTransaction(ctx, third, nil) }()
+	waitForQueuedTxCount(t, seq, 1)
+	drain(third)
+	if res := awaitResult(t, thirdResult, "submission after the queue drained"); res != nil {
+		t.Errorf("submission after the queue drained = %v, want nil", res)
 	}
 }
 
@@ -922,5 +1010,69 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		if res := awaitResult(t, results, "submission"); res != nil {
 			t.Errorf("submission = %v, want nil", res)
 		}
+	}
+}
+
+func TestPauseReturnsBeforeEndSequencing(t *testing.T) {
+	engine := &ExecutionEngine{}
+	configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq.Activate()
+	// StartSequencing leaves a regular turn's results here until EndSequencing.
+	seq.pendingQueueItemsResults = &pendingQueueItemsResults{hooks: &FullSequencingHooks{}}
+
+	paused := make(chan struct{})
+	go func() {
+		seq.Pause()
+		close(paused)
+	}()
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Pause waited for EndSequencing")
+	}
+	if seq.QuiescentForTesting() {
+		t.Fatal("quiescent while a turn awaits EndSequencing")
+	}
+	seq.EndSequencing(context.Background(), nil)
+	if !seq.QuiescentForTesting() {
+		t.Fatal("not quiescent after EndSequencing")
+	}
+}
+
+func TestQuiescentForTesting(t *testing.T) {
+	for name, tt := range map[string]struct {
+		stage     func(*Sequencer, txQueueItem)
+		quiescent bool
+		pending   int
+	}{
+		"idle":                  {func(*Sequencer, txQueueItem) {}, true, 0},
+		"queued tx":             {func(s *Sequencer, item txQueueItem) { s.txQueue <- item }, false, 1},
+		"retry queue":           {func(s *Sequencer, item txQueueItem) { s.txRetryQueue.Push(item) }, false, 1},
+		"auction resolution tx": {func(s *Sequencer, item txQueueItem) { s.timeboostAuctionResolutionTxQueue <- item }, false, 1},
+		"staged delayed commit": {func(s *Sequencer, _ txQueueItem) { s.pendingDelayedMsgCommit = true }, false, 0},
+		"forwarding pass":       {func(s *Sequencer, _ txQueueItem) { s.forwardingPass.Store(true) }, false, 0},
+		"parked nonce failure": {func(s *Sequencer, item txQueueItem) {
+			s.nonceFailures.Add(NonceError{txNonce: 1}, item)
+		}, true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
+			seq, err := NewSequencer(&ExecutionEngine{}, nil, configFetcher, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item, _ := makeTestQueueItem(t, 1, testBaseFee)
+			tt.stage(seq, item)
+			if got := seq.QuiescentForTesting(); got != tt.quiescent {
+				t.Errorf("QuiescentForTesting() = %v, want %v", got, tt.quiescent)
+			}
+			if got := seq.PendingRegularTxCountForTesting(); got != tt.pending {
+				t.Errorf("PendingRegularTxCountForTesting() = %d, want %d", got, tt.pending)
+			}
+		})
 	}
 }

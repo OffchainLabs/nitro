@@ -24,18 +24,8 @@ func sequencerPins(spec Spec, ns nodeSpec) []pin {
 		fix: "Use a follower for a node that doesn't sequence.",
 		get: func(c *NodeConfig) any { return c.Exec.Sequencer.Enable },
 	}, stakerPin(ns.stakes)}
-	pins = append(pins, validationPins(spec, spec.Validate)...)
-	if spec.AddressFilter {
-		pins = append(pins, pin{
-			field: "Exec.TransactionFiltering.Enable", role: "WithAddressFilter()",
-			fix: "Remove WithAddressFilter() to run without the filter.",
-			get: func(c *NodeConfig) any { return c.Exec.TransactionFiltering.Enable },
-		}, pin{
-			field: "Exec.TransactionFiltering.AddressFilter.Files", role: "WithAddressFilter()",
-			fix: "Change the filtered set with SetFilteredAddresses.",
-			get: func(c *NodeConfig) any { return slices.Clone(c.Exec.TransactionFiltering.AddressFilter.Files) },
-		})
-	}
+	pins = append(pins, validationPins(spec, spec.Validate, spec.Validate || spec.validatesOnRequest)...)
+	pins = append(pins, addressFilterPins(ns)...)
 	if spec.FollowerExec != "" {
 		pins = append(pins, pin{
 			field: "Node.Feed.Output.Enable", role: "-systest.follower-exec",
@@ -44,6 +34,21 @@ func sequencerPins(spec Spec, ns nodeSpec) []pin {
 		})
 	}
 	return pins
+}
+
+func addressFilterPins(ns nodeSpec) []pin {
+	if !ns.addressFilter {
+		return nil
+	}
+	return []pin{{
+		field: "Exec.TransactionFiltering.Enable", role: "AddressFilter()",
+		fix: "Remove AddressFilter() to run the node without the filter.",
+		get: func(c *NodeConfig) any { return c.Exec.TransactionFiltering.Enable },
+	}, {
+		field: "Exec.TransactionFiltering.AddressFilter.Files", role: "AddressFilter()",
+		fix: "Change the filtered set with SetFilteredAddresses.",
+		get: func(c *NodeConfig) any { return slices.Clone(c.Exec.TransactionFiltering.AddressFilter.Files) },
+	}}
 }
 
 func followerPins(spec Spec, fp followerParams) []pin {
@@ -61,7 +66,8 @@ func followerPins(spec Spec, fp followerParams) []pin {
 		fix: "Only env.L2 posts batches, because a follower signs with the same parent-chain key.",
 		get: func(c *NodeConfig) any { return c.Node.BatchPoster.Enable },
 	}, stakerPin(fp.spec.stakes)}
-	return append(pins, validationPins(spec, fp.spec.validates)...)
+	pins = append(pins, addressFilterPins(fp.spec)...)
+	return append(pins, validationPins(spec, fp.spec.validates, fp.spec.usesValnode())...)
 }
 
 func stakerPin(stakes bool) pin {
@@ -77,17 +83,22 @@ func stakerPin(stakes bool) pin {
 	return p
 }
 
-func validationPins(spec Spec, validates bool) []pin {
+func validationPins(spec Spec, blockValidator, usesValnode bool) []pin {
 	enable := pin{
 		field: "Node.BlockValidator.Enable", role: "a node without Validates()",
 		fix: "Give the node Validates() to run a block validator.",
 		get: func(c *NodeConfig) any { return c.Node.BlockValidator.Enable },
 	}
-	if !validates {
+	switch {
+	case blockValidator:
+		enable.role = "Validates()"
+		enable.fix = "Give the node ValidatesOnRequest() to keep its valnode without a block validator, or set only the BlockValidator fields the hook means to change."
+	case usesValnode:
+		enable.role = "ValidatesOnRequest()"
+		enable.fix = "Give the node Validates() instead to run a block validator."
+	default:
 		return []pin{enable}
 	}
-	enable.role = "Validates()"
-	enable.fix = "Remove Validates() from the node, or set only the BlockValidator fields the hook means to change."
 	pins := []pin{enable, {
 		field: "Exec.RecordingDatabase.Mode", role: "the test's block recorder",
 		fix: "The harness picks the block recorder from the state scheme, chain-tip on path and legacy on hash.",

@@ -2,8 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
-use alloy_consensus::transaction::{Recovered, SignerRecoverable};
-use alloy_eips::eip2718::Decodable2718;
+use alloy_consensus::transaction::{Recovered, SignerRecoverable, TxHashRef};
 use alloy_evm::{
     Evm, EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
@@ -15,12 +14,12 @@ use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction, config::ArbEvmConfig,
 };
 use arb_executor_tests::helpers::{
-    ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, fund_account,
-    nonce_of, recover, sign_legacy,
+    ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, deploy_contract,
+    fund_account, nonce_of, recover, sign_legacy,
 };
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_test_utils::{ArbosHarness, EmptyDb};
-use arbos::retryables::retryable_escrow_address;
+use arbos::retryables::{RETRYABLE_LIFETIME_SECONDS, retryable_escrow_address};
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::{
@@ -412,8 +411,7 @@ fn scheduled_redeems_execute_in_fifo_order_across_generations() {
     // Drain like the producer: pop one, execute, commit; retries scheduled along the way
     // (r1 redeems t3, scheduling r3) join the back.
     let mut executed = Vec::new();
-    while let Some(encoded) = executor.next_scheduled_tx() {
-        let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..]).expect("decode retry");
+    while let Some(retry) = executor.next_scheduled_tx().expect("next scheduled tx") {
         let ArbTypedTransaction::Retry(inner) = retry.inner() else {
             panic!("scheduled tx is not a retry");
         };
@@ -434,29 +432,17 @@ fn scheduled_redeems_execute_in_fifo_order_across_generations() {
     );
 }
 
+/// In Arbitrum One block 494496230 one transaction redeemed the same ticket twice. The first
+/// retry deletes the ticket, so the second retry must be dropped instead of failing.
 #[test]
-fn retry_tx_skipped_for_deleted_ticket() {
-    use arbos::retryables::RETRYABLE_LIFETIME_SECONDS;
-    let mut s = ExecutorScaffold::new().with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
+fn retry_for_ticket_redeemed_earlier_in_block_is_skipped() {
+    let mut scaffold =
+        ExecutorScaffold::new().with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
+    let chain_id = scaffold.chain_id;
+    let refund_to = address!("0000000000000000000000000000000000000B0B");
+    let double_redeemer = address!("00000000000000000000000000000000000D0B1E");
+    let ticket = B256::repeat_byte(0x01);
 
-    let state_ptr = s.harness.state_ptr();
-    let rs = s.harness.retryable_state();
-
-    let ticket_id = B256::repeat_byte(0x01);
-
-    rs.create_retryable(
-        unsafe { &mut *state_ptr },
-        ticket_id,
-        s.timestamp + RETRYABLE_LIFETIME_SECONDS,
-        alice(),
-        Some(address!("0000000000000000000000000000000000000B0B")),
-        U256::ZERO,
-        address!("0000000000000000000000000000000000000B0B"),
-        &[],
-    )
-    .expect("create retryable");
-
-    let double_redeem = Address::repeat_byte(0x22);
     // memory[0..] = calldata
     let mut code = vec![CALLDATASIZE, PUSH0, PUSH0, CALLDATACOPY];
     let call_redeem = [
@@ -466,68 +452,182 @@ fn retry_tx_skipped_for_deleted_ticket() {
         PUSH0,        // argsOffset
         PUSH0,        // value
         PUSH1,        // address
-        0x6e,         // ArbRetryableTx precompile address
+        0x6e,         // ArbRetryableTx precompile
         PUSH3,        // gas - redeem donates all gas it receives to the retry, so cap each call
         0x0f,
         0x00,
         0x00,
         CALL,
-        POP, // drop the success flag; a failed redeem shows up in the queue-length assert
+        POP, // drop the success flag; a failed redeem shows up in the RedeemScheduled count
     ];
     code.extend_from_slice(&call_redeem);
     code.extend_from_slice(&call_redeem);
     code.push(STOP);
+    deploy_contract(scaffold.harness.state(), double_redeemer, code, U256::ZERO);
 
-    arb_executor_tests::helpers::deploy_contract(
-        s.harness.state(),
-        double_redeem,
-        code,
-        U256::ZERO,
-    );
+    {
+        let state_pointer = scaffold.harness.state_ptr();
+        scaffold
+            .harness
+            .retryable_state()
+            .create_retryable(
+                unsafe { &mut *state_pointer },
+                ticket,
+                scaffold.timestamp + RETRYABLE_LIFETIME_SECONDS,
+                alice(),
+                Some(RECIPIENT),
+                U256::ZERO,
+                refund_to,
+                &[],
+            )
+            .unwrap();
+    }
 
-    let cfg = s.evm_config();
-    let env = s.evm_env();
-    let mut executor = build_executor(&mut s.harness, &cfg, env, 5).expect("build");
+    let evm_config = scaffold.evm_config();
+    let evm_env = scaffold.evm_env();
+    let mut executor =
+        build_executor(&mut scaffold.harness, &evm_config, evm_env, 3).expect("pre-exec");
 
-    let tx = sign_legacy(
-        s.chain_id,
+    let double_redeem = sign_legacy(
+        chain_id,
         0,
         ONE_GWEI,
-        2_000_000,
-        TxKind::Call(double_redeem),
+        10_000_000,
+        TxKind::Call(double_redeemer),
         U256::ZERO,
-        redeem_calldata(ticket_id),
+        redeem_calldata(ticket),
         alice_key(),
     );
-    let res = executor
-        .execute_transaction_without_commit(recover(tx))
-        .expect("double-redeem exec");
-    assert!(res.result.result.is_success(), "double-redeem must succeed");
+    let execution = executor
+        .execute_transaction_without_commit(recover(double_redeem))
+        .expect("double redeem exec");
+    assert!(
+        execution.result.result.is_success(),
+        "double redeem must succeed"
+    );
+    let redeem_scheduled =
+        keccak256(b"RedeemScheduled(bytes32,bytes32,uint64,uint64,address,uint256,uint256)");
+    let scheduled_count = execution
+        .result
+        .result
+        .logs()
+        .iter()
+        .filter(|log| log.topics().first() == Some(&redeem_scheduled))
+        .count();
+    assert_eq!(scheduled_count, 2, "both redeems must schedule a retry");
     executor
-        .try_commit_transaction(res)
-        .expect("double-redeem commit");
-
+        .try_commit_transaction(execution)
+        .expect("double redeem commit");
     assert_eq!(
         executor.redeem_queue.len(),
         2,
-        "both redeems should schedule retry tx"
+        "both redeems must queue a retry"
     );
 
-    let first = executor.next_scheduled_tx().expect("first retry");
-    let first_retry = ArbTransactionSigned::decode_2718(&mut &first[..]).expect("decode retry");
-    let ArbTypedTransaction::Retry(_) = first_retry.inner() else {
-        panic!("scheduled tx is not a retry");
-    };
-    let res = executor
-        .execute_transaction_without_commit(first_retry.try_into_recovered().expect("recover"))
-        .expect("first retry exec");
-    assert!(res.result.result.is_success(), "first retry must succeed");
-    executor
-        .try_commit_transaction(res)
-        .expect("first retry commit");
+    let mut executed_tickets = Vec::new();
+    while let Some(retry) = executor.next_scheduled_tx().expect("next scheduled tx") {
+        let ArbTypedTransaction::Retry(retry_transaction) = retry.inner() else {
+            panic!("scheduled tx is not a retry");
+        };
+        assert!(
+            executed_tickets.is_empty(),
+            "the retry for the already redeemed ticket must be skipped"
+        );
+        executed_tickets.push(retry_transaction.ticket_id);
 
-    assert!(
-        executor.next_scheduled_tx().is_none(),
-        "second retry must be skipped"
-    )
+        let execution = executor
+            .execute_transaction_without_commit(retry.try_into_recovered().expect("recover"))
+            .expect("retry exec");
+        assert!(execution.result.result.is_success(), "retry must succeed");
+        executor
+            .try_commit_transaction(execution)
+            .expect("retry commit");
+    }
+    let _ = executor.finish().expect("finish");
+
+    assert_eq!(
+        executed_tickets,
+        vec![ticket],
+        "only the first retry may execute"
+    );
+}
+
+#[test]
+fn redeem_returns_the_scheduled_retry_tx_hash() {
+    let mut scaffold =
+        ExecutorScaffold::new().with_funded(&[(alice(), U256::from(10u128 * ONE_ETH))]);
+    let chain_id = scaffold.chain_id;
+    let refund_to = address!("0000000000000000000000000000000000000B0B");
+    let redeem_logger = address!("00000000000000000000000000000000000D0B1E");
+    let ticket = B256::repeat_byte(0x01);
+
+    let code = vec![
+        0x36, 0x60, 0x00, 0x60, 0x00, 0x37, 0x60, 0x20, 0x60, 0x00, 0x36, 0x60, 0x00, 0x60, 0x00,
+        0x60, 0x6e, 0x5a, 0xf1, 0x50, 0x60, 0x20, 0x60, 0x00, 0xa0, 0x00,
+    ];
+    deploy_contract(scaffold.harness.state(), redeem_logger, code, U256::ZERO);
+
+    {
+        let state_pointer = scaffold.harness.state_ptr();
+        scaffold
+            .harness
+            .retryable_state()
+            .create_retryable(
+                unsafe { &mut *state_pointer },
+                ticket,
+                scaffold.timestamp + 604_800,
+                alice(),
+                Some(RECIPIENT),
+                U256::ZERO,
+                refund_to,
+                &[],
+            )
+            .unwrap();
+    }
+
+    let evm_config = scaffold.evm_config();
+    let evm_env = scaffold.evm_env();
+    let mut executor =
+        build_executor(&mut scaffold.harness, &evm_config, evm_env, 2).expect("pre-exec");
+
+    let redeem = sign_legacy(
+        chain_id,
+        0,
+        ONE_GWEI,
+        10_000_000,
+        TxKind::Call(redeem_logger),
+        U256::ZERO,
+        redeem_calldata(ticket),
+        alice_key(),
+    );
+    let execution = executor
+        .execute_transaction_without_commit(recover(redeem))
+        .expect("redeem exec");
+    assert!(execution.result.result.is_success(), "redeem must succeed");
+    let logs = execution.result.result.logs();
+    let returned_hash = logs
+        .iter()
+        .find(|log| log.address == redeem_logger)
+        .map(|log| B256::from_slice(&log.data.data))
+        .expect("redeem return value log");
+    let redeem_scheduled =
+        keccak256(b"RedeemScheduled(bytes32,bytes32,uint64,uint64,address,uint256,uint256)");
+    let event_hash = logs
+        .iter()
+        .find(|log| log.topics().first() == Some(&redeem_scheduled))
+        .map(|log| log.topics()[2])
+        .expect("RedeemScheduled log");
+    executor
+        .try_commit_transaction(execution)
+        .expect("redeem commit");
+
+    let scheduled = executor
+        .next_scheduled_tx()
+        .expect("next scheduled tx")
+        .expect("scheduled retry");
+    let scheduled_hash = *scheduled.tx_hash();
+    let _ = executor.finish().expect("finish");
+
+    assert_eq!(event_hash, scheduled_hash);
+    assert_eq!(returned_hash, scheduled_hash);
 }

@@ -39,15 +39,43 @@ Writes `bench/baselines/local/synthetic__precompile-fanout__short.json`
 ### Bench: K fresh nodes, node-reported metrics
 
 ```bash
-arbreth-bench bench bench/corpus/synthetic/thousand-tx-block/short.json \
+arbreth-bench bench --commit $(git rev-parse HEAD) --setup local \
+  --synthetic bench/corpus/synthetic/thousand-tx-block/short.json \
   -k 3 --arbreth-binary target/release/arb-reth
 ```
 
-Runs the manifest `-k` times, each on a freshly spawned `arb-reth` with an
-empty data dir and a metrics endpoint, scrapes the node after the last block
-and writes `report_bench_synthetic.json`: every sample plus median/min/max per
-metric. Metric definitions live in `bench/metrics/synthetic.json`. A node crash
-fails the command and writes nothing.
+Runs every `--synthetic` manifest (file or directory, repeatable) `-k` times,
+each on a fresh `arb-reth`, and writes `record.json`: commit, setup, date, and
+per manifest the workload digest, the node command line and every sample with
+median/min/max per metric. `<datadir>/genesis.json` in the command line is
+`--genesis` plus the workload's accounts and contracts. Metrics come from
+`bench/metrics/synthetic.json`. A node crash fails the command and writes nothing.
+
+### Compare two bench records
+
+```bash
+arbreth-bench bench-compare first.json second.json --out compare.json
+```
+
+Writes both records' provenance and one entry per stage: the metric statistics
+side by side when both records ran it, or which record it is only in. Metrics
+present in one record only are listed the same way. Different `setup` or a
+stage run twice in one record fails the command.
+
+### Promote a bench record
+
+```bash
+scripts/promote.sh s3://nitro-reth-bench/master/<commit>.json \
+  s3://nitro-reth-bench/baselines/<setup>/
+```
+
+Makes the record the baseline for `<setup>`. Under the prefix it writes
+`<commit>.json`, `latest.json` (the baseline `bench-compare` runs against) and
+`<commit>.compare.json`, the comparison of the previous baseline with the new
+one. No report when there was no baseline; a refused comparison stops the
+promotion. Only `master/` and `baselines/` records are accepted, `latest.json`
+itself is not; promoting an older baseline again reverts. Runs on a bench box:
+`aws` with the instance role and `arbreth-bench` on `PATH`.
 
 ### Compare two saved runs
 

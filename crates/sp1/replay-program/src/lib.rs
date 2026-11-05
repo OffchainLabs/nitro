@@ -3,6 +3,8 @@
 
 pub mod host_env;
 pub mod platform;
+pub mod programs;
+pub mod stylus;
 pub mod wasm_module;
 pub mod yielder;
 
@@ -13,6 +15,8 @@ pub use crate::wasm_module::run;
 
 /// Stack size for the coroutines hosting wasm execution.
 pub const STACK_SIZE: usize = 1024 * 1024;
+
+pub type MaybeEscape = Result<(), Escape>;
 
 /// A failure inside a host function, carried across the wasm frames back to the runtime.
 #[derive(Error, Debug)]
