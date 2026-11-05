@@ -90,7 +90,11 @@ pub fn replay_block<O: WavmioOracle + Clone + Debug + 'static>(oracle: O) -> Rep
 mod tests {
     use std::collections::HashSet;
 
+    use alloy_primitives::U256;
+    use arb_primitives::signed_tx::ArbTypedTransaction;
     use arb_test_utils::ChainFixtureBuilder;
+    use arbos::internal_tx::INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID;
+    use arbos_types::{get_data_stats, legacy_cost_for_stats};
 
     use super::*;
 
@@ -113,5 +117,23 @@ mod tests {
                 .oracle(),
         );
         assert_eq!(blobs.executed.header, calldata.executed.header);
+    }
+
+    #[test]
+    fn a_blob_posted_report_charges_for_the_blob_form_batch() {
+        let chain = ChainFixtureBuilder::batch_posting_report()
+            .posted_as_blobs()
+            .build();
+
+        let replayed = replay_block(chain.oracle());
+
+        let ArbTypedTransaction::Internal(report) = replayed.executed.transactions[1].inner()
+        else {
+            panic!("the block's second transaction is the report");
+        };
+        assert_eq!(report.data[..4], INTERNAL_TX_BATCH_POSTING_REPORT_METHOD_ID);
+        let batch_data_gas = U256::from_be_slice(&report.data[4 + 32 * 3..4 + 32 * 4]);
+        let blob_form_batch_gas = legacy_cost_for_stats(&get_data_stats(&chain.sequencer_batch));
+        assert_eq!(batch_data_gas, U256::from(blob_form_batch_gas));
     }
 }

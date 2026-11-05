@@ -447,6 +447,20 @@ impl ChainFixtureBuilder {
             self.sequencer_batch.extend_from_slice(hash.as_slice());
             self.blobs.push((hash, blob));
         }
+        // A posting report hashes the batch as posted, so it must describe
+        // the blob-form batch.
+        if let FixtureBlock::Report(_) = self.block {
+            let report = batch_posting_report(
+                BATCH_POSTER_ADDRESS,
+                BATCH_POSITION,
+                &self.sequencer_batch,
+                PARENT_TIMESTAMP,
+                PARENT_L1_BASE_FEE,
+            );
+            self.delayed
+                .insert(PARENT_DELAYED_MESSAGES_READ, report.message.serialize());
+            self.block = FixtureBlock::Report(report);
+        }
         self
     }
 
