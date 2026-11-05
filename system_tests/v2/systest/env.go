@@ -568,11 +568,12 @@ func (e *Env) LookupL2Tx(l1Receipt *types.Receipt) *types.Transaction {
 
 const hookScope = "A node's Config and WithNodeConfig hooks run before it starts and see only the nodes built before it: env.L1, env.L2, each follower in WithFollower order, then env.L3 and its followers."
 
-// requireL2 fails the scenario when env.L2 isn't built yet. Calling it from the sequencer's
-// own hooks always fails, because they run before env.L2 is set.
+// requireL2 fails the scenario when `env.L2` isn't built yet. Calling it from the sequencer's
+// own hooks always fails, because they run before `env.L2` is set.
 func (e *Env) requireL2() {
 	e.t.Helper()
-	// e.NotNil would stop the goroutine on a dead env even when it passes.
+	// `e.NotNil` isn't used because it would stop the goroutine on a dead env even when it
+	// passes.
 	if e.L2 == nil {
 		e.Fail("env.L2 isn't built yet. " + hookScope)
 	}
