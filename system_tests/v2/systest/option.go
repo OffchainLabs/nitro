@@ -474,8 +474,8 @@ func WithGenesisAccount(name string, balance *big.Int) TestOption {
 	}
 }
 
-// WithoutExternalFollower overrides -systest.follower-exec and keeps the follower on
-// in-process geth. Use it to stop or restart a node, read a follower's Exec, turn off the
+// WithoutExternalFollower overrides `-systest.follower-exec` and keeps the follower on
+// in-process geth. Use it to stop or restart a node, read a follower's `Exec`, turn off the
 // sequencer's feed, or sync a follower from L1 alone.
 func WithoutExternalFollower() TestOption {
 	return func(b *builder) { b.skipExternalFollower = true }

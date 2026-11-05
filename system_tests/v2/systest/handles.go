@@ -185,8 +185,8 @@ func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt 
 	return receipt
 }
 
-// Reverts requires a sent tx to be mined and revert, with err as in Succeeds. To check
-// the revert reason, pass the receipt to arbutil.DetailTxError.
+// Reverts requires a sent tx to be mined and revert, with `err` as in `Succeeds`. To check
+// the revert reason, pass the receipt to `arbutil.DetailTxError`.
 func (c *ChainHandle) Reverts(tx *types.Transaction, err error) *types.Receipt {
 	c.e.t.Helper()
 	c.requireSent(tx, err)
@@ -362,7 +362,7 @@ func (h *L2Handle) HTTPEndpoint() string {
 	return h.stack.HTTPEndpoint()
 }
 
-// Internals returns the node's in-process objects, used when a test needs something the
+// Internals returns the node's in-process objects, used when a test needs something that the
 // handle's methods don't provide.
 func (h *L2Handle) Internals() NodeInternals {
 	return NodeInternals{Stack: h.stack, Exec: h.execNode}
@@ -371,7 +371,7 @@ func (h *L2Handle) Internals() NodeInternals {
 // NodeInternals holds geth-specific in-process objects on an L2 node.
 type NodeInternals struct {
 	Stack *node.Node
-	Exec  *gethexec.ExecutionNode // nil for a follower that -systest.follower-exec runs on arb-reth
+	Exec  *gethexec.ExecutionNode // nil for a follower that `-systest.follower-exec` runs on arb-reth
 }
 
 func (h *L2Handle) Consensus() *arbnode.Node {
