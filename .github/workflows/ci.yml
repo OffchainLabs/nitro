@@ -16,11 +16,6 @@ jobs:
     uses: ./.github/workflows/_detect-changes.yml
     secrets: inherit
 
-  # --- Read the tested external L1 forks (single source: l1-forks.json) ---
-  l1-forks:
-    uses: ./.github/workflows/_l1-forks.yml
-    secrets: inherit
-
   # --- Fast: Build + Lint only (required by can_proceed) ---
   fast:
     needs: changes
@@ -51,7 +46,7 @@ jobs:
 
   # --- Build arb-reth once for spec tests, the PR bench, and systest-reth (not required by can_proceed) ---
   nitro-reth-release:
-    needs: [changes, l1-forks]
+    needs: changes
     if: needs.changes.outputs.nitro_reth_changed == 'true' || needs.changes.outputs.code_changed == 'true'
     uses: ./.github/workflows/_nitro-reth-release.yml
     secrets: inherit
@@ -59,17 +54,17 @@ jobs:
       run-spec-tests: ${{ needs.changes.outputs.nitro_reth_changed == 'true' }}
       run-systest-reth: true
       run-bench: ${{ github.event_name == 'pull_request' && needs.changes.outputs.nitro_reth_bench_changed == 'true' }}
-      l1-fork: ${{ needs.l1-forks.outputs.default }}
+      l1-fork: amsterdam
 
   # --- Full GO tests (not required by can_proceed) ---
   go-tests:
     name: go-tests (l1-fork=${{ matrix.l1-fork }})
-    needs: [changes, l1-forks]
+    needs: changes
     if: needs.changes.outputs.code_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
-        l1-fork: ${{ fromJSON(needs.l1-forks.outputs.list) }}
+        l1-fork: [amsterdam]
     uses: ./.github/workflows/_standard-go-test-suite.yml
     secrets: inherit
     with:

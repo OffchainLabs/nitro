@@ -103,6 +103,7 @@ func programActivateTwice(archs []string) systest.Scenario {
 		keccakA := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
 		keccakB := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
 		multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
+		env.L2.AllowActivation(multicall)
 		requireWasmStore(env, archs, 1)
 
 		keccakArgs := append([]byte{0x01}, []byte("it's time to du-du-du-du d-d-d-d-d-d-d de-duplicate")...)
@@ -300,6 +301,7 @@ func testRunProgramCacheManager(env *systest.Env) {
 	deny(mock.CacheProgram(&user, testhelpers.RandomAddress()))
 	env.L2.Succeeds(mock.EvictProgram(&user, testhelpers.RandomAddress()))
 
+	env.L2.AllowActivation(user.From)
 	env.L2.ActivateWasm("Anyone", program)
 	env.L2.Succeeds(mock.CacheProgram(&user, program))
 	cached, err := arbWasmCache.CodehashIsCached(env.L2.CallOpts(), codehash)

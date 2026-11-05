@@ -122,7 +122,7 @@ func buildSequencer(r *buildRun) {
 	if r.o.coordinator != nil {
 		e.WaitForChosenSequencer(h)
 	}
-	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
+	becomeChainOwner(t, ctx, spec, r.chainConfig, h.Client, h.Info)
 	e.L2 = h
 }
 
@@ -519,8 +519,9 @@ func nodeClients(t *testing.T, stack *node.Node, rpc bool) (client, httpClient, 
 }
 
 // becomeChainOwner makes the Owner account a chain owner — required by most
-// tests. No-op when the spec opts out via WithoutChainOwner.
-func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethclient.Client, l2Info *arbtest.BlockchainTestInfo) {
+// tests. From ArbOS 70 it also makes Owner a Stylus activator. No-op when the
+// spec opts out via WithoutChainOwner.
+func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, chainConfig *params.ChainConfig, client *ethclient.Client, l2Info *arbtest.BlockchainTestInfo) {
 	t.Helper()
 	if spec.SkipChainOwner {
 		return
@@ -533,6 +534,20 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 	tx, err := arbDebug.BecomeChainOwner(&debugAuth)
 	if err != nil {
 		t.Fatalf("BecomeChainOwner: %v", err)
+	}
+	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
+		t.Fatal(err)
+	}
+	if chainConfig.ArbitrumChainParams.InitialArbOSVersion < params.ArbosVersion_70 {
+		return
+	}
+	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, client)
+	if err != nil {
+		t.Fatalf("NewArbOwner: %v", err)
+	}
+	tx, err = arbOwner.AddWasmActivator(&debugAuth, debugAuth.From)
+	if err != nil {
+		t.Fatalf("AddWasmActivator: %v", err)
 	}
 	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
 		t.Fatal(err)

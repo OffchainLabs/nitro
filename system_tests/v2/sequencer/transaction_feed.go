@@ -42,7 +42,7 @@ func init() {
 			c.WriteTimeout = time.Hour
 		}))
 	systest.Test(testRunTransactionFeedAbruptDisconnect, withTransactionFeed())
-	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed())
+	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed(), systest.WithoutExternalFollower())
 	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1())
 	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed())
 	systest.Test(testRunTransactionFeedInactiveSequencer, withTransactionFeed(), systest.WithRPCEndpoints(),

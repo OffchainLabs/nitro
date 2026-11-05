@@ -3,8 +3,8 @@
 //! Re-execution-path parity for the v60 StartBlock InternalTx.
 //!
 //! Unlike the executor-driven tests, this drives the *exact* entrypoint the
-//! `re-execute` command uses — `ConfigureEvm::executor_for_block` +
-//! `BlockExecutor::execute_block` over a `RecoveredBlock` — so the block
+//! `re-execute` command uses — `ConfigureEvm::batch_executor` +
+//! `Executor::execute_one` over a `RecoveredBlock` — so the block
 //! context (ArbOS version, L1/L2 block number, base fee) is derived from the
 //! block header and `context_for_block`, not set by hand. It then asserts the
 //! StartBlock writes land in the committed bundle (plain) state, which is what
@@ -30,7 +30,7 @@ use arb_storage::{ARBOS_STATE_ADDRESS, set_account_code, set_account_nonce, writ
 use arb_test_utils::ArbosHarness;
 use arbos::{header::compute_arbos_mixhash, internal_tx::encode_start_block};
 use reth_chainspec::ChainSpec;
-use reth_evm::{ConfigureEvm, block::BlockExecutor};
+use reth_evm::{ConfigureEvm, execute::Executor};
 use reth_primitives_traits::{RecoveredBlock, SealedBlock};
 
 const CHAIN_ID: u64 = 421614;
@@ -155,21 +155,12 @@ fn reexecute_v60_start_block_persists_writes_to_bundle() {
     let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
     let cfg = ArbEvmConfig::new(chain_spec);
 
-    {
-        let executor = cfg
-            .executor_for_block(harness.state(), recovered.sealed_block())
-            .expect("executor_for_block");
-        executor
-            .execute_block(recovered.transactions_recovered())
-            .expect("execute_block");
-    }
-
-    harness
-        .state()
-        .merge_transitions(revm::database::states::bundle_state::BundleRetention::PlainState);
+    let mut executor = cfg.batch_executor(harness.state());
+    executor.execute_one(&recovered).expect("execute_one");
+    let state = executor.into_state();
 
     let eip2935 = read_bundle_slot(
-        harness.state(),
+        &state,
         HISTORY_STORAGE_ADDRESS,
         U256::from(EIP2935_SLOT_DECIMAL),
     );
@@ -180,7 +171,7 @@ fn reexecute_v60_start_block_persists_writes_to_bundle() {
     );
 
     let arbos_l1 = read_bundle_slot(
-        harness.state(),
+        &state,
         ARBOS_STATE_ADDRESS,
         U256::from_be_bytes(ARBOS_L1_BLOCK_SLOT.0),
     );

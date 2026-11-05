@@ -72,7 +72,9 @@ func testRunCustomSolidityErrors(env *systest.Env) {
 	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
 	env.Require(err, "could not bind ArbSys contract")
 	_, customError := arbSys.ArbBlockHash(callOpts, big.NewInt(1e9))
-	ensure(customError, "InvalidBlockNumber(1000000000, 1)", "arbSys.ArbBlockHash")
+	head, err := env.L2.Client.BlockNumber(env.Ctx)
+	env.Require(err)
+	ensure(customError, fmt.Sprintf("InvalidBlockNumber(1000000000, %d)", head), "arbSys.ArbBlockHash")
 
 	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
 	env.Require(err)
