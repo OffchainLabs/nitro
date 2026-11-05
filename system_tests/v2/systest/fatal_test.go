@@ -14,8 +14,8 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-// expectingFollower returns a follower that reads from a feed, so its waits mine no blocks on
-// a parent chain that the test doesn't have.
+// expectingFollower returns a follower that reads from a feed, so its waits don't mine blocks
+// on a parent chain that the test doesn't have.
 func expectingFollower(e *Env, fatals *expectedFatals, unstarted bool) *L2Handle {
 	nodeCfg := &arbnode.Config{}
 	nodeCfg.Feed.Input.URL = []string{"ws://feed.invalid"}
@@ -23,7 +23,8 @@ func expectingFollower(e *Env, fatals *expectedFatals, unstarted bool) *L2Handle
 	return &L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, boot: boot, unstarted: unstarted}
 }
 
-// waitForFatal runs h.WaitForFatal on its own goroutine, so a failure's Goexit ends only that goroutine.
+// waitForFatal runs `h.WaitForFatal` on its own goroutine, so a failure's `Goexit` ends only
+// that goroutine.
 func waitForFatal(h *L2Handle) (err error, returned bool) {
 	done := make(chan struct{})
 	go func() {

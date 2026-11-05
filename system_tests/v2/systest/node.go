@@ -4,8 +4,8 @@
 package systest
 
 // WithSequencer configures env.L2, the sequencer every test has. Its options
-// accumulate across calls. Panics on Sequences, ExecutionClientOnly, StartsLater, or
-// ExpectsFatal, which only a follower takes.
+// accumulate across calls. Panics on `Sequences`, `ExecutionClientOnly`, `StartsLater`, or
+// `ExpectsFatal`, which only a follower takes.
 func WithSequencer(opts ...NodeOption) TestOption {
 	return func(b *builder) {
 		for _, o := range opts {
@@ -136,7 +136,7 @@ func ParentChainFaults() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.parentChainFaults, "ParentChainFaults") }
 }
 
-// ExpectsFatal sends this follower's consensus fatals to WaitForFatal instead of failing the
+// ExpectsFatal sends this follower's consensus fatals to `WaitForFatal` instead of failing the
 // scenario. A failed start counts as a fatal and leaves the handle without usable clients.
 func ExpectsFatal() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.expectsFatal, "ExpectsFatal") }

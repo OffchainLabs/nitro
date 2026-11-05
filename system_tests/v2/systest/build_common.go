@@ -157,7 +157,7 @@ type nodeBoot struct {
 	execClientOnly  bool
 	// faults is nil unless the node declared ParentChainFaults.
 	faults *ParentChainFaultInjector
-	// fatals is nil unless the node declared ExpectsFatal.
+	// fatals is nil unless the node declared `ExpectsFatal`.
 	fatals *expectedFatals
 }
 
@@ -171,7 +171,7 @@ func bootNode(h *L2Handle) {
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
 	if b.fatals != nil {
-		// A restarted node's WaitForFatal waits for a fatal of its own.
+		// A restarted node's `WaitForFatal` waits for a fatal of its own.
 		b.fatals = newExpectedFatals()
 	}
 	matchAnyTrustWriter(h.e.Spec, b.nodeCfg)
@@ -593,7 +593,7 @@ func closeStack(name string, stack *node.Node) {
 }
 
 // startFatalWatcher drains consensus-node fatals on a goroutine until the
-// returned stopper is called, passing each to onFatal.
+// returned stopper is called, passing each to `onFatal`.
 func startFatalWatcher(ctx context.Context, fatalCh <-chan error, onFatal func(error)) func() {
 	done := make(chan struct{})
 	var wg sync.WaitGroup
@@ -605,8 +605,8 @@ func startFatalWatcher(ctx context.Context, fatalCh <-chan error, onFatal func(e
 	}
 }
 
-// watchFatalChan passes consensus-node fatals to onFatal. Exits after done is
-// closed and ch is drained.
+// watchFatalChan passes consensus-node fatals to `onFatal`. Exits after `done` is
+// closed and `ch` is drained.
 func watchFatalChan(ctx context.Context, done <-chan struct{}, ch <-chan error, onFatal func(error), wg *sync.WaitGroup) {
 	defer wg.Done()
 	report := func(err error) {
