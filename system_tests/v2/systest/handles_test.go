@@ -34,6 +34,7 @@ type stubEthAPI struct {
 	nonce    hexutil.Uint64
 	sends    int
 	refuse   error
+	onSend   func()
 	receipts map[common.Hash]*types.Receipt
 }
 
@@ -75,8 +76,11 @@ func (s *stubEthAPI) SendRawTransaction(ctx context.Context, input hexutil.Bytes
 	}
 	s.mu.Lock()
 	s.sends++
-	refuse := s.refuse
+	refuse, onSend := s.refuse, s.onSend
 	s.mu.Unlock()
+	if onSend != nil {
+		onSend()
+	}
 	if refuse != nil {
 		return refuse
 	}
@@ -316,10 +320,14 @@ func TestHandleTrySendKeepsNonceStillInUse(t *testing.T) {
 }
 
 func TestHandleTrySendKeepsNonceWhenContextEnds(t *testing.T) {
-	h := newStubHandle(t, &stubEthAPI{})
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	h.e = newEnv(t, ctx, Spec{})
+	api := &stubEthAPI{}
+	h := newStubHandle(t, api)
+	// The stub holds the tx until the test ends, so TrySend can only return the
+	// canceled context's error.
+	api.onSend = func() {
+		h.e.cancel()
+		<-t.Context().Done()
+	}
 	tx := transferTx(h)
 	if err := h.TrySend(tx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("TrySend = %v, want context.Canceled", err)

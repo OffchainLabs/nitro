@@ -5,7 +5,10 @@
 //! [`ArbosHarness`] bootstraps ArbOS, the bundle that falls out becomes a trie,
 //! and every node of that trie is filed under its own hash.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B64, B256, Bytes, U256, address, b256, keccak256};
@@ -246,6 +249,7 @@ impl ChainFixture {
             inbox_position: BATCH_POSITION,
             position_within_message: 0,
             send_root: None,
+            preimage_requests: Arc::default(),
         }
     }
 }
@@ -443,11 +447,16 @@ pub struct FixtureOracle {
     inbox_position: u64,
     position_within_message: u64,
     send_root: Option<B256>,
+    preimage_requests: Arc<Mutex<Vec<(PreimageType, B256)>>>,
 }
 
 impl FixtureOracle {
     pub fn send_root(&self) -> Option<B256> {
         self.send_root
+    }
+
+    pub fn preimage_requests(&self) -> Vec<(PreimageType, B256)> {
+        self.preimage_requests.lock().unwrap().clone()
     }
 }
 
@@ -503,6 +512,7 @@ impl WavmioOracle for FixtureOracle {
     }
 
     fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
+        self.preimage_requests.lock().unwrap().push((ty, hash));
         self.preimages
             .get(&ty)
             .and_then(|bucket| bucket.get(&hash))
