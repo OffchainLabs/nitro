@@ -18,6 +18,8 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/arbnode/parent"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution_consensus"
@@ -100,17 +102,17 @@ func followerName(prefix string, i int) string {
 func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, parentInfo *arbtest.BlockchainTestInfo, seq *L2Handle, rollup *chaininfo.RollupAddresses, fp followerParams) *L2Handle {
 	t.Helper()
 
+	var feedURL string
+	if parentInfo == nil {
+		feedURL = seq.FeedURL()
+	}
 	if fp.external {
-		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
+		return buildExternalFollowerNode(t, ctx, spec, overrides, env, fp, rollup, feedURL)
 	}
 
 	var valnodeURL string
 	if fp.spec.usesValnode() {
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "follower validation requires wasm machines")
-	}
-	var feedURL string
-	if parentInfo == nil {
-		feedURL = seq.FeedURL()
 	}
 	cfg, addressFilter := newFollowerConfig(t, spec, fp, rollup, feedURL, valnodeURL)
 	if err := applyHooks(cfg, env, fp.name, followerPins(spec, fp), overrides.NodeConfig, fp.spec.config); err != nil {
@@ -221,7 +223,7 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool, 
 
 // buildExternalFollowerNode attaches the shared external exec client as the
 // follower: consensus runs in-process and drives it over the execution RPC.
-func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) *L2Handle {
+func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams, rollup *chaininfo.RollupAddresses, feedURL string) *L2Handle {
 	t.Helper()
 
 	// Message 0 is the init message; consensus digests from message 1, so the
@@ -250,8 +252,8 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 
 	chainConfig := chainConfigFor(t, spec, overrides)
-	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1NonSequencerTest(), env.L1.rollup)
-	if err := applyHooks(cfg, env, "follower", nil, overrides.NodeConfig, nil); err != nil {
+	cfg, _ := newFollowerConfig(t, spec, fp, rollup, feedURL, "")
+	if err := applyHooks(cfg, env, fp.name, nil, overrides.NodeConfig, nil); err != nil {
 		t.Fatal(err)
 	}
 	applyRPCFlag(cfg.Exec, cfg.Node, cfg.Stack)
@@ -266,16 +268,28 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	if err != nil {
 		t.Fatalf("node.New: %v", err)
 	}
-	rb.stage(func() { closeStack("follower", stack); release() })
+	rb.stage(func() { closeStack(fp.name, stack); release() })
 	consensusDB := openStackDB(t, stack, stackCfg.DBEngine == testenv.MemoryDB, "arbitrumdata", true)
 
 	fatalCh := make(chan error, 10)
-	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
-		env.L1.Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
-		newParentChain(t, ctx, env.L1.Client, nodeConfig), false)
+	l1Client := env.L2.boot.l1Client
+	var parentChain *parent.ParentChain
+	if l1Client != nil {
+		parentChain = newParentChain(t, ctx, l1Client, nodeConfig)
+	}
+	consensusNode := newConsensusNode(t, ctx, fp.name, stack, nil, consensusDB, nodeConfig, chainConfig,
+		l1Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
+		parentChain, false)
+	if l1Client == nil {
+		// Consensus takes feed messages only after message 0, which an L1 follower
+		// reads from its inbox.
+		if err := consensusNode.TxStreamer.AddMessages(ctx, 0, false, []arbostypes.MessageWithMetadata{*initMsg}, nil); err != nil {
+			t.Fatalf("systest: follower init message: %v", err)
+		}
+	}
 
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},
+		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
 		stack:       stack,
 		consensus:   consensusNode,
 	}

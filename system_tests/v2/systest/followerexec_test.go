@@ -31,12 +31,12 @@ func TestFollowerExecEligibility(t *testing.T) {
 		setup      func(*builder)
 		wantReason string
 	}{
-		{"L2-only", func(b *builder) {}, "L2-only scenarios assume no parent chain"},
+		{"L2-only", func(b *builder) {}, ""},
 		{"with L1", func(b *builder) { WithL1()(b) }, ""},
 		{"multi-node", func(b *builder) { WithL1()(b); WithFollower()(b) }, ""},
 		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, "configured or extra followers run in-process"},
 		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, "configured or extra followers run in-process"},
-		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, "L2-only scenarios assume no parent chain"},
+		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, ""},
 		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, "configured or extra followers run in-process"},
 		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, ""},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, ""},

@@ -486,8 +486,6 @@ func (p *followerExecProc) stop() {
 // Genesis options don't count, because the follower's genesis is built from the sequencer's.
 func (b *builder) followerExecEligible() string {
 	switch {
-	case !b.hasParentChain():
-		return "L2-only scenarios assume no parent chain"
 	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, nodeSpec.customized):
 		return "configured or extra followers run in-process"
 	case b.skipExternalFollower:
