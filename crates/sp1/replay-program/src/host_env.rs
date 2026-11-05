@@ -15,8 +15,8 @@ pub struct HostEnv {
     memory: Option<Memory>,
     pub go_state: GoRuntimeState,
     input: Lazy<ValidationInput>,
-    /// Suspends replay's coroutine back to the event loop. Unused until the stylus hostios
-    /// arrive (NIT-6138): nothing yields yet.
+    /// Suspends replay's coroutine back to the event loop. Unused until the stylus-launching
+    /// hostios arrive: nothing yields yet.
     #[allow(dead_code)]
     yielder: Yielder<(), RunLastProgram>,
 }

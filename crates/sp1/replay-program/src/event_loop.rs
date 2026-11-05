@@ -13,7 +13,7 @@ pub fn run(wasmu: &'static [u8]) -> ! {
 
     match replay.resume(()) {
         CoroutineResult::Yield(RunLastProgram) => {
-            unreachable!("nothing launches stylus programs yet (NIT-6138)")
+            unreachable!("nothing launches stylus programs yet")
         }
         CoroutineResult::Return(()) => {
             unreachable!("replay's coroutine never returns (see `replay::coroutine`)")
