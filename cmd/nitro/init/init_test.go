@@ -1878,7 +1878,7 @@ func TestOpenExistingExecutionDBRefusesUnreadableDatabase(t *testing.T) {
 		for i := 100; i < len(data)/2; i++ {
 			data[i] ^= 0xff
 		}
-		Require(t, os.WriteFile(path, data, 0600))
+		Require(t, os.WriteFile(path, data, 0600)) // #nosec G703
 		corrupted++
 	}
 	require.NotZero(t, corrupted, "found no sstables to corrupt, the database layout might have changed")

@@ -62,20 +62,6 @@ linters:
       - linters:
           - unparam
         text: '- result .+ is (always|never)|always receives'
-      # Findings in existing code from checks that golangci-lint v2.15.0 added or tightened.
-      # Remove a path once its finding is fixed.
-      - linters:
-          - gosec
-        text: '^G702:'
-        path: ^(cmd/genericconf/filehandler_test|system_tests/v2/systest/info_test|util/testhelpers/externall1/externall1)\.go$
-      - linters:
-          - gosec
-        text: '^G703:'
-        path: ^(cmd/nitro/init/init_test|cmd/stylus-raw-deploycode/main|daprovider/anytrust/local_file_storage_service|scripts/licenser|util/testhelpers/hangdump)\.go$
-      - linters:
-          - gosec
-        text: '^G704:'
-        path: ^daprovider/anytrust/restful_client\.go$
     paths:
       - node_modules
       - go-ethereum

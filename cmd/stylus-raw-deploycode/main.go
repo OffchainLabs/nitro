@@ -23,7 +23,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	wasmBytes, err := os.ReadFile(os.Args[1])
+	wasmBytes, err := os.ReadFile(os.Args[1]) // #nosec G703
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error reading file: %v\n", err)
 		os.Exit(1)
