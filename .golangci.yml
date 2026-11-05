@@ -92,10 +92,6 @@ linters:
           - gosec
         text: '^G704:'
         path: ^daprovider/anytrust/restful_client\.go$
-      - linters:
-          - errcheck
-        source: '^\s*case <-'
-        path: ^(arbnode/transaction_streamer_test|bold/testing/e2e/headers|bold/testing/tx|system_tests/v2/systest/wait)\.go$
     paths:
       - node_modules
       - go-ethereum

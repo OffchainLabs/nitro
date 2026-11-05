@@ -238,7 +238,7 @@ func (c *ChainHandle) subscribeHeads(ctx context.Context) (<-chan struct{}, func
 				case signal <- struct{}{}:
 				default:
 				}
-			case <-sub.Err():
+			case <-sub.Err(): //nolint:errcheck // the wait falls back to its backoff
 				return
 			case <-done:
 				return
