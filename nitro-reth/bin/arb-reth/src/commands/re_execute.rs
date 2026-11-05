@@ -467,7 +467,7 @@ where
                 }
             }
 
-            let mut changeset_slots = changeset_storage.get_mut(address);
+            let mut changeset_slots = changeset_storage.remove(address);
             for (slot, revert_slot) in &revert.storage {
                 let slot = B256::from(*slot);
                 let changeset_value = changeset_slots
@@ -498,6 +498,9 @@ where
 
         if let Some(address) = changeset_accounts.keys().next() {
             bail!("Block {block_number}: account {address} in changeset but not in reverts");
+        }
+        if let Some(address) = changeset_storage.keys().next() {
+            bail!("Block {block_number}: storage of {address} in changeset but not in reverts");
         }
     }
 
