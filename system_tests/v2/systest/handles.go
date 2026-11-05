@@ -362,8 +362,8 @@ func (h *L2Handle) HTTPEndpoint() string {
 	return h.stack.HTTPEndpoint()
 }
 
-// Internals returns the node's in-process objects, used when a test needs something that the
-// handle's methods don't provide.
+// Internals returns the node's in-process objects, for what no method covers. A scenario that
+// calls it can only run on the in-process geth client.
 func (h *L2Handle) Internals() NodeInternals {
 	return NodeInternals{Stack: h.stack, Exec: h.execNode}
 }
@@ -371,7 +371,7 @@ func (h *L2Handle) Internals() NodeInternals {
 // NodeInternals holds geth-specific in-process objects on an L2 node.
 type NodeInternals struct {
 	Stack *node.Node
-	Exec  *gethexec.ExecutionNode // nil for a follower that `-systest.follower-exec` runs on arb-reth
+	Exec  *gethexec.ExecutionNode // nil on the external execution client
 }
 
 func (h *L2Handle) Consensus() *arbnode.Node {
