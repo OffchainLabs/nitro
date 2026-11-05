@@ -16,7 +16,9 @@ var ErrUnsupportedContractGeneration = errors.New("unsupported contract generati
 // An assertion is tagged with the generation of the contracts that emitted its
 // AssertionCreated event. The tag says which config the assertion stores for
 // its child: a v3_2_0 config has nextInboxPosition, a mel0 config has
-// targetParentChainBlockHash. The zero value is v3_2_0.
+// targetParentChainBlockHash. The zero value is v3_2_0. DecodeAssertionCreated
+// in bold/protocol/sol sets the tag from the event's topic0: a pre-MEL event
+// gives v3_2_0, a transitional or MEL0 event gives mel0.
 type ContractGeneration uint8
 
 const (
