@@ -5,9 +5,9 @@ use arbos::tx_processor::{EndTxFeeDistribution, EndTxNormalParams, TxProcessor};
 
 use crate::hooks::EndTxContext;
 
-/// Concrete ArbOS hooks implementation backed by `TxProcessor`.
+/// ArbOS hooks state backed by `TxProcessor`.
 #[derive(Debug)]
-pub struct DefaultArbOsHooks {
+pub struct ArbOsHooks {
     /// Per-transaction processor state.
     pub tx_proc: TxProcessor,
     /// Current ArbOS version.
@@ -35,7 +35,7 @@ pub struct DefaultArbOsHooks {
     pub collect_tips_enabled: bool,
 }
 
-impl DefaultArbOsHooks {
+impl ArbOsHooks {
     pub fn new(
         coinbase: Address,
         arbos_version: u64,

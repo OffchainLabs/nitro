@@ -56,7 +56,7 @@ use tracing::{trace, warn};
 
 use crate::{
     boxed_executor::ArbBoxedExecutor, context::ArbBlockExecutionCtx, evm::reset_stylus_pages,
-    executor::DefaultArbOsHooks, hooks::EndTxContext, state_overlay::StateOverlay,
+    executor::ArbOsHooks, hooks::EndTxContext, state_overlay::StateOverlay,
 };
 
 /// The executor's block-gas-limit rejection.
@@ -383,7 +383,7 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     /// Inner Ethereum block executor.
     pub inner: EthBlockExecutor<'a, Evm, Spec, R>,
     /// ArbOS hooks for per-transaction processing.
-    pub arb_hooks: Option<DefaultArbOsHooks>,
+    pub arb_hooks: Option<ArbOsHooks>,
     /// Arbitrum-specific block context.
     pub arb_ctx: ArbBlockExecutionCtx,
     /// Per-block precompile context handle (per-tx scratch writes).
@@ -423,7 +423,7 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
 
 impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
     /// Set the ArbOS hooks for this block execution.
-    pub fn with_hooks(mut self, hooks: DefaultArbOsHooks) -> Self {
+    pub fn with_hooks(mut self, hooks: ArbOsHooks) -> Self {
         self.arb_hooks = Some(hooks);
         self
     }
@@ -475,7 +475,7 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
 fn load_state_params<D: Database>(
     arb_ctx: &mut ArbBlockExecutionCtx,
     precompile_ctx: &mut std::sync::Arc<arb_context::ArbPrecompileCtx>,
-    arb_hooks: &mut Option<DefaultArbOsHooks>,
+    arb_hooks: &mut Option<ArbOsHooks>,
     state: &mut revm::database::State<D>,
     arb_state: &ArbosState<D, impl arbos::burn::Burner>,
 ) {
@@ -538,7 +538,7 @@ fn load_state_params<D: Database>(
 
     let collect_tips_enabled = arb_state.collect_tips(state).unwrap_or(false);
 
-    let hooks = DefaultArbOsHooks::new(
+    let hooks = ArbOsHooks::new(
         arb_ctx.coinbase,
         arbos_version,
         arb_ctx.network_fee_account,

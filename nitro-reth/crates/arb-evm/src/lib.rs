@@ -32,6 +32,6 @@ pub use context::{
     InconsistentWasmTargets, RecentWasms,
 };
 pub use evm::{ArbEvm, ArbEvmFactory};
-pub use executor::DefaultArbOsHooks;
+pub use executor::ArbOsHooks;
 pub use receipt::ArbReceiptBuilder;
 pub use transaction::ArbTransaction;
