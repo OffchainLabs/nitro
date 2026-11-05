@@ -528,13 +528,14 @@ func (c *SeqCoordinator) wantsLockoutRelease(ctx context.Context) error {
 	if err := c.deleteWantsLockoutKey(ctx, current.Client); err != nil {
 		return err
 	}
-	if switchPending {
-		if err := c.deleteWantsLockoutKey(ctx, c.newRedisCoordinator.Client); err != nil {
-			return err
-		}
-	}
 	c.reportedWantsLockout = false
 	isLiveSequencer.Update(0)
+	if switchPending {
+		// The key expires after the lockout duration, so an unreachable new redis mustn't fail the release.
+		if err := c.deleteWantsLockoutKey(ctx, c.newRedisCoordinator.Client); err != nil {
+			log.Warn("failed to release wants lockout key on the new redis", "err", err)
+		}
+	}
 	return nil
 }
 
