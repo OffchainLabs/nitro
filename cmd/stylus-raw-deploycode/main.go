@@ -36,7 +36,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Invalid dictionary: %v\n", err)
 			os.Exit(1)
 		}
-		dict = arbcompress.Dictionary(d)
+		dict = arbcompress.Dictionary(d) // #nosec G115
 	}
 
 	code, err := arbcompress.Compress(wasmBytes, arbcompress.LEVEL_WELL, dict)

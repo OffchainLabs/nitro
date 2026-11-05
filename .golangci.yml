@@ -66,10 +66,6 @@ linters:
       # Remove a path once its finding is fixed.
       - linters:
           - gosec
-        text: '^G115:'
-        path: ^(arbnode/batch_poster|arbnode/dataposter/storage_test|arbos/storage/storage_test|arbos/util/tracing|blsSignatures/blsSignatures|cmd/nitro/init/init_test|cmd/stylus-raw-deploycode/main|daprovider/anytrust/rpc_client|daprovider/anytrust/util/util|execution/gethexec/addressfilter/address_checker_test|staker/stateless_block_validator_test|system_tests/program_validation_test|system_tests/stylus_contract_limit_increase_test|system_tests/timeboost_test|system_tests/v2/stylus/activation_gas|system_tests/v2/stylus/fragments|system_tests/v2/stylus/storage_memory)\.go$
-      - linters:
-          - gosec
         text: '^G602:'
         path: ^(arbnode/compression_level|arbnode/seq_coordinator_test|cmd/genericconf/filehandler_test|execution/gethexec/full_sequencing_hooks_test|nitroversion/version_test)\.go$
       - linters:

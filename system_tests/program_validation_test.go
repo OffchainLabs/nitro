@@ -141,7 +141,7 @@ func runStylusStorageFlushAndCollectBlocks(t *testing.T, builder *NodeBuilder) [
 	blocks := make([]*types.Block, 0, len(cases))
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			tx := builder.L2Info.PrepareTxTo("Owner", &stylusProgram, c.gasLimit, nil, buildStore(byte(0x31+i)))
+			tx := builder.L2Info.PrepareTxTo("Owner", &stylusProgram, c.gasLimit, nil, buildStore(byte(0x31+i))) // #nosec G115
 			Require(t, builder.L2.Client.SendTransaction(builder.ctx, tx), "case", c.name)
 
 			receipt := waitReceipt(tx.Hash())

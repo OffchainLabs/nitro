@@ -216,7 +216,7 @@ func deployFragments(env *systest.Env, fragments [][]byte) []common.Address {
 }
 
 func rootContractCode(wasmSize int, fragments []common.Address, dict arbcompress.Dictionary) []byte {
-	code := state.NewStylusRootPrefix(byte(dict))
+	code := state.NewStylusRootPrefix(byte(dict)) // #nosec G115
 	// #nosec G115 -- the test program is a few kilobytes
 	code = binary.BigEndian.AppendUint32(code, uint32(wasmSize))
 	for _, fragment := range fragments {

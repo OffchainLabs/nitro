@@ -1855,7 +1855,7 @@ func TestOpenExistingExecutionDBRefusesUnreadableDatabase(t *testing.T) {
 	Require(t, err)
 	batch := db.NewBatch()
 	for i := 0; i < 20000; i++ {
-		Require(t, batch.Put([]byte{byte(i >> 8), byte(i)}, make([]byte, 200)))
+		Require(t, batch.Put([]byte{byte(i >> 8), byte(i)}, make([]byte, 200))) // #nosec G115
 	}
 	Require(t, batch.Write())
 	Require(t, db.Compact(nil, nil))

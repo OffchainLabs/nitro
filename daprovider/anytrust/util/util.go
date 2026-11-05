@@ -403,7 +403,7 @@ func (keyset *DataAvailabilityKeyset) Serialize(wr io.Writer) error {
 	}
 	for _, pk := range keyset.PubKeys {
 		pkBuf := blsSignatures.PublicKeyToBytes(pk)
-		buf := []byte{byte(len(pkBuf) / 256), byte(len(pkBuf) % 256)}
+		buf := []byte{byte(len(pkBuf) / 256), byte(len(pkBuf) % 256)} // #nosec G115 -- a serialized public key is under 500 bytes
 		_, err := wr.Write(append(buf, pkBuf...))
 		if err != nil {
 			return err
