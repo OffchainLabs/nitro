@@ -374,7 +374,6 @@ type NodeInternals struct {
 	Exec  *gethexec.ExecutionNode // nil for a follower that -systest.follower-exec runs on arb-reth
 }
 
-// Consensus returns the node's in-process consensus node.
 func (h *L2Handle) Consensus() *arbnode.Node {
 	return h.consensus
 }
