@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
@@ -455,5 +457,53 @@ func TestSeqCoordinatorAddsBlockMetadata(t *testing.T) {
 	Require(t, err)
 	if !bytes.Equal(blockMetadataWant, blockMetadataGot) {
 		t.Fatal("got incorrect blockMetadata")
+	}
+}
+
+func TestSeqCoordinatorAvoidLockoutReleasesWantsKeyOnPendingRedis(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	coordConfig := TestSeqCoordinatorConfig
+	coordConfig.Signer.ECDSA.AcceptSequencer = false
+	coordConfig.Signer.SymmetricFallback = true
+	coordConfig.Signer.SymmetricSign = true
+	coordConfig.Signer.Symmetric.Dangerous.DisableSignatureVerification = true
+	coordConfig.Signer.Symmetric.SigningKey = ""
+
+	nullSigner, err := signature.NewSignVerify(&coordConfig.Signer, nil, nil)
+	Require(t, err)
+
+	coordConfig.RedisUrl = redisutil.CreateTestRedis(ctx, t)
+	coordConfig.NewRedisUrl = redisutil.CreateTestRedis(ctx, t)
+	coordConfig.MyUrl = "test"
+	redisCoordinator, err := redisutil.NewRedisCoordinator(coordConfig.RedisUrl, coordConfig.RedisQuorumSize)
+	Require(t, err)
+	newRedisCoordinator, err := redisutil.NewRedisCoordinator(coordConfig.NewRedisUrl, coordConfig.RedisQuorumSize)
+	Require(t, err)
+	coordinator := &SeqCoordinator{
+		redisCoordinator:    redisCoordinator,
+		newRedisCoordinator: newRedisCoordinator,
+		config:              coordConfig,
+		signer:              nullSigner,
+	}
+
+	wantsLockoutKey := redisutil.WantsLockoutKeyFor(coordConfig.Url())
+	clients := map[string]redis.UniversalClient{"current": redisCoordinator.Client, "new": newRedisCoordinator.Client}
+	Require(t, coordinator.wantsLockoutUpdate(ctx, redisCoordinator.Client))
+	Require(t, coordinator.trySwitchingRedis(ctx))
+	for name, client := range clients {
+		if exists := client.Exists(ctx, wantsLockoutKey).Val(); exists != 1 {
+			t.Fatalf("wants lockout key on the %s redis before AvoidLockout: exists = %d, want 1", name, exists)
+		}
+	}
+
+	if !coordinator.AvoidLockout(ctx) {
+		t.Fatal("AvoidLockout failed to release the wants lockout key")
+	}
+	for name, client := range clients {
+		if exists := client.Exists(ctx, wantsLockoutKey).Val(); exists != 0 {
+			t.Fatalf("wants lockout key on the %s redis after AvoidLockout: exists = %d, want 0", name, exists)
+		}
 	}
 }
