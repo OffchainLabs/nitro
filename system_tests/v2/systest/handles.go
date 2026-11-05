@@ -344,7 +344,7 @@ type L2Handle struct {
 
 	// boot is nil on the external follower.
 	boot *nodeBoot
-	// externalCfg exists because the external follower has no boot to read its config from.
+	// externalCfg holds the external follower's config. That node has no boot to read it from.
 	externalCfg *NodeConfig
 
 	stopMu sync.Mutex
@@ -406,8 +406,8 @@ func (h *L2Handle) HTTPEndpoint() string {
 	return h.stack.HTTPEndpoint()
 }
 
-// Internals returns the node's in-process objects, for what no method covers. On any client but
-// the in-process geth one, it fails the scenario naming the node.
+// Internals returns the node's in-process objects. Calling it on an external execution
+// client fails the scenario, because that client has no in-process execution node.
 func (h *L2Handle) Internals() NodeInternals {
 	h.e.t.Helper()
 	return NodeInternals{Stack: h.stack, Exec: h.gethExec()}
@@ -419,7 +419,8 @@ type NodeInternals struct {
 	Exec  *gethexec.ExecutionNode
 }
 
-// gethExec fails the scenario on an external execution client, which has no in-process execution node.
+// gethExec returns the node's in-process execution node. Calling it on an external execution
+// client fails the scenario, because that client has no in-process execution node.
 func (h *L2Handle) gethExec() *gethexec.ExecutionNode {
 	h.e.t.Helper()
 	h.e.NotNil(h.boot, "%s runs on an external execution client, not the in-process geth client", h.name)
