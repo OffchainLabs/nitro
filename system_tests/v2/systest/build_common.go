@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -67,66 +68,62 @@ type overrides struct {
 	coordinator  *coordinatorSpec
 }
 
-// buildNode constructs the node layout selected by e.Spec.Topology and e.Spec.L3
-// into e and returns a cleanup the runner owns.
-func buildNode(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+// buildNode builds the run's nodes into `e` and returns a cleanup that the runner owns.
+func buildNode(t *testing.T, ctx context.Context, e *Env, o overrides) func() {
 	t.Helper()
-	cleanup := buildTopology(t, ctx, e, overrides)
-	if e.Spec.L3 {
-		cleanup = buildL3(t, ctx, overrides, e, cleanup)
-	}
-	return cleanup
+	r := &buildRun{t: t, ctx: ctx, e: e, o: o, chainConfig: chainConfigFor(t, e.Spec, o)}
+	return runPlan(r, planFor(e.Spec, o))
 }
 
-func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
-	t.Helper()
-	switch e.Spec.Topology {
-	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, overrides)
-	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, overrides)
-	case TopologyMultiNode:
-		return buildMultiNodeStack(t, ctx, e, overrides)
-	default:
-		t.Fatalf("systest: unknown topology %d", e.Spec.Topology)
-		return nil
-	}
+// prepareL2 creates the L2 accounts, then starts the pre-builds, which read them.
+func prepareL2(r *buildRun) {
+	r.t.Helper()
+	r.l2Info = newL2Info(r.t, r.chainConfig, r.o.InitData)
+	r.e.startPreBuilds(r.ctx, r.o.preBuilds, r.l2Info)
 }
 
-// buildL2Node spins up the sequencer of a test with no parent chain.
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+// buildSequencer starts `env.L2`, wired to the parent chain when the run has one.
+func buildSequencer(r *buildRun) {
+	t, ctx, e := r.t, r.ctx, r.e
 	t.Helper()
 	spec := e.Spec
 
-	rb := rollbackGuard{e: e}
-	defer rb.run()
-
-	chainConfig := chainConfigFor(t, spec, overrides)
-	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	e.startPreBuilds(ctx, overrides.preBuilds, l2Info)
-	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
+	newBase := arbnode.ConfigDefaultL2Test
+	var rollup *chaininfo.RollupAddresses
+	if r.l1 != nil {
+		newBase, rollup = arbnode.ConfigDefaultL1Test, e.L1.rollup
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test(), nil)
-	h := &L2Handle{
-		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
-		addressFilter: addressFilter,
-		boot: &nodeBoot{
-			t: t, ctx: ctx,
-			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
-			initData: l2Info.ArbInitData, wasmRoot: moduleRootFor(t, spec),
-		},
+	cfg, addressFilter := configureSequencer(t, e, spec, r.o, newBase(), rollup)
+	boot := &nodeBoot{
+		t: t, ctx: ctx,
+		nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: r.chainConfig, arbOSInit: spec.arbOSInit,
+		initData: r.l2Info.ArbInitData,
+	}
+	if r.l1 == nil {
+		boot.wasmRoot = moduleRootFor(t, spec)
+	} else {
+		// v1's `BuildL1` sets this too. The batch poster's gas-delta probe is
+		// unreliable on Amsterdam.
+		if r.l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
+			cfg.Node.BatchPoster.ParentChainEip7623 = "yes"
+		}
+		boot.initMsg, boot.l1Client, boot.addresses, boot.blobReader, boot.wasmRoot = r.initMsg, r.l1.client, cfg.Rollup, r.l1.blobReader, r.wasmRoot
+		boot.posterTxOpts, boot.dataSigner = sequencerCredentials(ctx, r.l1.info)
+		if r.o.Sequencer.stakes {
+			boot.validatorTxOpts = stakerTxOpts(ctx, r.l1.info, 0)
+		}
+	}
+	h := &L2Handle{ChainHandle: ChainHandle{Info: r.l2Info, e: e, name: "l2"}, addressFilter: addressFilter, boot: boot}
+	if r.o.Sequencer.parentChainFaults {
+		h.boot.injectParentChainFaults()
 	}
 	bootNode(h)
-	rb.stage(h.stopNode)
-	if overrides.coordinator != nil {
+	r.onStop(h.stopNode)
+	if r.o.coordinator != nil {
 		e.WaitForChosenSequencer(h)
 	}
-	becomeChainOwner(t, ctx, spec, chainConfig, h.Client, h.Info)
+	becomeChainOwner(t, ctx, spec, r.chainConfig, h.Client, h.Info)
 	e.L2 = h
-
-	rb.commit()
-	return h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle

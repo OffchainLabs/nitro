@@ -86,7 +86,7 @@ func (m DAMode) Valid() bool {
 	return false
 }
 
-// Topology selects which node layout buildNode constructs.
+// Topology is the node layout that a test's nodes imply. It sets the test's weight.
 type Topology int
 
 const (
