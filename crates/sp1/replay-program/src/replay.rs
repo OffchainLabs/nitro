@@ -1,39 +1,31 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+//! Replay.wasm hosted in its own coroutine: instantiation, host API, and exit policy.
+
 use caller_env::{
     arbcrypto::host as arbcrypto, brotli::host as arbcompress,
     stylus_activation::host as activation, wasip1_stub::host as wasi, wavmio::host as wavmio,
 };
-use corosensei::{Coroutine, CoroutineResult, Yielder, stack::DefaultStack};
+use corosensei::{Coroutine, Yielder, stack::DefaultStack};
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
     RuntimeError, Store, Value, imports, sys::NativeEngineExt,
 };
 
-use crate::{STACK_SIZE, host_env::HostEnv, platform, programs, yielder::YieldRequest};
+use crate::{STACK_SIZE, host_env::HostEnv, platform, programs};
 
-/// Runs replay.wasm to completion and halts. The module runs inside a coroutine, so the event
-/// loop below can multiplex it with stylus programs (their cothreads arrive with NIT-6138 —
-/// today nothing yields).
-pub fn run(wasmu: &'static [u8]) -> ! {
-    let mut coro = Coroutine::with_stack(
+/// Replay's sole request when suspending: run the last-launched stylus program.
+pub struct RunLastProgram;
+
+/// Parks replay.wasm in a coroutine ready to run to completion when first resumed.
+pub fn coroutine(wasmu: &'static [u8]) -> Coroutine<(), RunLastProgram, ()> {
+    Coroutine::with_stack(
         DefaultStack::new(STACK_SIZE).expect("create default stack"),
-        move |yielder: &Yielder<(), YieldRequest>, ()| {
-            WasmModule::instantiate(wasmu, yielder).run()
+        move |yielder: &Yielder<(), RunLastProgram>, ()| {
+            WasmModule::instantiate(wasmu, yielder).run();
         },
-    );
-
-    match coro.resume(()) {
-        CoroutineResult::Yield(YieldRequest::RunLastCothread) => {
-            unreachable!("nothing launches cothreads yet (NIT-6138)")
-        }
-        // The guest always halts inside a hostio (`proc_exit`, or the bootload sentinel read),
-        // and a trap aborts without returning — replay.wasm never comes back here.
-        CoroutineResult::Return(result) => {
-            unreachable!("replay.wasm returned instead of halting: {result:?}")
-        }
-    }
+    )
 }
 
 /// The instantiated replay.wasm, ready to run against the host API.
@@ -44,7 +36,7 @@ struct WasmModule {
 
 impl WasmModule {
     /// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
-    fn instantiate(wasmu: &'static [u8], yielder: &Yielder<(), YieldRequest>) -> Self {
+    fn instantiate(wasmu: &'static [u8], yielder: &Yielder<(), RunLastProgram>) -> Self {
         let mut store = Store::new(Engine::headless());
         let wasmu = bytes::Bytes::from_static(wasmu);
         let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
@@ -61,13 +53,14 @@ impl WasmModule {
         Self { store, instance }
     }
 
-    fn run(&mut self) -> Result<Box<[Value]>, RuntimeError> {
+    fn run(&mut self) -> ! {
         let start = self
             .instance
             .exports
             .get_function("_start")
             .expect("_start export");
-        start.call(&mut self.store, &[])
+        let result = start.call(&mut self.store, &[]);
+        unreachable!("replay.wasm returned instead of halting: {result:?}")
     }
 }
 
@@ -76,7 +69,7 @@ impl WasmModule {
 fn build_imports(
     store: &mut Store,
     module: &Module,
-    yielder: &Yielder<(), YieldRequest>,
+    yielder: &Yielder<(), RunLastProgram>,
 ) -> (Imports, FunctionEnv<HostEnv>) {
     let func_env = FunctionEnv::new(store, HostEnv::new(yielder));
     macro_rules! func {

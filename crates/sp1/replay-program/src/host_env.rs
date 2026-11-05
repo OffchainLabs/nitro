@@ -7,10 +7,7 @@ use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
 use wasmer::Memory;
 
-use crate::{
-    Escape, platform,
-    yielder::{YieldRequest, Yielder},
-};
+use crate::{Escape, platform, replay::RunLastProgram, yielder::Yielder};
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 pub struct HostEnv {
@@ -21,7 +18,7 @@ pub struct HostEnv {
     /// Suspends replay's coroutine back to the event loop. Unused until the stylus hostios
     /// arrive (NIT-6138): nothing yields yet.
     #[allow(dead_code)]
-    yielder: Yielder<(), YieldRequest>,
+    yielder: Yielder<(), RunLastProgram>,
 }
 
 fn read_input() -> ValidationInput {
@@ -34,7 +31,7 @@ fn read_input() -> ValidationInput {
 }
 
 impl HostEnv {
-    pub fn new(yielder: &corosensei::Yielder<(), YieldRequest>) -> Self {
+    pub fn new(yielder: &corosensei::Yielder<(), RunLastProgram>) -> Self {
         Self {
             memory: None,
             go_state: GoRuntimeState::default(),
