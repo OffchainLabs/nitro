@@ -1,21 +1,11 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, U256};
-use arbos::{
-    tx_processor::{
-        EndTxFeeDistribution, EndTxNormalParams, GasChargingError, GasChargingParams, TxProcessor,
-    },
-    util::tx_type_has_poster_costs,
-};
+use arbos::tx_processor::{EndTxFeeDistribution, EndTxNormalParams, TxProcessor};
 
-use crate::hooks::{
-    ArbOsHooks, EndTxContext, GasChargingContext, GasChargingResult, StartTxContext,
-};
+use crate::hooks::EndTxContext;
 
 /// Concrete ArbOS hooks implementation backed by `TxProcessor`.
-///
-/// Bridges the `ArbOsHooks` trait to the arbos crate's `TxProcessor` which
-/// contains the core fee accounting logic.
 #[derive(Debug)]
 pub struct DefaultArbOsHooks {
     /// Per-transaction processor state.
@@ -89,91 +79,13 @@ impl DefaultArbOsHooks {
                 arbos_version: self.arbos_version,
             })
     }
-}
 
-/// Error type for ArbOS hooks.
-#[derive(Debug, thiserror::Error)]
-pub enum ArbHookError {
-    #[error("gas charging: {0}")]
-    GasCharging(#[from] GasChargingError),
-}
-
-impl ArbOsHooks for DefaultArbOsHooks {
-    type Error = ArbHookError;
-
-    fn start_tx(&mut self, ctx: &StartTxContext) -> Result<(), Self::Error> {
-        self.tx_proc.set_tx_type(ctx.tx_type as u8);
-        Ok(())
-    }
-
-    fn gas_charging(&mut self, ctx: &GasChargingContext) -> Result<GasChargingResult, Self::Error> {
-        let mut gas_remaining = ctx.gas_limit.saturating_sub(ctx.intrinsic_gas);
-
-        let skip_l1_charging = !tx_type_has_poster_costs(ctx.tx_type.as_u8());
-
-        // Use the pre-computed poster cost from L1PricingState (brotli-based).
-        let poster_cost = if skip_l1_charging {
-            U256::ZERO
-        } else {
-            ctx.poster_cost
-        };
-
-        let params = GasChargingParams {
-            base_fee: ctx.base_fee,
-            poster_cost,
-            is_gas_estimation: self.is_eth_call,
-            is_eth_call: self.is_eth_call,
-            skip_l1_charging,
-            min_base_fee: self.min_base_fee,
-            per_block_gas_limit: self.per_block_gas_limit,
-            per_tx_gas_limit: self.per_tx_gas_limit,
-            arbos_version: self.arbos_version,
-        };
-
-        self.tx_proc
-            .gas_charging_hook(&mut gas_remaining, ctx.intrinsic_gas, &params)?;
-
-        Ok(GasChargingResult {
-            poster_cost: self.tx_proc.poster_fee,
-            poster_gas: self.tx_proc.poster_gas,
-            compute_hold_gas: self.tx_proc.compute_hold_gas,
-            calldata_units: ctx.calldata_units,
-        })
-    }
-
-    fn end_tx(&mut self, _ctx: &EndTxContext) -> Result<(), Self::Error> {
-        // Fee distribution and backlog update are handled by the block executor
-        // using compute_end_tx_fees(). The hooks trait just signals completion.
-        Ok(())
-    }
-
-    fn nonrefundable_gas(&self) -> u64 {
-        self.tx_proc.nonrefundable_gas()
-    }
-
-    fn held_gas(&self) -> u64 {
-        self.tx_proc.held_gas()
-    }
-
-    fn drop_tip(&self) -> bool {
+    pub fn drop_tip(&self) -> bool {
         self.tx_proc
             .drop_tip_with_collect(self.arbos_version, self.collect_tips_enabled)
     }
 
-    fn gas_price_op(&self, gas_price: U256, base_fee: U256) -> U256 {
-        self.tx_proc.gas_price_op_with_collect(
-            self.arbos_version,
-            base_fee,
-            gas_price,
-            self.collect_tips_enabled,
-        )
-    }
-
-    fn msg_is_non_mutating(&self) -> bool {
-        self.is_eth_call
-    }
-
-    fn is_calldata_pricing_increase_enabled(&self) -> bool {
+    pub fn is_calldata_pricing_increase_enabled(&self) -> bool {
         self.calldata_pricing_increase_enabled
     }
 }

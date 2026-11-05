@@ -55,12 +55,8 @@ use revm_database::{TransitionAccount, states::CacheAccount};
 use tracing::{trace, warn};
 
 use crate::{
-    boxed_executor::ArbBoxedExecutor,
-    context::ArbBlockExecutionCtx,
-    evm::reset_stylus_pages,
-    executor::DefaultArbOsHooks,
-    hooks::{ArbOsHooks, EndTxContext},
-    state_overlay::StateOverlay,
+    boxed_executor::ArbBoxedExecutor, context::ArbBlockExecutionCtx, evm::reset_stylus_pages,
+    executor::DefaultArbOsHooks, hooks::EndTxContext, state_overlay::StateOverlay,
 };
 
 /// The executor's block-gas-limit rejection.

@@ -33,6 +33,5 @@ pub use context::{
 };
 pub use evm::{ArbEvm, ArbEvmFactory};
 pub use executor::DefaultArbOsHooks;
-pub use hooks::{ArbOsHooks, NoopArbOsHooks};
 pub use receipt::ArbReceiptBuilder;
 pub use transaction::ArbTransaction;
