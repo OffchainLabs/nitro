@@ -1429,39 +1429,6 @@ func (b *NodeBuilder) Build2ndNode(t *testing.T, params *SecondNodeParams) (*Tes
 	)
 }
 
-func (b *NodeBuilder) Build2ndNodeOnL3(t *testing.T, params *SecondNodeParams) (*TestClient, func()) {
-	DontWaitAndRun(t, b.ctx, 1)
-	if b.L3 == nil {
-		t.Fatal("builder did not previously built an L3 Node")
-	}
-	if b.L2 == nil {
-		t.Fatal("builder did not previously build an L2 Node")
-	}
-	if b.L1 == nil {
-		t.Fatal("builder did not previously build an L1 Node")
-	}
-	return build2ndNode(
-		t,
-		b.ctx,
-
-		b.l3Config.stackConfig,
-		b.l3Config.execConfig,
-		b.l3Config.nodeConfig,
-		b.L3Info,
-		b.L3,
-		b.l3Config.valnodeConfig,
-
-		b.L2,
-		b.L2Info,
-
-		params,
-
-		b.l3Addresses,
-		b.l3InitMessage,
-		b.NoHistoryIndexDelay,
-	)
-}
-
 func (b *NodeBuilder) BridgeBalance(t *testing.T, account string, amount *big.Int) (*types.Transaction, *types.Receipt) {
 	return BridgeBalance(t, account, amount, b.L1Info, b.L2Info, b.L1.Client, b.L2.Client, b.ctx)
 }
