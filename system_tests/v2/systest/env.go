@@ -384,7 +384,8 @@ func (e *Env) waitFollowersSynced() error {
 	for _, f := range e.L2Followers {
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
-		ingested, unsubscribe := f.consensus.TxStreamer.SubscribeMessageCount()
+		heads, unsubscribeHeads := f.subscribeHeads(e.Ctx)
+		ingested, unsubscribeIngested := f.consensus.TxStreamer.SubscribeMessageCount()
 		behind := false
 		// An external follower reads its head over RPC, so a failed read is
 		// reported at the deadline rather than failing the wait.
@@ -395,7 +396,7 @@ func (e *Env) waitFollowersSynced() error {
 		err := e.await(waitSpec{
 			node:    f.name,
 			desc:    fmt.Sprintf("to execute %d sequencer messages", target),
-			signals: []<-chan struct{}{ingested},
+			signals: []<-chan struct{}{heads, ingested},
 			check: func() (bool, string, error) {
 				behind = false
 				var ingestedCount, processed arbutil.MessageIndex
@@ -430,7 +431,8 @@ func (e *Env) waitFollowersSynced() error {
 				return e.L1.commitEmptyBlock(ctx)
 			},
 		})
-		unsubscribe()
+		unsubscribeIngested()
+		unsubscribeHeads()
 		if err != nil && readErr != nil {
 			return fmt.Errorf("%w (last read error: %w)", err, readErr)
 		}

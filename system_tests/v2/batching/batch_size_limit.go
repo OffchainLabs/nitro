@@ -17,6 +17,7 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbstate"
+	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
@@ -72,11 +73,7 @@ func waitForBatchExecuted(env *systest.Env, batchNum uint64) {
 	env.L2.WaitForBatchCount(batchNum + 1)
 	count, err := env.L2.Consensus().GetParentChainDataSource().GetBatchMessageCount(batchNum)
 	env.Require(err)
-	env.WaitFor("L2 to execute the posted batch", func() bool {
-		processed, err := env.L2.Consensus().TxStreamer.GetProcessedMessageCount(env.Ctx)
-		env.Require(err)
-		return processed >= count
-	})
+	env.L2.WaitForBlock(arbutil.MessageIndexToBlockNumber(count-1, env.ChainConfig().ArbitrumChainParams.GenesisBlockNum))
 }
 
 // buildBigBatch builds a batch that:

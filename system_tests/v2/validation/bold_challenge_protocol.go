@@ -85,10 +85,7 @@ func testRunChallengeProtocolBOLD(env *systest.Env) {
 	owner.Nonce.Store(5)
 	postBoldBatch(env, evilInbox, 10, 5)
 
-	env.WaitForL1State("both nodes read 15 messages", func() bool {
-		return honest.BlockNumber() == 15 && evil.BlockNumber() == 15
-	})
-	env.True(honest.HeaderByNumber(nil).Hash() != evil.HeaderByNumber(nil).Hash(), "evil chain matches the honest chain")
+	env.True(honest.WaitForBlock(15).Hash() != evil.WaitForBlock(15).Hash(), "evil chain matches the honest chain")
 	batches, err := honest.Consensus().InboxTracker.GetBatchCount()
 	env.Require(err)
 	validated := func(h *systest.L2Handle) bool {
