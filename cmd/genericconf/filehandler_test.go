@@ -32,7 +32,7 @@ Retry:
 		}
 		if len(msgs) == len(expected) {
 			for i, m := range msgs {
-				if m != expected[i] {
+				if m != expected[i] { // #nosec G602
 					continue Retry
 				}
 			}

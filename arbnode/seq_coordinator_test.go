@@ -57,7 +57,7 @@ func coordinatorTestThread(ctx context.Context, coord *SeqCoordinator, data *Coo
 			holdingLockout := atomicTimeRead(&coord.lockoutUntil)
 			err := coord.acquireLockoutAndWriteMessage(ctx, asIndex, asIndex+1, &arbostypes.EmptyTestMessageWithMetadata, nil)
 			if err == nil {
-				sequenced[messageCount] = true
+				sequenced[messageCount] = true // #nosec G602
 				data.messageCount.Store(messageCount + 1)
 				randNr := rand.Intn(20)
 				if randNr > 15 {

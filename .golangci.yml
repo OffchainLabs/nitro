@@ -66,18 +66,6 @@ linters:
       # Remove a path once its finding is fixed.
       - linters:
           - gosec
-        text: '^G602:'
-        path: ^(arbnode/compression_level|arbnode/seq_coordinator_test|cmd/genericconf/filehandler_test|execution/gethexec/full_sequencing_hooks_test|nitroversion/version_test)\.go$
-      - linters:
-          - gosec
-        text: '^G101:'
-        path: ^(cmd/util/confighelpers/configuration_test|system_tests/v2/systest/redis_test|util/s3syncer/syncer_test)\.go$
-      - linters:
-          - gosec
-        text: '^G122:'
-        path: ^cmd/nitro/init/init_test\.go$
-      - linters:
-          - gosec
         text: '^G702:'
         path: ^(cmd/genericconf/filehandler_test|system_tests/v2/systest/info_test|util/testhelpers/externall1/externall1)\.go$
       - linters:

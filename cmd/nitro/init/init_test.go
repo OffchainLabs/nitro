@@ -1379,7 +1379,7 @@ func tarDirs(t *testing.T, root string, archivePath string, dirs ...string) {
 			if err := tarWriter.WriteHeader(header); err != nil || info.IsDir() {
 				return err
 			}
-			file, err := os.Open(filePath)
+			file, err := os.Open(filePath) // #nosec G122
 			if err != nil {
 				return err
 			}
