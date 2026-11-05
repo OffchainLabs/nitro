@@ -78,8 +78,8 @@ func (e *Env) WaitForChosenSequencer(h *L2Handle) {
 	}))
 }
 
-// coordinatorURL is the MyUrl of the node named name. It's an IPC socket
-// because priorities name every member before any member has an HTTP port.
+// coordinatorURL returns the `MyUrl` of the node named `name`. It's an IPC socket because
+// the priorities list every member before any member has an HTTP port.
 func (e *Env) coordinatorURL(name string) string {
 	e.t.Helper()
 	if e.coordinatorDir == "" {
@@ -103,8 +103,8 @@ func coordinatorMembers(ov overrides) []string {
 	return members
 }
 
-// CoordinatorURL is h's URL in the sequencer coordinator's priorities, which
-// a node outside the coordinator can dial. Fails the scenario if h isn't a member.
+// CoordinatorURL returns `h`'s URL in the sequencer coordinator's priorities, for a node
+// outside the coordinator to dial.
 func (e *Env) CoordinatorURL(h *L2Handle) string {
 	e.t.Helper()
 	e.True(h.boot != nil && h.boot.nodeCfg.SeqCoordinator.Enable,
@@ -112,8 +112,8 @@ func (e *Env) CoordinatorURL(h *L2Handle) string {
 	return h.boot.nodeCfg.SeqCoordinator.MyUrl
 }
 
-// SetCoordinatorPriorities ranks hs highest first, in every Redis instance
-// WithSeqCoordinator uses. Fails the scenario if any of hs isn't a member.
+// SetCoordinatorPriorities ranks `hs`, highest first, in every Redis instance that
+// `WithSeqCoordinator` uses.
 func (e *Env) SetCoordinatorPriorities(hs ...*L2Handle) {
 	e.t.Helper()
 	e.NotNil(e.coordinator, "the test has no sequencer coordinator; register it with WithSeqCoordinator")
