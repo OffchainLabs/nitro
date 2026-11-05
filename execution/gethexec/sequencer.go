@@ -1922,8 +1922,8 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
-// FilterSetReportTicksForTesting counts the filter-set reporting loop's iterations,
-// each once its report call, if it made one, has returned.
+// FilterSetReportTicksForTesting returns how many filter-set reporting ticks have finished,
+// including any report call, so a test can wait for a tick's report to go out.
 func (s *Sequencer) FilterSetReportTicksForTesting() uint64 {
 	return s.filterSetReportTicks.Load()
 }

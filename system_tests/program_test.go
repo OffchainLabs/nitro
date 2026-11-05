@@ -292,7 +292,8 @@ func multicallEmptyArgs() []byte {
 	return []byte{0} // number of actions
 }
 
-// Used only by stylustest- and block_recording-tagged files; the linter doesn't see those callers in default builds.
+// Only files tagged `stylustest` or `block_recording` call this, and the linter's default
+// build doesn't include them.
 //
 //nolint:unused
 func multicallAppend(calls []byte, opcode vm.OpCode, address common.Address, inner []byte) []byte {

@@ -75,7 +75,7 @@ type cascade struct {
 	// eventFilter makes the last retryable emit a Transfer naming the filtered
 	// address instead of calling it.
 	eventFilter bool
-	// report checks the filtering report of an auto-redeemed A.
+	// report is whether the case checks the filtering report of an auto-redeemed A.
 	report bool
 }
 

@@ -40,8 +40,8 @@ type filterSetReportService struct {
 	reports chan addressfilter.FilterSetIDsReport
 }
 
-// filterSetReports starts a filtering-report service that signs the sequencer's
-// filter-set ID reports and posts them to an endpoint feeding the result's channel.
+// filterSetReports runs a filtering-report service and collects the filter-set ID reports
+// that the sequencer sends through it in `reports`.
 var filterSetReports = systest.NewPreBuild(func(s *systest.PreBuildEnv) filterSetReportService {
 	pair := signertest.NewSigningPair(s.T)
 	reports := make(chan addressfilter.FilterSetIDsReport, 100)
@@ -85,8 +85,8 @@ var withFilterSetReports = systest.Compose(
 )
 
 func testRunSyncBlockedUntilFilteringReady(env *systest.Env) {
-	// The syncer pushes its own sync data as it starts. Stopping it waits that push out
-	// and keeps a later one from replacing the data set below.
+	// The syncer pushes sync data on an interval and would overwrite the data set below, so
+	// `StopAndWait` is called to let any push in progress finish and stop later ones.
 	env.L2.Consensus().ConsensusExecutionSyncer.StopAndWait()
 	exec := env.L2.Internals().Exec
 	exec.SyncMonitor.SetConsensusSyncData(&execution.ConsensusSyncData{Synced: true, MaxMessageCount: 1, UpdatedAt: time.Now()})
@@ -115,7 +115,8 @@ func testRunPeriodicFilterSetIDReporting(env *systest.Env) {
 	storeFilterSet(env, service, 0, file0)
 	storeFilterSet(env, service, 1, file1)
 
-	// nextReportWith skips reports of earlier IDs, which ticks before a change still send.
+	// `nextReportWith` skips reports of earlier IDs, because ticks that started before a change
+	// still send them.
 	nextReportWith := func(ids ...uuid.UUID) addressfilter.FilterSetIDsReport {
 		var found addressfilter.FilterSetIDsReport
 		env.WaitFor(fmt.Sprintf("a report of filter sets %v", ids), func() bool {
@@ -141,7 +142,7 @@ func testRunPeriodicFilterSetIDReporting(env *systest.Env) {
 	second := nextReportWith(file0, file1, staticID)
 	env.False(second.ReportedAt.Before(first.ReportedAt), "reports should go out in order")
 
-	// A tick already past its active check when Pause returns can still report.
+	// A tick already past its active check when `Pause` returns can still report.
 	seq.Pause()
 	waitForNextReportTick(env, seq)
 	for len(reports) > 0 {
@@ -156,15 +157,15 @@ func testRunPeriodicFilterSetIDReporting(env *systest.Env) {
 	nextReportWith(file0, file1, staticID)
 }
 
-// waitForNextReportTick waits for seq to finish its next filter-set reporting tick, which
+// waitForNextReportTick waits for `seq` to finish its next filter-set reporting tick, which
 // may be one already running.
 func waitForNextReportTick(env *systest.Env, seq *gethexec.Sequencer) {
 	tick := seq.FilterSetReportTicksForTesting() + 1
 	env.WaitFor(fmt.Sprintf("filter-set reporting tick %d", tick), func() bool { return seq.FilterSetReportTicksForTesting() >= tick })
 }
 
-// newFilterService returns an address-filter service with the given number of file
-// lists, which it never syncs from S3, so the scenario stores each list itself.
+// newFilterService returns an address-filter service whose `files` lists never sync from S3,
+// so the scenario stores each one with `storeFilterSet`.
 func newFilterService(env *systest.Env, files int, staticList string) *addressfilter.FilterService {
 	config := &addressfilter.Config{StaticList: staticList, CacheSize: 100, AddressCheckerWorkerCount: 1, AddressCheckerQueueSize: 10}
 	for i := range files {
@@ -183,7 +184,6 @@ func newFilterService(env *systest.Env, files int, staticList string) *addressfi
 	return service
 }
 
-// storeFilterSet loads an empty filter set with id into service's file-th list.
 func storeFilterSet(env *systest.Env, service *addressfilter.FilterService, file int, id uuid.UUID) {
 	env.Require(service.GetHashStore(nil, file).Store(id.String(), 0, func(func(common.Hash)) (*addressfilter.ListMeta, error) {
 		return &addressfilter.ListMeta{ID: id, Salt: listSalt, Scheme: addressfilter.HashingSchemeRawBytesInput}, nil

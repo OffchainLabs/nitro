@@ -17,8 +17,8 @@ func init() {
 	systest.Test(testRunRetryableFilteringStylusDelayedSandwichRollback, withFilteredDelayedSequencing)
 }
 
-// The sandwich scenarios write slotBefore and slotAfter around a filtered
-// redeem that writes slotRedeem, all in the multicall program's storage.
+// The sandwich scenarios write `slotBefore` and `slotAfter` around a filtered
+// redeem that writes `slotRedeem`, all in the multicall program's storage.
 var (
 	slotBefore = common.HexToHash("0x01")
 	slotRedeem = common.HexToHash("0x02")
@@ -30,8 +30,6 @@ func storeSlot(slot common.Hash) []byte {
 	return systest.MulticallAppendStore(systest.MulticallEmptyArgs(), slot, slotValue, false, false)
 }
 
-// setupRetryableStylus sets up retryable filtering, then deploys the multicall
-// program a retryable calls and a storage program for the scenario to filter.
 func setupRetryableStylus(env *systest.Env) (multicall, filtered, beneficiary common.Address) {
 	setupRetryableFiltering(env)
 	beneficiary = cleanBeneficiary(env)
@@ -63,14 +61,14 @@ func testRunRetryableFilteringStylusSandwichRollback(env *systest.Env) {
 }
 
 // testRunRetryableFilteringStylusGroupRollbackNoCacheLeak requires a filtered redeem's group
-// rollback to undo its user tx's warm-up of the program, so later txs in the block find it cold.
+// rollback to undo its user tx's caching of the program, so later txs in the block find it uncached.
 func testRunRetryableFilteringStylusGroupRollbackNoCacheLeak(env *systest.Env) {
 	multicall, filtered, beneficiary := setupRetryableStylus(env)
 	retry := systest.MulticallAppend(systest.MulticallEmptyArgs(), vm.CALL, filtered, systest.MulticallEmptyArgs())
 	ticketId := submitRetryableWithoutAutoRedeem(env, multicall, common.Big0, beneficiary, retry)
 	env.L2.SetFilteredAddresses(filtered)
 
-	// The redeem goes through multicall, so the user tx warms the program before its retry is filtered.
+	// The redeem goes through multicall, so the user tx caches the program before its retry is filtered.
 	redeem := senderTx(env, "Redeemer", multicall, systest.MulticallAppend(systest.MulticallEmptyArgs(), vm.CALL, types.ArbRetryableTxAddress, packRedeem(env, ticketId)))
 	txB := senderTx(env, "SenderB", multicall, systest.MulticallEmptyArgs())
 	txC := senderTx(env, "SenderC", multicall, systest.MulticallEmptyArgs())
@@ -83,7 +81,8 @@ func testRunRetryableFilteringStylusGroupRollbackNoCacheLeak(env *systest.Env) {
 }
 
 // testRunRetryableFilteringStylusDelayedSandwichRollback halts the delayed sequencer on the
-// middle of three auto-redeems and requires only the outer two to write, the first before the halt.
+// middle of three auto-redeems and requires only the outer two to write: the first before the
+// halt, and the last once it's bypassed.
 func testRunRetryableFilteringStylusDelayedSandwichRollback(env *systest.Env) {
 	multicall, filtered, beneficiary := setupRetryableStylus(env)
 	env.L2.SetFilteredAddresses(filtered)

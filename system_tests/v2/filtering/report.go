@@ -171,7 +171,7 @@ func testRunAddressFilterArbSysWithdrawEth(env *systest.Env) {
 }
 
 // testRunAddressFilterMultipleTxsInBlock sequences filtered txs between clean ones in
-// one block, and requires each report to name only its own tx's filtered address.
+// one block, and requires each report to list only its own tx's filtered address.
 func testRunAddressFilterMultipleTxsInBlock(env *systest.Env) {
 	endpoint := filteringReport.Get(env).endpoint
 
@@ -276,15 +276,13 @@ func testRunAddressFilterCreate2(env *systest.Env) {
 	requireNoReport(env, endpoint)
 }
 
-// unsent returns a copy of auth that signs a tx without sending it, so the
-// scenario keeps the tx the node filters to check against its report.
+// unsent returns a copy of `auth` that signs a tx without sending it, so the scenario has
+// the tx that the node filters to check against its report.
 func unsent(auth bind.TransactOpts) *bind.TransactOpts {
 	auth.NoSend = true
 	return &auth
 }
 
-// requireReportedFilter sends tx, requires the node to filter it, and checks its
-// report names addr for reason.
 func requireReportedFilter(env *systest.Env, endpoint *forwarder.MockExternalEndpoint, tx *types.Transaction, addr common.Address, reason filter.FilterReasonType) {
 	requireFilteredSend(env, tx, fmt.Sprintf("a tx filtered for %s", reason))
 	report := nextReport(env, endpoint)
@@ -292,8 +290,8 @@ func requireReportedFilter(env *systest.Env, endpoint *forwarder.MockExternalEnd
 	requireDirectFilteredAddress(env, report, addr, reason)
 }
 
-// requireTransferRuleMatch requires report to show the Transfer event rule filtering
-// address to, on the log emitter wrote for AddressFilterTest.emitTransfer(from, to).
+// requireTransferRuleMatch requires `report` to show the `Transfer` event rule filtering `to`,
+// matched on the log that `emitter` wrote for `AddressFilterTest.emitTransfer(from, to)`.
 func requireTransferRuleMatch(env *systest.Env, report *addressfilter.FilteredTxReport, emitter, from, to common.Address) {
 	match := filteredAddressRecord(env, report, to, filter.ReasonEventRule).FilterReason.EventRuleMatch
 	env.NotNil(match, "event rule record has no match")
@@ -306,7 +304,6 @@ func requireTransferRuleMatch(env *systest.Env, report *addressfilter.FilteredTx
 	env.Equal(common.BigToHash(big.NewInt(1)).Bytes(), []byte(match.RawLog.Data), "matched log data")
 }
 
-// requireNoReport requires endpoint to receive no report within half a second.
 func requireNoReport(env *systest.Env, endpoint *forwarder.MockExternalEndpoint) {
 	env.Require(endpoint.NoReport(env.Ctx, 500*time.Millisecond))
 }
@@ -332,24 +329,22 @@ func filteredAddressRecord(env *systest.Env, report *addressfilter.FilteredTxRep
 	return report.FilteredAddresses[i]
 }
 
-// checkSequencerReport checks the report of a tx sent to the sequencer, not through
-// the delayed inbox.
 func checkSequencerReport(env *systest.Env, report *addressfilter.FilteredTxReport, txHash common.Hash) {
 	checkCommonReportFields(env, report, txHash)
 	env.False(report.IsDelayed, "report should not be marked as delayed")
 }
 
-// checkDelayedReport checks the report of a delayed tx. Each caller posts one tx per
-// delayed message, so that tx follows only the start-block tx in its block.
 func checkDelayedReport(env *systest.Env, report *addressfilter.FilteredTxReport, txHash common.Hash) {
 	checkCommonReportFields(env, report, txHash)
 	env.True(report.IsDelayed, "report should be marked as delayed")
 	env.NotNil(report.DelayedReportData, "delayed report data should be set")
 	env.True(report.DelayedReportData.InboxRequestId != (common.Hash{}), "InboxRequestId should be set")
+	// Each caller posts one tx per delayed message, so the only tx ahead of the delayed tx in
+	// its block is the internal tx that ArbOS starts every block with.
 	env.Equal(uint64(1), report.PositionInBlock, "position in block")
 }
 
-// checkCommonReportFields checks the fields every filtered-tx report has against
+// checkCommonReportFields checks the fields that every filtered-tx report has against
 // the filtered tx and the L2 chain.
 func checkCommonReportFields(env *systest.Env, report *addressfilter.FilteredTxReport, txHash common.Hash) {
 	env.NotEmpty(report.TxHash, "report must have tx hash")

@@ -92,7 +92,7 @@ func (c *ChainHandle) CodeAt(addr common.Address, blockNumber *big.Int) []byte {
 	return code
 }
 
-// RequireStorageAt requires slot key of contract to hold want at the latest block.
+// RequireStorageAt requires slot `key` of `contract` to hold `want` at the latest block.
 func (c *ChainHandle) RequireStorageAt(contract common.Address, key, want common.Hash) {
 	c.e.t.Helper()
 	got, err := c.Client.StorageAt(c.e.Ctx, contract, key, nil)

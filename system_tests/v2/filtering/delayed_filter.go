@@ -101,7 +101,7 @@ func testRunDelayedMessageFilterHalting(env *systest.Env) {
 }
 
 // testRunDelayedMessageFilterCatchesEventFilter checks that a delayed tx emitting a
-// Transfer to a filtered address halts the delayed sequencer until the tx is bypassed.
+// `Transfer` to a filtered address halts the delayed sequencer until the tx is bypassed.
 func testRunDelayedMessageFilterCatchesEventFilter(env *systest.Env) {
 	endpoint := filteringReport.Get(env).endpoint
 	addFilterer(env)

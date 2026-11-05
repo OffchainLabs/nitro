@@ -17,8 +17,8 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-// withRecentWasms requires ArbOS 60 or later, the first version that keeps a
-// block's recently run Stylus programs warm for its later txs.
+// withRecentWasms requires ArbOS 60 or later, the first version that caches a block's
+// recently run Stylus programs for its later txs.
 var withRecentWasms = systest.MinArbOS(params.ArbosVersion_60)
 
 func init() {
@@ -45,9 +45,8 @@ func testRunAddressFilterStylusCall(eoaTarget bool) systest.Scenario {
 	}
 }
 
-// testRunAddressFilterStylusCacheNoLeak requires a filtered tx's Stylus call to leave
-// the program cold for later txs in its block. Replay never sees the filtered tx, so
-// a program it left warm would make the sequencer charge less than replay.
+// testRunAddressFilterStylusCacheNoLeak requires a filtered tx's Stylus program to stay
+// uncached for later txs in its block, since replay never sees that tx and would charge more.
 func testRunAddressFilterStylusCacheNoLeak(env *systest.Env) {
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	filtered := testhelpers.RandomAddress()
@@ -65,7 +64,7 @@ func testRunAddressFilterStylusCacheNoLeak(env *systest.Env) {
 }
 
 // testRunStylusWarmStartCacheSurvivesRevert requires a reverted tx that ran a Stylus
-// program to leave it warm for later txs in its block, since the tx is still included.
+// program to leave it cached for later txs in its block, since the tx is still included.
 func testRunStylusWarmStartCacheSurvivesRevert(env *systest.Env) {
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	arbDebugABI, err := precompilesgen.ArbDebugMetaData.GetAbi()
@@ -85,14 +84,13 @@ func testRunStylusWarmStartCacheSurvivesRevert(env *systest.Env) {
 	requireStylusInitGasDelta(env, block, txW1, txW2, 0)
 }
 
-// senderTx funds a new account named sender and signs its call to target.
+// senderTx funds a new account named `sender` and signs its call to `target`.
 func senderTx(env *systest.Env, sender string, target common.Address, data []byte) *types.Transaction {
 	env.L2.Info.GenerateAccount(sender)
 	env.L2.TransferBalance("Owner", sender, big.NewInt(1e18))
 	return env.L2.Info.PrepareTxTo(sender, &target, 10_000_000, nil, data)
 }
 
-// programInitDiscount is how much less gas program's init takes when it's already warm.
 func programInitDiscount(env *systest.Env, program common.Address) uint64 {
 	arbWasm := systest.Bind(env.L2, precompilesgen.NewArbWasm, types.ArbWasmAddress)
 	initGas, err := arbWasm.ProgramInitGas(env.L2.CallOpts(), program)
@@ -101,8 +99,9 @@ func programInitDiscount(env *systest.Env, program common.Address) uint64 {
 	return initGas.Gas - initGas.GasWhenCached
 }
 
-// requireStylusInitGasDelta requires first and second, identical Stylus calls from
-// different senders, to succeed in block and to differ in L2 gas by delta.
+// requireStylusInitGasDelta requires `first` and `second` to succeed in `block` and to differ in
+// L2 gas by `delta`. Pass identical Stylus calls from different senders, so only the program's
+// init differs.
 func requireStylusInitGasDelta(env *systest.Env, block *types.Block, first, second *types.Transaction, delta uint64) {
 	env.NotNil(block, "no block was sequenced")
 	var l2Gas [2]uint64
