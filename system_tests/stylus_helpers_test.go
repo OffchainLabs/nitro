@@ -206,6 +206,9 @@ func testMemory(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {
 	memoryAddr := deployWasm(t, ctx, auth, l2client, watFile("memory"))
 	multiAddr := deployWasm(t, ctx, auth, l2client, rustFile("multicall"))
 	growCallAddr := deployWasm(t, ctx, auth, l2client, watFile("grow/grow-and-call"))
+	if builder.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_70 {
+		ensure(arbOwner.AddWasmActivator(&auth, growCallAddr))
+	}
 	growFixed := deployWasm(t, ctx, auth, l2client, watFile("grow/fixed"))
 	memWrite := deployWasm(t, ctx, auth, l2client, watFile("grow/mem-write"))
 
