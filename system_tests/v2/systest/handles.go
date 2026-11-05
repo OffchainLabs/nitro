@@ -185,7 +185,8 @@ func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt 
 	return receipt
 }
 
-// Reverts requires a sent tx to be mined and revert, with err as in Succeeds.
+// Reverts requires a sent tx to be mined and revert, with `err` as in `Succeeds`. To check
+// the revert reason, pass the receipt to `arbutil.DetailTxError`.
 func (c *ChainHandle) Reverts(tx *types.Transaction, err error) *types.Receipt {
 	c.e.t.Helper()
 	c.requireSent(tx, err)
@@ -371,7 +372,7 @@ func (h *L2Handle) Internals() NodeInternals {
 	return NodeInternals{Stack: h.stack, Exec: h.gethExec()}
 }
 
-// NodeInternals holds the geth-specific objects behind an L2 node.
+// NodeInternals holds geth-specific in-process objects on an L2 node.
 type NodeInternals struct {
 	Stack *node.Node
 	Exec  *gethexec.ExecutionNode
@@ -385,8 +386,6 @@ func (h *L2Handle) gethExec() *gethexec.ExecutionNode {
 	return h.execNode
 }
 
-// Consensus returns the node's in-process consensus node, for what no method covers. Unlike
-// Internals, Consensus works on every execution client.
 func (h *L2Handle) Consensus() *arbnode.Node {
 	return h.consensus
 }
