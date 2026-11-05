@@ -108,6 +108,9 @@ func (e *Env) requireRunning() error {
 	}
 	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
 		if h != nil && h.stopped() {
+			if h.boot != nil && h.boot.fatals.get() != nil {
+				return fmt.Errorf("systest: %s stopped on the fatal it expected", h.name)
+			}
 			return fmt.Errorf("systest: the scenario left %s stopped; Restart it before returning", h.name)
 		}
 	}

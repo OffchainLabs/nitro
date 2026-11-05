@@ -154,6 +154,8 @@ type nodeBoot struct {
 	execClientOnly  bool
 	// faults is nil unless the node declared ParentChainFaults.
 	faults *ParentChainFaultInjector
+	// fatals is nil unless the node declared `ExpectsFatal`.
+	fatals *expectedFatals
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
@@ -165,6 +167,10 @@ func bootNode(h *L2Handle) {
 	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
+	if b.fatals != nil {
+		// A restarted node's `WaitForFatal` waits for a fatal of its own.
+		b.fatals = newExpectedFatals()
+	}
 	matchAnyTrustWriter(h.e.Spec, b.nodeCfg)
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
@@ -474,11 +480,22 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 		for len(fatalCh) > 0 {
 			t.Logf("%s fatal during InitAndStart: %v", h.name, <-fatalCh)
 		}
+		if h.boot.fatals != nil {
+			// The inbox reader's fatal can fail the start, which has already stopped both nodes, so
+			// the fatal is recorded for `WaitForFatal` instead of failing the test.
+			h.boot.fatals.record(err)
+			cancel()
+			return
+		}
 		t.Fatalf("%s InitAndStart: %v", h.name, err)
 	}
 	// Start the fatal watcher as soon as the nodes run, so a fatal during client
 	// setup or becomeChainOwner is reported rather than buffered then possibly lost.
-	stopWatcher := startFatalWatcher(ctx, h.e, fatalCh)
+	onFatal := h.e.reportFatal
+	if h.boot.fatals != nil {
+		onFatal = h.boot.fatals.record
+	}
+	stopWatcher := startFatalWatcher(ctx, fatalCh, onFatal)
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
@@ -588,21 +605,21 @@ func closeStack(name string, stack *node.Node) {
 }
 
 // startFatalWatcher drains consensus-node fatals on a goroutine until the
-// returned stopper is called.
-func startFatalWatcher(ctx context.Context, e *Env, fatalCh <-chan error) func() {
+// returned stopper is called, passing each to `onFatal`.
+func startFatalWatcher(ctx context.Context, fatalCh <-chan error, onFatal func(error)) func() {
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go watchFatalChan(ctx, e, done, fatalCh, &wg)
+	go watchFatalChan(ctx, done, fatalCh, onFatal, &wg)
 	return func() {
 		close(done)
 		wg.Wait()
 	}
 }
 
-// watchFatalChan fails the test on consensus-node fatals and cancels e.Ctx
-// so scenario waits stop. Exits after done is closed and ch is drained.
-func watchFatalChan(ctx context.Context, e *Env, done <-chan struct{}, ch <-chan error, wg *sync.WaitGroup) {
+// watchFatalChan passes consensus-node fatals to `onFatal`. Exits after `done` is
+// closed and `ch` is drained.
+func watchFatalChan(ctx context.Context, done <-chan struct{}, ch <-chan error, onFatal func(error), wg *sync.WaitGroup) {
 	defer wg.Done()
 	report := func(err error) {
 		// Suppress ctx errors only during teardown (ctx done); a fatal wrapping a
@@ -610,7 +627,7 @@ func watchFatalChan(ctx context.Context, e *Env, done <-chan struct{}, ch <-chan
 		if suppressedAtShutdown(ctx, err) {
 			return
 		}
-		e.reportFatal(err)
+		onFatal(err)
 	}
 	for {
 		select {

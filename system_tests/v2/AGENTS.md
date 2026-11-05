@@ -39,6 +39,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | A node has executed block n | `WaitForBlock(n)`, which returns block n's header |
 | A node has executed n delayed messages | `WaitForDelayedMessagesRead(n)`, which returns the first header to have read them all. It mines parent-chain blocks, because the delayed sequencer waits for finality. |
 | A chain holds a log matching a filter, from `FromBlock` on | `WaitForEvent(q)`. On `env.L1` it mines blocks while nothing matches. |
+| A follower's expected fatal, such as a halt on a batch it can't read | `ExpectsFatal()` on the follower, then `WaitForFatal()` |
 | Followers caught up | `env.WaitForFollowersSync()` |
 | A sequencer holds the coordinator's lockout | `env.WaitForChosenSequencer(h)` |
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |

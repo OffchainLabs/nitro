@@ -154,6 +154,9 @@ func (b *builder) validate() {
 			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
 	}
+	if b.validates() && slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.expectsFatal }) {
+		panic("systest: ExpectsFatal conflicts with Validates and Stakes on any node, because the checks after the scenario need every node running")
+	}
 	if b.fastConfirm.IsSome() && b.stakers() == 0 {
 		panic("systest: fast confirmation requires a staking node; give a node systest.Stakes()")
 	}
@@ -164,7 +167,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3Follower requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.usesValnode() || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes {
+		if f.usesValnode() || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes || f.expectsFatal {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}

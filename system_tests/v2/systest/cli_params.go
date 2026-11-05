@@ -222,6 +222,9 @@ func nodesColumn(it scheduledTest) string {
 			if fp.spec.startsLater {
 				roles = append(roles, "starts-later")
 			}
+			if fp.spec.expectsFatal {
+				roles = append(roles, "expects-fatal")
+			}
 		}
 		if fp.spec.parentChainFaults {
 			roles = append(roles, "parent-chain-faults")
