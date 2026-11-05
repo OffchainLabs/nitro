@@ -760,16 +760,15 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	if params.Timeout > 0 && params.Timeout < queueTimeout {
 		itemTimeout, cause = params.Timeout, errClientTimeout
 	}
-	// The abort deadline is this call's own give-up clock: how long it keeps waiting before it
-	// declares the sequencer silent. It belongs to the call, so it is released on return.
+
+	// The abort deadline is to ensure that the call does not hang indefinitely if the sequencer becomes unresponsive.
 	abortCtx, cancelAbort := context.WithTimeout(context.Background(), queueTimeout*2)
 	defer cancelAbort()
-	// The item's ctx is detached from both the call and the abort clock: the queued tx outlives
-	// this call, so its nonce and ctx are released only once it has returned its result or its own
-	// deadline has passed.
+
+	// The item's ctx is detached from the call because it needs to outlive it in cases we don't wait for its result.
 	queueItemCtx, cancelQueueItem := context.WithTimeoutCause(context.Background(), itemTimeout+config.Timeboost.ExpressLaneAdvantage, cause) // Include timeboost delay in ctx timeout
 	resultChan := make(chan submissionResult, 2)
-	// Registered before the enqueue so that no later path cleans up by hand.
+
 	defer func() {
 		go waitForQueueItem(queueItemCtx, resultChan, func() {
 			releaseNonce()
@@ -778,10 +777,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}()
 	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
-		cancelQueueItem()
 		return nil, err
 	}
 
+	// The timeout is included in the `queueItemCtx` but this handler will be notified only when block creation picks up the transaction,
+	// which may be significantly later than the client timeout. We respect the client's timeout and return immediately when it elapses.
 	now := time.Now()
 	var clientTimeout <-chan time.Time // nil, so never selected, when the client set no timeout
 	if params.Timeout > 0 {
@@ -797,7 +797,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 			return nil, res.Err
 		}
 		if res.Receipt == nil {
-			log.Error("transaction completed without an execution answer for its sync submitter", "txHash", tx.Hash())
+			log.Error("transaction completed without a required execution answer", "txHash", tx.Hash())
 			return nil, sequencerInternalError
 		}
 		return res.Receipt, nil
