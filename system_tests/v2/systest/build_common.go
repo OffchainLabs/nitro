@@ -68,7 +68,7 @@ type overrides struct {
 	coordinator  *coordinatorSpec
 }
 
-// buildNode builds the run's nodes into e and returns a cleanup the runner owns.
+// buildNode builds the run's nodes into e and returns a cleanup that the runner owns.
 func buildNode(t *testing.T, ctx context.Context, e *Env, o overrides) func() {
 	t.Helper()
 	r := &buildRun{t: t, ctx: ctx, e: e, o: o, chainConfig: chainConfigFor(t, e.Spec, o)}
