@@ -36,6 +36,18 @@ func init() {
 		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			cfg.Exec.Sequencer.NonceFailureCacheExpiry = nonceFailureExpiry
 		}))
+	systest.Test(testRunSequencerParallelNonces, systest.Named("SequencerParallelNoncesWithoutNonceCache"),
+		systest.WithoutChainOwner(), systest.WithDBEngine(systest.DBEnginePebble),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Exec.Sequencer.NonceCacheSize = 0
+			cfg.Exec.Sequencer.NonceFailureCacheExpiry = time.Minute
+		}))
+	systest.Test(testRunSequencerNonceTooHigh, systest.Named("SequencerNonceTooHighWithoutNonceCache"),
+		systest.WithoutChainOwner(),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Exec.Sequencer.NonceCacheSize = 0
+			cfg.Exec.Sequencer.NonceFailureCacheExpiry = nonceFailureExpiry
+		}))
 	systest.Test(testRunSequencerNonceTooHighQueueFull, systest.WithoutChainOwner(),
 		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			cfg.Exec.Sequencer.NonceFailureCacheSize = queueFullCacheSize
@@ -98,7 +110,7 @@ func testRunSequencerNonceTooHighQueueFull(env *systest.Env) {
 	}
 
 	overflowed := uint64(count - queueFullCacheSize)
-	seq := env.L2.ExecNode.Sequencer
+	seq := env.L2.Internals().Exec.Sequencer
 	env.WaitFor("overflow rejections and parked transactions", func() bool {
 		return rejected.Load() == overflowed && seq.NonceFailureCount() == queueFullCacheSize
 	})

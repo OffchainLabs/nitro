@@ -3,9 +3,9 @@
 //! Custom engine node launcher for Arbitrum.
 //!
 //! Extends reth's standard `EngineNodeLauncher` by capturing the engine tree
-//! sender during orchestrator construction. This sender allows the block
-//! producer to inject `InsertExecutedBlock` directly into reth's engine tree
-//! for persistence via `PersistenceService::save_blocks(Full)`.
+//! sender during orchestrator construction, so shutdown can terminate the tree.
+//! The block producer never sends the tree a block. It updates reth's in-memory
+//! canonical state itself and writes blocks to disk through `persistence.rs`.
 //!
 //! This is the reth SDK-native approach: implement `LaunchNode` with custom
 //! orchestrator wiring while reusing all other engine infrastructure.
@@ -70,6 +70,7 @@ use crate::{
 
 static TREE_SENDER: OnceLock<TreeSender<ArbEngineTypes, ArbPrimitives>> = OnceLock::new();
 static ENGINE_HANDLE: OnceLock<ConsensusEngineHandle<ArbEngineTypes>> = OnceLock::new();
+static OVERLAY_MANAGER: OnceLock<OverlayManager<ArbPrimitives>> = OnceLock::new();
 static SHUTDOWN_FLUSH: OnceLock<ShutdownFlushFn> = OnceLock::new();
 
 type ShutdownFlushFn = Arc<
@@ -82,6 +83,10 @@ pub fn tree_sender() -> Option<&'static TreeSender<ArbEngineTypes, ArbPrimitives
 
 pub fn engine_handle() -> Option<&'static ConsensusEngineHandle<ArbEngineTypes>> {
     ENGINE_HANDLE.get()
+}
+
+pub(crate) fn overlay_manager() -> Option<&'static OverlayManager<ArbPrimitives>> {
+    OVERLAY_MANAGER.get()
 }
 
 pub(crate) fn register_shutdown_flush(flush: ShutdownFlushFn) -> Result<(), &'static str> {
@@ -180,6 +185,9 @@ impl ArbEngineLauncher {
         let overlay_manager = OverlayManager::<N::Primitives>::new(
             ctx.task_executor.state_trie_overlay_worker_pool(),
         );
+        OVERLAY_MANAGER
+            .set(overlay_manager.clone())
+            .map_err(|_| eyre!("overlay manager already initialized"))?;
         let disabled_stages = N::disabled_stages();
 
         let ctx = ctx
@@ -283,6 +291,7 @@ impl ArbEngineLauncher {
             beacon_engine_handle: beacon_engine_handle.clone(),
             jwt_secret,
             engine_events: event_sender.clone(),
+            sender_recovery_cache: ctx.sender_recovery_cache().cloned(),
         };
         let validator_builder = add_ons.engine_validator_builder();
 
@@ -461,7 +470,7 @@ impl ArbEngineLauncher {
                             }
                         }
                     }
-                    payload = built_payloads.select_next_some(), if !built_payloads.is_terminated() => {
+                    Some(payload) = built_payloads.next(), if !built_payloads.is_terminated() => {
                         if let Some(executed_block) = payload.executed_block() {
                             debug!(target: "reth::cli", block=?executed_block.recovered_block.num_hash(), "inserting built payload");
                             orchestrator.handler_mut().handler_mut().on_event(EngineApiRequest::InsertExecutedBlock(executed_block).into());

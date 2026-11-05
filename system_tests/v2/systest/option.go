@@ -12,16 +12,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
 
 // TestOption mutates a fresh internal builder during Test. Functions
@@ -44,13 +42,15 @@ func Named(name string) TestOption {
 }
 
 // WithArbOS declares the ArbOS version this test runs on. The test skips when
-// -systest.arbos names another version. Panics if applied twice or if combined
-// with MatrixArbOS.
+// -systest.arbos names another version. Panics if applied twice, if combined
+// with MatrixArbOS, or if v is outside the test's MinArbOS and MaxArbOS range
+// or above MaxDebugArbosVersionSupported.
 func WithArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
 			panic("systest: WithArbOS version must be positive")
 		}
+		panicAboveMaxDebugArbOS("WithArbOS", v)
 		if b.arbOS.IsSome() {
 			panic(fmt.Sprintf("systest: WithArbOS applied twice (existing=%d, new=%d)", b.arbOS.Unwrap(), v))
 		}
@@ -96,8 +96,9 @@ func WithDBEngine(e DBEngine) TestOption {
 }
 
 // MatrixArbOS declares a matrix axis over ArbOS versions, so the test runs once
-// per value. Panics if no values are given, if combined with WithArbOS, or if
-// applied twice.
+// per value. Panics if no values are given, if a value is outside the test's
+// MinArbOS and MaxArbOS range or above MaxDebugArbosVersionSupported, if combined
+// with WithArbOS, or if applied twice.
 func MatrixArbOS(vs ...uint64) TestOption {
 	if len(vs) == 0 {
 		panic("systest: MatrixArbOS requires at least one value")
@@ -107,6 +108,7 @@ func MatrixArbOS(vs ...uint64) TestOption {
 		if v == 0 {
 			panic("systest: MatrixArbOS versions must be positive")
 		}
+		panicAboveMaxDebugArbOS("MatrixArbOS", v)
 		if seen[v] {
 			panic(fmt.Sprintf("systest: MatrixArbOS has duplicate value %d", v))
 		}
@@ -210,11 +212,6 @@ func MatrixValidatorKind(ks ...ValidatorKind) TestOption {
 	}
 }
 
-// MatrixValidator is MatrixValidatorKind under its older name.
-//
-// Deprecated: Use MatrixValidatorKind.
-func MatrixValidator(ks ...ValidatorKind) TestOption { return MatrixValidatorKind(ks...) }
-
 // WithDA declares where the batch poster stores batch data, and every node reads it from there.
 // It implies a parent chain. Panics if m is invalid, if applied twice, or if combined with MatrixDA.
 func WithDA(m DAMode) TestOption {
@@ -275,15 +272,15 @@ func WithCategory(c string) TestOption {
 	}
 }
 
-// MinArbOS sets the minimum ArbOS version this test supports. The default
-// version counts, so a minimum above it skips the test unless the test or a flag
-// sets a version that meets it. Panics if zero, if applied twice, or if above
-// MaxArbOS.
+// MinArbOS sets the lowest ArbOS version this test supports. A run that -systest.arbos
+// or -systest.matrix.arbos pins below it skips. Panics if zero, if above
+// MaxDebugArbosVersionSupported or MaxArbOS, or if applied twice.
 func MinArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
 			panic("systest: MinArbOS version must be positive")
 		}
+		panicAboveMaxDebugArbOS("MinArbOS", v)
 		if b.minArbOS != 0 {
 			panic(fmt.Sprintf("systest: MinArbOS applied twice (existing=%d, new=%d)", b.minArbOS, v))
 		}
@@ -291,10 +288,9 @@ func MinArbOS(v uint64) TestOption {
 	}
 }
 
-// MaxArbOS sets the maximum ArbOS version this test supports. The default
-// version counts, so a maximum below it skips the test unless the test or a flag
-// sets a version that meets it. Panics if zero, if applied twice, or if below
-// MinArbOS.
+// MaxArbOS sets the highest ArbOS version this test supports. A run that nothing pins
+// moves down to it, and a run that a flag pins above it skips. Panics if zero, if
+// applied twice, or if below MinArbOS.
 func MaxArbOS(v uint64) TestOption {
 	return func(b *builder) {
 		if v == 0 {
@@ -304,6 +300,12 @@ func MaxArbOS(v uint64) TestOption {
 			panic(fmt.Sprintf("systest: MaxArbOS applied twice (existing=%d, new=%d)", b.maxArbOS, v))
 		}
 		b.maxArbOS = v
+	}
+}
+
+func panicAboveMaxDebugArbOS(option string, v uint64) {
+	if v > params.MaxDebugArbosVersionSupported {
+		panic(fmt.Sprintf("systest: %s(%d) is above MaxDebugArbosVersionSupported (%d)", option, v, params.MaxDebugArbosVersionSupported))
 	}
 }
 
@@ -375,10 +377,10 @@ func WithExclusive() TestOption {
 }
 
 // WithLogCapture records log output at level or above from before the node build
-// until after teardown, for Env.WaitForLog and Env.RequireNotLogged, which any
-// goroutine may call. The level sets what's captured, not what's printed. The
-// test runs alone, as with WithExclusive, because a record carries no scenario
-// identity. Panics if applied twice.
+// until after teardown, for Env.WaitForLog, Env.RequireNotLogged, and
+// Env.LogCursor, which any goroutine may call. The level sets what's captured,
+// not what's printed. The test runs alone, as with WithExclusive, because a
+// record carries no scenario identity. Panics if applied twice.
 func WithLogCapture(level slog.Level) TestOption {
 	return func(b *builder) {
 		if b.logCapture.IsSome() {
@@ -414,17 +416,10 @@ func WithCheck(f func(*Env)) TestOption {
 	return func(b *builder) { b.checks = append(b.checks, func(e *Env) error { f(e); return nil }) }
 }
 
-// WithPostHook is WithCheck for a hook that returns its failure as an error.
-//
-// Deprecated: Use WithCheck, whose function fails through the Env as a scenario does.
-func WithPostHook(h Hook) TestOption {
-	return WithCheck(func(e *Env) { reportCheckErr(e.t, e, h(e)) })
-}
-
 // WithPreBuild runs p's start once per run, after the rollup deploys on the L1
 // of a test that has one, and before the first L2 node is configured. Every
 // matrix cell and Named registration gets its own resource. The scenario and the
-// nodes' Config hooks read the result with p.Get.
+// WithNodeConfig and Config hooks read the result with p.Get.
 //
 // Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
 // fails through T, panics, or returns after the time limit fails the run before
@@ -447,7 +442,7 @@ func WithPreBuild[T any](p *PreBuild[T]) TestOption {
 func WithPrestateTracerChecks() TestOption {
 	return func(b *builder) {
 		b.checks = append(b.checks, func(e *Env) error {
-			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.ExecNode.Backend.BlockChain(), e.L2.Client.Client())
+			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.execNode.Backend.BlockChain(), e.L2.Client.Client())
 		})
 	}
 }
@@ -479,14 +474,6 @@ func WithGenesisAccount(name string, balance *big.Int) TestOption {
 	}
 }
 
-// WithExecConfigOverride mutates the execution config of every L2 node. It's
-// shorthand for a WithNodeConfig hook that changes c.Exec.
-//
-// Deprecated: Use WithNodeConfig.
-func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
-	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Exec) })
-}
-
 // WithoutExternalFollower opts the scenario out of -systest.follower-exec, as a
 // scenario that stops or restarts a node needs.
 func WithoutExternalFollower() TestOption {
@@ -497,22 +484,6 @@ func WithoutExternalFollower() TestOption {
 // as Restart needs. Combining the option with WithDBEngine or MatrixDBEngine panics at init.
 func WithRestartableNode() TestOption {
 	return Compose(WithDBEngine(DBEnginePebble), WithoutExternalFollower())
-}
-
-// WithNodeConfigOverride mutates the consensus config of every L2 node. It's
-// shorthand for a WithNodeConfig hook that changes c.Node.
-//
-// Deprecated: Use WithNodeConfig.
-func WithNodeConfigOverride(f func(*arbnode.Config)) TestOption {
-	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Node) })
-}
-
-// WithStackConfigOverride mutates the geth stack config of every L2 node. It's
-// shorthand for a WithNodeConfig hook that changes c.Stack.
-//
-// Deprecated: Use WithNodeConfig.
-func WithStackConfigOverride(f func(*node.Config)) TestOption {
-	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Stack) })
 }
 
 // WithChainConfigOverride mutates the L2 chain config (ArbOS chain params,
@@ -530,30 +501,59 @@ func WithRollupConfigOverride(f func(*rollupgen.Config)) TestOption {
 }
 
 // WithL1 builds the test on a real parent chain (L1 + sequencer L2 with batch
-// posting and inbox reading) instead of the default L2-only node. Options that
-// need a parent chain imply WithL1. A test passes WithL1 only when nothing else does.
-func WithL1() TestOption {
-	return func(b *builder) { b.l1 = true }
-}
-
-// WithL1GenesisOverrides merges overrides into the external L1's genesis chain
-// config, on top of the preset's forkScheduleOverrides in l1-forks.json. The
-// test wins per key, and a nil value deletes the key. Later calls win per key
-// too. Implies WithL1.
-func WithL1GenesisOverrides(overrides map[string]any) TestOption {
+// posting and inbox reading) instead of the default L2-only node, configured by
+// opts. Calls accumulate. Options that need a parent chain imply WithL1. A test
+// passes WithL1 when nothing else implies it, or to set opts.
+func WithL1(opts ...L1Option) TestOption {
 	return func(b *builder) {
-		if b.l1GenesisOverrides == nil {
-			b.l1GenesisOverrides = map[string]any{}
+		b.l1 = true
+		for _, o := range opts {
+			o(&b.l1Spec)
 		}
-		maps.Copy(b.l1GenesisOverrides, overrides)
 	}
 }
 
-// WithL1HTTP serves the external L1 at L1Handle.HTTPEndpoint for a process the
+// L1Option sets one of the parent chain's own settings. Pass it to WithL1.
+type L1Option func(*l1Spec)
+
+// l1Spec is the parent chain's declared settings.
+type l1Spec struct {
+	requiredFork     containers.Option[forks.Fork]
+	genesisOverrides map[string]any
+	http             bool
+}
+
+// GenesisOverrides merges overrides into the external L1's genesis chain
+// config, on top of the preset's forkScheduleOverrides in l1-forks.json. The
+// test wins per key, and a nil value deletes the key. Later calls win per key
+// too.
+func GenesisOverrides(overrides map[string]any) L1Option {
+	return func(s *l1Spec) {
+		if s.genesisOverrides == nil {
+			s.genesisOverrides = map[string]any{}
+		}
+		maps.Copy(s.genesisOverrides, overrides)
+	}
+}
+
+// OverHTTP serves the external L1 at L1Handle.HTTPEndpoint for a process the
 // test starts. A transaction sent there isn't mined, and the endpoint has no
-// safe or finalized block. Implies WithL1.
-func WithL1HTTP() TestOption {
-	return func(b *builder) { b.l1HTTP = true }
+// safe or finalized block.
+func OverHTTP() L1Option {
+	return func(s *l1Spec) { s.http = true }
+}
+
+// RequireFork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
+// When the L1 fork can't be resolved, the test runs and fails when it builds
+// the L1. Panics if another RequireFork names a different fork.
+func RequireFork(fork forks.Fork) L1Option {
+	return func(s *l1Spec) {
+		if s.requiredFork.IsSome() && s.requiredFork.Unwrap() != fork {
+			panic(fmt.Sprintf("systest: RequireFork(%s) conflicts with RequireFork(%s)",
+				externall1.ForkName(fork), externall1.ForkName(s.requiredFork.Unwrap())))
+		}
+		s.requiredFork = containers.Some(fork)
+	}
 }
 
 // WithModuleRoot deploys the rollup on the machine in target/machines/<machine>, which every
@@ -571,26 +571,10 @@ func WithModuleRoot(machine string) TestOption {
 	}
 }
 
-// RequireL1Fork skips the test unless NITRO_TEST_L1_FORK selects fork's preset.
-// Implies WithL1. When the L1 fork can't be resolved, the test
-// runs and fails when it builds the L1.
-func RequireL1Fork(fork forks.Fork) TestOption {
-	return func(b *builder) { b.requiredL1Fork = containers.Some(fork) }
-}
-
-// WithMultiNode adds a follower configured by opts, the same as WithL1() plus
-// WithFollower(opts...).
-//
-// Deprecated: Use WithL1 and WithFollower.
-func WithMultiNode(opts ...FollowerOption) TestOption {
-	return Compose(WithL1(), WithFollower(opts...))
-}
-
 // WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
 // whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. L3
 // nodes never validate. Of the L2's settings, they use only the ArbOS version,
-// state scheme, DB engine, and WithRPCEndpoints. Requires WithL1, WithMultiNode,
-// or WithStakingValidation.
+// state scheme, DB engine, and WithRPCEndpoints. Requires an L1, which WithL1 adds.
 func WithL3() TestOption {
 	return func(b *builder) {
 		if b.l3 {
@@ -612,53 +596,6 @@ func WithL3Follower(opts ...NodeOption) TestOption {
 	}
 }
 
-// FollowerOption is NodeOption under its older name.
-//
-// Deprecated: Use NodeOption.
-type FollowerOption = NodeOption
-
-// FollowerNodeConfig is shorthand for a Config hook that changes c.Node.
-//
-// Deprecated: Use Config.
-func FollowerNodeConfig(f func(*arbnode.Config, *Env)) FollowerOption {
-	return Config(func(c *NodeConfig, e *Env) { f(c.Node, e) })
-}
-
-// FollowerExecConfig is shorthand for a Config hook that changes c.Exec.
-//
-// Deprecated: Use Config.
-func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
-	return Config(func(c *NodeConfig, e *Env) { f(c.Exec, e) })
-}
-
-// FollowerStackConfig is shorthand for a Config hook that changes c.Stack.
-//
-// Deprecated: Use Config.
-func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
-	return Config(func(c *NodeConfig, e *Env) { f(c.Stack, e) })
-}
-
-// FollowerExecutionClientOnly is ExecutionClientOnly under its older name.
-//
-// Deprecated: Use ExecutionClientOnly.
-func FollowerExecutionClientOnly() FollowerOption { return ExecutionClientOnly() }
-
-// FollowerSequences is Sequences under its older name.
-//
-// Deprecated: Use Sequences.
-func FollowerSequences() FollowerOption { return Sequences() }
-
-// FollowerValidates is Validates under its older name.
-//
-// Deprecated: Use Validates.
-func FollowerValidates() FollowerOption { return Validates() }
-
-// WithValidation runs a block validator on the sequencer, the same as
-// WithSequencer(Validates()).
-//
-// Deprecated: Use WithSequencer(Validates()).
-func WithValidation() TestOption { return WithSequencer(Validates()) }
-
 // WithValidatorKind declares the validator every validating node in this test runs. Panics
 // unless the test validates, if applied twice, or if combined with MatrixValidatorKind.
 func WithValidatorKind(k ValidatorKind) TestOption {
@@ -676,48 +613,15 @@ func WithValidatorKind(k ValidatorKind) TestOption {
 	}
 }
 
-// WithValidator is WithValidatorKind under its older name.
-//
-// Deprecated: Use WithValidatorKind.
-func WithValidator(k ValidatorKind) TestOption { return WithValidatorKind(k) }
-
-// WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
-// which its path cells always use. Without it, hash cells use the legacy recorder.
-//
-// Deprecated: The harness picks the block recorder from the state scheme.
-func WithChainTipBlockRecorder() TestOption {
-	return func(b *builder) {
-		if b.chainTipRecorder {
-			panic("systest: WithChainTipBlockRecorder applied twice")
-		}
-		b.chainTipRecorder = true
-	}
-}
-
-// WithStakingValidation adds a staking follower.
-//
-// Deprecated: Use WithFollower(Stakes()).
-func WithStakingValidation() TestOption {
-	return WithFollower(Stakes())
-}
-
 // WithFastConfirmation deploys the rollup with by as its AnyTrustFastConfirmer and
 // the confirmation period out of reach, so only fast confirmation can move the
-// confirmed assertion. Panics unless a node stakes. The no-argument form is the
-// old one and means ValidatorConfirms, until by becomes a single parameter.
-func WithFastConfirmation(by ...FastConfirmer) TestOption {
-	if len(by) > 1 {
-		panic("systest: WithFastConfirmation takes one FastConfirmer")
-	}
-	confirmer := ValidatorConfirms()
-	if len(by) == 1 {
-		confirmer = by[0]
-	}
+// confirmed assertion. Panics unless a node stakes.
+func WithFastConfirmation(by FastConfirmer) TestOption {
 	return func(b *builder) {
 		if b.fastConfirm.IsSome() {
 			panic("systest: fast confirmation given twice")
 		}
-		b.fastConfirm = containers.Some(confirmer)
+		b.fastConfirm = containers.Some(by)
 	}
 }
 
@@ -741,24 +645,6 @@ func SafeConfirms(extraOwners int) FastConfirmer {
 		panic(fmt.Sprintf("systest: SafeConfirms(%d) needs zero or more extra owners", extraOwners))
 	}
 	return FastConfirmer{safe: true, extraOwners: extraOwners}
-}
-
-// WithSafeFastConfirmation makes a Safe of two staking followers the fast
-// confirmer. It adds the second follower, which only resolves assertions. Another
-// staking node has to post them.
-//
-// Deprecated: Use WithFastConfirmation(SafeConfirms(0)), and declare the second
-// staker with WithFollower(Stakes()).
-func WithSafeFastConfirmation() TestOption {
-	return Compose(WithFastConfirmation(SafeConfirms(0)), WithFollower(Stakes(), Config(resolveNodes)))
-}
-
-// WithSafeFastConfirmationWithoutQuorum makes the fast confirmer a Safe with one
-// owner more than the staking nodes.
-//
-// Deprecated: Use WithFastConfirmation(SafeConfirms(1)).
-func WithSafeFastConfirmationWithoutQuorum() TestOption {
-	return WithFastConfirmation(SafeConfirms(1))
 }
 
 // Compose collapses multiple TestOptions into one — used to define presets:

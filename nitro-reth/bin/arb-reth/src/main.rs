@@ -82,6 +82,7 @@ fn run() -> eyre::Result<()> {
     }
 
     DefaultEngineValues::default()
+        .with_num_state_masking_blocks(0)
         .with_storage_worker_count(Some(DEFAULT_STORAGE_PROOF_WORKERS))
         .with_account_worker_count(Some(DEFAULT_ACCOUNT_PROOF_WORKERS))
         .try_init()
@@ -91,18 +92,21 @@ fn run() -> eyre::Result<()> {
         if let Some(secs) = command.ext.metrics_summary_window {
             install_metrics_recorder(Duration::from_secs(secs))?;
         }
-        let runner =
-            CliRunner::try_with_runtime_config(RuntimeConfig::default().with_rayon(RayonConfig {
-                reserved_cpu_cores: command.engine.reserved_cpu_cores,
-                proof_storage_worker_threads: command.engine.storage_worker_count,
-                proof_account_worker_threads: command.engine.account_worker_count,
-                prewarming_threads: command.engine.prewarming_threads,
-                ..Default::default()
-            }))?
-            .with_config(
-                CliRunnerConfig::default()
-                    .with_graceful_shutdown_timeout(NODE_GRACEFUL_SHUTDOWN_TIMEOUT),
-            );
+        let runtime_config = RuntimeConfig::default().with_rayon(RayonConfig {
+            reserved_cpu_cores: command.engine.reserved_cpu_cores,
+            proof_storage_worker_threads: command.engine.storage_worker_count,
+            proof_account_worker_threads: command.engine.account_worker_count,
+            prewarming_threads: command.engine.prewarming_threads,
+            ..Default::default()
+        });
+        let runtime_config = match command.engine.cpu_cores {
+            Some(cpu_cores) => runtime_config.with_cpu_cores(cpu_cores),
+            None => runtime_config,
+        };
+        let runner = CliRunner::try_with_runtime_config(runtime_config)?.with_config(
+            CliRunnerConfig::default()
+                .with_graceful_shutdown_timeout(NODE_GRACEFUL_SHUTDOWN_TIMEOUT),
+        );
         let data_dir = command
             .datadir
             .clone()
@@ -195,7 +199,6 @@ fn run_offline(sub: &str) -> eyre::Result<()> {
         }
         "re-execute" => {
             let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(arguments);
-            ensure_offline_chain_is_resolved(cmd.chain_spec(), "re-execute")?;
             runner.run_until_ctrl_c(cmd.execute::<ArbNode>(cli_components, runtime))
         }
         "repair" => {

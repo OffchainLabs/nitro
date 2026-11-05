@@ -34,7 +34,7 @@ func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides 
 	if spec.parentChain {
 		buildSequencer = buildL1L2Node
 	}
-	seqCleanup := buildSequencer(t, ctx, env, &overrides)
+	seqCleanup := buildSequencer(t, ctx, env, overrides)
 	var parentInfo *arbtest.BlockchainTestInfo
 	var rollup *chaininfo.RollupAddresses
 	if env.L1 != nil {
@@ -85,11 +85,6 @@ func followersFor(o overrides) []followerParams {
 		}
 	}
 	return out
-}
-
-// resolveNodes makes a staker confirm assertions without posting its own.
-func resolveNodes(c *NodeConfig, _ *Env) {
-	c.Node.Staker.Strategy = "ResolveNodes"
 }
 
 func followerName(prefix string, i int) string {
@@ -231,11 +226,11 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	// Message 0 is the init message; consensus digests from message 1, so the
 	// harness re-delivers it to the freshly reset exec client itself.
-	initMsg, err := env.L2.Consensus.TxStreamer.GetMessage(0)
+	initMsg, err := env.L2.consensus.TxStreamer.GetMessage(0)
 	if err != nil {
 		t.Fatalf("systest: sequencer init message: %v", err)
 	}
-	reth, release := followerExecs.acquire(t, ctx, spec.FollowerExec, initMsg)
+	reth, release := followerExecs.acquire(t, ctx, spec.FollowerExec, initMsg, &env.L2.boot.initData, env.L2.boot.arbOSInit)
 	rb := rollbackGuard{e: env}
 	rb.stage(release)
 	defer rb.run()
@@ -254,7 +249,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		t.Fatalf("systest: genesis mismatch: sequencer %s, external follower %s; the follower chain spec no longer reproduces the harness genesis", seqGenesis.Hash(), followerGenesis.Hash())
 	}
 
-	chainConfig := chainConfigFor(spec, overrides)
+	chainConfig := chainConfigFor(t, spec, overrides)
 	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1NonSequencerTest(), env.L1.rollup)
 	if err := applyHooks(cfg, env, "follower", nil, overrides.NodeConfig, nil); err != nil {
 		t.Fatal(err)
@@ -281,8 +276,8 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	h := &L2Handle{
 		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},
-		Stack:       stack,
-		Consensus:   consensusNode,
+		stack:       stack,
+		consensus:   consensusNode,
 	}
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, nil, consensusNode)
 	if err != nil {

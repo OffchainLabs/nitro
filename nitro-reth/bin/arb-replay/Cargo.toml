@@ -27,16 +27,15 @@ arb-inbox = { workspace = true }
 arb-primitives = { workspace = true }
 arb-state-root = { workspace = true }
 arb-storage = { workspace = true }
-arb-stylus = { workspace = true }
 arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
+cfg-if = { workspace = true }
 reth-chainspec = { workspace = true }
 reth-primitives-traits = { workspace = true }
 reth-evm = { workspace = true }
 reth-trie-common = { workspace = true }
 revm = { workspace = true }
-nitro-arbutil = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 wat = { workspace = true }
@@ -53,8 +52,12 @@ nitro-brotli = { workspace = true, features = ["link"] }
 arb-replay-abi = { workspace = true }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
 arb-storage = { workspace = true }
+arb-stylus = { workspace = true }
 arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
+eyre = { workspace = true }
+nitro-arbutil = { workspace = true }
+nitro-prover = { workspace = true }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [lints]

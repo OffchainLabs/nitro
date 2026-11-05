@@ -27,11 +27,11 @@ pub mod validator;
 
 use std::sync::Arc;
 
-use alloy_consensus::Header;
+use alloy_consensus::{Block, Header};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::ArbEvmConfig;
 use arb_payload::ArbEngineTypes;
-use arb_primitives::{ArbPrimitives, ArbTransactionSigned};
+use arb_primitives::{ArbPrimitives, ArbReceipt, ArbTransactionSigned};
 use arb_rpc::{
     ArbApiHandler, ArbApiServer, ArbEthApiBuilder, NitroExecutionApiServer, NitroExecutionHandler,
     stylus_debug::{StylusDebugHandler, StylusDebugServer},
@@ -39,6 +39,7 @@ use arb_rpc::{
 pub use error::{GenesisError, LauncherError};
 use eyre::bail;
 use reth_chain_state::CanonicalInMemoryState;
+use reth_engine_primitives::DEFAULT_BACKFILL_RUN_THRESHOLD;
 use reth_node_builder::{
     BuilderContext, FullNodeComponents, FullNodeTypes, Node, NodeAdapter, NodeTypes,
     components::{ComponentsBuilder, ConsensusBuilder, ExecutorBuilder},
@@ -47,6 +48,7 @@ use reth_node_builder::{
 use reth_provider::{
     BlockNumReader, BlockReaderIdExt, HeaderProvider, ProviderError, StateProviderFactory,
 };
+use reth_rpc_builder::config::RethRpcServerConfig;
 use reth_storage_api::{CanonChainTracker, EthStorage};
 
 use crate::{
@@ -185,8 +187,29 @@ where
             bail!("arb-reth does not support JIT compilation (--jit)");
         }
         if ctx.config().engine.txpool_prewarming_enabled {
-            eyre::bail!(
+            bail!(
                 "--engine.txpool-prewarming is not supported: the block producer bypasses the engine tree that drives it"
+            );
+        }
+        if ctx.config().engine.prewarm_reuse {
+            bail!(
+                "--engine.prewarm-reuse is not supported: the block producer bypasses the engine tree that reuses prewarmed results"
+            );
+        }
+        if ctx.config().engine.backfill_run_threshold != DEFAULT_BACKFILL_RUN_THRESHOLD {
+            bail!(
+                "--engine.backfill-threshold is not supported: the block producer follows Nitro messages, not the engine tree's sync"
+            );
+        }
+        if ctx.config().engine.num_state_masking_blocks() != 0 {
+            bail!(
+                "--engine.num-state-masking-blocks is not supported: the block producer always persists full state; flushing is set by ARB_FLUSH_INTERVAL"
+            );
+        }
+        let rpc_cache = ctx.config().rpc.eth_config().cache;
+        if rpc_cache.cache_computed_bals || rpc_cache.prewarm_bals.is_some() {
+            bail!(
+                "--rpc-cache.cache-computed-bals and --rpc-cache.prewarm-bals are not supported: eth_getBlockAccessList is unsupported on Arbitrum"
             );
         }
         let chain_spec = ctx.chain_spec();
@@ -204,8 +227,10 @@ where
     N: FullNodeComponents<
             Types: NodeTypes<ChainSpec = ArbChainSpec, Primitives = ArbPrimitives>,
             Provider: BlockNumReader
-                          + BlockReaderIdExt
-                          + HeaderProvider
+                          + BlockReaderIdExt<
+                Block = Block<ArbTransactionSigned>,
+                Receipt = ArbReceipt,
+            > + HeaderProvider
                           + StateProviderFactory
                           + InMemoryStateAccess<Primitives = ArbPrimitives>
                           + CanonChainTracker<Header = Header>,
@@ -239,6 +264,11 @@ where
             .add_or_replace_configured(stylus_debug.into_rpc())?;
     }
 
+    // traceChain bypasses the Arbitrum executor, so its traces are wrong.
+    ctx.modules.remove_method_from_configured("debug_subscribe");
+    ctx.modules
+        .remove_method_from_configured("debug_unsubscribe");
+
     let chain_spec: Arc<ArbChainSpec> = ctx.config().chain.clone();
     let allow_debug = chain_spec.allow_debug_precompiles();
     let evm_config = ArbEvmConfig::with_allow_debug_precompiles(chain_spec.clone(), allow_debug);
@@ -258,12 +288,16 @@ where
         .provider()
         .sealed_header_by_number_or_tag(BlockNumberOrTag::Latest)?
         .ok_or(ProviderError::BestBlockNotFound)?;
+    let overlay_manager = launcher::overlay_manager()
+        .cloned()
+        .ok_or_else(|| eyre::eyre!("overlay manager is not initialized"))?;
 
     let (block_producer, progress_counters) = ArbBlockProducer::new(
         ctx.provider().clone(),
         chain_spec,
         evm_config,
         in_memory_state,
+        overlay_manager,
         flush_interval,
         cross_block_cache_size,
         head.num_hash(),

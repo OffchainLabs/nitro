@@ -5,16 +5,20 @@
 //! [`ArbosHarness`] bootstraps ArbOS, the bundle that falls out becomes a trie,
 //! and every node of that trie is filed under its own hash.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use alloy_consensus::Header;
-use alloy_primitives::{Address, B64, B256, U256, b256};
+use alloy_primitives::{Address, B64, B256, Bytes, U256, address, b256, keccak256};
 use arb_chain_state::{
     Preimages,
     test_utils::{AccountFixture, StateFixture, accounts_from_bundle, record_header_preimage},
 };
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
 use arb_inbox::test_utils::{delayed_message_batch, l2_message_batch};
+use arb_stylus::compress_classic_program_code;
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
 use arbos_types::BATCH_POSTER_ADDRESS;
@@ -22,7 +26,8 @@ use revm::database::states::bundle_state::BundleRetention;
 
 use crate::{
     ArbosHarness, BatchPostingReport, EthDeposit, RetryableTicket, SignedTransfer, SubmitRetryable,
-    batch_posting_report, eth_deposit, signed_transfer, submit_retryable,
+    batch_posting_report, eth_deposit, inbox::l2_batch, signed_call, signed_transfer,
+    submit_retryable,
 };
 
 pub const CHAIN_ID: u64 = 412346;
@@ -41,6 +46,9 @@ pub const RECIPIENT: Address = Address::repeat_byte(0xbb);
 pub const TRANSFER_VALUE: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 pub const SENDER_BALANCE: U256 = U256::from_limbs([10_000_000_000_000_000_000, 0, 0, 0]);
 pub const TRANSFER_GAS_PRICE: u128 = 1_000_000_000;
+/// A nonce far ahead of the sender's, so ArbOS refuses the transfer outright
+/// instead of running it and reverting.
+pub const REJECTED_TRANSFER_NONCE: u64 = 7;
 
 /// The sequencer message the fixture's batch occupies.
 pub const BATCH_POSITION: u64 = 0;
@@ -64,17 +72,54 @@ pub const RETRYABLE_MAX_SUBMISSION_FEE: U256 =
     U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 pub const RETRYABLE_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d2");
+/// Gas and a fee cap above the base fee, so the submit schedules an auto-redeem.
+pub const RETRYABLE_AUTO_REDEEM_GAS: u64 = 100_000;
+pub const RETRYABLE_AUTO_REDEEM_FEE_CAP: U256 = U256::from_limbs([2_000_000_000, 0, 0, 0]);
 
 /// What the fixture's parent-chain messages report the L1 base fee was.
 pub const PARENT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
 
-/// The one transaction a [`ChainFixture`]'s block carries.
+pub const ARB_WASM: Address = address!("0000000000000000000000000000000000000071");
+pub const STYLUS_TX_GAS_LIMIT: u64 = 10_000_000;
+/// ArbWasm refunds whatever the data fee does not use.
+pub const ACTIVATION_VALUE: U256 = U256::from_limbs([1_000_000_000_000_000, 0, 0, 0]);
+
+#[derive(Debug, Clone)]
+pub enum StylusTx {
+    Activate(Address),
+    Call(Address, Bytes),
+}
+
+impl StylusTx {
+    fn signed(&self, nonce: u64) -> (Address, Vec<u8>) {
+        let (to, input, value) = match self {
+            Self::Activate(program) => {
+                let selector = &keccak256("activateProgram(address)")[..4];
+                let input = [selector, program.into_word().as_slice()].concat();
+                (ARB_WASM, input.into(), ACTIVATION_VALUE)
+            }
+            Self::Call(program, calldata) => (*program, calldata.clone(), U256::ZERO),
+        };
+        signed_call(
+            CHAIN_ID,
+            nonce,
+            to,
+            input,
+            value,
+            TRANSFER_GAS_PRICE,
+            STYLUS_TX_GAS_LIMIT,
+        )
+    }
+}
+
+/// The transactions a [`ChainFixture`]'s block carries.
 #[derive(Debug, Clone)]
 pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
     Report(BatchPostingReport),
-    Retryable(SubmitRetryable),
+    Retryable(Box<SubmitRetryable>), // Boxed for clippy's `large_enum_variant`
+    Stylus { sender: Address },
 }
 
 impl FixtureBlock {
@@ -107,11 +152,12 @@ impl FixtureBlock {
     }
 
     /// The accounts this block needs funded before it can run. Only a transfer
-    /// does: a deposit and a retryable both mint, their senders live on the parent
-    /// chain, and a report only moves pricing state.
+    /// or a Stylus block does: a deposit and a retryable both mint, their senders
+    /// live on the parent chain, and a report only moves pricing state.
     fn prefunded(&self) -> Option<(Address, U256)> {
         match self {
             Self::Transfer(transfer) => Some((transfer.sender, SENDER_BALANCE)),
+            Self::Stylus { sender, .. } => Some((*sender, SENDER_BALANCE)),
             Self::Deposit(_) | Self::Report(_) | Self::Retryable(_) => None,
         }
     }
@@ -131,6 +177,7 @@ pub struct ChainFixture {
 impl ChainFixture {
     fn assemble(
         accounts: impl IntoIterator<Item = (Address, U256)>,
+        deployed: impl IntoIterator<Item = AccountFixture>,
         block: FixtureBlock,
         sequencer_batch: Vec<u8>,
         delayed: BTreeMap<u64, Vec<u8>>,
@@ -158,6 +205,7 @@ impl ChainFixture {
             account.balance = balance;
             account
         }));
+        fixture_accounts.extend(deployed);
 
         let state = StateFixture::build(fixture_accounts);
 
@@ -201,6 +249,7 @@ impl ChainFixture {
             inbox_position: BATCH_POSITION,
             position_within_message: 0,
             send_root: None,
+            preimage_requests: Arc::default(),
         }
     }
 }
@@ -211,6 +260,7 @@ pub struct ChainFixtureBuilder {
     sequencer_batch: Vec<u8>,
     delayed: BTreeMap<u64, Vec<u8>>,
     accounts: Vec<(Address, U256)>,
+    deployed: Vec<AccountFixture>,
     chain_config: Vec<u8>,
 }
 
@@ -218,13 +268,28 @@ impl ChainFixtureBuilder {
     /// Bootstraps ArbOS, funds the block's sender, and files the lot. The block
     /// is one signed transfer, carried in a sequencer batch.
     pub fn transfer() -> Self {
-        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
+        Self::transfer_with_nonce(0)
+    }
+
+    pub fn rejected_transfer() -> Self {
+        Self::transfer_with_nonce(REJECTED_TRANSFER_NONCE)
+    }
+
+    fn transfer_with_nonce(nonce: u64) -> Self {
+        let transfer = signed_transfer(
+            CHAIN_ID,
+            nonce,
+            RECIPIENT,
+            TRANSFER_VALUE,
+            TRANSFER_GAS_PRICE,
+        );
         let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
         Self {
             block: FixtureBlock::Transfer(transfer),
             sequencer_batch,
             delayed: BTreeMap::new(),
             accounts: Vec::new(),
+            deployed: Vec::new(),
             chain_config: Vec::new(),
         }
     }
@@ -264,7 +329,19 @@ impl ChainFixtureBuilder {
     }
 
     /// The same chain, but the block is one submit-retryable.
+    ///
+    /// The ticket buys no gas, so the block holds the submit alone.
     pub fn retryable() -> Self {
+        Self::retryable_buying_gas(0, U256::ZERO)
+    }
+
+    /// The same chain, but the ticket pays for its own redeem, so the block holds
+    /// the retry behind the submit that scheduled it.
+    pub fn retryable_auto_redeem() -> Self {
+        Self::retryable_buying_gas(RETRYABLE_AUTO_REDEEM_GAS, RETRYABLE_AUTO_REDEEM_FEE_CAP)
+    }
+
+    fn retryable_buying_gas(gas_limit: u64, max_fee_per_gas: U256) -> Self {
         let retryable = submit_retryable(RetryableTicket {
             from: RETRYABLE_FROM,
             retry_to: RETRYABLE_TO,
@@ -272,13 +349,17 @@ impl ChainFixtureBuilder {
             call_value: RETRYABLE_CALL_VALUE,
             deposit: RETRYABLE_DEPOSIT,
             max_submission_fee: RETRYABLE_MAX_SUBMISSION_FEE,
-            gas_limit: 0,
+            gas_limit,
+            max_fee_per_gas,
             request_id: RETRYABLE_REQUEST_ID,
             l1_base_fee: PARENT_L1_BASE_FEE,
             calldata: [&[0x2e, 0x56, 0x7b, 0x36][..], &[0x11; 32][..]].concat(),
         });
         let delayed_message = retryable.message.serialize();
-        Self::from_delayed(FixtureBlock::Retryable(retryable), delayed_message)
+        Self::from_delayed(
+            FixtureBlock::Retryable(Box::new(retryable)),
+            delayed_message,
+        )
     }
 
     /// A chain whose one block arrives on the delayed inbox, behind a batch that
@@ -299,6 +380,36 @@ impl ChainFixtureBuilder {
             sequencer_batch,
             delayed: BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, delayed_message)]),
             accounts: Vec::new(),
+            deployed: Vec::new(),
+            chain_config: Vec::new(),
+        }
+    }
+
+    /// The same chain, with each `(address, wasm, storage)` deployed as Stylus
+    /// code, and a block that runs `txs` in order.
+    pub fn stylus(
+        programs: impl IntoIterator<Item = (Address, Vec<u8>, Vec<(B256, U256)>)>,
+        txs: &[StylusTx],
+    ) -> Self {
+        let (senders, calls): (Vec<_>, Vec<_>) =
+            (0..).zip(txs).map(|(nonce, tx)| tx.signed(nonce)).unzip();
+        let sender = *senders
+            .first()
+            .expect("a Stylus block needs at least one tx");
+        let sequencer_batch = l2_message_batch(&l2_batch(&calls));
+        let deployed = programs
+            .into_iter()
+            .map(|(address, wasm, storage)| {
+                let code = compress_classic_program_code(&wasm).expect("compress the program");
+                AccountFixture::with_storage(address, storage).with_code(code.into())
+            })
+            .collect();
+        Self {
+            block: FixtureBlock::Stylus { sender },
+            sequencer_batch,
+            delayed: BTreeMap::new(),
+            accounts: Vec::new(),
+            deployed,
             chain_config: Vec::new(),
         }
     }
@@ -317,6 +428,7 @@ impl ChainFixtureBuilder {
     pub fn build(self) -> ChainFixture {
         ChainFixture::assemble(
             self.accounts,
+            self.deployed,
             self.block,
             self.sequencer_batch,
             self.delayed,
@@ -335,11 +447,16 @@ pub struct FixtureOracle {
     inbox_position: u64,
     position_within_message: u64,
     send_root: Option<B256>,
+    preimage_requests: Arc<Mutex<Vec<(PreimageType, B256)>>>,
 }
 
 impl FixtureOracle {
     pub fn send_root(&self) -> Option<B256> {
         self.send_root
+    }
+
+    pub fn preimage_requests(&self) -> Vec<(PreimageType, B256)> {
+        self.preimage_requests.lock().unwrap().clone()
     }
 }
 
@@ -395,6 +512,7 @@ impl WavmioOracle for FixtureOracle {
     }
 
     fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
+        self.preimage_requests.lock().unwrap().push((ty, hash));
         self.preimages
             .get(&ty)
             .and_then(|bucket| bucket.get(&hash))

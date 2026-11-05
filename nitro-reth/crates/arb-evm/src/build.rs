@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, mem};
 
 use alloy_consensus::{Transaction, TransactionEnvelope, TxReceipt};
-use alloy_eips::eip2718::{Encodable2718, Typed2718};
+use alloy_eips::eip2718::{Decodable2718, Encodable2718, Typed2718};
 use alloy_evm::{
     Database, Evm, EvmFactory, RecoveredTx,
     block::{
@@ -35,17 +35,21 @@ use arbos::{
     internal_tx::{self, InternalTxContext},
     l1_pricing, retryables,
     tx_processor::{
-        EndTxFeeDistribution, EndTxRetryableParams, SubmitRetryableParams, compute_poster_gas,
-        compute_submit_retryable_fees,
+        EndTxFeeDistribution, EndTxRetryableParams, RevertedTxAction, SubmitRetryableParams,
+        compute_poster_gas, compute_submit_retryable_fees,
     },
     util::{self as arb_util, BalanceError, burn_balance, mint_balance, tx_type_has_poster_costs},
 };
 use reth_evm::TransactionEnvMut;
 use revm::{
-    context::{Block, TxEnv, result::ExecutionResult},
+    context::{
+        Block, TxEnv,
+        result::{ExecutionResult, ResultAndState},
+    },
     context_interface::cfg::gas::calculate_initial_tx_gas_for_tx,
     database::State,
     inspector::Inspector,
+    primitives::hardfork::SpecId,
 };
 use revm_database::{TransitionAccount, states::CacheAccount};
 use tracing::{trace, warn};
@@ -202,6 +206,7 @@ where
         > + 'static,
     Spec: EthExecutorSpec + Clone + 'static,
     EvmF: EvmFactory<
+            Spec: Into<SpecId> + Clone,
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
@@ -585,6 +590,7 @@ where
     DB: Database + 'db,
     E: Evm<
             DB = &'db mut State<DB>,
+            Spec: Into<SpecId> + Clone,
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
@@ -596,12 +602,19 @@ where
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
-    pub fn next_scheduled_tx(&mut self) -> Result<Option<Vec<u8>>, BlockExecutionError> {
+    pub fn next_scheduled_tx(&mut self) -> Result<Option<R::Transaction>, BlockExecutionError>
+    where
+        R::Transaction: Decodable2718,
+    {
         while let Some(encoded) = self.redeem_queue.pop_front() {
-            let retry = decode_retry_tx(&encoded)
-                .ok_or_else(|| BlockExecutionError::msg("scheduled tx is not a retry tx"))?;
-            if self.retryable_exists(retry.ticket_id)? {
-                return Ok(Some(encoded));
+            let retry = R::Transaction::decode_2718(&mut &encoded[..])
+                .map_err(|_| BlockExecutionError::msg("scheduled tx is not decodable"))?;
+            let ticket_id = retry
+                .retry_tx_info()
+                .ok_or_else(|| BlockExecutionError::msg("scheduled tx is not a retry tx"))?
+                .ticket_id;
+            if self.retryable_exists(ticket_id)? {
+                return Ok(Some(retry));
             }
         }
         Ok(None)
@@ -1134,6 +1147,7 @@ where
     DB: Database + 'db,
     E: Evm<
             DB = &'db mut State<DB>,
+            Spec: Into<SpecId> + Clone,
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
@@ -1914,103 +1928,6 @@ where
 
         self.precompile_ctx.set_sender(sender);
 
-        // --- RevertedTxHook: check for pre-recorded reverted or filtered txs ---
-        // Called after gas charging but before EVM execution.
-        {
-            use arbos::tx_processor::RevertedTxAction;
-
-            let tx_hash = tx_hash_for_filter;
-
-            if let Some(hooks) = self.arb_hooks.as_ref() {
-                let action = hooks.tx_proc.reverted_tx_hook(
-                    Some(tx_hash),
-                    None, // pre_recorded_gas: tx_proc looks up its hardcoded table
-                    is_filtered,
-                );
-
-                match action {
-                    RevertedTxAction::PreRecordedRevert { gas_to_consume } => {
-                        let overlay = &mut self.state_overlay;
-                        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-                        increment_nonce(db, overlay, sender);
-                        self.touched_accounts.insert(sender);
-                        // RevertedTxHook fires after intrinsic deduction; the EVM never
-                        // runs on this path, so add intrinsic manually:
-                        // gasUsed = intrinsic + adjustedGas + posterGas.
-                        let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
-                        let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec, None)
-                            .initial_total_gas();
-                        let gas_used = intrinsic_gas
-                            .saturating_add(gas_to_consume)
-                            .saturating_add(poster_gas);
-                        self.pending_tx = Some(PendingArbTx {
-                            sender,
-                            tx_gas_limit,
-                            arb_tx_type,
-                            poster_gas,
-                            evm_gas_used: 0,
-                            arbos60_refund_gas: gas_used,
-                            gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
-                            stylus_data_fee: U256::ZERO,
-                            retry_context,
-                            coinbase_tip_per_gas: 0,
-                            capped_gas_price: false,
-                            actual_gas_price: self.arb_ctx.basefee,
-                        });
-                        return Ok(EthTxResult {
-                            result: revm::context::result::ResultAndState {
-                                result: ExecutionResult::Revert {
-                                    gas: synthetic_result_gas(gas_used),
-                                    logs: Vec::new(),
-                                    output: alloy_primitives::Bytes::new(),
-                                },
-                                state: Default::default(),
-                            },
-                            blob_gas_used: 0,
-                            tx_type: envelope_tx_type,
-                        });
-                    }
-                    RevertedTxAction::FilteredTx => {
-                        let overlay = &mut self.state_overlay;
-                        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-                        increment_nonce(db, overlay, sender);
-                        self.touched_accounts.insert(sender);
-                        // Consume all remaining gas.
-                        let gas_used = tx_gas_limit;
-                        self.pending_tx = Some(PendingArbTx {
-                            sender,
-                            tx_gas_limit,
-                            arb_tx_type,
-                            poster_gas,
-                            evm_gas_used: 0,
-                            arbos60_refund_gas: tx_gas_limit.saturating_sub(compute_hold_gas),
-                            gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
-                            stylus_data_fee: U256::ZERO,
-                            retry_context,
-                            coinbase_tip_per_gas: 0,
-                            capped_gas_price: false,
-                            actual_gas_price: self.arb_ctx.basefee,
-                        });
-                        return Ok(EthTxResult {
-                            result: revm::context::result::ResultAndState {
-                                result: ExecutionResult::Revert {
-                                    gas: synthetic_result_gas(gas_used),
-                                    logs: Vec::new(),
-                                    output: alloy_primitives::Bytes::from(
-                                        "filtered transaction".as_bytes(),
-                                    ),
-                                },
-                                state: Default::default(),
-                            },
-                            blob_gas_used: 0,
-                            tx_type: envelope_tx_type,
-                        });
-                    }
-                    RevertedTxAction::None => {}
-                }
-            }
-        }
-
         // --- Execute via inner EVM executor ---
 
         // Save the original gas price before tip drop for upfront balance check.
@@ -2163,6 +2080,97 @@ where
                 return Err(BlockExecutionError::msg(format!(
                     "insufficient gas for floor data gas: address {sender} gas limit {tx_gas_limit} floor {calldata_floor_gas}"
                 )));
+            }
+        }
+
+        // --- RevertedTxHook: check for pre-recorded reverted or filtered txs ---
+        // Called after gas charging but before EVM execution.
+        {
+            if let Some(hooks) = self.arb_hooks.as_ref() {
+                let action = hooks.tx_proc.reverted_tx_hook(
+                    Some(tx_hash_for_filter),
+                    None, // pre_recorded_gas: tx_proc looks up its hardcoded table
+                    is_filtered,
+                );
+
+                match action {
+                    RevertedTxAction::PreRecordedRevert { gas_to_consume } => {
+                        let overlay = &mut self.state_overlay;
+                        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+                        increment_nonce(db, overlay, sender);
+                        self.touched_accounts.insert(sender);
+                        // RevertedTxHook fires after intrinsic deduction; the EVM never
+                        // runs on this path, so add intrinsic manually:
+                        // gasUsed = intrinsic + adjustedGas + posterGas.
+                        let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
+                        let intrinsic_gas = calculate_initial_tx_gas_for_tx(&tx_env, spec, None)
+                            .initial_total_gas();
+                        let gas_used = intrinsic_gas
+                            .saturating_add(gas_to_consume)
+                            .saturating_add(poster_gas);
+                        self.pending_tx = Some(PendingArbTx {
+                            sender,
+                            tx_gas_limit,
+                            arb_tx_type,
+                            poster_gas,
+                            evm_gas_used: 0,
+                            arbos60_refund_gas: gas_used,
+                            gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
+                            stylus_data_fee: U256::ZERO,
+                            retry_context,
+                            coinbase_tip_per_gas: 0,
+                            capped_gas_price: false,
+                            actual_gas_price: self.arb_ctx.basefee,
+                        });
+                        return Ok(EthTxResult {
+                            result: ResultAndState {
+                                result: ExecutionResult::Revert {
+                                    gas: synthetic_result_gas(gas_used),
+                                    logs: Vec::new(),
+                                    output: Bytes::new(),
+                                },
+                                state: Default::default(),
+                            },
+                            blob_gas_used: 0,
+                            tx_type: envelope_tx_type,
+                        });
+                    }
+                    RevertedTxAction::FilteredTx => {
+                        let overlay = &mut self.state_overlay;
+                        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+                        increment_nonce(db, overlay, sender);
+                        self.touched_accounts.insert(sender);
+                        // Consume all remaining gas.
+                        let gas_used = tx_gas_limit;
+                        self.pending_tx = Some(PendingArbTx {
+                            sender,
+                            tx_gas_limit,
+                            arb_tx_type,
+                            poster_gas,
+                            evm_gas_used: 0,
+                            arbos60_refund_gas: tx_gas_limit.saturating_sub(compute_hold_gas),
+                            gas_price_positive: self.arb_ctx.basefee > U256::ZERO,
+                            stylus_data_fee: U256::ZERO,
+                            retry_context,
+                            coinbase_tip_per_gas: 0,
+                            capped_gas_price: false,
+                            actual_gas_price: self.arb_ctx.basefee,
+                        });
+                        return Ok(EthTxResult {
+                            result: ResultAndState {
+                                result: ExecutionResult::Revert {
+                                    gas: synthetic_result_gas(gas_used),
+                                    logs: Vec::new(),
+                                    output: Bytes::from("filtered transaction".as_bytes()),
+                                },
+                                state: Default::default(),
+                            },
+                            blob_gas_used: 0,
+                            tx_type: envelope_tx_type,
+                        });
+                    }
+                    RevertedTxAction::None => {}
+                }
             }
         }
 
@@ -2452,6 +2460,7 @@ where
     DB: Database + 'db,
     E: Evm<
             DB = &'db mut State<DB>,
+            Spec: Into<SpecId> + Clone,
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
@@ -2478,9 +2487,7 @@ where
         let mut withdrawal_value = U256::ZERO;
         if let ExecutionResult::Success { ref logs, .. } = output.result.result {
             let arbsys_addr = arb_precompiles::ARBSYS_ADDRESS;
-            let l2_to_l1_tx_topic = keccak256(
-                b"L2ToL1Tx(address,address,uint256,uint256,uint256,uint256,uint256,uint256,bytes)",
-            );
+            let l2_to_l1_tx_topic = arb_precompiles::l2_to_l1_tx_topic();
             let native_token_minted_topic = arb_precompiles::native_token_minted_topic();
             let native_token_burned_topic = arb_precompiles::native_token_burned_topic();
             for log in logs {

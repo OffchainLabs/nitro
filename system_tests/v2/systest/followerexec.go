@@ -39,7 +39,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos/burn"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/execution"
-	arbtest "github.com/offchainlabs/nitro/system_tests"
+	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
@@ -59,13 +59,16 @@ type followerExecPool struct {
 }
 
 type followerExecProc struct {
-	cmd     *exec.Cmd
+	cmd *exec.Cmd
+	// exited closes when cmd.Wait returns. Read exitErr and cmd.ProcessState only after that.
+	exited  chan struct{}
+	exitErr error
 	workdir string
 	httpURL string
 	rpc     *rpc.Client
 	log     *os.File
-	// spawnedL2msg is the raw init message baked into this instance's genesis.
-	spawnedL2msg []byte
+	// chainSpec is the chain-info document this instance's genesis was built from.
+	chainSpec []byte
 }
 
 var followerExecs = &followerExecPool{}
@@ -82,7 +85,8 @@ func mustHaveFollowerExecBinary(t *testing.T, path string) {
 
 // acquire hands the shared external exec client to one test (caller holds p.mu),
 // resetting it to the test's init message; the returned release runs in the test's cleanup.
-func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath string, initMsg *arbostypes.MessageWithMetadata) (*followerExecProc, func()) {
+// initData and arbOSInit must be the ones the sequencer's genesis was built from.
+func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath string, initMsg *arbostypes.MessageWithMetadata, initData *statetransfer.ArbosInitializationInfo, arbOSInit *params.ArbOSInit) (*followerExecProc, func()) {
 	t.Helper()
 	release := func() {
 		// A failed test may leave its halted consensus mid-digest; a straggler
@@ -93,14 +97,22 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 			p.proc = nil
 		}
 	}
-	// The genesis bakes in the init message; deploy timing makes its L1 basefee
-	// vary across tests, so respawn on a fresh chain spec when it differs.
-	if p.proc != nil && !bytes.Equal(p.proc.spawnedL2msg, initMsg.Message.L2msg) {
+	parsedInit, err := initMsg.Message.ParseInitMessage()
+	if err != nil {
+		t.Fatalf("systest: parse init message: %v", err)
+	}
+	chainSpec, err := followerExecChainSpec(parsedInit, initData, arbOSInit)
+	if err != nil {
+		t.Fatalf("systest: %v", err)
+	}
+	// A reset keeps the genesis, which differs across tests in the init message's
+	// L1 basefee (deploy timing) and in the allocation (genesis options).
+	if p.proc != nil && !bytes.Equal(p.proc.chainSpec, chainSpec) {
 		p.proc.stop()
 		p.proc = nil
 	}
 	if p.proc == nil {
-		proc, err := spawnFollowerExec(t, ctx, binPath, initMsg)
+		proc, err := spawnFollowerExec(t, ctx, binPath, chainSpec)
 		if err != nil {
 			t.Fatalf("systest: %v", err)
 		}
@@ -137,14 +149,10 @@ func (p *followerExecPool) shutdown() {
 	p.proc = nil
 }
 
-// spawnFollowerExec starts an arb-reth node on a fresh datadir with a chain spec
-// built from initMsg, returning once it answers eth_chainId.
-func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMsg *arbostypes.MessageWithMetadata) (*followerExecProc, error) {
+// spawnFollowerExec starts an arb-reth node on a fresh datadir with chainSpec,
+// returning once it answers eth_chainId.
+func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, chainSpec []byte) (*followerExecProc, error) {
 	t.Helper()
-	parsedInit, err := initMsg.Message.ParseInitMessage()
-	if err != nil {
-		return nil, fmt.Errorf("parse init message: %w", err)
-	}
 	workdir, err := os.MkdirTemp("", "systest-follower-exec-")
 	if err != nil {
 		return nil, fmt.Errorf("workdir: %w", err)
@@ -153,10 +161,6 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 	rb.stage(func() { _ = os.RemoveAll(workdir) })
 	defer rb.run()
 
-	chainSpec, err := followerExecChainSpec(t, parsedInit)
-	if err != nil {
-		return nil, err
-	}
 	chainPath := filepath.Join(workdir, "chain.json")
 	if err := os.WriteFile(chainPath, chainSpec, 0600); err != nil {
 		return nil, fmt.Errorf("write chain spec: %w", err)
@@ -193,7 +197,11 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 		logFile.Close()
 		return nil, fmt.Errorf("can't start arb-reth at %s (did you forget to build it?): %w", binPath, err)
 	}
-	proc := &followerExecProc{cmd: cmd, workdir: workdir, httpURL: fmt.Sprintf("http://127.0.0.1:%d", httpPort), log: logFile, spawnedL2msg: initMsg.Message.L2msg}
+	proc := &followerExecProc{cmd: cmd, exited: make(chan struct{}), workdir: workdir, httpURL: fmt.Sprintf("http://127.0.0.1:%d", httpPort), log: logFile, chainSpec: chainSpec}
+	go func() {
+		proc.exitErr = cmd.Wait()
+		close(proc.exited)
+	}()
 	rb.stage(proc.stop)
 
 	if err := proc.awaitReady(ctx); err != nil {
@@ -203,9 +211,9 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, initMs
 	return proc, nil
 }
 
-// followerExecChainSpec rebuilds the harness's L2 genesis from the init message and
-// embeds it in the chain-info document expected by arb-reth.
-func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) ([]byte, error) {
+// followerExecChainSpec rebuilds the sequencer's L2 genesis from its init message, init
+// data, and ArbOS init, and embeds it in the chain-info document expected by arb-reth.
+func followerExecChainSpec(initMsg *arbostypes.ParsedInitMessage, initData *statetransfer.ArbosInitializationInfo, arbOSInit *params.ArbOSInit) ([]byte, error) {
 	chainConfig := initMsg.ChainConfig
 	if chainConfig == nil {
 		return nil, errors.New("init message carries no chain config")
@@ -221,24 +229,43 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 	if !json.Valid(serializedChainConfig) {
 		return nil, errors.New("init message carries invalid serialized chain config")
 	}
-	info := arbtest.NewArbTestInfo(t, chainConfig.ChainID)
+	if len(initData.RetryableData) > 0 {
+		return nil, errors.New("the follower chain spec supports no genesis retryables")
+	}
 
 	sdb := state.NewDatabase(triedb.NewDatabase(rawdb.NewMemoryDatabase(), &triedb.Config{Preimages: true}), nil)
 	statedb, err := state.New(types.EmptyRootHash, sdb)
 	if err != nil {
 		return nil, fmt.Errorf("empty state: %w", err)
 	}
-	// Mirrors arbosState.InitializeArbosInDatabase for the harness's simple init
-	// data: ArbOS state plus plain accounts (no retryables, no address table).
-	if _, err := arbosState.InitializeArbosState(statedb, burn.NewSystemBurner(nil, false), chainConfig, nil, initMsg); err != nil {
+	// Mirrors arbosState.InitializeArbosInDatabase, which can't be called here
+	// because it turns off the preimages the dump below needs for addresses.
+	arbos, err := arbosState.InitializeArbosState(statedb, burn.NewSystemBurner(nil, false), chainConfig, arbOSInit, initMsg)
+	if err != nil {
 		return nil, fmt.Errorf("initialize ArbOS state: %w", err)
 	}
-	for _, account := range info.ArbInitData.Accounts {
-		if account.ContractInfo != nil || account.AggregatorInfo != nil {
-			return nil, fmt.Errorf("account %s: only plain accounts supported in the follower chain spec", account.Addr)
+	if initData.ChainOwner != (common.Address{}) {
+		if err := arbos.ChainOwners().Add(initData.ChainOwner); err != nil {
+			return nil, fmt.Errorf("add chain owner: %w", err)
+		}
+	}
+	for _, addr := range initData.AddressTableContents {
+		if _, err := arbos.AddressTable().Register(addr); err != nil {
+			return nil, fmt.Errorf("register address table entry %s: %w", addr, err)
+		}
+	}
+	for _, account := range initData.Accounts {
+		if account.AggregatorInfo != nil {
+			return nil, fmt.Errorf("account %s: the follower chain spec supports no aggregator accounts", account.Addr)
 		}
 		statedb.SetBalance(account.Addr, uint256.MustFromBig(account.EthBalance), tracing.BalanceChangeUnspecified)
 		statedb.SetNonce(account.Addr, account.Nonce, tracing.NonceChangeUnspecified)
+		if account.ContractInfo != nil {
+			statedb.SetCode(account.Addr, account.ContractInfo.Code, tracing.CodeChangeUnspecified)
+			for k, v := range account.ContractInfo.ContractStorage {
+				statedb.SetState(account.Addr, k, v)
+			}
+		}
 	}
 	genesisBlockNum := chainConfig.ArbitrumChainParams.GenesisBlockNum
 	rules := chainConfig.Rules(new(big.Int).SetUint64(genesisBlockNum), false, 0, chainConfig.ArbitrumChainParams.InitialArbOSVersion)
@@ -284,7 +311,13 @@ func followerExecChainSpec(t *testing.T, initMsg *arbostypes.ParsedInitMessage) 
 	if initialL1BaseFee == nil {
 		initialL1BaseFee = arbostypes.DefaultInitialL1BaseFee
 	}
-	gen.ArbOSInit = &params.ArbOSInit{InitialL1BaseFee: initialL1BaseFee}
+	// arb-reth reruns ArbOS initialization from this before applying the alloc.
+	var genesisArbOSInit params.ArbOSInit
+	if arbOSInit != nil {
+		genesisArbOSInit = *arbOSInit
+	}
+	genesisArbOSInit.InitialL1BaseFee = initialL1BaseFee
+	gen.ArbOSInit = &genesisArbOSInit
 	genesisJSON, err := gen.MarshalJSON()
 	if err != nil {
 		return nil, fmt.Errorf("marshal Nitro genesis: %w", err)
@@ -308,10 +341,16 @@ func (p *followerExecProc) awaitReady(ctx context.Context) error {
 	p.rpc = client
 	var lastErr error
 	werr := waitFor(ctx, "external exec client to answer eth_chainId", func() bool {
+		if p.hasExited() {
+			return true
+		}
 		var id string
 		lastErr = p.rpc.CallContext(ctx, &id, "eth_chainId")
 		return lastErr == nil
 	})
+	if p.hasExited() {
+		return fmt.Errorf("external exec client exited before answering eth_chainId (%s); log tail:\n%s", p.cmd.ProcessState, p.logTail())
+	}
 	if werr == nil {
 		return nil
 	}
@@ -319,6 +358,15 @@ func (p *followerExecProc) awaitReady(ctx context.Context) error {
 		werr = fmt.Errorf("%w (last error: %w)", werr, lastErr)
 	}
 	return fmt.Errorf("%w; log tail:\n%s", werr, p.logTail())
+}
+
+func (p *followerExecProc) hasExited() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *followerExecProc) logTail() string {
@@ -420,41 +468,26 @@ func (p *followerExecProc) stop() {
 		p.rpc.Close()
 	}
 	_ = p.cmd.Process.Signal(syscall.SIGTERM)
-	exited := make(chan error, 1)
-	go func() { exited <- p.cmd.Wait() }()
 	select {
-	case err := <-exited:
-		if err != nil {
-			log.Printf("systest: external exec client exit: %v", err)
+	case <-p.exited:
+		if p.exitErr != nil {
+			log.Printf("systest: external exec client exit: %v", p.exitErr)
 		}
 	case <-time.After(followerExecShutdownTimeout): //nolint:forbidigo // grace period before the kill
 		log.Print("systest: external exec client ignored SIGTERM; killing it")
 		_ = p.cmd.Process.Kill()
-		<-exited
+		<-p.exited
 	}
 	p.log.Close()
 	_ = os.RemoveAll(p.workdir)
 }
 
-// followerExecEligible returns why params may not attach an external exec follower:
-// anything the test does that changes the genesis (or needs geth follower internals)
-// is out. A -systest.arbos pin stays eligible since it applies to the follower as well.
-func (b *builder) followerExecEligible(sp scheduleParams) string {
+// followerExecEligible returns why the test may not take an external exec follower, or "".
+// Genesis options don't count, because the follower's genesis is built from the sequencer's.
+func (b *builder) followerExecEligible() string {
 	switch {
 	case !b.hasParentChain():
 		return "L2-only scenarios assume no parent chain"
-	case b.arbOS.IsSome():
-		return "pinned ArbOS version changes the genesis"
-	case len(b.dims[axisArbOS]) > 0 || len(sp.MatrixArbOS) > 0:
-		return "ArbOS matrix changes the genesis"
-	case b.arbOSInit != nil:
-		return "custom ArbOS init changes the genesis"
-	case len(b.initDataOverrides) > 0:
-		return "init data override changes the genesis"
-	case len(b.chainConfigOverrides) > 0:
-		return "chain config override changes the genesis"
-	case len(b.dims[axisDA]) > 0:
-		return "DA matrix can change the genesis"
 	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, nodeSpec.customized):
 		return "configured or extra followers run in-process"
 	case b.skipExternalFollower:
@@ -469,7 +502,7 @@ func applyFollowerExec(b *builder, sp scheduleParams) {
 	if sp.FollowerExec == "" {
 		return
 	}
-	if reason := b.followerExecEligible(sp); reason != "" {
+	if reason := b.followerExecEligible(); reason != "" {
 		log.Printf("systest: external follower skipped for %q: %s", b.name, reason)
 		return
 	}

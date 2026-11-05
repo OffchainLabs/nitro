@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
@@ -322,21 +323,14 @@ func (con ArbGasInfo) GetGasPricingConstraints(c ctx, evm mech) ([][3]uint64, er
 	return constraints, nil
 }
 
-// multiGasResourceKinds is the number of resource kinds of the multi-gas pricing
-// model, and so the width of GetMultiGasBaseFee's result: Unknown, Computation,
-// HistoryGrowth, StorageAccessRead, StorageAccessWrite, StorageGrowth, SingleDim,
-// L2Calldata, and WasmComputation.
-const multiGasResourceKinds = 9
-
 // GetMultiGasPricingConstraints returns the current configuration of multi-gas pricing
 // constraints. No chain ever configured any, so the answer is always empty. The method
-// and its gas cost (one storage read for the constraint count) are kept so ArbOS 60 and
-// 61 blocks replay identically.
+// still reads and pays for the constraint count so ArbOS 60 and 61 blocks replay identically.
 func (con ArbGasInfo) GetMultiGasPricingConstraints(
 	c ctx,
 	evm mech,
 ) ([]MultiGasConstraint, error) {
-	if err := c.Burn(storage.StorageReadCost); err != nil {
+	if err := c.State.L2PricingState().ReadMultiGasConstraintsLength(); err != nil {
 		return nil, err
 	}
 	return []MultiGasConstraint{}, nil
@@ -345,8 +339,8 @@ func (con ArbGasInfo) GetMultiGasPricingConstraints(
 // GetMultiGasBaseFee gets the current base fee for each resource kind of the multi-gas
 // pricing model. With no constraints configured every resource uses the fallback base
 // fee: the state base fee below ArbOS 61 and the block base fee from ArbOS 61 on. The
-// method and its gas cost (one storage read per resource kind) are kept so ArbOS 60 and
-// 61 blocks replay identically.
+// method still reads and pays for every resource fee so ArbOS 60 and 61 blocks replay
+// identically.
 func (con ArbGasInfo) GetMultiGasBaseFee(
 	c ctx,
 	evm mech,
@@ -362,10 +356,10 @@ func (con ArbGasInfo) GetMultiGasBaseFee(
 			return nil, err
 		}
 	}
-	if err := c.Burn(multiGasResourceKinds * storage.StorageReadCost); err != nil {
+	if err := c.State.L2PricingState().ReadMultiGasCurrentFees(); err != nil {
 		return nil, err
 	}
-	fees := make([]*big.Int, multiGasResourceKinds)
+	fees := make([]*big.Int, l2pricing.MultiGasResourceKinds)
 	for i := range fees {
 		fees[i] = basefee
 	}

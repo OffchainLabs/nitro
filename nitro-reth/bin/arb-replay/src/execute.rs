@@ -17,7 +17,7 @@ use arb_evm::{
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
-use arb_state_root::{hashed_post_state, state_root};
+use arb_state_root::{post_state, state_root};
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
     internal_tx::{build_batch_posting_report_tx, start_block_tx},
@@ -100,7 +100,7 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         provisional.parent_hash,
         &parent_header.extra_data,
         message.delayed_messages_read,
-        // StartBlock, then the message's own.
+        // StartBlock and the message's own; a drained retry may add more.
         parsed.len() + 1,
     );
 
@@ -129,30 +129,44 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
     // one thread, so this is the serial form.
     for parsed_tx in &parsed {
-        let signed = match parsed_tx {
+        let (signed, built_here) = match parsed_tx {
             // Already in the block: Step 7 built it rather than reading it back.
             ParsedTransaction::InternalStartBlock { .. } => continue,
             // The one kind that is assembled rather than converted, because its gas
             // fields come from the batch it names, not from the message alone.
-            ParsedTransaction::BatchPostingReport(report) => build_batch_posting_report_tx(
-                chain_id,
-                derived.arbos_version,
-                report,
-                &message.message,
-            )
-            .expect("the report must carry the gas data its block was priced with"),
-            other => parsed_tx_to_signed(other, chain_id)
-                .unwrap_or_else(|| panic!("{other:?} is built by the producer, not converted")),
+            ParsedTransaction::BatchPostingReport(report) => (
+                build_batch_posting_report_tx(
+                    chain_id,
+                    derived.arbos_version,
+                    report,
+                    &message.message,
+                )
+                .expect("the report must carry the gas data its block was priced with"),
+                true,
+            ),
+            other => (
+                parsed_tx_to_signed(other, chain_id)
+                    .unwrap_or_else(|| panic!("{other:?} is built by the producer, not converted")),
+                false,
+            ),
         };
-        execute_and_commit_tx(&mut executor, &signed, "message transaction")
-            .expect("the message's transactions must execute");
-        transactions.push(signed);
-    }
+        match execute_and_commit_tx(&mut executor, &signed, "message transaction") {
+            Ok(()) => transactions.push(signed),
+            Err(err) if built_here => panic!("the batch posting report must apply: {err}"),
+            Err(err) => println!("arb-replay dropped a message transaction: {err}"),
+        }
 
-    assert!(
-        executor.redeem_queue.is_empty(),
-        "this block schedules retry transactions, which replay does not drain"
-    );
+        // Step 9: The retries this transaction scheduled, run directly behind it.
+        while let Some(retry) = executor
+            .next_scheduled_tx()
+            .expect("the executor's queue must hold decodable retries the host can serve")
+        {
+            match execute_and_commit_tx(&mut executor, &retry, "scheduled retry") {
+                Ok(()) => transactions.push(retry),
+                Err(err) => println!("arb-replay dropped a scheduled retry: {err}"),
+            }
+        }
+    }
 
     let zombie_accounts = executor.zombie_accounts();
     let finalise_deleted = executor.finalise_deleted().clone();
@@ -161,14 +175,20 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let gas_used = execution_result.gas_used;
     let receipts = execution_result.receipts;
 
+    assert_eq!(
+        receipts.len(),
+        transactions.len(),
+        "every receipt must belong to a transaction the block kept"
+    );
+
     let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
         .expect("the bundle the block produced must finalize");
 
-    let hashed_state = hashed_post_state(&bundle);
+    let post_state = post_state(&bundle);
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
-        &hashed_state,
+        &post_state,
     )
     .expect("the host must serve the trie nodes the new root needs");
 
@@ -202,7 +222,7 @@ mod tests {
     use arb_storage::ARBOS_STATE_ADDRESS;
     use arb_test_utils::{
         ChainFixture, ChainFixtureBuilder,
-        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, TRANSFER_VALUE},
+        chain::{CHAIN_ID, DEPOSIT_VALUE, RECIPIENT, SENDER_BALANCE, StylusTx, TRANSFER_VALUE},
     };
     use arb_wavmio::WavmioOracle;
     use arbos::{
@@ -212,7 +232,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::replay::replay_block;
+    use crate::{
+        programs::{CALLEE, CALLER, INVALID, SLOT, stylus_programs},
+        replay::replay_block,
+    };
 
     /// The fixture whose block is one signed transfer.
     fn execute_fixture_block() -> (ChainFixture, ExecutedBlock) {
@@ -232,6 +255,11 @@ mod tests {
     /// The fixture whose block is one submit-retryable.
     fn execute_retryable_block() -> (ChainFixture, ExecutedBlock) {
         execute_fixture(ChainFixtureBuilder::retryable().build())
+    }
+
+    /// The fixture whose block is a submit-retryable that pays for its own redeem.
+    fn execute_auto_redeem_block() -> (ChainFixture, ExecutedBlock) {
+        execute_fixture(ChainFixtureBuilder::retryable_auto_redeem().build())
     }
 
     /// The same sequence the guest runs over `chain`.
@@ -461,6 +489,66 @@ mod tests {
     }
 
     #[test]
+    fn the_auto_redeem_block_holds_the_retry_behind_the_submit() {
+        let (_, executed) = execute_auto_redeem_block();
+
+        assert_eq!(
+            executed.transactions.len(),
+            3,
+            "StartBlock, the submit, then the retry it scheduled"
+        );
+        assert_all_succeeded(&executed);
+
+        // Not just "three transactions": the third must be the retry, naming the
+        // ticket rather than merely being some tx the block picked up.
+        let ArbTypedTransaction::Retry(retry) = executed.transactions[2].inner() else {
+            panic!(
+                "expected a retry, got {:?}",
+                executed.transactions[2].inner()
+            );
+        };
+        assert_eq!(
+            retry.ticket_id,
+            *executed.transactions[1].tx_hash(),
+            "the retry must redeem the ticket the submit before it created"
+        );
+    }
+
+    #[test]
+    fn the_retry_pays_the_recipient_out_of_escrow() {
+        let (chain, executed) = execute_auto_redeem_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        let escrow = retryable_escrow_address(*executed.transactions[1].tx_hash());
+        assert_eq!(
+            balance(&executed, escrow),
+            None,
+            "the escrow must be emptied by the redeem"
+        );
+        assert_eq!(
+            balance(&executed, ticket.retry_to),
+            Some(ticket.call_value),
+            "the recipient must hold what the ticket escrowed for it"
+        );
+    }
+
+    #[test]
+    fn a_transaction_the_chain_rejected_is_dropped_rather_than_fatal() {
+        let (_, executed) = execute_fixture(ChainFixtureBuilder::rejected_transfer().build());
+
+        assert_eq!(
+            executed.transactions.len(),
+            1,
+            "StartBlock alone: the transfer was dropped, not run"
+        );
+        assert_eq!(
+            balance(&executed, RECIPIENT),
+            None,
+            "a dropped transfer must move nothing"
+        );
+    }
+
+    #[test]
     fn an_unset_slot_reads_as_absent_not_as_zero() {
         let chain = ChainFixtureBuilder::transfer().build();
         let oracle = chain.oracle();
@@ -530,5 +618,39 @@ mod tests {
             U256::from(executed.header.gas_used) * U256::from(base_fee),
             "the fee must be exactly gas used times the L2 base fee"
         );
+    }
+
+    fn execute_stylus_block(txs: &[StylusTx]) -> ExecutedBlock {
+        execute_fixture(ChainFixtureBuilder::stylus(stylus_programs(), txs).build()).1
+    }
+
+    fn statuses(executed: &ExecutedBlock) -> Vec<bool> {
+        executed.receipts.iter().map(TxReceipt::status).collect()
+    }
+
+    #[test]
+    fn stylus_call() {
+        let executed = execute_stylus_block(&[
+            StylusTx::Activate(CALLEE),
+            StylusTx::Call(CALLEE, SLOT.into()),
+        ]);
+        assert_eq!(statuses(&executed), [true; 3]);
+    }
+
+    #[test]
+    fn stylus_nested_call() {
+        let calldata = [SLOT.as_slice(), CALLEE.as_slice()].concat();
+        let executed = execute_stylus_block(&[
+            StylusTx::Activate(CALLEE),
+            StylusTx::Activate(CALLER),
+            StylusTx::Call(CALLER, calldata.into()),
+        ]);
+        assert_eq!(statuses(&executed), [true; 4]);
+    }
+
+    #[test]
+    fn stylus_invalid_activation() {
+        let executed = execute_stylus_block(&[StylusTx::Activate(INVALID)]);
+        assert_eq!(statuses(&executed), [true, false]);
     }
 }

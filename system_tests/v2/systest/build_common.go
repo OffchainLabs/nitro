@@ -64,9 +64,7 @@ type overrides struct {
 	Followers    []nodeSpec
 	L3Followers  []nodeSpec
 	preBuilds    []preBuilder
-	// preBuilt holds what each of preBuilds returned.
-	preBuilt    map[any]any
-	coordinator *coordinatorSpec
+	coordinator  *coordinatorSpec
 }
 
 // buildNode constructs the node layout selected by e.Spec.Topology and e.Spec.L3
@@ -84,9 +82,9 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	t.Helper()
 	switch e.Spec.Topology {
 	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, &overrides)
+		return buildL2Node(t, ctx, e, overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, &overrides)
+		return buildL1L2Node(t, ctx, e, overrides)
 	case TopologyMultiNode:
 		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
@@ -95,22 +93,21 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	}
 }
 
-// buildL2Node spins up the sequencer of a test with no parent chain. overrides gains
-// the pre-builds' config mutators, which the followers apply too.
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
+// buildL2Node spins up the sequencer of a test with no parent chain.
+func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	chainConfig := chainConfigFor(spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
+	e.startPreBuilds(ctx, overrides.preBuilds, l2Info)
 	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL2Test(), nil)
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
@@ -230,10 +227,17 @@ func stackConfigForSpec(t *testing.T, spec Spec) *node.Config {
 }
 
 // chainConfigFor returns the L2 chain config with the test's chain-config overrides applied.
-func chainConfigFor(spec Spec, o overrides) *params.ChainConfig {
+// It fails t when an override changes the initial ArbOS version, which the run's spec would
+// then misstate.
+func chainConfigFor(t testing.TB, spec Spec, o overrides) *params.ChainConfig {
+	t.Helper()
 	chainConfig := chainConfigForSpec(spec)
+	version := chainConfig.ArbitrumChainParams.InitialArbOSVersion
 	for _, f := range o.ChainConfig {
 		f(chainConfig)
+	}
+	if got := chainConfig.ArbitrumChainParams.InitialArbOSVersion; got != version {
+		t.Fatalf("a WithChainConfigOverride hook changed InitialArbOSVersion from %d to %d; declare the version with WithArbOS", version, got)
 	}
 	return chainConfig
 }
@@ -464,10 +468,10 @@ func namedModuleRoot(locator *server_common.MachineLocator, machine string) (com
 // watcher and clients.
 func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb *rollbackGuard, h *L2Handle, stack *node.Node, execNode *gethexec.ExecutionNode, consensusNode *arbnode.Node, fatalCh chan error) {
 	t.Helper()
-	h.Stack = stack
-	h.ExecNode = execNode
-	h.Consensus = consensusNode
-	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.Stack, h.ExecNode, h.Consensus)
+	h.stack = stack
+	h.execNode = execNode
+	h.consensus = consensusNode
+	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, h.stack, h.execNode, h.consensus)
 	if err != nil {
 		rb.stage(cancel)
 		for len(fatalCh) > 0 {
@@ -481,7 +485,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
-	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.Stack, h.e.Spec.ExposeRPC)
+	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.stack, h.e.Spec.ExposeRPC)
 	// Stop nodes (joins fatalCh senders) → drain watcher → close clients.
 	h.stopMu.Lock()
 	h.stop = func() {

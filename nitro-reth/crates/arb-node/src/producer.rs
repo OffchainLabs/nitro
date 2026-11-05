@@ -18,7 +18,7 @@ use alloy_consensus::{
     Block, BlockBody, BlockHeader, Header,
     transaction::{SignerRecoverable, TxHashRef},
 };
-use alloy_eips::{BlockNumHash, eip2718::Decodable2718};
+use alloy_eips::BlockNumHash;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutionResult, BlockExecutor, BlockExecutorFactory},
@@ -46,7 +46,9 @@ use arbos::{
 };
 use parking_lot::{Mutex, RwLock};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use reth_chain_state::{CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain};
+use reth_chain_state::{
+    CanonStateNotification, CanonicalInMemoryState, ExecutedBlock, NewCanonicalChain,
+};
 use reth_engine_tree::tree::{EngineApiMetrics, TreeConfig};
 use reth_evm::ConfigureEvm;
 use reth_execution_cache::{CacheFillMode, CacheStats, CachedStateProvider};
@@ -57,14 +59,15 @@ use reth_metrics::{
 };
 use reth_primitives_traits::{NodePrimitives, RecoveredBlock, SealedBlock, SealedHeader};
 use reth_provider::{
-    BlockNumReader, BlockReaderIdExt, HeaderProvider, StateProviderFactory,
-    providers::BlockchainProvider,
+    BlockNumReader, BlockReaderIdExt, HeaderProvider, ProviderError, StateProviderFactory,
+    TransactionVariant, providers::BlockchainProvider,
 };
 use reth_revm::database::StateProviderDatabase;
-use reth_storage_api::{StateProvider, StateProviderBox};
+use reth_storage_api::{EvmStateProvider, StateProvider, StateProviderBox};
+use reth_storage_overlay::OverlayManager;
 use reth_tasks::shutdown::GracefulShutdown;
 use reth_trie_common::{
-    ComputedTrieData, HashedPostState, HashedPostStateSorted, TrieInputSorted,
+    HashedPostState, HashedPostStateSorted, SortedTrieData, TrieInputSorted,
     prefix_set::TriePrefixSets,
     updates::{TrieUpdates, TrieUpdatesSorted},
 };
@@ -222,10 +225,7 @@ struct PendingBlock {
 
 type ProducerExecutor<'a, 'db, 'provider> = ArbBlockExecutor<
     'a,
-    ArbEvm<
-        &'db mut State<StateProviderDatabase<&'provider (dyn StateProvider + Send)>>,
-        NoOpInspector,
-    >,
+    ArbEvm<&'db mut State<StateProviderDatabase<&'provider dyn EvmStateProvider>>, NoOpInspector>,
     &'a Arc<ArbChainSpec>,
     &'a ArbReceiptBuilder,
 >;
@@ -240,7 +240,7 @@ impl BlockContext {
     fn new(
         input: &MessageWithMetadata,
         parent_header: SealedHeader<Header>,
-        state_provider: &(dyn StateProvider + Send),
+        state_provider: &dyn EvmStateProvider,
     ) -> Result<Self, BlockProducerError> {
         let parent = ParentBlock::with_hash(parent_header.hash(), &parent_header);
         let (derived, provisional_header) = derive_block(
@@ -261,7 +261,7 @@ impl BlockContext {
     fn seal_block(
         &self,
         input: &MessageWithMetadata,
-        state_provider: &(dyn StateProvider + Send),
+        state_provider: &dyn EvmStateProvider,
         bundle: &BundleState,
         receipts: &[ArbReceipt],
         transactions: Vec<ArbTransactionSigned>,
@@ -323,6 +323,8 @@ pub struct ArbBlockProducer<Provider> {
     chain_spec: Arc<ArbChainSpec>,
     evm_config: ArbEvmConfig<ArbChainSpec>,
     in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
+    /// Must track every in-memory block: the provider serves their state through it.
+    overlay_manager: OverlayManager<ArbPrimitives>,
     head_block_number: AtomicU64,
     flush: FlushTracker,
     trie_overlay: Mutex<Arc<TrieInputSorted>>,
@@ -346,6 +348,7 @@ where
         chain_spec: Arc<ArbChainSpec>,
         evm_config: ArbEvmConfig<ArbChainSpec>,
         in_memory_state: CanonicalInMemoryState<ArbPrimitives>,
+        overlay_manager: OverlayManager<ArbPrimitives>,
         flush_interval: u64,
         cross_block_cache_size: usize,
         head: BlockNumHash,
@@ -357,6 +360,7 @@ where
             chain_spec,
             evm_config,
             in_memory_state,
+            overlay_manager,
             head_block_number: AtomicU64::new(head.number),
             flush: FlushTracker::new(flush_interval, head.hash),
             trie_overlay: Mutex::new(Arc::new(TrieInputSorted::default())),
@@ -442,7 +446,7 @@ where
 impl<Provider> ArbBlockProducer<Provider>
 where
     Provider: BlockNumReader
-        + BlockReaderIdExt
+        + BlockReaderIdExt<Block = Block<ArbTransactionSigned>, Receipt = ArbReceipt>
         + HeaderProvider<Header = Header>
         + StateProviderFactory
         + Send
@@ -472,8 +476,23 @@ where
     }
 
     fn complete_flush(&self, result: FlushResult) {
+        let persisted: Vec<B256> = self
+            .in_memory_state
+            .head_state()
+            .map(|head| {
+                head.chain()
+                    .filter(|state| state.number() <= result.last_block.number)
+                    .map(|state| state.hash())
+                    .collect()
+            })
+            .unwrap_or_default();
         self.in_memory_state
             .remove_persisted_blocks(result.last_block);
+        self.overlay_manager.remove_blocks(persisted);
+        if let Some(head) = self.in_memory_state.head_state() {
+            self.overlay_manager
+                .precompute_execution_overlay(head.hash(), result.last_block.hash);
+        }
         self.rebuild_trie_overlay();
         self.caches.invalidate_unflushed_contracts();
         let commit_latency_ms = result.duration.as_millis() as u64;
@@ -836,6 +855,18 @@ where
             self.await_pending_flush().await?;
         }
 
+        let notification = self
+            .reorg_notification(target_block_number, current)
+            .inspect_err(|err| {
+                warn!(
+                    target: "block_producer",
+                    target = target_block_number,
+                    %err,
+                    "subscribers will not see this reset"
+                );
+            })
+            .ok();
+
         let mut old_blocks: Vec<ExecutedBlock<ArbPrimitives>> = Vec::new();
         for block_number in (target_block_number + 1)..=current {
             if let Some(state) = self.in_memory_state.state_by_number(block_number) {
@@ -844,10 +875,15 @@ where
         }
 
         if !old_blocks.is_empty() {
+            let old_hashes: Vec<B256> = old_blocks
+                .iter()
+                .map(|block| block.recovered_block().hash())
+                .collect();
             self.in_memory_state.update_chain(NewCanonicalChain::Reorg {
                 new: Vec::new(),
                 old: old_blocks,
             });
+            self.overlay_manager.remove_blocks(old_hashes);
         }
 
         self.caches.invalidate();
@@ -877,6 +913,9 @@ where
             self.flush.reset_anchor(header.hash());
         }
         self.rebuild_trie_overlay();
+        if let Some(notification) = notification {
+            self.in_memory_state.notify_canon_state(notification);
+        }
 
         info!(
             target: "block_producer",
@@ -886,6 +925,60 @@ where
             "reset head"
         );
         Ok(())
+    }
+
+    /// Builds the notification for a head reset, with the kept target block in `new`. Geth also
+    /// sends that block's header and logs on a reorg. Reth's transaction pool maintenance task
+    /// panics if `new` or `old` is empty.
+    fn reorg_notification(
+        &self,
+        target_block_number: u64,
+        current: u64,
+    ) -> Result<CanonStateNotification<ArbPrimitives>, BlockProducerError> {
+        let old = ((target_block_number + 1)..=current)
+            .map(|number| self.notification_block(number))
+            .collect::<Result<Vec<_>, _>>()?;
+        let new = vec![self.notification_block(target_block_number)?];
+        Ok(NewCanonicalChain::Reorg { new, old }.to_chain_notification())
+    }
+
+    fn notification_block(
+        &self,
+        number: u64,
+    ) -> Result<ExecutedBlock<ArbPrimitives>, BlockProducerError> {
+        if let Some(state) = self.in_memory_state.state_by_number(number) {
+            return Ok(state.block());
+        }
+        let state_access = |err: ProviderError| BlockProducerError::StateAccess(err.to_string());
+        let missing = || BlockProducerError::StateAccess(format!("block {number} not found"));
+        let block = self
+            .provider
+            .recovered_block(number.into(), TransactionVariant::WithHash)
+            .map_err(state_access)?
+            .ok_or_else(missing)?;
+        let receipts = self
+            .provider
+            .receipts_by_block(number.into())
+            .map_err(state_access)?
+            .ok_or_else(missing)?;
+        let gas_used = block.gas_used();
+        Ok(ExecutedBlock::new(
+            Arc::new(block),
+            Arc::new(BlockExecutionOutput {
+                // No consumer needs a flushed block's state, because pool maintenance reloads
+                // accounts after every reset.
+                state: BundleState::default(),
+                result: BlockExecutionResult {
+                    receipts,
+                    requests: Default::default(),
+                    gas_used,
+                    blob_gas_used: 0,
+                },
+            }),
+            // Only reth execution extensions (ExExes) read a notification's trie data, and
+            // arb-reth installs none.
+            SortedTrieData::default(),
+        ))
     }
 
     fn execute_block(
@@ -899,18 +992,28 @@ where
 
         let head_block_number = self.head_block_number()?;
         let parent_header = self.parent_header(head_block_number)?;
+        let parent_hash = parent_header.hash();
         let cache_stats = self
             .cache_lookups_enabled
             .then(|| Arc::new(CacheStats::default()));
-        let state_provider =
-            self.parent_state_provider(parent_header.hash(), cache_stats.clone())?;
-        let context = BlockContext::new(input, parent_header, state_provider.as_ref())?;
+        let state_provider = self.parent_state_provider(parent_hash)?;
+        // Prewarm providers record into CacheStats only; reth's own gauges stay untouched.
+        let cached_state_provider = CachedStateProvider::new_with_mode(
+            state_provider.as_ref().into_evm_state_provider(),
+            self.caches.execution_cache(parent_hash),
+            CacheFillMode::FillOnMiss,
+            None,
+            cache_stats.clone(),
+        );
+        let context = BlockContext::new(input, parent_header, &cached_state_provider)?;
         let evm_env = self
             .evm_config
             .evm_env(&context.provisional_header)
             .map_err(|_| BlockProducerError::Execution("evm_env construction failed".into()))?;
         let mut db = StateBuilder::new()
-            .with_database(StateProviderDatabase::new(state_provider.as_ref()))
+            .with_database(StateProviderDatabase::new(
+                &cached_state_provider as &dyn EvmStateProvider,
+            ))
             .with_cached_prestate(self.unflushed_contracts_prestate(context.parent_header.hash()))
             .with_bundle_update()
             .build();
@@ -1006,7 +1109,7 @@ where
         let post_processing_start = Instant::now();
         let (sealed, send_root) = context.seal_block(
             input,
-            state_provider.as_ref(),
+            &cached_state_provider,
             &bundle,
             &receipts,
             transactions,
@@ -1035,21 +1138,10 @@ where
     fn parent_state_provider(
         &self,
         parent_hash: B256,
-        cache_stats: Option<Arc<CacheStats>>,
     ) -> Result<StateProviderBox, BlockProducerError> {
-        let raw_state_provider = self
-            .provider
+        self.provider
             .state_by_block_hash(parent_hash)
-            .map_err(|err| BlockProducerError::StateAccess(err.to_string()))?;
-        let execution_cache = self.caches.execution_cache(parent_hash);
-        // Prewarm providers record into CacheStats only; reth's own gauges stay untouched.
-        Ok(Box::new(CachedStateProvider::new_with_mode(
-            raw_state_provider,
-            execution_cache,
-            CacheFillMode::FillOnMiss,
-            None,
-            cache_stats,
-        )))
+            .map_err(|err| BlockProducerError::StateAccess(err.to_string()))
     }
 
     /// Code of contracts deployed in blocks not yet written to the database. It goes in the cache
@@ -1239,6 +1331,19 @@ where
         } = pending;
         let block_hash = sealed.hash();
         let l2_block_number = sealed.number();
+        // Sender recovery runs before `caches.advance`, so a failure leaves the execution caches
+        // at the parent block. It reads the cached senders in order rather than through reth's
+        // parallel recovery, which takes more CPU for the same reads.
+        let senders = sealed
+            .body()
+            .transactions
+            .iter()
+            .map(|tx| tx.recover_signer())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| {
+                BlockProducerError::Unexpected(format!("recover block senders: {err}"))
+            })?;
+        let recovered = Arc::new(RecoveredBlock::new_sealed(sealed.clone(), senders));
 
         let cache_update_start = Instant::now();
         self.caches.advance(block_hash, &bundle);
@@ -1249,7 +1354,6 @@ where
 
         // Buffer block in memory for batched persistence.
         {
-            let recovered = Arc::new(RecoveredBlock::new_sealed(sealed.clone(), vec![]));
             let execution_output = BlockExecutionOutput {
                 state: bundle,
                 result: BlockExecutionResult {
@@ -1277,16 +1381,19 @@ where
             let executed = ExecutedBlock::new(
                 recovered,
                 Arc::new(execution_output),
-                ComputedTrieData::new(hashed_state, trie_updates),
+                SortedTrieData::new(hashed_state, trie_updates),
             );
 
-            self.in_memory_state
-                .update_chain(NewCanonicalChain::Commit {
-                    new: vec![executed],
-                });
+            self.overlay_manager.insert_block(executed.clone());
+            let update = NewCanonicalChain::Commit {
+                new: vec![executed],
+            };
+            let notification = update.to_chain_notification();
+            self.in_memory_state.update_chain(update);
 
             let sealed_header = SealedHeader::new(sealed.header().clone(), sealed.hash());
             self.in_memory_state.set_canonical_head(sealed_header);
+            self.in_memory_state.notify_canon_state(notification);
         }
 
         self.head_block_number
@@ -1369,7 +1476,7 @@ where
 impl<Provider> BlockProducer for ArbBlockProducer<Provider>
 where
     Provider: BlockNumReader
-        + BlockReaderIdExt
+        + BlockReaderIdExt<Block = Block<ArbTransactionSigned>, Receipt = ArbReceipt>
         + HeaderProvider<Header = Header>
         + StateProviderFactory
         + Send
@@ -1467,14 +1574,10 @@ fn drain_scheduled_txs(
     transactions: &mut Vec<ArbTransactionSigned>,
     metrics: &EngineApiMetrics,
 ) -> Result<(), BlockProducerError> {
-    while let Some(encoded) = executor
+    while let Some(retry_tx) = executor
         .next_scheduled_tx()
         .map_err(|err| BlockProducerError::Execution(err.to_string()))?
     {
-        let Ok(retry_tx) = ArbTransactionSigned::decode_2718(&mut &encoded[..]) else {
-            continue;
-        };
-
         let retry_signed = retry_tx.clone();
         let retry_hash = *retry_signed.tx_hash();
 

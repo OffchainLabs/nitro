@@ -28,10 +28,11 @@ upstream geth for one preset in `l1-forks.json`, as v1 system tests do.
 `make test-go-deps` builds it. `NITRO_TEST_L1_FORK` picks the preset and
 `NITRO_TEST_L1_GETH` a binary of your own, as
 [system_tests/README.md](../README.md) describes.
-`WithL1GenesisOverrides` changes the external L1's genesis chain config, such
-as a fork time, and `RequireL1Fork` skips a test on every other preset.
-`WithL1HTTP` also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a
-process the test starts.
+`WithL1` takes the parent chain's own settings as options.
+`GenesisOverrides` changes the external L1's genesis chain config, such as a
+fork time, and `RequireFork` skips a test on every other preset. `OverHTTP`
+also serves the L1 over HTTP at `env.L1.HTTPEndpoint()`, for a process the
+test starts.
 The node option `ParentChainFaults` lets a scenario hold one node's
 parent-chain transactions or fail its blob reads, through `h.ParentChainFaults()`.
 
@@ -163,8 +164,7 @@ func testRunTransfer(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
-	env.L2.SendTx(tx)
-	env.L2.EnsureTxSucceeded(tx)
+	env.L2.Send(tx)
 
 	bal2 := env.L2.BalanceAt(env.L2.Info.GetAddress("User2"))
 	env.EqualBig(big.NewInt(1e12), bal2, "recipient balance")
@@ -214,8 +214,9 @@ the import is missing.
 runs a scenario, or runs it on one of the state schemes, DB engines, or ArbOS
 versions some job asks for. A test's own pins and `SkipOn*` options don't
 count. A test a job names for `-systest.follower-exec` must be able to take an
-external follower. No CI job passes `-systest.categories`, so a test with
-`WithCategory` fails it.
+external follower. A test with `WithCategory` fails it unless some job names its
+category in `-systest.categories`, as the v2 challenge step in `_go-tests.yml`
+does for `challenge`.
 
 Run `make fmt` and `make lint` before committing. Add a changelog fragment, as
 the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes. A new
@@ -224,43 +225,43 @@ comment, where `go doc` shows them.
 
 ### Asserting a rejected transaction
 
-`SendTx` fails the test when the node rejects the transaction. To assert a
-rejection, send through the client and check the error, as
-`testRunSequencerNonceTooHigh` does:
+`Send` fails the test when the node rejects the transaction. To assert a
+rejection, send with `TrySend` and check the error it returns:
 
 ```go
-err := env.L2.Client.SendTransaction(env.Ctx, tx)
-env.ErrorContains(err, core.ErrNonceTooHigh.Error())
+env.ErrorContains(env.L2.TrySend(tx), core.ErrNonceTooHigh.Error())
 ```
 
-`PrepareTx` has already advanced the sender's nonce, so the rejected
-transaction leaves a gap. Before the account sends again, set the nonce back
-with `env.L2.Info.GetInfoWithPrivKey(<sender>).Nonce.Store(tx.Nonce())`.
+`PrepareTx` has already advanced the sender's nonce. `TrySend` sets it back
+after a refusal that leaves the nonce free, such as nonce too high, unless the
+sender has prepared another transaction since.
 
 A contract call through a Go binding estimates gas before it sends only when
 `auth.GasLimit` is 0. A revert then comes back as the call's error, starting
 with `execution reverted`. A call that sets the limit, as `ActivateWasmTx`
 does, skips estimation. Its revert is mined, so check it with
-`EnsureTxFailed`.
+`Reverts(tx, nil)`.
 
-`EnsureTxFailed` checks only that a mined transaction reverted. To check the
-revert reason, pass its receipt to `arbutil.DetailTxError`, which replays the
+`Reverts` checks only that a mined transaction reverted. To check the revert
+reason, pass its receipt to `arbutil.DetailTxError`, which replays the
 transaction as a call:
 
 ```go
-receipt := env.L2.EnsureTxFailed(tx)
+receipt := env.L2.Reverts(tx, nil)
 env.ErrorContains(arbutil.DetailTxError(env.Ctx, env.L2.Client, tx, receipt), "reserved symbol")
 ```
 
 ### Validation
 
-`WithValidation()` runs block validation on the sequencer.
-`FollowerValidates()`, passed to `WithMultiNode`, runs it on that follower.
+`WithSequencer(Validates())` runs block validation on the sequencer.
+`WithFollower(Validates())` runs it on a follower.
 Validation runs on both state schemes. A path cell validates on the chain-tip
 block recorder, though nitro refuses to run a validator on path in production.
 The path cells catch chain-tip regressions before validators move off hashdb.
 `ValidatesOnRequest()` connects a node to the valnode without a block validator,
 and the scenario calls `ValidateMessage` or `ValidationInputsAt` itself.
+`RecordBlockInputs` writes a block's validation inputs to a file when
+`--recordBlockInputs.enable` is set after `--`.
 
 ### Changing a node's config
 
@@ -279,10 +280,16 @@ does, then changes what the closure returns.
 
 ### ArbOS version
 
-A test with no ArbOS option runs on the `arb-dev-test` chain's
-`InitialArbOSVersion` in `cmd/chaininfo/arbitrum_chain_info.json`. The dry
+A test with no ArbOS option runs at `params.MaxDebugArbosVersionSupported`,
+the newest version the node supports, unreleased ones included. The dry
 run's `ARBOS` column shows `-` for that default. `-systest.arbos` overrides it
 for those tests.
+
+`MinArbOS` and `MaxArbOS` bound the versions a test supports. A test with no
+pin and a `MaxArbOS` below the default runs at its ceiling. `WithArbOS` is for
+an assertion that holds at one version only. `-systest.arbos` skips a test
+whose pin or range excludes its version, and a `-systest.matrix.arbos` cell
+outside a test's range skips.
 
 ### Quarantining a flaky test
 

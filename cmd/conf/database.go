@@ -289,9 +289,6 @@ func (c *PebbleExperimentalConfig) Validate() error {
 	if c.WALDir != "" && !filepath.IsAbs(c.WALDir) {
 		return fmt.Errorf("invalid .wal-dir directory (%s) - has to be an absolute path", c.WALDir)
 	}
-	if c.ReadSamplingMultiplier == UninitializedReadSamplingMultiplier {
-		return fmt.Errorf("pebble read-sampling-multiplier config uninitialized")
-	}
 	return nil
 }
 

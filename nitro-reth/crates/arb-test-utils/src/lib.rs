@@ -14,5 +14,5 @@ pub use db::EmptyDb;
 pub use harness::ArbosHarness;
 pub use inbox::{
     BatchPostingReport, EthDeposit, RetryableTicket, SignedTransfer, SubmitRetryable,
-    batch_posting_report, eth_deposit, signed_transfer, submit_retryable,
+    batch_posting_report, eth_deposit, signed_call, signed_transfer, submit_retryable,
 };

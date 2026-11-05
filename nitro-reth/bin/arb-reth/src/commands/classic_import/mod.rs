@@ -238,7 +238,7 @@ fn ensure_expected_block_hash(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, path::Path};
+    use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 
     use alloy_genesis::{ChainConfig, GenesisAccount};
     use alloy_primitives::{Address, Bytes, U256, keccak256};
@@ -246,6 +246,7 @@ mod tests {
         TrieAccount,
         root::{state_root_ref_unhashed, state_root_unhashed, storage_root_unhashed},
     };
+    use arb_chainspec::ARBITRUM_ONE_NITRO_GENESIS_BLOCK;
     use arb_node::{
         args::RollupArgs,
         chainspec::{ArbChainSpec, ChainInfo},
@@ -257,12 +258,14 @@ mod tests {
     use reth_db::mdbx::DatabaseArguments;
     use reth_db_common::init::init_genesis_with_settings;
     use reth_provider::{
-        AccountReader, BlockHashReader, MetadataProvider, ProviderError, StageCheckpointReader,
-        StorageSettings,
+        AccountReader, BlockHashReader, MetadataProvider, ProviderError, PruneCheckpointReader,
+        StageCheckpointReader, StateProviderFactory, StorageSettings,
+        providers::BlockchainProvider,
         test_utils::{
             create_test_provider_factory, create_test_provider_factory_with_chain_spec_and_db_args,
         },
     };
+    use reth_prune::PruneSegment;
     use serde_json::json;
 
     use super::*;
@@ -335,7 +338,33 @@ mod tests {
     }
 
     fn arb_one_chain_info() -> &'static str {
-        r#"{"chain-config":{"chainId":42161,"arbitrum":{"EnableArbOS":true,"InitialArbOSVersion":6,"InitialChainOwner":"0x0000000000000000000000000000000000000000","GenesisBlockNum":22207817}},"parent-chain-id":1,"has-genesis-state":true,"rollup":{"bridge":"0x1111111111111111111111111111111111111111","deployed-at":15447158}}"#
+        static CHAIN_INFO: LazyLock<String> =
+            LazyLock::new(|| classic_chain_info(ARBITRUM_ONE_CHAIN_ID, 1, 15447158).to_string());
+        &CHAIN_INFO
+    }
+
+    fn classic_chain_info(
+        chain_id: u64,
+        parent_chain_id: u64,
+        deployed_at: u64,
+    ) -> serde_json::Value {
+        json!({
+            "chain-config": {
+                "chainId": chain_id,
+                "arbitrum": {
+                    "EnableArbOS": true,
+                    "InitialArbOSVersion": 6,
+                    "InitialChainOwner": Address::ZERO,
+                    "GenesisBlockNum": ARBITRUM_ONE_NITRO_GENESIS_BLOCK
+                }
+            },
+            "parent-chain-id": parent_chain_id,
+            "has-genesis-state": true,
+            "rollup": {
+                "bridge": Address::repeat_byte(0x11),
+                "deployed-at": deployed_at
+            }
+        })
     }
 
     #[test]
@@ -391,7 +420,7 @@ mod tests {
         let tip_hash = B256::repeat_byte(0xa9);
         let tip = SealedHeader::new(
             alloy_consensus::Header {
-                number: 22_207_816,
+                number: ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1,
                 timestamp: 0x630f70f6,
                 ..Default::default()
             },
@@ -414,11 +443,19 @@ mod tests {
             .init::<ArbNode>(AccessRights::RW, runner.runtime())
             .expect("initialize database with the Classic tip as genesis");
         let provider = provider_factory.provider().expect("provider");
-        assert_eq!(provider.last_block_number().unwrap(), 22_207_816);
-        assert_eq!(provider.block_hash(22_207_816).unwrap(), Some(tip_hash));
+        assert_eq!(
+            provider.last_block_number().unwrap(),
+            ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1
+        );
         assert_eq!(
             provider
-                .header_by_number(22_207_816)
+                .block_hash(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1)
+                .unwrap(),
+            Some(tip_hash)
+        );
+        assert_eq!(
+            provider
+                .header_by_number(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1)
                 .unwrap()
                 .map(|header| header.timestamp),
             Some(0x630f70f6)
@@ -426,8 +463,11 @@ mod tests {
         drop(provider);
         drop(provider_factory);
 
-        align_changeset_static_files(&data_dir.static_files(), 22_207_816)
-            .expect("align changeset static files");
+        align_changeset_static_files(
+            &data_dir.static_files(),
+            ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1,
+        )
+        .expect("align changeset static files");
         let Environment {
             provider_factory, ..
         } = command
@@ -442,7 +482,7 @@ mod tests {
                 provider_factory
                     .static_file_provider()
                     .get_highest_static_file_block(segment),
-                Some(22_207_816),
+                Some(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1),
                 "{segment:?} must be indexed at the genesis block"
             );
         }
@@ -453,7 +493,10 @@ mod tests {
                 .expect("read stored genesis")
                 .expect("database is initialized");
         assert_eq!(stored.genesis_hash(), tip_hash);
-        assert_eq!(stored.genesis_header().number, 22_207_816);
+        assert_eq!(
+            stored.genesis_header().number,
+            ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1
+        );
 
         let error = runner
             .block_on(resolve_chain_spec(
@@ -502,7 +545,7 @@ mod tests {
             &pending,
             SealedHeader::new(
                 alloy_consensus::Header {
-                    number: 22_207_816,
+                    number: ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1,
                     timestamp: 0x630f70f6,
                     ..Default::default()
                 },
@@ -535,7 +578,10 @@ mod tests {
             .import(runner.runtime(), init_message(test_chain_info()))
             .expect_err("the import block is already committed");
         assert!(
-            format!("{error:#}").contains("requires canonical parent block 22207816"),
+            format!("{error:#}").contains(&format!(
+                "requires canonical parent block {}",
+                ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1
+            )),
             "{error:#}"
         );
 
@@ -558,9 +604,12 @@ mod tests {
             .init::<ArbNode>(AccessRights::RO, runner.runtime())
             .expect("reopen the imported database");
         let provider = provider_factory.provider().expect("provider");
-        assert_eq!(provider.last_block_number().unwrap(), 22_207_817);
+        assert_eq!(
+            provider.last_block_number().unwrap(),
+            ARBITRUM_ONE_NITRO_GENESIS_BLOCK
+        );
         let header = provider
-            .sealed_header(22_207_817)
+            .sealed_header(ARBITRUM_ONE_NITRO_GENESIS_BLOCK)
             .unwrap()
             .expect("imported header");
         assert_eq!(header.parent_hash, tip_hash);
@@ -570,7 +619,7 @@ mod tests {
                 .get_stage_checkpoint(StageId::Finish)
                 .unwrap()
                 .map(|checkpoint| checkpoint.block_number),
-            Some(22_207_817)
+            Some(ARBITRUM_ONE_NITRO_GENESIS_BLOCK)
         );
         assert_eq!(
             provider
@@ -608,18 +657,89 @@ mod tests {
                 provider_factory
                     .static_file_provider()
                     .get_highest_static_file_block(segment),
-                Some(22_207_817),
+                Some(ARBITRUM_ONE_NITRO_GENESIS_BLOCK),
                 "{segment:?} must reach the import block"
             );
         }
-        let error = provider_factory
-            .history_by_block_number(22_207_816)
+        let error = BlockchainProvider::new(provider_factory.clone())
+            .expect("blockchain provider")
+            .history_by_block_number(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1)
             .expect("historical provider")
             .basic_account(&EXPORTED_ACCOUNT)
             .expect_err("Classic-era state must be reported as pruned");
         assert!(
-            matches!(error, ProviderError::StateAtBlockPruned(22_207_817)),
+            matches!(
+                error,
+                ProviderError::InsufficientChangesets {
+                    requested,
+                    ref available,
+                } if requested == ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1
+                    && *available == (ARBITRUM_ONE_NITRO_GENESIS_BLOCK..=ARBITRUM_ONE_NITRO_GENESIS_BLOCK)
+            ),
             "{error}"
+        );
+    }
+
+    fn import_classic_export(datadir: &Path, export: &Path, runner: &CliRunner) {
+        let index = write_export(export);
+        let mut command = ClassicImportCommand::try_parse_from([
+            "arb-reth",
+            "--chain",
+            test_chain_info(),
+            "--datadir",
+            datadir.to_str().expect("UTF-8 temporary path"),
+            "--state-import-file",
+            index.to_str().expect("UTF-8 temporary path"),
+            "--parent-chain-url",
+            "http://127.0.0.1:1",
+        ])
+        .expect("parse classic-import flags");
+        let pending = command.env.chain.clone();
+        let tip = SealedHeader::new(
+            alloy_consensus::Header {
+                number: ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1,
+                timestamp: 0x630f70f6,
+                ..Default::default()
+            },
+            B256::repeat_byte(0xa9),
+        );
+        command.env.chain = classic_tip_genesis(&pending, tip).expect("Classic tip genesis");
+        drop(
+            command
+                .env
+                .init::<ArbNode>(AccessRights::RW, runner.runtime())
+                .expect("commit the Classic tip as genesis"),
+        );
+        command.env.chain = pending;
+        command
+            .import(runner.runtime(), init_message(test_chain_info()))
+            .expect("import the Classic export");
+    }
+
+    #[test]
+    fn re_execute_resolves_the_classic_genesis_from_the_datadir() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let datadir = dir.path().join("datadir");
+        let runner = CliRunner::try_default_runtime().expect("create runtime");
+        import_classic_export(&datadir, &dir.path().join("export"), &runner);
+
+        let command = crate::commands::re_execute::Command::<ArbChainSpecParser>::try_parse_from([
+            "arb-reth",
+            "--chain",
+            test_chain_info(),
+            "--datadir",
+            datadir.to_str().expect("UTF-8 temporary path"),
+        ])
+        .expect("parse re-execute flags");
+        let error = runner
+            .block_on(command.execute::<ArbNode>(arb_node::cli_components, runner.runtime()))
+            .expect_err("the import block is the head, so there is nothing to re-execute");
+        assert!(
+            format!("{error:#}").contains(&format!(
+                "--from ({}) is beyond --to ({ARBITRUM_ONE_NITRO_GENESIS_BLOCK})",
+                ARBITRUM_ONE_NITRO_GENESIS_BLOCK + 1
+            )),
+            "{error:#}"
         );
     }
 
@@ -646,7 +766,7 @@ mod tests {
         let runner = CliRunner::try_default_runtime().expect("create runtime");
         let tip = SealedHeader::new(
             alloy_consensus::Header {
-                number: 22_207_816,
+                number: ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1,
                 timestamp: 0x630f70f6,
                 ..Default::default()
             },
@@ -664,11 +784,10 @@ mod tests {
             .import(runner.runtime(), init_message(test_chain_info()))
             .expect("import the Classic export");
 
-        let moved_fork = ArbChainSpecParser::parse(&test_chain_info().replace(
-            r#""chainId":412346,"#,
-            r#""chainId":412346,"berlinBlock":22207817,"#,
-        ))
-        .expect("parse chain-info with a moved fork");
+        let mut moved_fork = classic_chain_info(412346, 1337, 1);
+        moved_fork["chain-config"]["berlinBlock"] = ARBITRUM_ONE_NITRO_GENESIS_BLOCK.into();
+        let moved_fork = ArbChainSpecParser::parse(&moved_fork.to_string())
+            .expect("parse chain-info with a moved fork");
         let start_with_moved_fork = || {
             runner
                 .block_on(resolve_chain_spec(
@@ -694,7 +813,7 @@ mod tests {
                 &data_dir,
                 database_args.clone(),
                 runner.runtime(),
-                |_| Ok(22_207_816),
+                |_| Ok(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1),
             ))
             .expect("the moved fork is compatible at the unwind target");
 
@@ -706,7 +825,9 @@ mod tests {
     }
 
     fn test_chain_info() -> &'static str {
-        r#"{"chain-config":{"chainId":412346,"arbitrum":{"EnableArbOS":true,"InitialArbOSVersion":6,"InitialChainOwner":"0x0000000000000000000000000000000000000000","GenesisBlockNum":22207817}},"parent-chain-id":1337,"has-genesis-state":true,"rollup":{"bridge":"0x1111111111111111111111111111111111111111","deployed-at":1}}"#
+        static CHAIN_INFO: LazyLock<String> =
+            LazyLock::new(|| classic_chain_info(412346, 1337, 1).to_string());
+        &CHAIN_INFO
     }
 
     fn init_message(chain_info: &str) -> ParsedInitMessage {
@@ -727,7 +848,7 @@ mod tests {
         std::fs::write(
             &index,
             serde_json::to_vec(&json!({
-                "NextBlockNumber": 22_207_817,
+                "NextBlockNumber": ARBITRUM_ONE_NITRO_GENESIS_BLOCK,
                 "AddressTableContentsPath": "addresses.json",
                 "RetryableDataPath": "retryables.json",
                 "AccountsPath": "accounts.json"
@@ -839,15 +960,16 @@ mod tests {
                 "{segment:?} must reach the import block"
             );
         }
-        let error = factory
-            .history_by_block_number(0)
-            .expect("historical provider")
-            .basic_account(&first)
-            .expect_err("Classic-era state must be reported as pruned");
-        assert!(
-            matches!(error, ProviderError::StateAtBlockPruned(1)),
-            "{error}"
-        );
+        for segment in [PruneSegment::AccountHistory, PruneSegment::StorageHistory] {
+            assert_eq!(
+                provider
+                    .get_prune_checkpoint(segment)
+                    .unwrap()
+                    .and_then(|checkpoint| checkpoint.block_number),
+                Some(1),
+                "{segment:?} history must be sealed at the import block"
+            );
+        }
     }
 
     #[test]
@@ -936,7 +1058,7 @@ mod tests {
             .expect("read the Initialize message");
         let import = ClassicImport::prepare(&chain_spec, &state_import_file, 0x630f70f6, init)
             .expect("prepare Classic import");
-        assert_eq!(import.next_block_number, 22_207_817);
+        assert_eq!(import.next_block_number, ARBITRUM_ONE_NITRO_GENESIS_BLOCK);
 
         let factory = create_test_provider_factory_with_chain_spec_and_db_args(
             MAINNET.clone(),

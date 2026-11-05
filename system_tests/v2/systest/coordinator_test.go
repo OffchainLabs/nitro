@@ -49,7 +49,8 @@ func TestWithSeqCoordinatorReachesEveryCell(t *testing.T) {
 	r, next := NewRedis(), NewRedis()
 	b := newBuilder()
 	b.name = "X"
-	WithMultiNode(FollowerSequences())(b)
+	WithL1()(b)
+	WithFollower(Sequences())(b)
 	WithSeqCoordinator(r, CoordinatorSwitchTo(next))(b)
 	MatrixStateScheme(StateSchemeHash, StateSchemePath)(b)
 	b.validate()
@@ -66,9 +67,10 @@ func TestWithSeqCoordinatorReachesEveryCell(t *testing.T) {
 
 func TestCoordinatorMembersAreSequencingFollowers(t *testing.T) {
 	b := newBuilder()
-	WithMultiNode(FollowerSequences())(b)
-	WithMultiNode()(b)
-	WithMultiNode(FollowerSequences())(b)
+	WithL1()(b)
+	WithFollower(Sequences())(b)
+	WithFollower()(b)
+	WithFollower(Sequences())(b)
 	got := coordinatorMembers(overrides{Followers: b.followers})
 	if want := []string{"l2", "follower", "follower3"}; !slices.Equal(got, want) {
 		t.Fatalf("members = %v, want %v", got, want)

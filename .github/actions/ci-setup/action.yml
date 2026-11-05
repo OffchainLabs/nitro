@@ -21,7 +21,7 @@ runs:
     - name: Setup Node.js
       uses: actions/setup-node@v6
       with:
-        node-version: "24"
+        node-version-file: .nvmrc
 
     - name: Enable corepack (provides yarn)
       run: corepack enable
@@ -30,7 +30,7 @@ runs:
     - name: Setup Node.js with yarn cache
       uses: actions/setup-node@v6
       with:
-        node-version: "24"
+        node-version-file: .nvmrc
         cache: yarn
         cache-dependency-path: "**/yarn.lock"
 
@@ -60,6 +60,8 @@ runs:
       run: |
         foundry=$("$GITHUB_WORKSPACE/scripts/read-version.sh" FOUNDRY_VERSION)
         echo "foundry=$foundry" >> "$GITHUB_OUTPUT"
+        cbindgen=$("$GITHUB_WORKSPACE/scripts/read-version.sh" CBINDGEN_VERSION)
+        echo "cbindgen=$cbindgen" >> "$GITHUB_OUTPUT"
       shell: bash
 
     # foundryup unpacks the binaries under ~/.foundry/versions and symlinks them
@@ -95,7 +97,7 @@ runs:
     - name: Install cbindgen
       uses: taiki-e/install-action@0abfcd587b70a713fdaa7fb502c885e2112acb15  # v2
       with:
-        tool: cbindgen@0.29
+        tool: cbindgen@${{ steps.versions.outputs.cbindgen }}
 
     # github.sha makes the key unique per commit, so a restore-keys hit is the
     # normal case here rather than a bug, and each commit saves a fresh entry.
