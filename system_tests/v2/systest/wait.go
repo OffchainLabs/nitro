@@ -392,8 +392,6 @@ func (h *L2Handle) WaitForParentHead(n uint64) {
 	}))
 }
 
-// WaitForBlock blocks until this node has executed block n, and returns the
-// canonical header at n.
 func (h *L2Handle) WaitForBlock(n uint64) *types.Header {
 	h.e.t.Helper()
 	heads, unsubscribe := h.subscribeHeads(h.e.Ctx)
