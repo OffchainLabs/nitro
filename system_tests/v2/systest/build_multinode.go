@@ -281,8 +281,8 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		l1Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
 		parentChain, false)
 	if l1Client == nil {
-		// Consensus takes feed messages only after message 0, which an L1 follower
-		// reads from its inbox.
+		// Consensus ingests no feed message until it holds message 0, which an L1
+		// follower reads from its inbox.
 		if err := consensusNode.TxStreamer.AddMessages(ctx, 0, false, []arbostypes.MessageWithMetadata{*initMsg}, nil); err != nil {
 			t.Fatalf("systest: follower init message: %v", err)
 		}

@@ -22,7 +22,7 @@
 // A test declares its nodes, and the topology and weight follow from them:
 //
 //   - the L2 sequencer alone, weight 1
-//   - a parent chain, from [WithL1] or an option that needs one, adding 1
+//   - a parent chain from [WithL1], adding 1. Options that need one add it too
 //   - an L2 follower from [WithFollower], adding 1. With no parent chain, the
 //     follower reads the sequencer's feed
 //
