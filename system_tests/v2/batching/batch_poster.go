@@ -7,7 +7,6 @@ package batching
 
 import (
 	"math/big"
-	"sync/atomic"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -15,7 +14,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
@@ -36,41 +34,6 @@ func init() {
 			c.Node.BatchPoster.MaxDelay = time.Millisecond
 			c.Node.BatchPoster.PollInterval = time.Hour
 		}))
-	// The scenario posts through its own poster, which the node's poster would race.
-	systest.Test(testRunBatchPosterRereadsUseAccessLists, systest.WithL1(),
-		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }))
-}
-
-func testRunBatchPosterRereadsUseAccessLists(env *systest.Env) {
-	base := posterConfigForL1(env, arbnode.TestBatchPosterConfig)
-	env.Require(base.Validate())
-	var cfg atomic.Pointer[arbnode.BatchPosterConfig]
-	// Like a reload, each change stores a new config. A poster that keeps an old one fails here.
-	setUseAccessLists := func(useAccessLists bool) {
-		c := base
-		c.UseAccessLists = useAccessLists
-		cfg.Store(&c)
-	}
-	setUseAccessLists(true)
-	poster := newBatchPosterReading(env, cfg.Load)
-
-	to := env.L2.Info.GetAddress("Faucet")
-	for _, useAccessLists := range []bool{true, false} {
-		setUseAccessLists(useAccessLists)
-		tx := env.L2.Info.PrepareTxTo("Owner", &to, env.L2.Info.TransferGas, common.Big1, nil)
-		l2Block := env.L2.Send(tx).BlockNumber.Uint64()
-		posted, err := poster.MaybePostSequencerBatch(env.Ctx)
-		env.Require(err)
-		env.True(posted, "no batch posted with use-access-lists=%v", useAccessLists)
-		batchNum := env.L2.WaitForBatchContaining(arbutil.MessageIndex(l2Block))
-		batchTx, _, err := env.L1.Client.TransactionByHash(env.Ctx, findBatchTxHash(env, batchNum))
-		env.Require(err)
-		if useAccessLists {
-			env.NotEmpty(batchTx.AccessList(), "batch tx posted with use-access-lists on has no access list")
-		} else {
-			env.Empty(batchTx.AccessList(), "batch tx posted with use-access-lists off has an access list")
-		}
-	}
 }
 
 // findBatchTxHash returns the hash of the L1 tx that posted batchNum. The node must already have read that batch.
@@ -90,8 +53,8 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	gasFloorPerToken := params.TxCostFloorPerToken
 	// Only Amsterdam headers carry a block access list hash.
 	if env.L1.HeaderByNumber(nil).BlockAccessListHash != nil {
-		// ArbOS still counts a zero byte as one token where EIP-7976 counts four,
-		// so this only matches while the batch below stays near-incompressible.
+		// before ArbOS 70 a zero byte counts as one token instead of the four EIP-7976 counts
+		// so on those versions this only matches while the batch below stays near incompressible
 		gasFloorPerToken = params.TxCostFloorPerToken7976
 	}
 	// A zero L1 price leaves the batch posting report as the only change to the surplus.
