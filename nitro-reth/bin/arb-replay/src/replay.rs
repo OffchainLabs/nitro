@@ -5,8 +5,9 @@ use core::fmt::Debug;
 
 use alloy_consensus::Header;
 use arb_chain_state::{BlockStateDb, CachingResolver, OracleResolver};
-use arb_inbox::{DaReaderRegistry, mux::InboxMultiplexer};
-use arb_wavmio::WavmioOracle;
+use arb_da::{BlobDaReader, BlobLookupError};
+use arb_inbox::{BLOB_HASHES_HEADER_BYTE, DaReaderRegistry, mux::InboxMultiplexer};
+use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::{BlockDerivation, ParentBlock, derive_block};
 use arbos_types::MessageWithMetadata;
 
@@ -16,13 +17,24 @@ use crate::{
     wavm_inbox::WavmInbox,
 };
 
+fn da_readers<O: WavmioOracle + 'static>(oracle: O) -> DaReaderRegistry {
+    let blobs = BlobDaReader::new(move |hash| -> Result<Vec<u8>, BlobLookupError> {
+        Ok(oracle.resolve_typed_preimage(PreimageType::EthVersionedHash, hash))
+    });
+    let mut readers = DaReaderRegistry::new();
+    readers
+        .register(BLOB_HASHES_HEADER_BYTE, blobs)
+        .expect("a fresh registry has no reader under this byte");
+    readers
+}
+
 /// Reads the next message off the sequencer inbox.
-fn next_message<O: WavmioOracle>(
+fn next_message<O: WavmioOracle + Clone + 'static>(
     oracle: O,
     delayed_messages_read: u64,
     max_uncompressed_batch_size: usize,
 ) -> MessageWithMetadata {
-    let readers = DaReaderRegistry::new();
+    let readers = da_readers(oracle.clone());
     let mut inbox = InboxMultiplexer::new(
         WavmInbox::new(oracle),
         delayed_messages_read,
@@ -43,7 +55,7 @@ pub struct ReplayedBlock {
 
 /// Produces the block the host is asking about: opens the parent's state, reads
 /// the message, derives the header it implies, and executes it.
-pub fn replay_block<O: WavmioOracle + Clone + Debug>(oracle: O) -> ReplayedBlock {
+pub fn replay_block<O: WavmioOracle + Clone + Debug + 'static>(oracle: O) -> ReplayedBlock {
     let last_block_hash = oracle.last_block_hash();
     let db = BlockStateDb::open(
         CachingResolver::new(OracleResolver::new(oracle.clone())),
@@ -89,5 +101,24 @@ mod tests {
         let requests = oracle.preimage_requests();
         let distinct: HashSet<_> = requests.iter().collect();
         assert_eq!(requests.len(), distinct.len());
+    }
+
+    #[test]
+    fn replays_a_blob_posted_batch() {
+        let calldata = replay_block(ChainFixtureBuilder::transfer().build().oracle());
+        let oracle = ChainFixtureBuilder::transfer()
+            .posted_as_blobs()
+            .build()
+            .oracle();
+
+        let blobs = replay_block(oracle.clone());
+
+        assert_eq!(blobs.executed.header, calldata.executed.header);
+        assert!(
+            oracle
+                .preimage_requests()
+                .iter()
+                .any(|(ty, _)| *ty == PreimageType::EthVersionedHash)
+        );
     }
 }
