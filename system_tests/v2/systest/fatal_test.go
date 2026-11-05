@@ -14,7 +14,8 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-// expectingFollower reads from a feed, so its waits mine no blocks on the parent chain the test lacks.
+// expectingFollower returns a follower that reads from a feed, so its waits mine no blocks on
+// a parent chain that the test doesn't have.
 func expectingFollower(e *Env, fatals *expectedFatals, unstarted bool) *L2Handle {
 	nodeCfg := &arbnode.Config{}
 	nodeCfg.Feed.Input.URL = []string{"ws://feed.invalid"}

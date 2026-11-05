@@ -484,7 +484,8 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 			t.Logf("%s fatal during InitAndStart: %v", h.name, <-fatalCh)
 		}
 		if h.boot.fatals != nil {
-			// The inbox reader's fatal can fail the start, which has already stopped both nodes.
+			// The inbox reader's fatal can fail the start, which has already stopped both nodes, so
+			// the fatal is recorded for `WaitForFatal` instead of failing the test.
 			h.boot.fatals.record(err)
 			cancel()
 			return

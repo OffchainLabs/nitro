@@ -29,7 +29,6 @@ func (f *expectedFatals) record(err error) {
 	close(f.arrived)
 }
 
-// get returns nil on a nil f, a node that didn't declare ExpectsFatal.
 func (f *expectedFatals) get() error {
 	if f == nil {
 		return nil
@@ -40,7 +39,7 @@ func (f *expectedFatals) get() error {
 }
 
 // WaitForFatal returns this node's first fatal since it last started, waiting for one if none
-// has arrived. It fails the scenario unless the node declared ExpectsFatal.
+// has arrived.
 func (h *L2Handle) WaitForFatal() error {
 	h.e.t.Helper()
 	h.e.True(h.boot != nil && h.boot.fatals != nil, "%s didn't declare ExpectsFatal", h.name)

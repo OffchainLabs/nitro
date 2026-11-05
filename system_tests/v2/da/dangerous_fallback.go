@@ -14,7 +14,8 @@ func init() {
 	systest.Test(testRunDangerousAlwaysFallbackSyncingFatalsOnAnyTrustBatch, systest.WithDA(systest.DAAnyTrust),
 		systest.WithFollower(systest.ExpectsFatal(), systest.Config(func(c *systest.NodeConfig, _ *systest.Env) {
 			c.Node.Dangerous.AlwaysFallbackToParentChainDA = true
-			// WithDA gives every node the committee's REST reader, which would read the batch instead of halting.
+			// `WithDA` gives every node the committee's REST reader, so it's turned off to make the
+			// follower halt on the batch instead of reading it.
 			c.Node.DA.AnyTrust.RestAggregator.Enable = false
 		})))
 }
