@@ -743,39 +743,42 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		// Detached from parentCtx so that hanging up withdraws nothing; the forwarder bounds the
 		// call with its own timeout.
 		receipt, err := forwarder.PublishTransaction(context.Background(), tx, params)
-		// ErrNoSequencer: the forwarder was disabled before sending, so the tx is not sent yet.
 		if !errors.Is(err, ErrNoSequencer) {
 			return receipt, err
 		}
 	}
 
 	config := s.config()
-	releaseNonce, err := s.holdNonce(config, tx)
+	releaseNonce, err := s.claimSenderAndNonce(config, tx)
 	if err != nil {
 		return nil, err
 	}
+
+	// The error is to correctly attribute the cause of the timeout in metrics and logging.
 	queueTimeout := config.QueueTimeout
 	itemTimeout, cause := queueTimeout, errQueueTimeout
 	if params.Timeout > 0 && params.Timeout < queueTimeout {
 		itemTimeout, cause = params.Timeout, errClientTimeout
 	}
-	// Both detached from parentCtx so that hanging up withdraws nothing; the item's ctx hangs off
-	// the abort deadline so that abort ends the item too. Both are canceled once the item has
-	// returned.
+	// The abort deadline is this call's own give-up clock: how long it keeps waiting before it
+	// declares the sequencer silent. It belongs to the call, so it is released on return.
 	abortCtx, cancelAbort := context.WithTimeout(context.Background(), queueTimeout*2)
-	queueItemCtx, cancelQueueItem := context.WithTimeoutCause(abortCtx, itemTimeout+config.Timeboost.ExpressLaneAdvantage, cause) // Include timeboost delay in ctx timeout
+	defer cancelAbort()
+	// The item's ctx is detached from both the call and the abort clock: the queued tx outlives
+	// this call, so its nonce and ctx are released only once it has returned its result or its own
+	// deadline has passed.
+	queueItemCtx, cancelQueueItem := context.WithTimeoutCause(context.Background(), itemTimeout+config.Timeboost.ExpressLaneAdvantage, cause) // Include timeboost delay in ctx timeout
 	resultChan := make(chan submissionResult, 2)
-	// The item outlives this call, so its nonce and contexts are released only once it has
-	// returned its result or its deadline has passed. Registered before the enqueue so that no
-	// later path cleans up by hand.
-	defer watchItem(queueItemCtx, resultChan, func() {
-		releaseNonce()
-		cancelQueueItem()
-		cancelAbort()
-	})
+	// Registered before the enqueue so that no later path cleans up by hand.
+	defer func() {
+		go waitForQueueItem(queueItemCtx, resultChan, func() {
+			releaseNonce()
+			cancelQueueItem()
+		})
+	}()
 	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
-		cancelQueueItem() // nothing was queued: the watcher releases at once
+		cancelQueueItem()
 		return nil, err
 	}
 
@@ -813,11 +816,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-// holdNonce reserves tx's (sender, nonce) and returns the func that frees it. The reservation
-// must last as long as the queue item, not the RPC call.
-func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction) (func(), error) {
+func (s *Sequencer) claimSenderAndNonce(config *SequencerConfig, tx *types.Transaction) (func(), error) {
+	var noop func() = func() {}
 	if !config.RejectNoopReplacements {
-		return func() {}, nil
+		return noop, nil
 	}
 	sender, err := types.Sender(s.currentSigner(), tx)
 	if err != nil {
@@ -826,44 +828,18 @@ func (s *Sequencer) holdNonce(config *SequencerConfig, tx *types.Transaction) (f
 	return s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
 }
 
-// watchItem runs done once resultChan is closed or ctx is done, without blocking the caller: now
-// if either already holds, otherwise from a goroutine.
-func watchItem(ctx context.Context, resultChan <-chan submissionResult, done func()) {
-	if !wouldBlock(ctx, resultChan) {
-		done()
-		return
-	}
-	go func() {
-		defer done()
-		for {
-			select {
-			case _, ok := <-resultChan:
-				if ok {
-					continue
-				}
-			case <-ctx.Done():
-			}
-			break
-		}
-	}()
-}
-
-// wouldBlock reports, without blocking, whether resultChan is still open and ctx still live. A
-// value found in the buffer is dropped and the check repeats: the handler already took the one
-// message it wanted, so that value is the terminal result nobody reads, and only the channel
-// closing means the item is done.
-func wouldBlock(ctx context.Context, resultChan <-chan submissionResult) bool {
+func waitForQueueItem(ctx context.Context, resultChan <-chan submissionResult, done func()) {
+	defer done()
 	for {
 		select {
-		case _, ok := <-resultChan:
-			if ok {
+		case _, isChannelOpen := <-resultChan:
+			if isChannelOpen {
 				continue
+			} else {
+				return
 			}
-			return false
 		case <-ctx.Done():
-			return false
-		default:
-			return true
+			return
 		}
 	}
 }
