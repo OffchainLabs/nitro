@@ -65,7 +65,7 @@ $(error Cannot read the Go version from go.mod)
 endif
 export GOTOOLCHAIN := $(go_toolchain)
 endif
-GOLANGCI_LINT_VERSION := v2.5.0
+GOLANGCI_LINT_VERSION := v2.15.0
 golangci_lint := target/bin/golangci-lint
 # The external geth builds with the repo's Go, as on CI's runners, rather than
 # whatever Go is installed, unless geth's go.mod requires a newer one.

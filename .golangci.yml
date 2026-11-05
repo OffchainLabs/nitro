@@ -62,7 +62,54 @@ linters:
       - linters:
           - unparam
         text: '- result .+ is (always|never)|always receives'
+      # Findings in existing code from checks that golangci-lint v2.15.0 added or tightened.
+      # Remove a path once its finding is fixed.
+      - linters:
+          - gosec
+        text: '^G115:'
+        path: ^(arbnode/batch_poster|arbnode/dataposter/storage_test|arbos/storage/storage_test|arbos/util/tracing|blsSignatures/blsSignatures|cmd/nitro/init/init_test|cmd/stylus-raw-deploycode/main|daprovider/anytrust/rpc_client|daprovider/anytrust/util/util|execution/gethexec/addressfilter/address_checker_test|staker/stateless_block_validator_test|system_tests/program_validation_test|system_tests/stylus_contract_limit_increase_test|system_tests/timeboost_test|system_tests/v2/stylus/activation_gas|system_tests/v2/stylus/fragments|system_tests/v2/stylus/storage_memory)\.go$
+      - linters:
+          - gosec
+        text: '^G602:'
+        path: ^(arbnode/compression_level|arbnode/seq_coordinator_test|cmd/genericconf/filehandler_test|execution/gethexec/full_sequencing_hooks_test|nitroversion/version_test)\.go$
+      - linters:
+          - gosec
+        text: '^G101:'
+        path: ^(cmd/util/confighelpers/configuration_test|system_tests/v2/systest/redis_test|util/s3syncer/syncer_test)\.go$
+      - linters:
+          - gosec
+        text: '^G118:'
+        path: ^(bold/containers/events/producer|daprovider/anytrust/rpc_server|daprovider/server/provider_server|validator/server_common/machine_loader)\.go$
+      - linters:
+          - gosec
+        text: '^G122:'
+        path: ^cmd/nitro/init/init_test\.go$
+      - linters:
+          - gosec
+        text: '^G702:'
+        path: ^(cmd/genericconf/filehandler_test|system_tests/v2/systest/info_test|util/testhelpers/externall1/externall1)\.go$
+      - linters:
+          - gosec
+        text: '^G703:'
+        path: ^(cmd/nitro/init/init_test|cmd/stylus-raw-deploycode/main|daprovider/anytrust/local_file_storage_service|scripts/licenser|util/testhelpers/hangdump)\.go$
+      - linters:
+          - gosec
+        text: '^G704:'
+        path: ^daprovider/anytrust/restful_client\.go$
+      - linters:
+          - govet
+        text: '^inline:'
+        path: ^daprovider/anytrust/extra_signature_checker_test\.go$
+      - linters:
+          - errcheck
+        source: '^\s*case <-'
+        path: ^(arbnode/transaction_streamer_test|bold/testing/e2e/headers|bold/testing/tx|system_tests/v2/systest/wait)\.go$
+      - linters:
+          - staticcheck
+        text: '^QF1012:'
+        path: ^daprovider/anytrust/aggregator\.go$
     paths:
+      - node_modules
       - go-ethereum
       - fastcache
       - third_party$
