@@ -292,6 +292,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
 		stack:       stack,
 		consensus:   consensusNode,
+		externalCfg: &NodeConfig{Node: nodeConfig, Stack: stackCfg, Rollup: cfg.Rollup},
 	}
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, nil, consensusNode)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -100,9 +101,27 @@ func TestL2HandleConfig(t *testing.T) {
 		t.Error("changing Config's Stack changed the node's config")
 	}
 
-	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}}
-	if errs := recordFailures(func(e *Env) { external.e = e; external.Config() }); len(errs) != 1 {
-		t.Fatalf("Config on an external follower recorded %q, want one failure", errs)
+	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, externalCfg: &NodeConfig{
+		Node: boot.nodeCfg, Stack: boot.stackCfg, Rollup: &chaininfo.RollupAddresses{Bridge: common.HexToAddress("0xb")},
+	}}
+	got = external.Config()
+	if got.Exec != nil {
+		t.Errorf("Config on an external follower has Exec %+v, want nil", got.Exec)
+	}
+	if diff := diffStructs("arbnode.Config", *boot.nodeCfg, *got.Node); diff != "" {
+		t.Errorf("external Config's Node differs:\n%s", diff)
+	}
+	if diff := diffStructs("node.Config", *boot.stackCfg, *got.Stack); diff != "" {
+		t.Errorf("external Config's Stack differs:\n%s", diff)
+	}
+	if *got.Rollup != *external.externalCfg.Rollup {
+		t.Errorf("external Config's Rollup = %+v, want %+v", *got.Rollup, *external.externalCfg.Rollup)
+	}
+	got.Node.Feed.Output.Enable = !boot.nodeCfg.Feed.Output.Enable
+	got.Stack.DataDir = "elsewhere"
+	got.Rollup.Bridge = common.Address{}
+	if boot.nodeCfg.Feed.Output.Enable == got.Node.Feed.Output.Enable || boot.stackCfg.DataDir == "elsewhere" || external.externalCfg.Rollup.Bridge == (common.Address{}) {
+		t.Error("changing the external Config's copy changed the node's config")
 	}
 }
 
@@ -141,12 +160,21 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 func TestL2HandleInternals(t *testing.T) {
 	want := NodeInternals{Stack: &node.Node{}, Exec: &gethexec.ExecutionNode{}}
 	consensus := &arbnode.Node{}
-	h := &L2Handle{stack: want.Stack, execNode: want.Exec, consensus: consensus}
+	h := &L2Handle{
+		ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{}), name: "l2"},
+		stack:       want.Stack, execNode: want.Exec, consensus: consensus, boot: &nodeBoot{},
+	}
 	if got := h.Internals(); got != want {
 		t.Fatalf("Internals = %+v, want the handle's nodes %+v", got, want)
 	}
 	if h.Consensus() != consensus {
 		t.Fatalf("Consensus = %p, want the handle's node %p", h.Consensus(), consensus)
+	}
+
+	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, stack: want.Stack, consensus: consensus}
+	errs := recordFailures(func(e *Env) { external.e = e; external.Internals() })
+	if len(errs) != 1 || !strings.Contains(errs[0], "follower runs on an external execution client") {
+		t.Fatalf("Internals on an external follower recorded %q, want one failure naming the follower", errs)
 	}
 }
 

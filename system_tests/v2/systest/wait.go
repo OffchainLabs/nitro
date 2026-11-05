@@ -665,9 +665,9 @@ func (h *L2Handle) WaitForSequencerQuiescent() {
 // sequencer returns this node's in-process sequencer, and fails the scenario when it has none.
 func (h *L2Handle) sequencer() *gethexec.Sequencer {
 	h.e.t.Helper()
-	h.e.NotNil(h.execNode, "%s runs on an external execution client, whose sequencer the harness can't read", h.name)
-	h.e.NotNil(h.execNode.Sequencer, "%s doesn't sequence", h.name)
-	return h.execNode.Sequencer
+	exec := h.gethExec()
+	h.e.True(exec != nil && exec.Sequencer != nil, "%s doesn't sequence", h.name)
+	return exec.Sequencer
 }
 
 // WaitForDelayedSequencerHalt blocks until this node's delayed sequencer is halted
@@ -704,14 +704,15 @@ func (h *L2Handle) waitForFilteredTxState(desc string, accept func(hashes []comm
 	h.e.NotNil(h.consensus.DelayedSequencer, "%s runs no delayed sequencer", h.name)
 	// Subscribe before the first read, so a change in between wakes the wait
 	// rather than being missed.
-	changed, unsubscribe := h.execNode.SubscribeWaitingForFilteredTx(nil)
+	exec := h.gethExec()
+	changed, unsubscribe := exec.SubscribeWaitingForFilteredTx(nil)
 	defer unsubscribe()
 	h.e.Require(h.e.await(waitSpec{
 		node:    h.name,
 		desc:    "delayed sequencer to " + desc,
 		signals: []<-chan struct{}{changed},
 		check: func() (bool, string, error) {
-			hashes, waiting := h.execNode.WaitingForFilteredTx(nil)
+			hashes, waiting := exec.WaitingForFilteredTx(nil)
 			return accept(hashes, waiting), fmt.Sprintf("halted %v on %v", waiting, hashes), nil
 		},
 	}))
