@@ -509,7 +509,7 @@ func (b *builder) followerExecEligible() string {
 }
 
 // needsInProcessExec reports whether the node has a role that only the in-process geth client
-// serves. It starts from customized, so a role added later runs in-process by default.
+// serves. It starts from `customized`, so a role added later runs in-process by default.
 func (s nodeSpec) needsInProcessExec() bool {
 	s.config, s.execClientOnly = nil, false
 	return s.customized()
