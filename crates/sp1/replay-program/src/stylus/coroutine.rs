@@ -71,7 +71,11 @@ impl StylusCoroutine {
     }
 
     pub fn resume_input(&mut self) -> ResumeInput {
-        ResumeInput::new(&mut self.store, &self.instance, &mut self.function_env)
+        ResumeInput {
+            store: &mut self.store as *mut _ as usize,
+            instance: &self.instance as *const _ as usize,
+            function_env: &mut self.function_env as *mut _ as usize,
+        }
     }
 }
 
@@ -179,18 +183,6 @@ pub struct ResumeInput {
 }
 
 impl ResumeInput {
-    fn new(
-        store: &mut Store,
-        instance: &Instance,
-        function_env: &mut FunctionEnv<StylusEnv>,
-    ) -> Self {
-        Self {
-            store: store as *mut _ as usize,
-            instance: instance as *const _ as usize,
-            function_env: function_env as *mut _ as usize,
-        }
-    }
-
     #[allow(clippy::mut_from_ref)]
     fn store_mut(&self) -> &mut Store {
         unsafe { &mut *(self.store as *mut _) }
