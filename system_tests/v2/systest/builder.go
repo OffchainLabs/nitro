@@ -366,14 +366,16 @@ func (b *builder) mergeParams(sp scheduleParams) {
 	}
 }
 
-// weight is the scheduler-slot cost: topology-derived, floored to weightMax
-// when the run validates (validation saturates cores) or has a second follower.
-// Each L3 node adds one step, up to weightMax.
+// weight is one scheduler slot per node, parent chain included, up to weightMax. A run
+// that validates (saturating cores) or has a second follower takes weightMax.
 func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
-	w := specWeight(b.topology())
+	w := weightLight + weight(len(b.followers))
+	if b.hasParentChain() {
+		w++
+	}
 	if b.l3 {
 		w += weight(1 + len(b.l3Followers))
 	}

@@ -85,13 +85,17 @@ func TestApplyFollowerExec(t *testing.T) {
 		}
 	})
 	t.Run("upgrades eligible topologies", func(t *testing.T) {
-		for name, setup := range map[string]func(*builder){
-			"L1L2":      func(b *builder) { WithL1()(b) },
-			"MultiNode": func(b *builder) { WithL1()(b); WithFollower()(b) },
+		for name, c := range map[string]struct {
+			setup      func(*builder)
+			wantWeight weight
+		}{
+			"L2Only":    {func(b *builder) {}, weightMedium},
+			"L1L2":      {func(b *builder) { WithL1()(b) }, weightHeavy},
+			"MultiNode": {func(b *builder) { WithL1()(b); WithFollower()(b) }, weightHeavy},
 		} {
 			t.Run(name, func(t *testing.T) {
 				b := newBuilder()
-				setup(b)
+				c.setup(b)
 				applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
 				if got := b.freeze("").FollowerExec; got != "arb-reth" {
 					t.Fatalf("Spec.FollowerExec = %q, want arb-reth", got)
@@ -101,6 +105,9 @@ func TestApplyFollowerExec(t *testing.T) {
 				}
 				if checks := b.harnessChecks(); len(checks) != 1 {
 					t.Fatalf("harnessChecks = %d, want 1 (waitFollowersSynced)", len(checks))
+				}
+				if got := b.weight(); got != c.wantWeight {
+					t.Fatalf("weight = %d, want %d", got, c.wantWeight)
 				}
 			})
 		}
