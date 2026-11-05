@@ -4,7 +4,7 @@
 //! Stylus user programs, hosted as coroutines beside replay's own.
 //!
 //! Each program call becomes a [`StylusCoroutine`]. Its hostios are served by [`host`] through
-//! a [`HostioInfo`] view over the instance's [`StylusEnv`]. Whenever a hostio needs chain
+//! an [`InstanceView`] over the instance's [`StylusEnv`]. Whenever a hostio needs chain
 //! state, the [`ReplayRequestor`] posts an [`EvmRequest`] on the shared [`EvmChannel`] and
 //! suspends the coroutine; replay answers with an [`EvmResponse`] and resumes it.
 
@@ -16,5 +16,5 @@ mod requestor;
 
 pub use channel::{EvmChannel, EvmRequest, EvmResponse};
 pub use coroutine::{EntrypointResult, ResumeInput, StylusCoroutine, Suspend};
-pub use env::{HostioInfo, StylusEnv};
+pub use env::{InstanceView, StylusEnv};
 pub use requestor::ReplayRequestor;
