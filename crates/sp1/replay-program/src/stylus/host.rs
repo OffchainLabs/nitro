@@ -67,12 +67,19 @@ impl UserHost<VecReader> for InstanceView<'_> {
     }
 
     fn read_slice(&self, ptr: GuestPtr, len: u32) -> Result<Vec<u8>, Self::MemoryErr> {
+        let view = self.view();
+        // Bounds-check before reserving: `len` is guest-controlled, and reserving first would
+        // let a program demand gigabytes of heap for a read that must fail anyway.
+        if u64::from(ptr).saturating_add(u64::from(len)) > view.data_size() {
+            return Err(MemoryAccessError::HeapOutOfBounds);
+        }
+
         let len = len as usize;
         let mut data: Vec<MaybeUninit<u8>> = Vec::with_capacity(len);
         // SAFETY: read_uninit fills all available space
         unsafe {
             data.set_len(len);
-            self.view().read_uninit(ptr.into(), &mut data)?;
+            view.read_uninit(ptr.into(), &mut data)?;
             Ok(mem::transmute::<Vec<MaybeUninit<u8>>, Vec<u8>>(data))
         }
     }
