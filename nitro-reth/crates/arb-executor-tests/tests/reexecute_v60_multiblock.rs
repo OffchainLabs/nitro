@@ -2,9 +2,8 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! Multi-block re-execution parity for the v60 StartBlock InternalTx.
 //!
-//! Mirrors the `re-execute` chunk loop: one `State` reused across several
-//! blocks, `executor_for_block` + `execute_block` per block, with
-//! `merge_transitions(PlainState)` between. Every block's StartBlock
+//! Mirrors the `re-execute` chunk loop: one `batch_executor` reused across
+//! several blocks, `execute_one` per block. Every block's StartBlock
 //! InternalTx re-touches the ArbOS state account (new L1 block number) and
 //! writes a fresh EIP-2935 history entry. The test asserts each block's
 //! writes land in the committed bundle — the across-block accumulation that
@@ -30,7 +29,7 @@ use arb_storage::{ARBOS_STATE_ADDRESS, set_account_code, set_account_nonce, writ
 use arb_test_utils::ArbosHarness;
 use arbos::{header::compute_arbos_mixhash, internal_tx::encode_start_block};
 use reth_chainspec::ChainSpec;
-use reth_evm::{ConfigureEvm, block::BlockExecutor};
+use reth_evm::{ConfigureEvm, execute::Executor};
 use reth_primitives_traits::{RecoveredBlock, SealedBlock};
 use revm::database::states::bundle_state::BundleRetention;
 
@@ -145,6 +144,7 @@ fn reexecute_v60_multiblock_persists_each_start_block() {
     let chain_spec: Arc<ChainSpec> = Arc::new(ChainSpec::default());
     let cfg = ArbEvmConfig::new(chain_spec);
 
+    let mut executor = cfg.batch_executor(harness.state());
     let mut parent_hash = B256::repeat_byte(0x11);
     let mut expected_eip2935: Vec<(u64, B256)> = Vec::new();
     let mut last_l1 = 0u64;
@@ -159,17 +159,7 @@ fn reexecute_v60_multiblock_persists_each_start_block() {
         let block_hash = sealed.hash();
         let recovered = RecoveredBlock::try_recover_sealed(sealed).expect("recover");
 
-        {
-            let executor = cfg
-                .executor_for_block(harness.state(), recovered.sealed_block())
-                .expect("executor_for_block");
-            executor
-                .execute_block(recovered.transactions_recovered())
-                .expect("execute_block");
-        }
-        harness
-            .state()
-            .merge_transitions(BundleRetention::PlainState);
+        executor.execute_one(&recovered).expect("execute_one");
 
         // EIP-2935 records the parent hash under (l2_block - 1) % window.
         let slot = (l2_block - 1) % HISTORY_SERVE_WINDOW;
@@ -177,10 +167,12 @@ fn reexecute_v60_multiblock_persists_each_start_block() {
         parent_hash = block_hash;
     }
 
+    let state = executor.into_state();
+
     // After the whole batch, every block's EIP-2935 entry must be present in
     // the committed bundle (later blocks must not corrupt earlier writes).
     for (slot, hash) in &expected_eip2935 {
-        let got = read_bundle_slot(harness.state(), HISTORY_STORAGE_ADDRESS, U256::from(*slot));
+        let got = read_bundle_slot(&state, HISTORY_STORAGE_ADDRESS, U256::from(*slot));
         assert_eq!(
             got,
             U256::from_be_bytes(hash.0),
@@ -191,7 +183,7 @@ fn reexecute_v60_multiblock_persists_each_start_block() {
     // The ArbOS recorded L1 height is re-touched every block; the bundle must
     // hold the final value, not a stale or dropped one.
     let arbos_l1 = read_bundle_slot(
-        harness.state(),
+        &state,
         ARBOS_STATE_ADDRESS,
         U256::from_be_bytes(ARBOS_L1_BLOCK_SLOT.0),
     );

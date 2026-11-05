@@ -14,6 +14,7 @@ mod common;
 
 use alloy_evm::precompiles::DynPrecompile;
 use alloy_primitives::{B256, U256};
+use arb_chainspec::ARBITRUM_ONE_NITRO_GENESIS_BLOCK;
 use arb_precompiles::create_nodeinterface_precompile;
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
@@ -50,10 +51,13 @@ fn nitro_genesis_block_returns_stored_value() {
         .storage(
             ARBOS_STATE_ADDRESS,
             root_slot(GENESIS_BLOCK_NUM_OFFSET),
-            U256::from(22_207_817_u64),
+            U256::from(ARBITRUM_ONE_NITRO_GENESIS_BLOCK),
         )
         .call(nodeinterface, &calldata("nitroGenesisBlock()", &[]));
-    assert_eq!(decode_u256(run.output()), U256::from(22_207_817_u64));
+    assert_eq!(
+        decode_u256(run.output()),
+        U256::from(ARBITRUM_ONE_NITRO_GENESIS_BLOCK)
+    );
 }
 
 // ======================================================================

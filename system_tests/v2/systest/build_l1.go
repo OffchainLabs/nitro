@@ -85,13 +85,12 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 }
 
 // buildL1L2Node brings up an L1 parent chain, deploys the rollup, and starts a
-// sequencer L2 wired to it, filling e.L1 and e.L2. overrides gains the
-// pre-builds' config mutators, which the followers apply too.
-func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
+// sequencer L2 wired to it, filling e.L1 and e.L2.
+func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
-	chainConfig := chainConfigFor(t, spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, overrides)
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
@@ -118,11 +117,11 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 		return addresses
 	}
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
+	e.startPreBuilds(ctx, overrides.preBuilds, l2Info)
 	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL1Test(), addresses)
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL1Test(), addresses)
 	// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
 	// unreliable on Amsterdam.
 	if l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
@@ -154,7 +153,7 @@ func buildL1L2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrid
 	if overrides.coordinator != nil {
 		e.WaitForChosenSequencer(l2Handle)
 	}
-	becomeChainOwner(t, ctx, spec, l2Handle.Client, l2Handle.Info)
+	becomeChainOwner(t, ctx, spec, chainConfig, l2Handle.Client, l2Handle.Info)
 
 	e.L2 = l2Handle
 

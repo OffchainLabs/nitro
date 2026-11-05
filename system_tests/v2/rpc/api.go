@@ -42,7 +42,7 @@ var ipcPath = filepath.Join(os.TempDir(), fmt.Sprintf("systest-ipc-%d.ipc", os.G
 var hungListener = sync.OnceValues(testhelpers.FreeTCPPortListener)
 
 func init() {
-	systest.Test(testRunClassicRedirectURLNotLeaked, systest.WithStateScheme(systest.StateSchemeHash),
+	systest.Test(testRunClassicRedirectURLNotLeaked,
 		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			listener, err := hungListener()
 			if err != nil {
@@ -59,7 +59,7 @@ func init() {
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath }))
+		systest.WithSequencer(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath })))
 	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
 	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,

@@ -43,7 +43,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | L1 timestamp | `env.L1.AdvanceTime(d)` |
 | The wall clock passes t, for a component no control reaches | `env.WaitForWallClock(t)` |
 | Concurrent workers | `env.Group()`, then `Wait()` |
-| A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)` |
+| A log line | `WithLogCapture(level)`, then `env.WaitForLog(pattern)`, or `env.LogCursor().WaitForLog(pattern)` for a line after a given point |
 
 A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` on its line:
 

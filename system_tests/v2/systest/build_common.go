@@ -64,9 +64,7 @@ type overrides struct {
 	Followers    []nodeSpec
 	L3Followers  []nodeSpec
 	preBuilds    []preBuilder
-	// preBuilt holds what each of preBuilds returned.
-	preBuilt    map[any]any
-	coordinator *coordinatorSpec
+	coordinator  *coordinatorSpec
 }
 
 // buildNode constructs the node layout selected by e.Spec.Topology and e.Spec.L3
@@ -84,9 +82,9 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	t.Helper()
 	switch e.Spec.Topology {
 	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, &overrides)
+		return buildL2Node(t, ctx, e, overrides)
 	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, &overrides)
+		return buildL1L2Node(t, ctx, e, overrides)
 	case TopologyMultiNode:
 		return buildMultiNodeStack(t, ctx, e, overrides)
 	default:
@@ -95,22 +93,21 @@ func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides override
 	}
 }
 
-// buildL2Node spins up the sequencer of a test with no parent chain. overrides gains
-// the pre-builds' config mutators, which the followers apply too.
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
+// buildL2Node spins up the sequencer of a test with no parent chain.
+func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
 	t.Helper()
 	spec := e.Spec
 
 	rb := rollbackGuard{e: e}
 	defer rb.run()
 
-	chainConfig := chainConfigFor(t, spec, *overrides)
+	chainConfig := chainConfigFor(t, spec, overrides)
 	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
+	e.startPreBuilds(ctx, overrides.preBuilds, l2Info)
 	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+		overrides.coordinator.writePriorities(e, coordinatorMembers(overrides))
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL2Test(), nil)
+	cfg, addressFilter := configureSequencer(t, e, spec, overrides, arbnode.ConfigDefaultL2Test(), nil)
 	h := &L2Handle{
 		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
 		addressFilter: addressFilter,
@@ -125,7 +122,7 @@ func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides
 	if overrides.coordinator != nil {
 		e.WaitForChosenSequencer(h)
 	}
-	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
+	becomeChainOwner(t, ctx, spec, chainConfig, h.Client, h.Info)
 	e.L2 = h
 
 	rb.commit()
@@ -525,8 +522,9 @@ func nodeClients(t *testing.T, stack *node.Node, rpc bool) (client, httpClient, 
 }
 
 // becomeChainOwner makes the Owner account a chain owner — required by most
-// tests. No-op when the spec opts out via WithoutChainOwner.
-func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethclient.Client, l2Info *arbtest.BlockchainTestInfo) {
+// tests. From ArbOS 70 it also makes Owner a Stylus activator. No-op when the
+// spec opts out via WithoutChainOwner.
+func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, chainConfig *params.ChainConfig, client *ethclient.Client, l2Info *arbtest.BlockchainTestInfo) {
 	t.Helper()
 	if spec.SkipChainOwner {
 		return
@@ -539,6 +537,20 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 	tx, err := arbDebug.BecomeChainOwner(&debugAuth)
 	if err != nil {
 		t.Fatalf("BecomeChainOwner: %v", err)
+	}
+	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
+		t.Fatal(err)
+	}
+	if chainConfig.ArbitrumChainParams.InitialArbOSVersion < params.ArbosVersion_70 {
+		return
+	}
+	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, client)
+	if err != nil {
+		t.Fatalf("NewArbOwner: %v", err)
+	}
+	tx, err = arbOwner.AddWasmActivator(&debugAuth, debugAuth.From)
+	if err != nil {
+		t.Fatalf("AddWasmActivator: %v", err)
 	}
 	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
 		t.Fatal(err)
