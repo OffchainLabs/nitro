@@ -1,0 +1,113 @@
+[
+  {
+    "name": "empty",
+    "input_hex": "",
+    "blob_keccaks": [
+      "cad4ae5d7dd503fbdc1bd0289253748799e658ccc9fce1bcebf8eb65734a2632"
+    ]
+  },
+  {
+    "name": "byte_00",
+    "input_hex": "00",
+    "blob_keccaks": [
+      "6387d10d3fe6d4fcb51c9f9caf0c34f88526afc3d0c6a2b80adfceeea2b4a701"
+    ]
+  },
+  {
+    "name": "byte_7f",
+    "input_hex": "7f",
+    "blob_keccaks": [
+      "4eb07a31b559be328b10a481f8156e603db48ff02bb6c25026d56e3984f04df7"
+    ]
+  },
+  {
+    "name": "byte_80",
+    "input_hex": "80",
+    "blob_keccaks": [
+      "142f5879326f29762ae5e0bc6ca095b93854dd65f873eaebc618a0dd6e40ef2b"
+    ]
+  },
+  {
+    "name": "len_31",
+    "generated": {
+      "seed": 31,
+      "len": 31
+    },
+    "blob_keccaks": [
+      "c827ab74d69946f64efd6c5c7826ac7884a1d613f964a5e48d8ac8c7484ec435"
+    ]
+  },
+  {
+    "name": "len_32",
+    "generated": {
+      "seed": 32,
+      "len": 32
+    },
+    "blob_keccaks": [
+      "04691d9154da6c655fd7cee6fd231e0d8e3290ebb95fbaf6cae09b6c71f0b243"
+    ]
+  },
+  {
+    "name": "len_55",
+    "generated": {
+      "seed": 55,
+      "len": 55
+    },
+    "blob_keccaks": [
+      "a89b94ce651f7cec3856917a523253aaae9a302d17d9c8f55b9e26bac830d912"
+    ]
+  },
+  {
+    "name": "len_56",
+    "generated": {
+      "seed": 56,
+      "len": 56
+    },
+    "blob_keccaks": [
+      "890a80b8eed3188514250204538a1b61cfa6ecece5be88a29a4788c01e64221d"
+    ]
+  },
+  {
+    "name": "random_10000",
+    "generated": {
+      "seed": 10000,
+      "len": 10000
+    },
+    "blob_keccaks": [
+      "7c807819cd9686d425af9ed6df509ae90249d99b6ccc38a18411d72d65760aee"
+    ]
+  },
+  {
+    "name": "one_blob_exactly",
+    "generated": {
+      "seed": 130044,
+      "len": 130044
+    },
+    "blob_keccaks": [
+      "49b64fd94e12a29eb393a6b35f9d0c6b680970eff5a1996a351063d3aa424895"
+    ]
+  },
+  {
+    "name": "spills_to_two_blobs",
+    "generated": {
+      "seed": 130045,
+      "len": 130045
+    },
+    "blob_keccaks": [
+      "2c9fd671e79b2a2b8c73d541c9858c40c33627a37853dc28caf642c6e601270b",
+      "8d2d76ce34bd53451d1757dd93c02b15dd255dd8627f78c76ace509212b1778d"
+    ]
+  },
+  {
+    "name": "three_blobs",
+    "generated": {
+      "seed": 300000,
+      "len": 300000
+    },
+    "blob_keccaks": [
+      "f25ba9d5b0cd1d32dbc5d507d8a7b055ea5db9b52a9b94359c1fddccb814f33a",
+      "94d3ea7665ee4e13416a6048c831c3e35463cc7ce4d3a700c3a54423707c5733",
+      "531a0810857d826ce18cd5624089904e0e39dc7b177f9d443c188cf2210f51ff"
+    ]
+  }
+]

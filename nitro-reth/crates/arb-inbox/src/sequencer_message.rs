@@ -44,7 +44,7 @@ const KNOWN_HEADER_BITS: u8 = ANYTRUST_FLAG
     | ANYTRUST_TREE_FLAG
     | L1_AUTHENTICATED_FLAG
     | ZEROHEAVY_FLAG
-    | BLOB_HASHES_FLAG
+    | BLOB_HASHES_BYTE
     | DACERT_FLAG;
 
 #[derive(Clone, Debug, Default)]
@@ -225,7 +225,7 @@ fn is_zeroheavy(b: u8) -> bool {
 }
 
 fn is_blob_hashes(b: u8) -> bool {
-    has_bits(b, BLOB_HASHES_FLAG)
+    has_bits(b, BLOB_HASHES_BYTE)
 }
 
 fn is_dacert(b: u8) -> bool {
@@ -258,12 +258,12 @@ mod tests {
         assert!(is_l1_authenticated(L1_AUTHENTICATED_FLAG));
         assert!(is_anytrust(ANYTRUST_FLAG));
         assert!(is_zeroheavy(ZEROHEAVY_FLAG));
-        assert!(is_blob_hashes(BLOB_HASHES_FLAG));
+        assert!(is_blob_hashes(BLOB_HASHES_BYTE));
         assert!(is_dacert(DACERT_FLAG));
         assert!(is_brotli(BROTLI_HEADER_BYTE));
         assert!(is_known_header_byte(BROTLI_HEADER_BYTE));
         // A blob-hashes byte is L1-authenticated but still a known header byte.
-        assert!(is_known_header_byte(BLOB_HASHES_FLAG));
+        assert!(is_known_header_byte(BLOB_HASHES_BYTE));
         // An L1-authenticated byte with an unknown low bit is not recognised.
         assert!(!is_known_header_byte(L1_AUTHENTICATED_FLAG | 0x02));
     }
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn da_header_byte_without_reader_is_unsupported() {
         // A DA header byte with no registered reader is rejected.
-        for byte in [ANYTRUST_FLAG, BLOB_HASHES_FLAG, DACERT_FLAG] {
+        for byte in [ANYTRUST_FLAG, BLOB_HASHES_BYTE, DACERT_FLAG] {
             let data = frame([0; 5], &[byte]);
             let result = SequencerMessage::parse(&data, 9, B256::ZERO, usize::MAX, &no_da());
             assert!(
