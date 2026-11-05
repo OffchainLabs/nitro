@@ -344,7 +344,8 @@ type L2Handle struct {
 
 	// boot is nil on the external follower.
 	boot *nodeBoot
-	// externalCfg holds the external follower's config. That node has no boot to read it from.
+	// externalCfg holds the external follower's config. That node doesn't have a `boot` to read
+	// it from.
 	externalCfg *NodeConfig
 
 	stopMu sync.Mutex
@@ -441,8 +442,8 @@ func (h *L2Handle) FeedURL() string {
 	return fmt.Sprintf("ws://%s/feed", h.consensus.BroadcastServer.ListenerAddr())
 }
 
-// Config returns a copy of the configuration this node runs with, whose Stack
-// shares its slices with the node's. Exec is nil on an external execution client.
+// Config returns a copy of the configuration that this node runs with, whose `Stack`
+// shares its slices with the node's. `Exec` is nil on an external execution client.
 func (h *L2Handle) Config() NodeConfig {
 	src := h.externalCfg
 	if h.boot != nil {
