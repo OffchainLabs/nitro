@@ -13,19 +13,14 @@ permissions:
 
 jobs:
   # The public mirror runs the same tests. Its alerts would duplicate these.
-  l1-forks:
-    if: github.repository == 'OffchainLabs/nitro-private'
-    uses: ./.github/workflows/_l1-forks.yml
-    secrets: inherit
-
   flaky:
-    needs: l1-forks
+    if: github.repository == 'OffchainLabs/nitro-private'
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
-      run-name: flaky-${{ needs.l1-forks.outputs.default }}
+      run-name: flaky-amsterdam
       display-name: flaky
-      l1-fork: ${{ needs.l1-forks.outputs.default }}
+      l1-fork: amsterdam
       run-flaky: true
 
   # The flaky leg's steps can't fail the leg. This job fails the run on a broken test instead.
@@ -64,7 +59,7 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [l1-forks, flaky, report]
+    needs: [flaky, report]
     runs-on: ubuntu-4
     timeout-minutes: 10
     if: ${{ failure() && github.event_name == 'schedule' }}

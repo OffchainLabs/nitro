@@ -169,6 +169,7 @@ func testRunProgramMemory(env *systest.Env) {
 	memory := env.L2.DeployWasm("Owner", systest.WatProgram("memory"))
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	growCall := env.L2.DeployWasm("Owner", systest.WatProgram("grow/grow-and-call"))
+	env.L2.AllowActivation(growCall)
 	growFixed := env.L2.DeployWasm("Owner", systest.WatProgram("grow/fixed"))
 	memWrite := env.L2.DeployWasm("Owner", systest.WatProgram("grow/mem-write"))
 	send := func(to common.Address, value *big.Int, data []byte) *types.Receipt {
