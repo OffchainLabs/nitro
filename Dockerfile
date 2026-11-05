@@ -124,7 +124,7 @@ RUN PATH="$PATH:/usr/local/go/bin" NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-wa
 
 # rust-toolchain.toml picks the Rust toolchain. A rust: tag at any other version
 # makes rustup download a second toolchain.
-FROM rust:1.93.0-slim-bookworm AS prover-header-builder
+FROM rust:1.99.1-slim-bookworm AS prover-header-builder
 WORKDIR /workspace
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install
@@ -147,7 +147,7 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-prover-header
 FROM scratch AS prover-header-export
 COPY --from=prover-header-builder /workspace/target/include/ /include/
 
-FROM rust:1.93.0-slim-bookworm AS prover-builder
+FROM rust:1.99.1-slim-bookworm AS prover-builder
 WORKDIR /workspace
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install
@@ -432,7 +432,7 @@ USER user
 #   Rust: [profile.stripped] in arbitrator/Cargo.toml (strip = symbols)
 # ---------------------------------------------------------------------------
 
-FROM rust:1.93.0-slim-bookworm AS prover-builder-stripped
+FROM rust:1.99.1-slim-bookworm AS prover-builder-stripped
 WORKDIR /workspace
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install

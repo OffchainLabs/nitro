@@ -16,6 +16,7 @@ homepage = "https://arbitrum.io"
 license = "BSL"
 publish = false
 repository = "https://github.com/OffchainLabs/nitro.git"
+# SP1 builds these crates with its Rust 1.93 toolchain.
 rust-version = "1.93"
 
 [workspace.dependencies]

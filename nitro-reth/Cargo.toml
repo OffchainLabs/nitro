@@ -46,7 +46,7 @@ authors = ["0xBloctopus", "Offchain Labs"]
 edition = "2024"
 license = "BUSL-1.1"
 repository = "https://github.com/OffchainLabs/arbitrum-reth"
-rust-version = "1.95"
+rust-version = "1.99"
 version = "0.1.5"
 
 [workspace.dependencies]
@@ -231,8 +231,8 @@ rustc-hash = { version = "2.1" }
 rayon = { version = "1.11" }
 clap = { version = "4" }
 comfy-table = { version = "7", default-features = false }
-async-trait = { version = "0.1.68" }
-eyre = { version = "0.6" }
+async-trait = { version = "0.1.92" }
+eyre = { version = "0.6.14" }
 anyhow = { version = "1" }
 derive_more = { version = "2" }
 bytes = { version = "1" }
