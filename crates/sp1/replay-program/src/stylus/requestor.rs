@@ -8,57 +8,58 @@ use arbutil::evm::{
     req::RequestHandler,
 };
 
-use super::{CothreadInput, CothreadYield, MessageFromCothread, MessageQueue, MessageToCothread};
+use super::{EvmChannel, EvmRequest, EvmResponse, ResumeInput, Suspend};
 use crate::yielder::Yielder;
 
-pub struct CothreadRequestor {
-    queue: Arc<Mutex<MessageQueue>>,
-    yielder: Option<Yielder<CothreadInput, CothreadYield>>,
+/// Serves a stylus program's EVM API calls by handing them to replay: it posts the request on
+/// the channel, suspends the coroutine, and wakes up holding the response.
+pub struct ReplayRequestor {
+    channel: Arc<Mutex<EvmChannel>>,
+    yielder: Option<Yielder<ResumeInput, Suspend>>,
 }
 
-impl CothreadRequestor {
-    pub fn new(queue: Arc<Mutex<MessageQueue>>) -> Self {
+impl ReplayRequestor {
+    pub fn new(channel: Arc<Mutex<EvmChannel>>) -> Self {
         Self {
-            queue,
+            channel,
             yielder: None,
         }
     }
 
-    pub fn set_yielder(&mut self, yielder: Yielder<CothreadInput, CothreadYield>) {
+    pub fn set_yielder(&mut self, yielder: Yielder<ResumeInput, Suspend>) {
         assert!(self.yielder.is_none());
         self.yielder = Some(yielder);
     }
 
-    pub fn send_from_cothread(&mut self, msg: MessageFromCothread) {
-        self.queue.lock().expect("lock").send_from_cothread(msg);
+    pub fn post_request(&mut self, req: EvmRequest) {
+        self.channel.lock().expect("lock").post_request(req);
     }
 
-    fn wait_next_message(&mut self) -> MessageToCothread {
-        self.read_response().unwrap_or_else(|| {
-            self.yielder.as_ref().unwrap().suspend(None);
-            self.read_response()
-                .expect("cothread resumed without a response")
+    fn await_response(&mut self) -> EvmResponse {
+        self.take_response().unwrap_or_else(|| {
+            self.yielder.as_ref().unwrap().suspend(Suspend::EvmRequest);
+            self.take_response()
+                .expect("coroutine resumed without a response")
         })
     }
 
-    fn read_response(&self) -> Option<MessageToCothread> {
-        self.queue.lock().expect("lock").read_to_cothread()
+    fn take_response(&self) -> Option<EvmResponse> {
+        self.channel.lock().expect("lock").take_response()
     }
 }
 
-impl RequestHandler<VecReader> for CothreadRequestor {
+impl RequestHandler<VecReader> for ReplayRequestor {
     fn request(
         &mut self,
         req_type: EvmApiMethod,
         req_data: impl AsRef<[u8]>,
     ) -> (Vec<u8>, VecReader, Gas) {
-        let msg = MessageFromCothread {
+        self.post_request(EvmRequest {
             req_type: req_type as u32 + EVM_API_METHOD_REQ_OFFSET,
             req_data: req_data.as_ref().to_vec(),
-        };
-        self.send_from_cothread(msg);
+        });
 
-        let res = self.wait_next_message();
+        let res = self.await_response();
         (res.result, VecReader::new(res.raw_data), res.cost)
     }
 }
@@ -69,25 +70,25 @@ mod tests {
 
     use super::*;
 
-    /// The response is pre-queued because there is no event loop to answer a suspend: without
+    /// The response is pre-posted because there is no event loop to answer a suspend: without
     /// it, `request` would try to yield. The test covers tagging and unpacking, not scheduling.
     #[test]
-    fn requestor_round_trips_through_the_queue() {
-        let queue = MessageQueue::new();
-        queue.lock().unwrap().send_to_cothread(MessageToCothread {
+    fn requestor_round_trips_through_the_channel() {
+        let channel = EvmChannel::new();
+        channel.lock().unwrap().post_response(EvmResponse {
             result: vec![42],
             raw_data: vec![1, 2, 3],
             cost: Gas(5),
         });
 
-        let mut requestor = CothreadRequestor::new(queue.clone());
+        let mut requestor = ReplayRequestor::new(channel.clone());
         let (result, reader, cost) = requestor.request(EvmApiMethod::GetBytes32, [8u8]);
 
         assert_eq!(result, vec![42]);
         assert_eq!(reader.slice(), &[1, 2, 3]);
         assert_eq!(cost, Gas(5));
 
-        let sent = queue.lock().unwrap().peek_from_cothread().unwrap();
+        let sent = channel.lock().unwrap().peek_request().unwrap();
         assert_eq!(
             sent.req_type,
             EvmApiMethod::GetBytes32 as u32 + EVM_API_METHOD_REQ_OFFSET
