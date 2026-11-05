@@ -29,10 +29,10 @@ func CoordinatorSwitchTo(r *PreBuild[*Redis]) CoordinatorOption {
 
 // WithSeqCoordinator puts env.L2 and every Sequences follower behind a
 // sequencer coordinator on r's instance. Priorities follow build order, with
-// env.L2 first, until env.SetCoordinatorPriorities replaces them. The build
-// returns once env.L2 is chosen.
+// `env.L2` first, until `env.SetCoordinatorPriorities` replaces them. The build
+// returns once `env.L2` is chosen.
 //
-// Each member's MyUrl is its IPC socket, so a standby forwards transactions to
+// Each member's `MyUrl` is its IPC socket, so a standby forwards transactions to
 // the chosen sequencer.
 //
 // The option registers r and any CoordinatorSwitchTo instance as pre-builds.
@@ -83,7 +83,7 @@ func (e *Env) WaitForChosenSequencer(h *L2Handle) {
 func (e *Env) coordinatorURL(name string) string {
 	e.t.Helper()
 	if e.coordinatorDir == "" {
-		// Under t.TempDir, a long scenario name puts the socket path past macOS's 104-byte limit.
+		// Under `t.TempDir`, a long scenario name puts the socket path past macOS's 104-byte limit.
 		dir, err := os.MkdirTemp("", "coord")
 		e.Require(err, "creating the coordinator socket directory")
 		e.t.Cleanup(func() { _ = os.RemoveAll(dir) })
