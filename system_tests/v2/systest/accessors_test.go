@@ -177,3 +177,42 @@ func TestL2HandleArbOSVersion(t *testing.T) {
 		t.Fatalf("ArbOSVersion = %d, want 51", got)
 	}
 }
+
+func TestEnvNamesTheNodeAHookReadsBeforeItStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		read func(*Env)
+		want string
+	}{
+		{"InitialArbOSVersion", func(e *Env) { e.InitialArbOSVersion() }, "env.L2 isn't built yet"},
+		{"StateScheme", func(e *Env) { e.StateScheme() }, "env.L2 isn't built yet"},
+		{"ChainConfig", func(e *Env) { e.ChainConfig() }, "env.L2 isn't built yet"},
+		{"Follower", func(e *Env) { e.Follower() }, "follower isn't built yet"},
+	} {
+		errs := recordFailures(func(e *Env) {
+			e.Spec.Topology = TopologyMultiNode
+			e.setBuilding(true)
+			tc.read(e)
+		})
+		if len(errs) != 1 || !strings.Contains(errs[0], tc.want) || !strings.Contains(errs[0], hookScope) {
+			t.Errorf("%s during the build: failures = %q, want one saying %q", tc.name, errs, tc.want)
+		}
+	}
+	if errs := recordFailures(func(e *Env) { e.Follower() }); len(errs) != 1 || !strings.Contains(errs[0], "systest.WithFollower()") {
+		t.Errorf("Follower on a run without followers: failures = %q, want one naming WithFollower", errs)
+	}
+}
+
+func TestEnvRunAccessorsReturnAfterTeardown(t *testing.T) {
+	e := envWithBoot(t)
+	e.dead = true
+	returned := make(chan bool, 1)
+	go func() {
+		defer func() { returned <- false }()
+		e.ChainConfig()
+		returned <- true
+	}()
+	if !<-returned {
+		t.Fatal("ChainConfig stopped its goroutine on a dead env whose sequencer exists")
+	}
+}

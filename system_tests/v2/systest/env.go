@@ -94,6 +94,10 @@ type Env struct {
 	preBuilt map[any]any
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
+	// coordinator is nil unless the test uses `WithSeqCoordinator`.
+	coordinator *coordinatorSpec
+	// coordinatorDir holds the coordinator members' IPC sockets.
+	coordinatorDir string
 
 	// checking makes a failed assertion leave Ctx live, so the checks after it still run.
 	checking bool
@@ -109,6 +113,12 @@ func (e *Env) setChecking(c bool) {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	e.checking = c
+}
+
+func (e *Env) isBuilding() bool {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	return e.building
 }
 
 func (e *Env) setBuilding(b bool) {
@@ -315,11 +325,15 @@ func (e *Env) Followers() []*L2Handle {
 
 // InitialArbOSVersion returns the ArbOS version the chain started on, defaults included.
 func (e *Env) InitialArbOSVersion() uint64 {
+	e.t.Helper()
+	e.requireL2()
 	return e.L2.boot.chainCfg.ArbitrumChainParams.InitialArbOSVersion
 }
 
 // StateScheme returns the state scheme the sequencer runs on, defaults included.
 func (e *Env) StateScheme() StateScheme {
+	e.t.Helper()
+	e.requireL2()
 	return StateScheme(e.L2.boot.execCfg.Caching.StateScheme)
 }
 
@@ -333,6 +347,8 @@ func (e *Env) ValidatorKind() ValidatorKind {
 
 // ChainConfig returns a copy of the L2 chain config the run built.
 func (e *Env) ChainConfig() *params.ChainConfig {
+	e.t.Helper()
+	e.requireL2()
 	return cloneConfig(e.L2.boot.chainCfg)
 }
 
@@ -347,7 +363,11 @@ func (e *Env) WaitForFollowersSync() {
 // requireFollower fails the scenario if it has no follower node.
 func (e *Env) requireFollower() {
 	e.t.Helper()
-	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower()")
+	msg := "follower helper called on a scenario without followers; register it with systest.WithFollower()"
+	if e.isBuilding() && e.Spec.Topology == TopologyMultiNode {
+		msg = "follower isn't built yet. " + hookScope
+	}
+	e.NotEmpty(e.L2Followers, msg)
 }
 
 // waitFollowersSynced blocks until every follower executes the sequencer's
@@ -368,7 +388,8 @@ func (e *Env) waitFollowersSynced() error {
 	for _, f := range e.L2Followers {
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
-		ingested, unsubscribe := f.consensus.TxStreamer.SubscribeMessageCount()
+		heads, unsubscribeHeads := f.subscribeHeads(e.Ctx)
+		ingested, unsubscribeIngested := f.consensus.TxStreamer.SubscribeMessageCount()
 		behind := false
 		// An external follower reads its head over RPC, so a failed read is
 		// reported at the deadline rather than failing the wait.
@@ -379,7 +400,7 @@ func (e *Env) waitFollowersSynced() error {
 		err := e.await(waitSpec{
 			node:    f.name,
 			desc:    fmt.Sprintf("to execute %d sequencer messages", target),
-			signals: []<-chan struct{}{ingested},
+			signals: []<-chan struct{}{heads, ingested},
 			check: func() (bool, string, error) {
 				behind = false
 				var ingestedCount, processed arbutil.MessageIndex
@@ -414,7 +435,8 @@ func (e *Env) waitFollowersSynced() error {
 				return e.L1.commitEmptyBlock(ctx)
 			},
 		})
-		unsubscribe()
+		unsubscribeIngested()
+		unsubscribeHeads()
 		if err != nil && readErr != nil {
 			return fmt.Errorf("%w (last read error: %w)", err, readErr)
 		}
@@ -551,6 +573,19 @@ func (e *Env) LookupL2Tx(l1Receipt *types.Receipt) *types.Transaction {
 	}
 	e.Len(submissionTxs, 1, "LookupL2Tx: expected exactly 1 submission tx")
 	return submissionTxs[0]
+}
+
+const hookScope = "A node's Config and WithNodeConfig hooks run before it starts and see only the nodes built before it: env.L1, env.L2, each follower in WithFollower order, then env.L3 and its followers."
+
+// requireL2 fails the scenario when `env.L2` isn't built yet. Calling it from the sequencer's
+// own hooks always fails, because they run before `env.L2` is set.
+func (e *Env) requireL2() {
+	e.t.Helper()
+	// `e.NotNil` isn't used because it would stop the goroutine on a dead env even when it
+	// passes.
+	if e.L2 == nil {
+		e.Fail("env.L2 isn't built yet. " + hookScope)
+	}
 }
 
 // requireL1 fails the scenario with a clear message if it lacks a parent chain.
