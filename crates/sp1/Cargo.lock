@@ -3951,6 +3951,7 @@ dependencies = [
  "bytes",
  "caller-env",
  "corosensei",
+ "eyre",
  "hex",
  "once_cell",
  "prover",
@@ -3958,6 +3959,7 @@ dependencies = [
  "replay-io",
  "sp1-zkvm",
  "thiserror 1.0.63",
+ "user-host-trait",
  "validation",
  "wasmer",
  "wasmer-vm",
@@ -6354,6 +6356,17 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "user-host-trait"
+version = "0.1.0"
+dependencies = [
+ "arbutil",
+ "caller-env",
+ "eyre",
+ "prover",
+ "ruint2",
 ]
 
 [[package]]
