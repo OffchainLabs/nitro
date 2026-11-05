@@ -31,13 +31,16 @@ impl ReplayRequestor {
         self.yielder = Some(yielder);
     }
 
-    pub fn post_request(&mut self, req: EvmRequest) {
-        self.channel.lock().expect("lock").post_request(req);
+    fn post_request(&mut self, request: EvmRequest) {
+        self.channel.lock().expect("lock").post_request(request);
     }
 
     fn await_response(&mut self) -> EvmResponse {
         self.take_response().unwrap_or_else(|| {
-            self.yielder.as_ref().unwrap().suspend(Suspend::EvmRequest);
+            self.yielder
+                .as_ref()
+                .expect("yielder is set before the entrypoint runs")
+                .suspend(Suspend::EvmRequest);
             self.take_response()
                 .expect("coroutine resumed without a response")
         })
@@ -59,8 +62,12 @@ impl RequestHandler<VecReader> for ReplayRequestor {
             req_data: req_data.as_ref().to_vec(),
         });
 
-        let res = self.await_response();
-        (res.result, VecReader::new(res.raw_data), res.cost)
+        let response = self.await_response();
+        (
+            response.result,
+            VecReader::new(response.raw_data),
+            response.cost,
+        )
     }
 }
 

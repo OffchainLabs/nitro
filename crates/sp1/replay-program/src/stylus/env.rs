@@ -59,9 +59,9 @@ impl StylusEnv {
 /// A hostio's view of the running instance: the env plus the memory and store borrows needed
 /// to read and write guest memory. This is what serves the `UserHost` methods.
 pub struct InstanceView<'a> {
-    pub env: &'a mut StylusEnv,
-    pub memory: Memory,
-    pub store: StoreMut<'a>,
+    env: &'a mut StylusEnv,
+    memory: Memory,
+    store: StoreMut<'a>,
 }
 
 impl<'a> InstanceView<'a> {
@@ -69,7 +69,7 @@ impl<'a> InstanceView<'a> {
     pub(crate) fn current(env: &'a mut FunctionEnvMut<'_, StylusEnv>) -> Self {
         let (env, store) = env.data_and_store_mut();
         let memory = env.memory.clone().expect("memory not set in StylusEnv");
-        InstanceView { env, memory, store }
+        Self { env, memory, store }
     }
 
     pub fn view(&self) -> MemoryView<'_> {

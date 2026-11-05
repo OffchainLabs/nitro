@@ -104,7 +104,7 @@ fn wire_meter(
     gas: u64,
 ) {
     let mut ink_global = |name: &str| {
-        let VMExtern::Global(sh) = instance
+        let VMExtern::Global(handle) = instance
             .exports
             .get_extern(name)
             .unwrap_or_else(|| panic!("global {name} not found"))
@@ -114,7 +114,7 @@ fn wire_meter(
             panic!("export {name} is not a global");
         };
         let StoreObjects::Sys(objects) = store.objects_mut();
-        sh.get(objects).vmglobal()
+        handle.get(objects).vmglobal()
     };
     let mut meter = MeterData {
         ink_left: ink_global(STYLUS_INK_LEFT),
@@ -179,7 +179,7 @@ pub struct ResumeInput {
 }
 
 impl ResumeInput {
-    pub fn new(
+    fn new(
         store: &mut Store,
         instance: &Instance,
         function_env: &mut FunctionEnv<StylusEnv>,
@@ -192,16 +192,16 @@ impl ResumeInput {
     }
 
     #[allow(clippy::mut_from_ref)]
-    pub fn store_mut(&self) -> &mut Store {
+    fn store_mut(&self) -> &mut Store {
         unsafe { &mut *(self.store as *mut _) }
     }
 
     #[allow(clippy::mut_from_ref)]
-    pub fn function_env_mut(&self) -> &mut FunctionEnv<StylusEnv> {
+    fn function_env_mut(&self) -> &mut FunctionEnv<StylusEnv> {
         unsafe { &mut *(self.function_env as *mut _) }
     }
 
-    pub fn instance(&self) -> &Instance {
+    fn instance(&self) -> &Instance {
         unsafe { &*(self.instance as *const _) }
     }
 }

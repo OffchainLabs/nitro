@@ -57,7 +57,7 @@ impl UserHost<VecReader> for InstanceView<'_> {
     }
 
     fn benchmark(&mut self) -> &mut Benchmark {
-        &mut self.env.benchmark
+        &mut self.benchmark
     }
 
     fn evm_return_data_len(&mut self) -> &mut u32 {
@@ -78,7 +78,7 @@ impl UserHost<VecReader> for InstanceView<'_> {
     fn read_fixed<const N: usize>(&self, ptr: GuestPtr) -> Result<[u8; N], Self::MemoryErr> {
         let mut data = [MaybeUninit::uninit(); N];
         self.view().read_uninit(ptr.into(), &mut data)?;
-        Ok(data.map(|x| unsafe { x.assume_init() }))
+        Ok(data.map(|byte| unsafe { byte.assume_init() }))
     }
 
     fn write_u32(&mut self, ptr: GuestPtr, x: u32) -> Result<(), Self::MemoryErr> {
@@ -217,11 +217,11 @@ fn static_call_contract(
 }
 
 fn evm_gas_left(mut env: WasmEnvMut) -> Result<u64, Escape> {
-    hostio!(env, evm_gas_left()).map(|g| g.0)
+    hostio!(env, evm_gas_left()).map(|gas| gas.0)
 }
 
 fn evm_ink_left(mut env: WasmEnvMut) -> Result<u64, Escape> {
-    hostio!(env, evm_ink_left()).map(|i| i.0)
+    hostio!(env, evm_ink_left()).map(|ink| ink.0)
 }
 
 fn console_log<T: Into<Value>>(mut env: WasmEnvMut, value: T) -> MaybeEscape {
@@ -237,12 +237,12 @@ fn null_host(_: WasmEnvMut) {}
 /// Builds a stylus program's import object; mirrors the jit host's list.
 pub(super) fn build_imports(
     store: &mut Store,
-    func_env: &FunctionEnv<StylusEnv>,
+    function_env: &FunctionEnv<StylusEnv>,
     debug_funcs: bool,
 ) -> Imports {
     macro_rules! func {
         ($func:expr_2021) => {
-            Function::new_typed_with_env(store, func_env, $func)
+            Function::new_typed_with_env(store, function_env, $func)
         };
     }
 

@@ -18,8 +18,8 @@ impl EvmChannel {
         Arc::new(Mutex::new(Self::default()))
     }
 
-    pub fn post_request(&mut self, req: EvmRequest) {
-        let previous = self.request.replace(req);
+    pub fn post_request(&mut self, request: EvmRequest) {
+        let previous = self.request.replace(request);
         assert!(previous.is_none(), "evm request still in flight");
     }
 
@@ -31,8 +31,8 @@ impl EvmChannel {
         self.request = None;
     }
 
-    pub fn post_response(&mut self, resp: EvmResponse) {
-        let previous = self.response.replace(resp);
+    pub fn post_response(&mut self, response: EvmResponse) {
+        let previous = self.response.replace(response);
         assert!(previous.is_none(), "evm response still in flight");
     }
 
