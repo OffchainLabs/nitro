@@ -522,11 +522,13 @@ func (c *SeqCoordinator) wantsLockoutRelease(ctx context.Context) error {
 	if !c.reportedWantsLockout {
 		return nil
 	}
-	current := c.RedisCoordinator()
+	c.redisCoordinatorMutex.RLock()
+	current, switchPending := c.redisCoordinator, c.newRedisCoordinator != nil && c.prevRedisCoordinator == nil
+	c.redisCoordinatorMutex.RUnlock()
 	if err := c.deleteWantsLockoutKey(ctx, current.Client); err != nil {
 		return err
 	}
-	if c.newRedisCoordinator != nil && c.newRedisCoordinator != current {
+	if switchPending {
 		if err := c.deleteWantsLockoutKey(ctx, c.newRedisCoordinator.Client); err != nil {
 			return err
 		}
