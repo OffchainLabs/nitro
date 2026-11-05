@@ -119,7 +119,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		t.Fatal(err)
 	}
 	if fp.spec.sequences && overrides.coordinator != nil {
-		overrides.coordinator.join(env, cfg.Node, fp.name)
+		overrides.coordinator.join(env, cfg, fp.name)
 	}
 	var validatorTxOpts *bind.TransactOpts
 	if fp.spec.stakes {
