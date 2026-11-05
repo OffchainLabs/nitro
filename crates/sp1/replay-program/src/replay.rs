@@ -10,7 +10,7 @@ use caller_env::{
 use corosensei::{Coroutine, Yielder, stack::DefaultStack};
 use wasmer::{
     Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
-    RuntimeError, Store, Value, imports, sys::NativeEngineExt,
+    RuntimeError, Store, imports, sys::NativeEngineExt,
 };
 
 use crate::{STACK_SIZE, host_env::HostEnv, platform, programs};
