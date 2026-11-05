@@ -101,8 +101,6 @@ impl StylusInstance {
         let debug_funcs = env.compile.debug.debug_funcs;
 
         let mut store = Store::new(Engine::headless());
-        // Wasmer reads this at run time: it gates the spec-compliant `memory.fill` and the
-        // table-size cap, so skipping it would diverge from native and jit execution.
         store.set_stylus_version(env.compile.version);
         let module = unsafe { Module::deserialize(&store, wasmu) }.expect("creating module");
         let function_env = FunctionEnv::new(&mut store, env);
