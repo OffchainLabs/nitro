@@ -3,7 +3,7 @@
 
 //! A stylus user program parked in its own coroutine, resumable by replay's event loop.
 
-use arbutil::evm::{EvmData, api::Gas};
+use arbutil::evm::{EvmData, api::Gas, req::EvmApiRequestor};
 use bytes::Bytes;
 use corosensei::{Coroutine, stack::DefaultStack};
 use prover::programs::{
@@ -18,7 +18,7 @@ use wasmer::{
 };
 use wasmer_vm::{UnwindReason, VMExtern, install_unwinder};
 
-use super::{StylusEnv, host};
+use super::{ReplayRequestor, StylusEnv, host};
 use crate::{STACK_SIZE, yielder::Yielder};
 
 /// Why a running stylus program handed control back to the event loop.
@@ -172,11 +172,11 @@ fn entrypoint_coroutine(args_len: u32) -> Coroutine<ResumeInput, Suspend, Entryp
                 function_env,
             } = input.instance_mut();
 
-            function_env
-                .as_mut(store)
-                .evm_api
-                .request_handler()
-                .set_yielder(Yielder::new(yielder));
+            let env = function_env.as_mut(store);
+            env.evm_api = Some(EvmApiRequestor::new(
+                ReplayRequestor::new(yielder),
+                env.evm_data.storage_cache_limit,
+            ));
             let unwind_yielder = Yielder::new(yielder);
             install_unwinder(Some(Box::new(move |reason| {
                 unwind_yielder.suspend(Suspend::Unwind(reason));

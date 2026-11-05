@@ -9,22 +9,10 @@ use arbutil::evm::{
 use super::{EvmRequest, ResumeInput, Suspend};
 use crate::yielder::Yielder;
 
-/// Serves a stylus program's EVM API calls by handing them to replay: it suspends the
-/// coroutine carrying the request, and wakes up holding the response.
-pub struct ReplayRequestor {
-    yielder: Option<Yielder<ResumeInput, Suspend>>,
-}
-
-impl ReplayRequestor {
-    pub(super) fn new() -> Self {
-        Self { yielder: None }
-    }
-
-    pub fn set_yielder(&mut self, yielder: Yielder<ResumeInput, Suspend>) {
-        assert!(self.yielder.is_none());
-        self.yielder = Some(yielder);
-    }
-}
+/// The stylus coroutine's own yielder is the `RequestHandler`: `request` serves an EVM API
+/// call by suspending the coroutine carrying the request, and wakes up holding the response.
+/// The impl lives here, not in `yielder`, to keep that module free of EVM specifics.
+pub type ReplayRequestor = Yielder<ResumeInput, Suspend>;
 
 impl RequestHandler<VecReader> for ReplayRequestor {
     fn request(
@@ -38,9 +26,6 @@ impl RequestHandler<VecReader> for ReplayRequestor {
         };
 
         let response = self
-            .yielder
-            .as_ref()
-            .expect("yielder is set before the entrypoint runs")
             .suspend(Suspend::EvmRequest(request))
             .response
             .expect("coroutine resumed without a response");
@@ -66,8 +51,7 @@ mod tests {
     #[test]
     fn request_round_trips_through_a_suspend() {
         let mut coroutine = Coroutine::new(|yielder, _: ResumeInput| {
-            let mut requestor = ReplayRequestor::new();
-            requestor.set_yielder(Yielder::new(yielder));
+            let mut requestor = ReplayRequestor::new(yielder);
             requestor.request(EvmApiMethod::GetBytes32, [8u8])
         });
 

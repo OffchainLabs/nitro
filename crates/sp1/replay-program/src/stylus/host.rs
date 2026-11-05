@@ -49,7 +49,9 @@ impl UserHost<VecReader> for InstanceView<'_> {
     }
 
     fn evm_api(&mut self) -> &mut Self::A {
-        &mut self.evm_api
+        self.evm_api
+            .as_mut()
+            .expect("evm_api is created on the coroutine's first resume")
     }
 
     fn evm_data(&self) -> &EvmData {

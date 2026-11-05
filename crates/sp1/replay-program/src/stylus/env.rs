@@ -26,7 +26,8 @@ pub struct StylusEnv {
     pub compile: CompileConfig,
     pub config: StylusConfig,
     pub evm_data: EvmData,
-    pub evm_api: EvmApiRequestor<VecReader, ReplayRequestor>,
+    /// `None` until the coroutine's first resume creates the yielder it suspends through.
+    pub evm_api: Option<EvmApiRequestor<VecReader, ReplayRequestor>>,
     pub benchmark: Benchmark,
 }
 
@@ -37,7 +38,6 @@ impl StylusEnv {
         config: StylusConfig,
         evm_data: EvmData,
     ) -> Self {
-        let requestor = ReplayRequestor::new();
         Self {
             memory: None,
             meter: None,
@@ -45,7 +45,7 @@ impl StylusEnv {
             outs: Vec::new(),
             compile,
             config,
-            evm_api: EvmApiRequestor::new(requestor, evm_data.storage_cache_limit),
+            evm_api: None,
             evm_data,
             benchmark: Benchmark::default(),
         }
