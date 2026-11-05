@@ -100,10 +100,6 @@ linters:
           - errcheck
         source: '^\s*case <-'
         path: ^(arbnode/transaction_streamer_test|bold/testing/e2e/headers|bold/testing/tx|system_tests/v2/systest/wait)\.go$
-      - linters:
-          - staticcheck
-        text: '^QF1012:'
-        path: ^daprovider/anytrust/aggregator\.go$
     paths:
       - node_modules
       - go-ethereum
