@@ -54,7 +54,7 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"configured follower", func(b *builder) {
 			WithL1()(b)
 			WithFollower(Config(func(*NodeConfig, *Env) {}))(b)
-		}, "a follower role arb-reth can't serve runs in-process"},
+		}, ""},
 		{"sequencing follower", func(b *builder) { WithL1()(b); WithFollower(Sequences())(b) }, "a follower role arb-reth can't serve runs in-process"},
 		{"execution-client-only follower", func(b *builder) { WithL1()(b); WithFollower(ExecutionClientOnly())(b) }, ""},
 		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, "a follower role arb-reth can't serve runs in-process"},

@@ -188,6 +188,21 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool, 
 	}
 }
 
+// applyExternalFollowerHooks expects the caller to set the feed first, so a `Config` hook can
+// replace the feed URL.
+func applyExternalFollowerHooks(cfg *NodeConfig, env *Env, spec Spec, o overrides, fp followerParams) error {
+	if err := applyHooks(cfg, env, fp.name, nil, o.NodeConfig, nil); err != nil {
+		return err
+	}
+	if err := applyHooks(cfg, env, fp.name, externalFollowerPins(spec, fp), nil, fp.spec.config); err != nil {
+		return err
+	}
+	if len(cfg.Node.Feed.Input.URL) == 0 {
+		return fmt.Errorf("systest: %s: a hook cleared Node.Feed.Input.URL. The external follower checks block hashes against a feed, so keep a feed URL or register the test with WithoutExternalFollower()", fp.name)
+	}
+	return nil
+}
+
 // buildExternalFollowerNode attaches the shared external exec client as the
 // follower: consensus runs in-process and drives it over the execution RPC.
 func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams, rollup *chaininfo.RollupAddresses, feedURL string) *L2Handle {
@@ -220,15 +235,15 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	chainConfig := chainConfigFor(t, spec, overrides)
 	cfg, _ := newFollowerConfig(t, spec, fp, rollup, feedURL, "")
-	if err := applyHooks(cfg, env, fp.name, nil, overrides.NodeConfig, nil); err != nil {
-		t.Fatal(err)
-	}
-	applyRPCFlag(cfg.Exec, cfg.Node, cfg.Stack)
-	cfg.Node.ExecutionRPCClient.URL = reth.httpURL
 	// The sequencer's feed carries its block hash per message; the follower's
 	// consensus verifies each digest against it and fatals on mismatch.
 	cfg.Node.Feed.Input = broadcastclient.DefaultTestConfig
 	cfg.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
+	if err := applyExternalFollowerHooks(cfg, env, spec, overrides, fp); err != nil {
+		t.Fatal(err)
+	}
+	applyRPCFlag(cfg.Exec, cfg.Node, cfg.Stack)
+	cfg.Node.ExecutionRPCClient.URL = reth.httpURL
 	nodeConfig, stackCfg := cfg.Node, cfg.Stack
 
 	stack, err := node.New(stackCfg)

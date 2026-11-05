@@ -147,9 +147,11 @@ func ExpectsFatal() NodeOption {
 // change their settings, such as a staker's strategy or a validator's valnode URL.
 // A hook that changes a switch the roles set, such as Node.Staker.Enable or a
 // follower's Exec.Sequencer.Enable, fails the build with the option to use instead.
-// f's Env has env.L1, nil without a parent chain, and every WithPreBuild result. A
-// follower's Env also has env.L2 and the followers declared before it. f runs once
-// per node in every matrix cell, concurrently across cells.
+// On an arb-reth follower from -systest.follower-exec, a change to Exec fails the
+// build too, because arb-reth reads no Exec setting. f's Env has env.L1, nil without
+// a parent chain, and every WithPreBuild result. A follower's Env also has env.L2 and
+// the followers declared before it. f runs once per node in every matrix cell,
+// concurrently across cells.
 //
 // The node runs on a copy of Node and Exec taken after f returns. The copy drops
 // anything f sets in an unexported field, so f should set exported fields only.
