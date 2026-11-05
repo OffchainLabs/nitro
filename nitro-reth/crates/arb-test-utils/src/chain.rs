@@ -11,13 +11,18 @@ use std::{
 };
 
 use alloy_consensus::Header;
+use alloy_eips::eip4844::VERSIONED_HASH_VERSION_KZG;
 use alloy_primitives::{Address, B64, B256, Bytes, U256, address, b256, keccak256};
 use arb_chain_state::{
-    Preimages,
+    Preimages, record_preimage,
     test_utils::{AccountFixture, StateFixture, accounts_from_bundle, record_header_preimage},
 };
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
-use arb_inbox::test_utils::{delayed_message_batch, l2_message_batch};
+use arb_da::encode_blobs;
+use arb_inbox::{
+    BLOB_HASHES_HEADER_BYTE,
+    test_utils::{delayed_message_batch, l2_message_batch},
+};
 use arb_stylus::compress_classic_program_code;
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
@@ -180,6 +185,7 @@ impl ChainFixture {
         deployed: impl IntoIterator<Item = AccountFixture>,
         block: FixtureBlock,
         sequencer_batch: Vec<u8>,
+        blobs: Vec<(B256, Vec<u8>)>,
         delayed: BTreeMap<u64, Vec<u8>>,
         chain_config: Vec<u8>,
     ) -> Self {
@@ -211,6 +217,9 @@ impl ChainFixture {
 
         let mut preimages = Preimages::default();
         state.record_all(&mut preimages);
+        for (hash, blob) in blobs {
+            record_preimage(&mut preimages, PreimageType::EthVersionedHash, hash, blob);
+        }
 
         let parent = Header {
             number: PARENT_NUMBER,
@@ -258,6 +267,7 @@ impl ChainFixture {
 pub struct ChainFixtureBuilder {
     block: FixtureBlock,
     sequencer_batch: Vec<u8>,
+    blobs: Vec<(B256, Vec<u8>)>,
     delayed: BTreeMap<u64, Vec<u8>>,
     accounts: Vec<(Address, U256)>,
     deployed: Vec<AccountFixture>,
@@ -287,6 +297,7 @@ impl ChainFixtureBuilder {
         Self {
             block: FixtureBlock::Transfer(transfer),
             sequencer_batch,
+            blobs: Vec::new(),
             delayed: BTreeMap::new(),
             accounts: Vec::new(),
             deployed: Vec::new(),
@@ -378,6 +389,7 @@ impl ChainFixtureBuilder {
         Self {
             block,
             sequencer_batch,
+            blobs: Vec::new(),
             delayed: BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, delayed_message)]),
             accounts: Vec::new(),
             deployed: Vec::new(),
@@ -407,6 +419,7 @@ impl ChainFixtureBuilder {
         Self {
             block: FixtureBlock::Stylus { sender },
             sequencer_batch,
+            blobs: Vec::new(),
             delayed: BTreeMap::new(),
             accounts: Vec::new(),
             deployed,
@@ -425,12 +438,27 @@ impl ChainFixtureBuilder {
         self
     }
 
+    pub fn posted_as_blobs(mut self) -> Self {
+        let (header, payload) = self.sequencer_batch.split_at(40);
+        let mut batch = header.to_vec();
+        batch.push(BLOB_HASHES_HEADER_BYTE);
+        for blob in encode_blobs(payload) {
+            let mut hash = keccak256(&blob);
+            hash[0] = VERSIONED_HASH_VERSION_KZG;
+            batch.extend_from_slice(hash.as_slice());
+            self.blobs.push((hash, blob));
+        }
+        self.sequencer_batch = batch;
+        self
+    }
+
     pub fn build(self) -> ChainFixture {
         ChainFixture::assemble(
             self.accounts,
             self.deployed,
             self.block,
             self.sequencer_batch,
+            self.blobs,
             self.delayed,
             self.chain_config,
         )
