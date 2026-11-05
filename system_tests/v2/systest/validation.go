@@ -307,7 +307,7 @@ func checkLegacyRecorderRefs(e *Env, h *L2Handle, pos arbutil.MessageIndex) erro
 	}
 	limit := uint64(legacyRecorderKeptRefs)
 	if head > uint64(pos) {
-		// Preparing a range also holds the block before it, which here is pos.
+		// Preparing a range also holds the block before it, which here is `pos`.
 		limit += head - uint64(pos) + 1
 	}
 	if refs < 0 || uint64(refs) > limit {
