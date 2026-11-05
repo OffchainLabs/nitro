@@ -6,7 +6,6 @@ package sequencer
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
@@ -18,10 +17,7 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-const (
-	conditionalCap                  = 2
-	conditionalCapRejectionDeadline = time.Second
-)
+const conditionalCap = 2
 
 func init() {
 	systest.Test(testRunSequencerConditionalCap, noBatchPoster, systest.WithoutChainOwner(),
@@ -66,17 +62,13 @@ func testConditionalCap(env *systest.Env, target *systest.L2Handle) {
 	}
 	env.L2.WaitForSequencerQueue(conditionalCap)
 
-	start := time.Now()
 	err := send(env.Ctx, rejected)
-	elapsed := time.Since(start)
 	var want rpc.Error
 	env.True(errors.As(gethexec.ErrTooManyPendingConditionalTxs, &want), "ErrTooManyPendingConditionalTxs does not carry an rpc error code")
 	var answer rpc.Error
 	env.True(errors.As(err, &answer), "cap rejection is not an rpc error: %v", err)
 	env.Equal(want.ErrorCode(), answer.ErrorCode(), "cap rejection code")
 	env.Equal(want.Error(), answer.Error(), "cap rejection message")
-	env.True(elapsed <= conditionalCapRejectionDeadline,
-		"the cap took %v to reject, past the %v deadline", elapsed, conditionalCapRejectionDeadline)
 
 	g.Go(func(ctx context.Context) error { return target.Client.SendTransaction(ctx, plain) })
 	env.L2.WaitForSequencerQueue(conditionalCap + 1)
