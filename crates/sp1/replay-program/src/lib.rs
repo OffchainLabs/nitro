@@ -1,11 +1,12 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+pub mod event_loop;
 pub mod host_env;
 pub mod platform;
 pub mod programs;
+pub mod replay;
 pub mod stylus;
-pub mod wasm_module;
 pub mod yielder;
 
 use caller_env::wavmio::WavmioError;
@@ -13,7 +14,7 @@ use prover::programs::meter::OutOfInkError;
 use thiserror::Error;
 use wasmer::MemoryAccessError;
 
-pub use crate::wasm_module::run;
+pub use crate::event_loop::run;
 
 /// Stack size for the coroutines hosting wasm execution.
 pub const STACK_SIZE: usize = 1024 * 1024;
