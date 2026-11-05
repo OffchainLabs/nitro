@@ -48,7 +48,9 @@ pub type EntrypointResult = Result<u32, RuntimeError>;
 /// A stylus user program hosted in its own coroutine: one per program call.
 pub struct StylusCoroutine {
     pub coroutine: Coroutine<ResumeInput, Suspend, EntrypointResult>,
-    instance: StylusInstance,
+    /// Boxed for a stable address: the coroutine body keeps borrows into it across suspends,
+    /// so it must not move even when the owning `StylusCoroutine` does.
+    instance: Box<StylusInstance>,
 }
 
 impl StylusCoroutine {
@@ -63,7 +65,7 @@ impl StylusCoroutine {
         let args_len = args.len() as u32;
         let env = StylusEnv::new(args, compile, config, evm_data);
 
-        let mut instance = StylusInstance::new(wasmu, env);
+        let mut instance = Box::new(StylusInstance::new(wasmu, env));
         instance.wire_meter(gas);
         instance.set_stack_limit();
 
@@ -77,7 +79,7 @@ impl StylusCoroutine {
     /// suspended with, and is `None` on the first resume.
     pub fn resume_input(&mut self, response: Option<EvmResponse>) -> ResumeInput {
         ResumeInput {
-            instance: &mut self.instance as *mut _ as usize,
+            instance: &mut *self.instance as *mut StylusInstance as usize,
             response,
         }
     }
@@ -99,6 +101,9 @@ impl StylusInstance {
         let debug_funcs = env.compile.debug.debug_funcs;
 
         let mut store = Store::new(Engine::headless());
+        // Wasmer reads this at run time: it gates the spec-compliant `memory.fill` and the
+        // table-size cap, so skipping it would diverge from native and jit execution.
+        store.set_stylus_version(env.compile.version);
         let module = unsafe { Module::deserialize(&store, wasmu) }.expect("creating module");
         let function_env = FunctionEnv::new(&mut store, env);
         let imports = host::build_imports(&mut store, &function_env, debug_funcs);
@@ -193,9 +198,10 @@ fn entrypoint_coroutine(args_len: u32) -> Coroutine<ResumeInput, Suspend, Entryp
 }
 
 /// What each resume carries in: the answer to the suspended [`EvmRequest`], if any, and the
-/// [`StylusInstance`] to run against, smuggled as a raw pointer because it lives in the
+/// [`StylusInstance`] to run against, smuggled as a raw pointer because it belongs to the
 /// owning [`StylusCoroutine`] and so cannot move into its coroutine's closure. SP1 is
-/// single-threaded and the owner outlives every resume, so the smuggling is sound.
+/// single-threaded, the owner outlives every resume, and the box keeps the address stable
+/// even if the owner moves, so the smuggling is sound.
 pub struct ResumeInput {
     pub(super) instance: usize,
     pub(super) response: Option<EvmResponse>,
