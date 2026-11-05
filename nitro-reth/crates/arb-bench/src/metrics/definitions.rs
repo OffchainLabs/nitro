@@ -43,7 +43,7 @@ impl MetricDefinition {
     fn produces(&self, metric: &str) -> bool {
         match self {
             Self::Series { name, .. } | Self::Rate { name, .. } => name == metric,
-            Self::Histogram { name, .. } => metric == format!("{name}_mean"),
+            Self::Histogram { name, .. } => metric.strip_suffix("_mean") == Some(name.as_str()),
         }
     }
 

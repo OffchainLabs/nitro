@@ -12,7 +12,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: bench-pr-${{ github.event.issue.number || github.event.pull_request.number }}
+  group: >-
+    ${{ (github.event_name == 'pull_request' ||
+    github.event.comment.body == '/bench' || startsWith(github.event.comment.body, '/bench ')) &&
+    format('bench-pr-{0}', github.event.issue.number || github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: true
 
 env:

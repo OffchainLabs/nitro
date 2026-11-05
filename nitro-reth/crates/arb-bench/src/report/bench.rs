@@ -87,7 +87,7 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
                     table: markdown_table(&["Metric", "baseline", "current", "delta"], rows),
                     notes: command_note
                         .into_iter()
-                        .chain(metric_notes(metrics))
+                        .chain(metric_notes(metrics, definitions))
                         .collect(),
                 });
             }
@@ -164,7 +164,7 @@ fn measurement(statistic: &MetricStatistic, unit: Option<&str>) -> String {
     }
     format!(
         "`{} ±{}`",
-        format_compact(statistic.median, unit.unwrap_or("")),
+        format_compact(statistic.median, unit),
         percent(noise(statistic))
     )
 }
@@ -188,16 +188,25 @@ fn delta(baseline: &MetricStatistic, current: &MetricStatistic, threshold: f64) 
     cell
 }
 
-fn metric_notes(metrics: &BTreeMap<String, MetricComparison>) -> Vec<String> {
+fn metric_notes(
+    metrics: &BTreeMap<String, MetricComparison>,
+    definitions: &MetricDefinitions,
+) -> Vec<String> {
     metrics
         .iter()
         .filter_map(|(name, metric)| match metric {
             MetricComparison::Compared { .. } => None,
             MetricComparison::OnlyInFirst { statistic } => {
-                Some(format!("- `{name}` only in baseline: {}", format_compact(statistic.median, "")))
+                Some(format!(
+                    "- `{name}` only in baseline: {}",
+                    format_compact(statistic.median, definitions.unit(name))
+                ))
             }
             MetricComparison::OnlyInSecond { statistic } => {
-                Some(format!("- `{name}` only in current: {}", format_compact(statistic.median, "")))
+                Some(format!(
+                    "- `{name}` only in current: {}",
+                    format_compact(statistic.median, definitions.unit(name))
+                ))
             }
             MetricComparison::Partial {
                 first_samples,
@@ -244,7 +253,7 @@ fn percent(ratio: f64) -> String {
     }
 }
 
-fn format_compact(value: f64, unit: &str) -> String {
+fn format_compact(value: f64, unit: Option<&str>) -> String {
     if value == 0.0 {
         return "0".into();
     }
@@ -258,7 +267,7 @@ fn format_compact(value: f64, unit: &str) -> String {
     let prefix = ["n", "µ", "m", "", "k", "M", "G", "T"][(exponent + 3) as usize];
     let integer_digits = scaled.abs().log10().floor() as i32 + 1;
     let decimals = (SIGNIFICANT_DIGITS - integer_digits).max(0) as usize;
-    format!("{scaled:.decimals$} {prefix}{unit}")
+    format!("{scaled:.decimals$} {prefix}{}", unit.unwrap_or(""))
         .trim_end()
         .to_string()
 }
@@ -308,20 +317,23 @@ mod tests {
 
     #[test]
     fn compact_formatting() {
-        assert_eq!(format_compact(1_647_048_305.0, ""), "1.65 G");
-        assert_eq!(format_compact(78_509.3, ""), "78.5 k");
-        assert_eq!(format_compact(750.24, ""), "750");
-        assert_eq!(format_compact(0.190584, ""), "191 m");
-        assert_eq!(format_compact(0.000143, ""), "143 µ");
-        assert_eq!(format_compact(-0.25, ""), "-250 m");
-        assert_eq!(format_compact(999.6, ""), "1.00 k");
-        assert_eq!(format_compact(0.9995, ""), "1.00");
+        assert_eq!(format_compact(1_647_048_305.0, None), "1.65 G");
+        assert_eq!(format_compact(78_509.3, None), "78.5 k");
+        assert_eq!(format_compact(750.24, None), "750");
+        assert_eq!(format_compact(0.190584, None), "191 m");
+        assert_eq!(format_compact(0.000143, None), "143 µ");
+        assert_eq!(format_compact(-0.25, None), "-250 m");
+        assert_eq!(format_compact(999.6, None), "1.00 k");
+        assert_eq!(format_compact(0.9995, None), "1.00");
     }
 
     #[test]
     fn notes_and_command_diff() {
-        let definitions: MetricDefinitions =
-            from_value(json!({ "threshold": 0.1, "metrics": [] })).unwrap();
+        let definitions: MetricDefinitions = from_value(json!({
+            "threshold": 0.1,
+            "metrics": [{ "kind": "series", "name": "cpu", "unit": "s" }]
+        }))
+        .unwrap();
         let provenance = |commit: &str| Provenance {
             commit: commit.into(),
             setup: "local".into(),
@@ -372,7 +384,7 @@ mod tests {
         for line in [
             "baseline `aaaaaaaaaa` 2026-11-03 · current `bbbbbbbbbb` 2026-11-03 · setup `local`",
             "<summary><code>synthetic/x/short</code> · 3 vs 1 runs</summary>",
-            "- node command differs\n- `cpu` only in baseline: 2.00\n- `rss` missing in some runs: baseline 1, current 3",
+            "- node command differs\n- `cpu` only in baseline: 2.00 s\n- `rss` missing in some runs: baseline 1, current 3",
             "- `synthetic/y/short` inputs changed: `keccak256:1` vs `keccak256:2`\n- `synthetic/z/short` only in baseline",
             MARKS_LEGEND,
         ] {
