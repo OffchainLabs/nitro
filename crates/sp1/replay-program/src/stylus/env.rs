@@ -54,30 +54,30 @@ impl StylusEnv {
             benchmark: Benchmark::default(),
         }
     }
-
-    /// Wraps a hostio invocation's env into the [`HostioInfo`] serving the `UserHost` methods.
-    pub(crate) fn program<'a>(env: &'a mut FunctionEnvMut<'_, StylusEnv>) -> HostioInfo<'a> {
-        let (env, store) = env.data_and_store_mut();
-        let memory = env.memory.clone().expect("memory not set in StylusEnv");
-        HostioInfo { env, memory, store }
-    }
 }
 
-/// A hostio invocation's view of its instance: the env plus the memory and store borrows
-/// needed to read and write guest memory.
-pub struct HostioInfo<'a> {
+/// A hostio's view of the running instance: the env plus the memory and store borrows needed
+/// to read and write guest memory. This is what serves the `UserHost` methods.
+pub struct InstanceView<'a> {
     pub env: &'a mut StylusEnv,
     pub memory: Memory,
     pub store: StoreMut<'a>,
 }
 
-impl HostioInfo<'_> {
+impl<'a> InstanceView<'a> {
+    /// The view over the instance currently being invoked, reassembled from its hostio's env.
+    pub(crate) fn current(env: &'a mut FunctionEnvMut<'_, StylusEnv>) -> Self {
+        let (env, store) = env.data_and_store_mut();
+        let memory = env.memory.clone().expect("memory not set in StylusEnv");
+        InstanceView { env, memory, store }
+    }
+
     pub fn view(&self) -> MemoryView<'_> {
         self.memory.view(&self.store)
     }
 }
 
-impl Deref for HostioInfo<'_> {
+impl Deref for InstanceView<'_> {
     type Target = StylusEnv;
 
     fn deref(&self) -> &Self::Target {
@@ -85,13 +85,13 @@ impl Deref for HostioInfo<'_> {
     }
 }
 
-impl DerefMut for HostioInfo<'_> {
+impl DerefMut for InstanceView<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.env
     }
 }
 
-impl MeteredMachine for HostioInfo<'_> {
+impl MeteredMachine for InstanceView<'_> {
     fn ink_left(&self) -> MachineMeter {
         let vm = self.env.meter.as_ref().expect("not metered");
         match vm.status() {
@@ -107,7 +107,7 @@ impl MeteredMachine for HostioInfo<'_> {
     }
 }
 
-impl GasMeteredMachine for HostioInfo<'_> {
+impl GasMeteredMachine for InstanceView<'_> {
     fn pricing(&self) -> PricingParams {
         self.env.config.pricing
     }
