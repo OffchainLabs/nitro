@@ -366,8 +366,8 @@ func (b *builder) mergeParams(sp scheduleParams) {
 	}
 }
 
-// weight counts one scheduler slot per node, parent chain included, up to weightMax.
-// Validation saturates cores. A validating run or one with a second follower takes weightMax.
+// weight returns how many scheduler slots the run takes, one per node. A validating run takes
+// `weightMax`, because validation saturates cores, and so does a run with a second follower.
 func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
