@@ -115,23 +115,43 @@ fn re_execute_verifies_blocks_the_node_produced() {
     assert_eq!(head.number, BLOCKS);
     arbreth.stop().expect("graceful stop");
 
-    let output = Command::new(arbreth.binary())
-        .arg("re-execute")
-        .arg("--chain")
-        .arg(arbreth.workdir().join("chain-info.json"))
-        .arg("--datadir")
-        .arg(arbreth.workdir().join("db"))
-        .output()
-        .expect("run arb-reth re-execute");
-    let logs = without_ansi(&format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    ));
-    assert!(output.status.success(), "re-execute failed:\n{logs}");
+    let re_execute = |args: &[&str]| {
+        let output = Command::new(arbreth.binary())
+            .arg("re-execute")
+            .arg("--chain")
+            .arg(arbreth.workdir().join("chain-info.json"))
+            .arg("--datadir")
+            .arg(arbreth.workdir().join("db"))
+            .args(args)
+            .output()
+            .expect("run arb-reth re-execute");
+        let logs = without_ansi(&format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+        assert!(
+            output.status.success(),
+            "re-execute {args:?} failed:\n{logs}"
+        );
+        assert!(
+            logs.contains("Re-executed successfully"),
+            "re-execute {args:?} did not succeed:\n{logs}"
+        );
+        logs
+    };
+
+    for args in [&[][..], &["--blocks-per-chunk", "2", "--num-tasks", "3"]] {
+        let logs = re_execute(args);
+        assert!(
+            logs.contains(&format!("total_executed_blocks={BLOCKS}")),
+            "re-execute {args:?} must run every produced block:\n{logs}"
+        );
+    }
+
+    let logs = re_execute(&["--from", "3", "--to", "3"]);
     assert!(
-        logs.contains("Re-executed successfully")
-            && logs.contains(&format!("total_executed_blocks={BLOCKS}")),
-        "re-execute must run every produced block:\n{logs}"
+        logs.contains("total_executed_blocks=1") && logs.contains("latest_executed_block=Some(3)"),
+        "--to must be inclusive:\n{logs}"
     );
 }
