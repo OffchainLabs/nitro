@@ -495,7 +495,8 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let Some(report) = cmd.report {
-        fs::write(&report, render_record(&record))?;
+        let definitions = MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS))?;
+        fs::write(&report, render_record(&record, &definitions))?;
         println!("{}", report.display());
     }
     Ok(())

@@ -26,12 +26,7 @@ struct Section {
     notes: Vec<String>,
 }
 
-pub fn render_record(record: &BenchRecord) -> String {
-    let provenance = &record.provenance;
-    let header = format!(
-        "`{:.10}` {:.10} · setup `{}`",
-        provenance.commit, provenance.date, provenance.setup
-    );
+pub fn render_record(record: &BenchRecord, definitions: &MetricDefinitions) -> String {
     let sections = record.runs.iter().map(|run| {
         let BenchStage::Synthetic { corpus, .. } = &run.stage;
         let (zero, measured): (Vec<_>, Vec<_>) = run
@@ -39,9 +34,9 @@ pub fn render_record(record: &BenchRecord) -> String {
             .metrics
             .iter()
             .partition(|(_, statistic)| statistic.median == 0.0);
-        let rows = measured
-            .into_iter()
-            .map(|(name, statistic)| vec![name.clone(), measurement(statistic)]);
+        let rows = measured.into_iter().map(|(name, statistic)| {
+            vec![name.clone(), measurement(statistic, definitions.unit(name))]
+        });
         let zero_note = (!zero.is_empty()).then(|| {
             let names: Vec<_> = zero.into_iter().map(|(name, _)| name.as_str()).collect();
             format!("- zero: {}", names.join(", "))
@@ -52,7 +47,7 @@ pub fn render_record(record: &BenchRecord) -> String {
             notes: zero_note.into_iter().collect(),
         }
     });
-    render(&header, sections, vec![], &[NOISE_LEGEND])
+    render(None, sections, vec![], &[NOISE_LEGEND])
 }
 
 pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefinitions) -> String {
@@ -77,8 +72,8 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
                 let rows = metrics.iter().filter_map(|(name, metric)| match metric {
                     MetricComparison::Compared { first, second } => Some(vec![
                         name.clone(),
-                        measurement(first),
-                        measurement(second),
+                        measurement(first, definitions.unit(name)),
+                        measurement(second, definitions.unit(name)),
                         delta(first, second, definitions.threshold(name)),
                     ]),
                     _ => None,
@@ -118,19 +113,21 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
     } else {
         &[NOISE_LEGEND, MARKS_LEGEND]
     };
-    render(&header, sections, trailer, legend)
+    render(Some(header), sections, trailer, legend)
 }
 
 fn render(
-    header: &str,
+    header: Option<String>,
     sections: impl IntoIterator<Item = Section>,
     trailer: Vec<String>,
     legend: &[&str],
 ) -> String {
     let mut report = String::new();
-    let _ = writeln!(report, "{header}");
-    for section in sections {
+    if let Some(header) = header {
+        let _ = writeln!(report, "{header}");
         let _ = writeln!(report);
+    }
+    for section in sections {
         let _ = writeln!(report, "<details>");
         let _ = writeln!(report, "<summary>{}</summary>", section.title);
         let _ = writeln!(report);
@@ -140,13 +137,13 @@ fn render(
             let _ = writeln!(report, "{}", section.notes.join("\n"));
         }
         let _ = writeln!(report, "</details>");
+        let _ = writeln!(report);
     }
     if !trailer.is_empty() {
-        let _ = writeln!(report);
         let _ = writeln!(report, "{}", trailer.join("\n"));
+        let _ = writeln!(report);
     }
     if !legend.is_empty() {
-        let _ = writeln!(report);
         let _ = writeln!(report, "{}", legend.join(" "));
     }
     report
@@ -161,13 +158,13 @@ fn markdown_table(header: &[&str], rows: impl IntoIterator<Item = Vec<String>>) 
     table
 }
 
-fn measurement(statistic: &MetricStatistic) -> String {
+fn measurement(statistic: &MetricStatistic, unit: Option<&str>) -> String {
     if statistic.median == 0.0 {
         return "`0`".into();
     }
     format!(
-        "`{:<7} ±{}`",
-        format_compact(statistic.median),
+        "`{} ±{}`",
+        format_compact(statistic.median, unit.unwrap_or("")),
         percent(noise(statistic))
     )
 }
@@ -197,10 +194,10 @@ fn metric_notes(metrics: &BTreeMap<String, MetricComparison>) -> Vec<String> {
         .filter_map(|(name, metric)| match metric {
             MetricComparison::Compared { .. } => None,
             MetricComparison::OnlyInFirst { statistic } => {
-                Some(format!("- `{name}` only in baseline: {}", format_compact(statistic.median)))
+                Some(format!("- `{name}` only in baseline: {}", format_compact(statistic.median, "")))
             }
             MetricComparison::OnlyInSecond { statistic } => {
-                Some(format!("- `{name}` only in current: {}", format_compact(statistic.median)))
+                Some(format!("- `{name}` only in current: {}", format_compact(statistic.median, "")))
             }
             MetricComparison::Partial {
                 first_samples,
@@ -247,13 +244,13 @@ fn percent(ratio: f64) -> String {
     }
 }
 
-fn format_compact(value: f64) -> String {
+fn format_compact(value: f64, unit: &str) -> String {
     if value == 0.0 {
         return "0".into();
     }
     let magnitude = value.abs().log10().floor() as i32;
-    let unit = 10f64.powi(magnitude - SIGNIFICANT_DIGITS + 1);
-    let value = (value / unit).round() * unit;
+    let step = 10f64.powi(magnitude - SIGNIFICANT_DIGITS + 1);
+    let value = (value / step).round() * step;
     let exponent = (value.abs().log10().floor() as i32)
         .div_euclid(3)
         .clamp(-3, 4);
@@ -261,7 +258,7 @@ fn format_compact(value: f64) -> String {
     let prefix = ["n", "µ", "m", "", "k", "M", "G", "T"][(exponent + 3) as usize];
     let integer_digits = scaled.abs().log10().floor() as i32 + 1;
     let decimals = (SIGNIFICANT_DIGITS - integer_digits).max(0) as usize;
-    format!("{scaled:.decimals$} {prefix}")
+    format!("{scaled:.decimals$} {prefix}{unit}")
         .trim_end()
         .to_string()
 }
@@ -289,9 +286,17 @@ mod tests {
         let quiet = statistic(100.0, 1.0);
         let noisy = statistic(85.0, 20.0);
         let zero = statistic(0.0, 0.0);
-        assert_eq!(measurement(&quiet), "`100     ±2.0%`");
-        assert_eq!(measurement(&noisy), "`85.0    ±47%`");
-        assert_eq!(measurement(&zero), "`0`");
+        assert_eq!(measurement(&quiet, None), "`100 ±2.0%`");
+        assert_eq!(measurement(&noisy, None), "`85.0 ±47%`");
+        assert_eq!(measurement(&zero, None), "`0`");
+        assert_eq!(
+            measurement(&statistic(17.0, 0.0), Some("s")),
+            "`17.0 s ±0.0%`"
+        );
+        assert_eq!(
+            measurement(&statistic(7.3e8, 0.0), Some("gas/s")),
+            "`730 Mgas/s ±0.0%`"
+        );
         assert_eq!(delta(&quiet, &quiet, 0.1), "+0.0%");
         assert_eq!(delta(&quiet, &statistic(85.0, 1.0), 0.1), "**-15.0%**");
         assert_eq!(delta(&quiet, &statistic(85.0, 1.0), 0.2), "-15.0%");
@@ -303,14 +308,14 @@ mod tests {
 
     #[test]
     fn compact_formatting() {
-        assert_eq!(format_compact(1_647_048_305.0), "1.65 G");
-        assert_eq!(format_compact(78_509.3), "78.5 k");
-        assert_eq!(format_compact(750.24), "750");
-        assert_eq!(format_compact(0.190584), "191 m");
-        assert_eq!(format_compact(0.000143), "143 µ");
-        assert_eq!(format_compact(-0.25), "-250 m");
-        assert_eq!(format_compact(999.6), "1.00 k");
-        assert_eq!(format_compact(0.9995), "1.00");
+        assert_eq!(format_compact(1_647_048_305.0, ""), "1.65 G");
+        assert_eq!(format_compact(78_509.3, ""), "78.5 k");
+        assert_eq!(format_compact(750.24, ""), "750");
+        assert_eq!(format_compact(0.190584, ""), "191 m");
+        assert_eq!(format_compact(0.000143, ""), "143 µ");
+        assert_eq!(format_compact(-0.25, ""), "-250 m");
+        assert_eq!(format_compact(999.6, ""), "1.00 k");
+        assert_eq!(format_compact(0.9995, ""), "1.00");
     }
 
     #[test]
@@ -389,12 +394,13 @@ mod tests {
             ]),
         };
         let record = BenchRecord::new("aaaaaaaaaaaa".into(), "local".into(), vec![run]);
-        let report = render_record(&record);
+        let definitions: MetricDefinitions =
+            from_value(json!({ "threshold": 0.1, "metrics": [] })).unwrap();
+        let report = render_record(&record, &definitions);
         for line in [
-            "`aaaaaaaaaa` ",
             "<summary><code>synthetic/x/short</code> · 2 runs</summary>",
             "| gas ",
-            "`100     ±2.0%`",
+            "`100 ±2.0%`",
             "- zero: stall\n</details>",
             NOISE_LEGEND,
         ] {

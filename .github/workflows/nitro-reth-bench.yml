@@ -66,7 +66,7 @@ jobs:
       artifact-name: bench-binaries
     secrets: inherit
 
-  bench:
+  synthetic:
     needs: [request, build]
     runs-on: [self-hosted, nitro-reth-bench-synthetic]
     timeout-minutes: 90
@@ -126,7 +126,7 @@ jobs:
         run: docker rm -f "bench-$GITHUB_RUN_ID" 2>/dev/null || true
 
   publish:
-    needs: [request, bench]
+    needs: [request, synthetic]
     if: ${{ !cancelled() && needs.request.outputs.fork == 'false' }}
     runs-on: ubuntu-latest
     environment: bench-pr
@@ -134,22 +134,22 @@ jobs:
       id-token: write
       pull-requests: write
     steps:
-      - if: needs.bench.result == 'success'
+      - if: needs.synthetic.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: bench
           path: bench
-      - if: needs.bench.result == 'success'
+      - if: needs.synthetic.result == 'success'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::760118096408:role/nitro-reth-bench-gha-pr
           aws-region: us-west-2
-      - if: needs.bench.result == 'success'
+      - if: needs.synthetic.result == 'success'
         run: aws s3 cp bench/record.json "s3://$BUCKET/pr/${{ needs.request.outputs.number }}/$SETUP/${{ needs.request.outputs.ref }}.json"
       - uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ needs.request.outputs.number }}
-          BENCH_RESULT: ${{ needs.bench.result }}
+          BENCH_RESULT: ${{ needs.synthetic.result }}
         with:
           script: |
             const fs = require('fs');
