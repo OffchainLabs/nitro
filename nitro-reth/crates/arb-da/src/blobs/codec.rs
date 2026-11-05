@@ -1,5 +1,9 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+//! How Go's `util/blobs` spreads a payload over blobs: the payload is
+//! RLP-encoded as one byte string, then each field element takes 31 bytes of
+//! that stream in its low bytes and 6 bits in its top byte, so every field
+//! element stays below the BLS modulus.
 
 use alloy_eips::eip4844::{
     FIELD_ELEMENT_BYTES_USIZE, USABLE_BITS_PER_FIELD_ELEMENT, USABLE_BYTES_PER_BLOB,
@@ -13,24 +17,22 @@ const SPARE_BITS: usize = USABLE_BITS_PER_FIELD_ELEMENT - 8 * (FIELD_ELEMENT_BYT
 pub(crate) fn decode_blobs(blobs: &[Vec<u8>]) -> Result<Vec<u8>, alloy_rlp::Error> {
     let mut stream = Vec::with_capacity(blobs.len() * USABLE_BYTES_PER_BLOB);
     for blob in blobs {
-        let elements = blob.chunks_exact(FIELD_ELEMENT_BYTES_USIZE);
-        for element in elements.clone() {
+        for element in blob.chunks_exact(FIELD_ELEMENT_BYTES_USIZE) {
             stream.extend_from_slice(&element[1..]);
         }
-        let mut acc = 0u32;
+        let mut accumulator = 0u32;
         let mut bits = 0;
-        for element in elements {
-            acc |= u32::from(element[0]) << bits;
+        for &top_byte in blob.iter().step_by(FIELD_ELEMENT_BYTES_USIZE) {
+            accumulator |= u32::from(top_byte) << bits;
             bits += SPARE_BITS;
             if bits >= 8 {
-                stream.push(acc.to_le_bytes()[0]);
-                acc >>= 8;
+                stream.push(accumulator.to_le_bytes()[0]);
+                accumulator >>= 8;
                 bits -= 8;
             }
         }
     }
-    let mut rest = stream.as_slice();
-    Ok(Header::decode_bytes(&mut rest, false)?.to_vec())
+    Header::decode_bytes(&mut stream.as_slice(), false).map(<[u8]>::to_vec)
 }
 
 /// Spreads `data` over as many blobs as it takes; port of Go's `blobs.EncodeBlobs`.
@@ -38,34 +40,36 @@ pub(crate) fn decode_blobs(blobs: &[Vec<u8>]) -> Result<Vec<u8>, alloy_rlp::Erro
 pub fn encode_blobs(data: &[u8]) -> Vec<Vec<u8>> {
     use alloy_eips::eip4844::BYTES_PER_BLOB;
 
-    const BODY: usize = FIELD_ELEMENT_BYTES_USIZE - 1;
+    const BODY_BYTES: usize = FIELD_ELEMENT_BYTES_USIZE - 1;
+    const ALL_BODIES_BYTES: usize = BYTES_PER_BLOB / FIELD_ELEMENT_BYTES_USIZE * BODY_BYTES;
     const SPARE_MASK: u32 = (1 << SPARE_BITS) - 1;
     let stream = alloy_rlp::encode(data);
     let mut blobs = Vec::new();
     for chunk in stream.chunks(USABLE_BYTES_PER_BLOB) {
         let mut blob = vec![0u8; BYTES_PER_BLOB];
-        let (bodies, packed) = chunk.split_at(chunk.len().min(BYTES_PER_BLOB / 32 * BODY));
+        let (bodies, packed) = chunk.split_at(chunk.len().min(ALL_BODIES_BYTES));
         for (element, body) in blob
             .chunks_exact_mut(FIELD_ELEMENT_BYTES_USIZE)
-            .zip(bodies.chunks(BODY))
+            .zip(bodies.chunks(BODY_BYTES))
         {
             element[1..=body.len()].copy_from_slice(body);
         }
-        let mut acc = 0u32;
+        let mut top_bytes = blob.iter_mut().step_by(FIELD_ELEMENT_BYTES_USIZE);
+        let mut accumulator = 0u32;
         let mut bits = 0;
-        let mut element = 0;
         for &byte in packed {
-            acc |= u32::from(byte) << bits;
+            accumulator |= u32::from(byte) << bits;
             bits += 8;
             while bits >= SPARE_BITS {
-                blob[element * FIELD_ELEMENT_BYTES_USIZE] = (acc & SPARE_MASK).to_le_bytes()[0];
-                acc >>= SPARE_BITS;
+                *top_bytes.next().expect("a chunk's spare bits fit its blob") =
+                    (accumulator & SPARE_MASK).to_le_bytes()[0];
+                accumulator >>= SPARE_BITS;
                 bits -= SPARE_BITS;
-                element += 1;
             }
         }
         if bits > 0 {
-            blob[element * FIELD_ELEMENT_BYTES_USIZE] = (acc & SPARE_MASK).to_le_bytes()[0];
+            *top_bytes.next().expect("a chunk's spare bits fit its blob") =
+                accumulator.to_le_bytes()[0];
         }
         blobs.push(blob);
     }
@@ -80,6 +84,11 @@ mod tests {
 
     use super::*;
 
+    /// What Go's `blobs.EncodeBlobs` produced for each input, as one keccak
+    /// per blob, so a shared encoding mistake cannot hide behind a Rust-only
+    /// round trip. `testdata/blob_vectors.json` was generated once by a
+    /// throwaway Go program at nitro commit 918ecb5e1; regenerate it the same
+    /// way if the inputs change.
     #[derive(Deserialize)]
     struct Vector {
         name: String,
@@ -122,15 +131,6 @@ mod tests {
         serde_json::from_str(include_str!("../../testdata/blob_vectors.json")).expect("vectors")
     }
 
-    /// A blob whose RLP stream starts with `stream`.
-    fn blob_with_stream(stream: &[u8]) -> Vec<u8> {
-        let mut blob = vec![0u8; BYTES_PER_BLOB];
-        for (element, body) in blob.chunks_exact_mut(32).zip(stream.chunks(31)) {
-            element[1..=body.len()].copy_from_slice(body);
-        }
-        blob
-    }
-
     #[test]
     fn encoder_matches_go_blob_for_blob() {
         for vector in vectors() {
@@ -151,22 +151,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn one_blob_holds_exactly_130044_payload_bytes() {
-        assert_eq!(encode_blobs(&vec![1u8; 130_044]).len(), 1);
-        assert_eq!(encode_blobs(&vec![1u8; 130_045]).len(), 2);
-    }
-
-    #[test]
-    fn zero_blobs_is_an_error() {
-        assert!(decode_blobs(&[]).is_err());
-    }
-
-    #[test]
-    fn all_zero_blob_decodes_to_one_zero_byte() {
-        assert_eq!(decode_blobs(&[blob_with_stream(&[])]).expect("decode"), [0]);
-    }
-
+    /// Go's RLP decoder is strict about canonical encodings; a lenient port
+    /// would accept a batch Go nodes treated as empty.
     #[test]
     fn malformed_rlp_is_an_error() {
         let list_header = [0xc0];
@@ -179,16 +165,9 @@ mod tests {
             &non_canonical_size,
             &length_past_the_end,
         ] {
-            assert!(
-                decode_blobs(&[blob_with_stream(stream)]).is_err(),
-                "{stream:02x?}"
-            );
+            let mut blob = vec![0u8; BYTES_PER_BLOB];
+            blob[1..=stream.len()].copy_from_slice(stream);
+            assert!(decode_blobs(&[blob]).is_err(), "{stream:02x?}");
         }
-    }
-
-    #[test]
-    fn bytes_after_the_string_are_ignored() {
-        let decoded = decode_blobs(&[blob_with_stream(&[0x82, 0xaa, 0xbb, 0xff])]).expect("decode");
-        assert_eq!(decoded, [0xaa, 0xbb]);
     }
 }

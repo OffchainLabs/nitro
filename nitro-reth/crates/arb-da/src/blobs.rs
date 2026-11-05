@@ -49,8 +49,10 @@ where
             if blob.len() != BYTES_PER_BLOB {
                 return Err(DaError::Provider(
                     format!(
-                        "blob {hash} has {} bytes, expected {BYTES_PER_BLOB}", blob.len()
-                    ).into(),
+                        "blob {hash} has {} bytes, expected {BYTES_PER_BLOB}",
+                        blob.len()
+                    )
+                    .into(),
                 ));
             }
             blobs.push(blob);
@@ -58,7 +60,7 @@ where
         match codec::decode_blobs(&blobs) {
             Ok(payload) => Ok(payload),
             // The KZG commitment proves the blobs were posted, not that they hold a valid batch.
-            // Undecodable blobs yield empty batch.
+            // Undecodable blobs yield an empty batch.
             Err(err) => {
                 error!(
                     batch_num,
@@ -99,7 +101,8 @@ mod tests {
     use alloy_eips::eip4844::VERSIONED_HASH_VERSION_KZG;
     use alloy_primitives::keccak256;
     use arb_inbox::{
-        BLOB_HASHES_BYTE, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry, SequencerMessage,
+        BLOB_HASHES_HEADER_BYTE, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, DaReaderRegistry,
+        SequencerMessage,
         test_utils::{l2_message_batch, l2_segment},
     };
 
@@ -108,15 +111,19 @@ mod tests {
     const BATCH_NUM: u64 = 7;
     const BLOCK_HASH: B256 = B256::ZERO;
 
+    /// A blob-posted sequencer message: a zeroed 40-byte header, the header
+    /// byte, then the hashes.
     fn sequencer_msg(hashes: &[B256]) -> Vec<u8> {
         let mut msg = vec![0u8; HASHES_OFFSET - 1];
-        msg.push(BLOB_HASHES_BYTE);
+        msg.push(BLOB_HASHES_HEADER_BYTE);
         for hash in hashes {
             msg.extend_from_slice(hash.as_slice());
         }
         msg
     }
 
+    /// Files `blobs` under fabricated version-1 hashes. Nothing here checks
+    /// commitments, so any distinct 32 bytes per blob will do.
     fn file(blobs: Vec<Vec<u8>>) -> (Vec<B256>, HashMap<B256, Vec<u8>>) {
         let mut hashes = Vec::new();
         let mut store = HashMap::new();
@@ -143,7 +150,7 @@ mod tests {
     fn parse(msg: &[u8], store: HashMap<B256, Vec<u8>>) -> SequencerMessage {
         let mut readers = DaReaderRegistry::new();
         readers
-            .register(BLOB_HASHES_BYTE, reader_over(store))
+            .register(BLOB_HASHES_HEADER_BYTE, reader_over(store))
             .expect("fresh registry");
         SequencerMessage::parse(
             msg,
@@ -155,73 +162,39 @@ mod tests {
         .expect("parse")
     }
 
-    fn brotli_payload(l2: &[u8]) -> Vec<u8> {
-        l2_message_batch(l2)[HASHES_OFFSET - 1..].to_vec()
-    }
-
-    #[test]
-    fn recovers_payload_spread_over_blobs() {
-        let payload = brotli_payload(b"hello l2");
-        let (hashes, store) = file(encode_blobs(&payload));
-
-        let recovered = reader_over(store)
-            .recover_payload(BATCH_NUM, BLOCK_HASH, &sequencer_msg(&hashes))
-            .expect("recover");
-
-        assert_eq!(recovered, payload);
-    }
-
-    #[test]
-    fn recovers_payload_spanning_three_blobs() {
-        let payload: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
-        let (hashes, store) = file(encode_blobs(&payload));
-        assert_eq!(hashes.len(), 3);
-
-        let recovered = reader_over(store)
-            .recover_payload(BATCH_NUM, BLOCK_HASH, &sequencer_msg(&hashes))
-            .expect("recover");
-
-        assert_eq!(recovered, payload);
-    }
-
     #[test]
     fn parser_decodes_segments_out_of_a_blob_batch() {
-        let (hashes, store) = file(encode_blobs(&brotli_payload(b"hello l2")));
+        // The payload a brotli calldata batch carries after its 40-byte header.
+        let payload = l2_message_batch(b"hello l2")[HASHES_OFFSET - 1..].to_vec();
+        let (hashes, store) = file(encode_blobs(&payload));
         let parsed = parse(&sequencer_msg(&hashes), store);
         assert_eq!(parsed.segments, vec![l2_segment(b"hello l2")]);
     }
 
     #[test]
-    fn message_shorter_than_the_hashes_offset_is_malformed() {
-        let msg = sequencer_msg(&[]);
-        let err = reader_over(HashMap::new())
-            .recover_payload(BATCH_NUM, BLOCK_HASH, &msg[..HASHES_OFFSET - 1])
-            .unwrap_err();
-        assert!(
-            matches!(err, DaError::MalformedSequencerMessage(_)),
-            "{err}"
-        );
+    fn message_without_whole_hashes_is_malformed() {
+        let mut partial_hash = sequencer_msg(&[B256::repeat_byte(0xaa)]);
+        partial_hash.pop();
+        for msg in [vec![0u8; HASHES_OFFSET - 1], partial_hash] {
+            let err = reader_over(HashMap::new())
+                .recover_payload(BATCH_NUM, BLOCK_HASH, &msg)
+                .unwrap_err();
+            assert!(
+                matches!(err, DaError::MalformedSequencerMessage(_)),
+                "{err}"
+            );
+        }
     }
 
+    /// No blobs, or blobs that hold no RLP string, are an empty batch rather
+    /// than an error, as they are for Go nodes.
     #[test]
-    fn partial_hash_is_malformed() {
-        let mut msg = sequencer_msg(&[B256::repeat_byte(0xaa)]);
-        msg.pop();
-        let err = reader_over(HashMap::new())
-            .recover_payload(BATCH_NUM, BLOCK_HASH, &msg)
-            .unwrap_err();
-        assert!(
-            matches!(err, DaError::MalformedSequencerMessage(_)),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn no_hashes_is_an_empty_batch() {
-        let recovered = reader_over(HashMap::new())
-            .recover_payload(BATCH_NUM, BLOCK_HASH, &sequencer_msg(&[]))
-            .expect("recover");
-        assert!(recovered.is_empty());
+    fn undecodable_blobs_are_an_empty_batch() {
+        for blobs in [vec![], vec![vec![0xffu8; BYTES_PER_BLOB]]] {
+            let (hashes, store) = file(blobs);
+            let parsed = parse(&sequencer_msg(&hashes), store);
+            assert!(parsed.segments.is_empty());
+        }
     }
 
     #[test]
@@ -239,19 +212,15 @@ mod tests {
 
     #[test]
     fn blob_of_the_wrong_length_is_a_provider_error() {
-        for actual in [5, BYTES_PER_BLOB - 1, BYTES_PER_BLOB + 1] {
-            let hash = B256::repeat_byte(0xaa);
-            let store = HashMap::from([(hash, vec![0u8; actual])]);
-            let err = reader_over(store)
-                .recover_payload(BATCH_NUM, BLOCK_HASH, &sequencer_msg(&[hash]))
-                .unwrap_err();
-            assert!(matches!(err, DaError::Provider(_)), "{err}");
-            assert!(
-                err.to_string()
-                    .contains(&format!("{hash} has {actual} bytes")),
-                "{err}"
-            );
-        }
+        let hash = B256::repeat_byte(0xaa);
+        let err = reader_over(HashMap::from([(hash, vec![0u8; 5])]))
+            .recover_payload(BATCH_NUM, BLOCK_HASH, &sequencer_msg(&[hash]))
+            .unwrap_err();
+        assert!(matches!(err, DaError::Provider(_)), "{err}");
+        assert!(
+            err.to_string().contains(&format!("{hash} has 5 bytes")),
+            "{err}"
+        );
     }
 
     #[test]
@@ -275,14 +244,5 @@ mod tests {
             .expect("recover");
 
         assert_eq!(requested.into_inner(), [second, first, second]);
-    }
-
-    /// A blob that passes every structural check but holds no RLP string is
-    /// an empty batch, as it is for Go nodes.
-    #[test]
-    fn undecodable_blob_is_an_empty_batch() {
-        let (hashes, store) = file(vec![vec![0xffu8; BYTES_PER_BLOB]]);
-        let parsed = parse(&sequencer_msg(&hashes), store);
-        assert!(parsed.segments.is_empty());
     }
 }

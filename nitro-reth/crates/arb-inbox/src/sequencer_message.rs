@@ -37,14 +37,14 @@ const ANYTRUST_FLAG: u8 = 0x80;
 const ANYTRUST_TREE_FLAG: u8 = 0x08;
 const L1_AUTHENTICATED_FLAG: u8 = 0x40;
 const ZEROHEAVY_FLAG: u8 = 0x20;
-pub const BLOB_HASHES_BYTE: u8 = L1_AUTHENTICATED_FLAG | 0x10; // 0x50
+pub const BLOB_HASHES_HEADER_BYTE: u8 = L1_AUTHENTICATED_FLAG | 0x10; // 0x50
 const DACERT_FLAG: u8 = 0x01;
 pub(crate) const BROTLI_HEADER_BYTE: u8 = 0x00;
 const KNOWN_HEADER_BITS: u8 = ANYTRUST_FLAG
     | ANYTRUST_TREE_FLAG
     | L1_AUTHENTICATED_FLAG
     | ZEROHEAVY_FLAG
-    | BLOB_HASHES_BYTE
+    | BLOB_HASHES_HEADER_BYTE
     | DACERT_FLAG;
 
 #[derive(Clone, Debug, Default)]
@@ -225,7 +225,7 @@ fn is_zeroheavy(b: u8) -> bool {
 }
 
 fn is_blob_hashes(b: u8) -> bool {
-    has_bits(b, BLOB_HASHES_BYTE)
+    has_bits(b, BLOB_HASHES_HEADER_BYTE)
 }
 
 fn is_dacert(b: u8) -> bool {
@@ -258,12 +258,12 @@ mod tests {
         assert!(is_l1_authenticated(L1_AUTHENTICATED_FLAG));
         assert!(is_anytrust(ANYTRUST_FLAG));
         assert!(is_zeroheavy(ZEROHEAVY_FLAG));
-        assert!(is_blob_hashes(BLOB_HASHES_BYTE));
+        assert!(is_blob_hashes(BLOB_HASHES_HEADER_BYTE));
         assert!(is_dacert(DACERT_FLAG));
         assert!(is_brotli(BROTLI_HEADER_BYTE));
         assert!(is_known_header_byte(BROTLI_HEADER_BYTE));
         // A blob-hashes byte is L1-authenticated but still a known header byte.
-        assert!(is_known_header_byte(BLOB_HASHES_BYTE));
+        assert!(is_known_header_byte(BLOB_HASHES_HEADER_BYTE));
         // An L1-authenticated byte with an unknown low bit is not recognised.
         assert!(!is_known_header_byte(L1_AUTHENTICATED_FLAG | 0x02));
     }
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn da_header_byte_without_reader_is_unsupported() {
         // A DA header byte with no registered reader is rejected.
-        for byte in [ANYTRUST_FLAG, BLOB_HASHES_BYTE, DACERT_FLAG] {
+        for byte in [ANYTRUST_FLAG, BLOB_HASHES_HEADER_BYTE, DACERT_FLAG] {
             let data = frame([0; 5], &[byte]);
             let result = SequencerMessage::parse(&data, 9, B256::ZERO, usize::MAX, &no_da());
             assert!(

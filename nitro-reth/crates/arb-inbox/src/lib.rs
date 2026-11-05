@@ -13,6 +13,6 @@ pub mod test_utils;
 pub use da::MockDaReader;
 pub use da::{DaError, DaReader, DaReaderRegistry, DuplicateHeaderByte};
 pub use sequencer_message::{
-    BLOB_HASHES_BYTE, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, InvalidSequencerMessage,
+    BLOB_HASHES_HEADER_BYTE, DEFAULT_MAX_UNCOMPRESSED_BATCH_SIZE, InvalidSequencerMessage,
     SequencerMessage,
 };
