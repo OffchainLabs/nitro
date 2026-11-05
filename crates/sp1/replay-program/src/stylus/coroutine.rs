@@ -38,10 +38,7 @@ pub type EntrypointResult = Result<u32, RuntimeError>;
 pub struct StylusCoroutine {
     pub channel: Arc<Mutex<EvmChannel>>,
     pub coroutine: Coroutine<ResumeInput, Suspend, EntrypointResult>,
-
-    store: Store,
-    instance: Instance,
-    function_env: FunctionEnv<StylusEnv>,
+    instance: StylusInstance,
 }
 
 impl StylusCoroutine {
@@ -57,88 +54,98 @@ impl StylusCoroutine {
         let args_len = args.len() as u32;
         let env = StylusEnv::new(args, compile, config, evm_data, channel.clone());
 
-        let (mut store, instance, function_env) = instantiate(wasmu, env);
-        wire_meter(&mut store, &instance, &function_env, gas);
-        set_stack_limit(&mut store, &instance, &function_env);
+        let mut instance = StylusInstance::new(wasmu, env);
+        instance.wire_meter(gas);
+        instance.set_stack_limit();
 
         Self {
             channel,
             coroutine: entrypoint_coroutine(args_len),
+            instance,
+        }
+    }
+
+    pub fn resume_input(&mut self) -> ResumeInput {
+        ResumeInput {
+            instance: &mut self.instance as *mut _ as usize,
+        }
+    }
+}
+
+/// The instantiated program the coroutine runs: owned here, lent to the coroutine's body
+/// through a [`ResumeInput`] on every resume. [`InstanceView`](super::InstanceView) is its
+/// hostio-time counterpart, borrowed out of a single host call's env.
+struct StylusInstance {
+    store: Store,
+    instance: Instance,
+    function_env: FunctionEnv<StylusEnv>,
+}
+
+impl StylusInstance {
+    /// Deserializes the precompiled program and instantiates it against the `vm_hooks` host,
+    /// handing the instance's memory to the env.
+    fn new(wasmu: Bytes, env: StylusEnv) -> Self {
+        let debug_funcs = env.compile.debug.debug_funcs;
+
+        let mut store = Store::new(Engine::headless());
+        let module = unsafe { Module::deserialize(&store, wasmu) }.expect("creating module");
+        let function_env = FunctionEnv::new(&mut store, env);
+        let imports = host::build_imports(&mut store, &function_env, debug_funcs);
+        let instance = Instance::new(&mut store, &module, &imports).expect("instantiating module");
+
+        let memory = instance
+            .exports
+            .get_memory("memory")
+            .expect("fetching memory");
+        function_env.as_mut(&mut store).memory = Some(memory.clone());
+
+        Self {
             store,
             instance,
             function_env,
         }
     }
 
-    pub fn resume_input(&mut self) -> ResumeInput {
-        ResumeInput {
-            store: &mut self.store as *mut _ as usize,
-            instance: &self.instance as *const _ as usize,
-            function_env: &mut self.function_env as *mut _ as usize,
-        }
-    }
-}
-
-/// Deserializes the precompiled program and instantiates it against the `vm_hooks` host,
-/// handing the instance's memory to the env.
-fn instantiate(wasmu: Bytes, env: StylusEnv) -> (Store, Instance, FunctionEnv<StylusEnv>) {
-    let debug_funcs = env.compile.debug.debug_funcs;
-
-    let mut store = Store::new(Engine::headless());
-    let module = unsafe { Module::deserialize(&store, wasmu) }.expect("creating module");
-    let function_env = FunctionEnv::new(&mut store, env);
-    let imports = host::build_imports(&mut store, &function_env, debug_funcs);
-    let instance = Instance::new(&mut store, &module, &imports).expect("instantiating module");
-
-    let memory = instance
-        .exports
-        .get_memory("memory")
-        .expect("fetching memory");
-    function_env.as_mut(&mut store).memory = Some(memory.clone());
-
-    (store, instance, function_env)
-}
-
-/// Points the env's meter at the instance's ink globals and funds them for `gas`: from here
-/// on, hostios and the program's own instrumentation spend from one shared balance.
-fn wire_meter(
-    store: &mut Store,
-    instance: &Instance,
-    function_env: &FunctionEnv<StylusEnv>,
-    gas: u64,
-) {
-    let mut ink_global = |name: &str| {
-        let VMExtern::Global(handle) = instance
-            .exports
-            .get_extern(name)
-            .unwrap_or_else(|| panic!("global {name} not found"))
-            .to_vm_extern()
-            .into_sys()
-        else {
-            panic!("export {name} is not a global");
+    /// Points the env's meter at the instance's ink globals and funds them for `gas`: from
+    /// here on, hostios and the program's own instrumentation spend from one shared balance.
+    fn wire_meter(&mut self, gas: u64) {
+        let mut ink_global = |name: &str| {
+            let VMExtern::Global(handle) = self
+                .instance
+                .exports
+                .get_extern(name)
+                .unwrap_or_else(|| panic!("global {name} not found"))
+                .to_vm_extern()
+                .into_sys()
+            else {
+                panic!("export {name} is not a global");
+            };
+            let StoreObjects::Sys(objects) = self.store.objects_mut();
+            handle.get(objects).vmglobal()
         };
-        let StoreObjects::Sys(objects) = store.objects_mut();
-        handle.get(objects).vmglobal()
-    };
-    let mut meter = MeterData {
-        ink_left: ink_global(STYLUS_INK_LEFT),
-        ink_status: ink_global(STYLUS_INK_STATUS),
-    };
+        let mut meter = MeterData {
+            ink_left: ink_global(STYLUS_INK_LEFT),
+            ink_status: ink_global(STYLUS_INK_STATUS),
+        };
 
-    let env = function_env.as_mut(store);
-    meter.set_ink(env.config.pricing.gas_to_ink(Gas(gas)));
-    meter.set_status(0);
-    env.meter = Some(meter);
-}
+        let env = self.function_env.as_mut(&mut self.store);
+        meter.set_ink(env.config.pricing.gas_to_ink(Gas(gas)));
+        meter.set_status(0);
+        env.meter = Some(meter);
+    }
 
-/// Sets the stack-depth global to the configured limit.
-fn set_stack_limit(store: &mut Store, instance: &Instance, function_env: &FunctionEnv<StylusEnv>) {
-    let max_depth = function_env.as_mut(store).config.max_depth;
-    let global = instance
-        .exports
-        .get_global(STYLUS_STACK_LEFT)
-        .unwrap_or_else(|_| panic!("global {STYLUS_STACK_LEFT} does not exist"));
-    global.set(store, max_depth.into()).expect("set stack left");
+    /// Sets the stack-depth global to the configured limit.
+    fn set_stack_limit(&mut self) {
+        let max_depth = self.function_env.as_mut(&mut self.store).config.max_depth;
+        let global = self
+            .instance
+            .exports
+            .get_global(STYLUS_STACK_LEFT)
+            .unwrap_or_else(|_| panic!("global {STYLUS_STACK_LEFT} does not exist"));
+        global
+            .set(&mut self.store, max_depth.into())
+            .expect("set stack left");
+    }
 }
 
 /// The coroutine's body: wires the yielder into the requestor, installs the unwinder that
@@ -148,9 +155,11 @@ fn entrypoint_coroutine(args_len: u32) -> Coroutine<ResumeInput, Suspend, Entryp
     Coroutine::with_stack(
         DefaultStack::new(STACK_SIZE).expect("create stylus default stack"),
         move |yielder: &corosensei::Yielder<ResumeInput, Suspend>, input: ResumeInput| {
-            let store = input.store_mut();
-            let function_env = input.function_env_mut();
-            let instance = input.instance();
+            let StylusInstance {
+                store,
+                instance,
+                function_env,
+            } = input.instance_mut();
 
             function_env
                 .as_mut(store)
@@ -172,28 +181,17 @@ fn entrypoint_coroutine(args_len: u32) -> Coroutine<ResumeInput, Suspend, Entryp
     )
 }
 
-/// The handles a resumed coroutine needs, smuggled as raw pointers: they live in the owning
-/// [`StylusCoroutine`], so they cannot move into its coroutine's closure. SP1 is
+/// The [`StylusInstance`] a resume runs against, smuggled as a raw pointer: it lives in the
+/// owning [`StylusCoroutine`], so it cannot move into its coroutine's closure. SP1 is
 /// single-threaded and the owner outlives every resume, so the smuggling is sound.
 #[derive(Clone)]
 pub struct ResumeInput {
-    store: usize,
     instance: usize,
-    function_env: usize,
 }
 
 impl ResumeInput {
     #[allow(clippy::mut_from_ref)]
-    fn store_mut(&self) -> &mut Store {
-        unsafe { &mut *(self.store as *mut _) }
-    }
-
-    #[allow(clippy::mut_from_ref)]
-    fn function_env_mut(&self) -> &mut FunctionEnv<StylusEnv> {
-        unsafe { &mut *(self.function_env as *mut _) }
-    }
-
-    fn instance(&self) -> &Instance {
-        unsafe { &*(self.instance as *const _) }
+    fn instance_mut(&self) -> &mut StylusInstance {
+        unsafe { &mut *(self.instance as *mut _) }
     }
 }
