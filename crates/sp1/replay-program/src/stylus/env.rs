@@ -3,10 +3,7 @@
 
 //! The env a stylus instance's host functions share, and the per-hostio view over it.
 
-use std::{
-    ops::{Deref, DerefMut},
-    sync::{Arc, Mutex},
-};
+use std::ops::{Deref, DerefMut};
 
 use arbutil::{
     benchmark::Benchmark,
@@ -18,7 +15,7 @@ use prover::programs::{
 };
 use wasmer::{FunctionEnvMut, Memory, MemoryView, StoreMut};
 
-use super::{EvmChannel, ReplayRequestor};
+use super::ReplayRequestor;
 
 /// Data attached to a stylus program's wasmer `FunctionEnv`, shared by its host functions.
 pub struct StylusEnv {
@@ -39,9 +36,8 @@ impl StylusEnv {
         compile: CompileConfig,
         config: StylusConfig,
         evm_data: EvmData,
-        channel: Arc<Mutex<EvmChannel>>,
     ) -> Self {
-        let requestor = ReplayRequestor::new(channel);
+        let requestor = ReplayRequestor::new();
         Self {
             memory: None,
             meter: None,

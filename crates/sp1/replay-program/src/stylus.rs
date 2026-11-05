@@ -5,16 +5,16 @@
 //!
 //! Each program call becomes a [`StylusCoroutine`]. Its hostios are served by [`host`] through
 //! an [`InstanceView`] over the instance's [`StylusEnv`]. Whenever a hostio needs chain
-//! state, the [`ReplayRequestor`] posts an [`EvmRequest`] on the shared [`EvmChannel`] and
-//! suspends the coroutine; replay answers with an [`EvmResponse`] and resumes it.
+//! state, the [`ReplayRequestor`] suspends the coroutine carrying an [`EvmRequest`]; replay
+//! answers by resuming it with an [`EvmResponse`].
 
-mod channel;
 mod coroutine;
 mod env;
 mod host;
 mod requestor;
 
-pub use channel::{EvmChannel, EvmRequest, EvmResponse};
-pub use coroutine::{EntrypointResult, ResumeInput, StylusCoroutine, Suspend};
+pub use coroutine::{
+    EntrypointResult, EvmRequest, EvmResponse, ResumeInput, StylusCoroutine, Suspend,
+};
 pub use env::{InstanceView, StylusEnv};
 pub use requestor::ReplayRequestor;

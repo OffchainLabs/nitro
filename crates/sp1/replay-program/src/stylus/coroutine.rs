@@ -3,8 +3,6 @@
 
 //! A stylus user program parked in its own coroutine, resumable by replay's event loop.
 
-use std::sync::{Arc, Mutex};
-
 use arbutil::evm::{EvmData, api::Gas};
 use bytes::Bytes;
 use corosensei::{Coroutine, stack::DefaultStack};
@@ -20,15 +18,28 @@ use wasmer::{
 };
 use wasmer_vm::{UnwindReason, VMExtern, install_unwinder};
 
-use super::{EvmChannel, StylusEnv, host};
+use super::{StylusEnv, host};
 use crate::{STACK_SIZE, yielder::Yielder};
 
 /// Why a running stylus program handed control back to the event loop.
 pub enum Suspend {
-    /// An [`EvmRequest`](super::EvmRequest) is waiting in the channel; answer it and resume.
-    EvmRequest,
+    /// An EVM API call for replay to answer; resume with the [`EvmResponse`].
+    EvmRequest(EvmRequest),
     /// The program is unwinding out of wasm (a trap, or an early exit).
     Unwind(UnwindReason),
+}
+
+/// An EVM API call a stylus program needs replay to answer.
+pub struct EvmRequest {
+    pub req_type: u32,
+    pub req_data: Vec<u8>,
+}
+
+/// Replay's answer, priced with the gas the operation cost.
+pub struct EvmResponse {
+    pub result: Vec<u8>,
+    pub raw_data: Vec<u8>,
+    pub cost: Gas,
 }
 
 /// What `user_entrypoint` ultimately returns: its status code, or the trap that ended it.
@@ -36,7 +47,6 @@ pub type EntrypointResult = Result<u32, RuntimeError>;
 
 /// A stylus user program hosted in its own coroutine: one per program call.
 pub struct StylusCoroutine {
-    pub channel: Arc<Mutex<EvmChannel>>,
     pub coroutine: Coroutine<ResumeInput, Suspend, EntrypointResult>,
     instance: StylusInstance,
 }
@@ -50,24 +60,25 @@ impl StylusCoroutine {
         evm_data: EvmData,
         gas: u64,
     ) -> Self {
-        let channel = EvmChannel::new();
         let args_len = args.len() as u32;
-        let env = StylusEnv::new(args, compile, config, evm_data, channel.clone());
+        let env = StylusEnv::new(args, compile, config, evm_data);
 
         let mut instance = StylusInstance::new(wasmu, env);
         instance.wire_meter(gas);
         instance.set_stack_limit();
 
         Self {
-            channel,
             coroutine: entrypoint_coroutine(args_len),
             instance,
         }
     }
 
-    pub fn resume_input(&mut self) -> ResumeInput {
+    /// The input for the next resume: `response` answers the [`EvmRequest`] the coroutine
+    /// suspended with, and is `None` on the first resume.
+    pub fn resume_input(&mut self, response: Option<EvmResponse>) -> ResumeInput {
         ResumeInput {
             instance: &mut self.instance as *mut _ as usize,
+            response,
         }
     }
 }
@@ -181,12 +192,13 @@ fn entrypoint_coroutine(args_len: u32) -> Coroutine<ResumeInput, Suspend, Entryp
     )
 }
 
-/// The [`StylusInstance`] a resume runs against, smuggled as a raw pointer: it lives in the
-/// owning [`StylusCoroutine`], so it cannot move into its coroutine's closure. SP1 is
+/// What each resume carries in: the answer to the suspended [`EvmRequest`], if any, and the
+/// [`StylusInstance`] to run against, smuggled as a raw pointer because it lives in the
+/// owning [`StylusCoroutine`] and so cannot move into its coroutine's closure. SP1 is
 /// single-threaded and the owner outlives every resume, so the smuggling is sound.
-#[derive(Clone)]
 pub struct ResumeInput {
-    instance: usize,
+    pub(super) instance: usize,
+    pub(super) response: Option<EvmResponse>,
 }
 
 impl ResumeInput {
