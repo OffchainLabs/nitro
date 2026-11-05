@@ -97,10 +97,6 @@ linters:
         text: '^G704:'
         path: ^daprovider/anytrust/restful_client\.go$
       - linters:
-          - govet
-        text: '^inline:'
-        path: ^daprovider/anytrust/extra_signature_checker_test\.go$
-      - linters:
           - errcheck
         source: '^\s*case <-'
         path: ^(arbnode/transaction_streamer_test|bold/testing/e2e/headers|bold/testing/tx|system_tests/v2/systest/wait)\.go$
