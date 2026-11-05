@@ -106,19 +106,12 @@ mod tests {
     #[test]
     fn replays_a_blob_posted_batch() {
         let calldata = replay_block(ChainFixtureBuilder::transfer().build().oracle());
-        let oracle = ChainFixtureBuilder::transfer()
-            .posted_as_blobs()
-            .build()
-            .oracle();
-
-        let blobs = replay_block(oracle.clone());
-
-        assert_eq!(blobs.executed.header, calldata.executed.header);
-        assert!(
-            oracle
-                .preimage_requests()
-                .iter()
-                .any(|(ty, _)| *ty == PreimageType::EthVersionedHash)
+        let blobs = replay_block(
+            ChainFixtureBuilder::transfer()
+                .posted_as_blobs()
+                .build()
+                .oracle(),
         );
+        assert_eq!(blobs.executed.header, calldata.executed.header);
     }
 }

@@ -439,16 +439,14 @@ impl ChainFixtureBuilder {
     }
 
     pub fn posted_as_blobs(mut self) -> Self {
-        let (header, payload) = self.sequencer_batch.split_at(40);
-        let mut batch = header.to_vec();
-        batch.push(BLOB_HASHES_HEADER_BYTE);
-        for blob in encode_blobs(payload) {
+        let payload = self.sequencer_batch.split_off(40);
+        self.sequencer_batch.push(BLOB_HASHES_HEADER_BYTE);
+        for blob in encode_blobs(&payload) {
             let mut hash = keccak256(&blob);
             hash[0] = VERSIONED_HASH_VERSION_KZG;
-            batch.extend_from_slice(hash.as_slice());
+            self.sequencer_batch.extend_from_slice(hash.as_slice());
             self.blobs.push((hash, blob));
         }
-        self.sequencer_batch = batch;
         self
     }
 
