@@ -135,8 +135,8 @@ func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []fu
 		}
 		return nil
 	}
-	// A hook that reads a node built after its own panics with only a nil dereference
-	// or an index out of range, so the error names the node.
+	// A hook that reads a node that isn't built yet panics with a nil dereference or an
+	// index out of range. Neither references the node, so the recovered error does.
 	run := func(scope string, hooks []func(*NodeConfig, *Env)) (err error) {
 		defer func() {
 			if p := recover(); p != nil {
