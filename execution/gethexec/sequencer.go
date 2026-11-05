@@ -763,19 +763,19 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	// the abort deadline so that abort ends the item too. Both are canceled once the item has
 	// returned.
 	abortCtx, cancelAbort := context.WithTimeout(context.Background(), queueTimeout*2)
-	queueCtx, cancelQueue := context.WithTimeoutCause(abortCtx, itemTimeout+config.Timeboost.ExpressLaneAdvantage, cause) // Include timeboost delay in ctx timeout
+	queueItemCtx, cancelQueueItem := context.WithTimeoutCause(abortCtx, itemTimeout+config.Timeboost.ExpressLaneAdvantage, cause) // Include timeboost delay in ctx timeout
 	resultChan := make(chan submissionResult, 2)
 	// The item outlives this call, so its nonce and contexts are released only once it has
 	// returned its result or its deadline has passed. Registered before the enqueue so that no
 	// later path cleans up by hand.
-	defer watchItem(queueCtx, resultChan, func() {
+	defer watchItem(queueItemCtx, resultChan, func() {
 		releaseNonce()
-		cancelQueue()
+		cancelQueueItem()
 		cancelAbort()
 	})
-	err = s.publishTransactionToQueue(queueCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
+	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
-		cancelQueue() // nothing was queued: the watcher releases at once
+		cancelQueueItem() // nothing was queued: the watcher releases at once
 		return nil, err
 	}
 
