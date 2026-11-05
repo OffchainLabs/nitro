@@ -17,14 +17,13 @@ import (
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 )
 
-// buildStep starts one part of a run, such as a node, after the steps named in after.
+// buildStep starts one part of a run, such as a node, after the steps named in `after`.
 type buildStep struct {
 	name  string
 	after []string
 	run   func(*buildRun)
 }
 
-// buildRun holds the state a run's steps share during the build.
 type buildRun struct {
 	t   *testing.T
 	ctx context.Context
@@ -40,7 +39,7 @@ type buildRun struct {
 	stops    []func()
 }
 
-// onStop adds fn to what the run stops at teardown, or in the rollback if the build fails.
+// onStop schedules fn to run at teardown, or in the rollback if the build fails.
 func (r *buildRun) onStop(fn func()) { r.stops = append(r.stops, fn) }
 
 func (r *buildRun) stop() {
@@ -49,8 +48,8 @@ func (r *buildRun) stop() {
 	}
 }
 
-// planFor lists the steps that build a run of spec, in the order they run when no
-// edge says otherwise.
+// planFor lists the steps that build a run of spec, in the order they run unless a
+// step's `after` field reorders them.
 func planFor(spec Spec, o overrides) []buildStep {
 	var plan []buildStep
 	add := func(name string, run func(*buildRun), after ...string) {
@@ -100,8 +99,8 @@ func runPlan(r *buildRun, plan []buildStep) func() {
 	return r.stop
 }
 
-// planOrder puts each step after the steps it names. Where no edge decides, plan
-// order does, so a plan listed in dependency order runs as listed.
+// planOrder puts each step after the steps named in its `after` field, and otherwise
+// keeps the plan's order.
 func planOrder(plan []buildStep) ([]buildStep, error) {
 	index := make(map[string]int, len(plan))
 	for i, s := range plan {
@@ -150,7 +149,7 @@ func buildFollower(r *buildRun, fp followerParams) {
 	r.onStop(h.stopNode)
 }
 
-// buildL3Follower builds an L3 follower, which no WithNodeConfig hook reaches.
+// buildL3Follower builds an L3 follower. WithNodeConfig hooks don't apply to it.
 func buildL3Follower(r *buildRun, fp followerParams) {
 	r.t.Helper()
 	h := buildFollowerNode(r.t, r.ctx, r.e.Spec, overrides{}, r.e, r.e.L2.Info, r.e.L3, r.e.L3.boot.addresses, fp)
