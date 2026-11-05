@@ -289,12 +289,11 @@ func validateToHead(e *Env) error {
 	return nil
 }
 
-// Beyond the blocks still awaiting validation, the legacy recorder keeps state for its
+// This bound lets every validating test catch a legacy recorder that leaks recording-database
+// references. Besides pending blocks, a recorder that doesn't leak holds three: one each for its
 // newest header, its last valid header, and the candidate to replace it.
 const legacyRecorderKeptRefs = 3
 
-// checkLegacyRecorderRefs trims h's legacy block recorder, then fails when its references
-// exceed legacyRecorderKeptRefs plus what preparing the blocks after pos holds.
 func checkLegacyRecorderRefs(e *Env, h *L2Handle, pos arbutil.MessageIndex) error {
 	recorder, ok := h.execNode.Recorder.(*gethexec.BlockRecorder)
 	if !ok {
