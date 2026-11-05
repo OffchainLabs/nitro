@@ -31,13 +31,13 @@ func TestFollowerExecEligibility(t *testing.T) {
 		setup      func(*builder)
 		wantReason string
 	}{
-		{"L2-only", func(b *builder) {}, "L2-only scenarios assume no parent chain"},
+		{"L2-only", func(b *builder) {}, ""},
 		{"with L1", func(b *builder) { WithL1()(b) }, ""},
 		{"multi-node", func(b *builder) { WithL1()(b); WithFollower()(b) }, ""},
 		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, "configured or extra followers run in-process"},
 		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, "configured or extra followers run in-process"},
 		{"follower expecting a fatal", func(b *builder) { WithL1()(b); WithFollower(ExpectsFatal())(b) }, "configured or extra followers run in-process"},
-		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, "L2-only scenarios assume no parent chain"},
+		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, ""},
 		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, "configured or extra followers run in-process"},
 		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, ""},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, ""},
@@ -86,13 +86,17 @@ func TestApplyFollowerExec(t *testing.T) {
 		}
 	})
 	t.Run("upgrades eligible topologies", func(t *testing.T) {
-		for name, setup := range map[string]func(*builder){
-			"L1L2":      func(b *builder) { WithL1()(b) },
-			"MultiNode": func(b *builder) { WithL1()(b); WithFollower()(b) },
+		for name, c := range map[string]struct {
+			setup      func(*builder)
+			wantWeight weight
+		}{
+			"L2Only":    {func(b *builder) {}, weightMedium},
+			"L1L2":      {func(b *builder) { WithL1()(b) }, weightHeavy},
+			"MultiNode": {func(b *builder) { WithL1()(b); WithFollower()(b) }, weightHeavy},
 		} {
 			t.Run(name, func(t *testing.T) {
 				b := newBuilder()
-				setup(b)
+				c.setup(b)
 				applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
 				if got := b.freeze("").FollowerExec; got != "arb-reth" {
 					t.Fatalf("Spec.FollowerExec = %q, want arb-reth", got)
@@ -102,6 +106,9 @@ func TestApplyFollowerExec(t *testing.T) {
 				}
 				if checks := b.harnessChecks(); len(checks) != 1 {
 					t.Fatalf("harnessChecks = %d, want 1 (waitFollowersSynced)", len(checks))
+				}
+				if got := b.weight(); got != c.wantWeight {
+					t.Fatalf("weight = %d, want %d", got, c.wantWeight)
 				}
 			})
 		}

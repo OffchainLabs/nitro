@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"time"
 
+	ethereum "github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -34,7 +35,6 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker/bold"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
-	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/validator/server_arb"
 )
@@ -103,40 +103,22 @@ func startChallengeStack(env *systest.Env, h *systest.L2Handle, name string, rol
 	env.Cleanup(stack.StopAndWait)
 }
 
-// waitForOneStepProofWin waits until asserter confirms an edge on rollup's
-// challenge manager by one-step proof, which only the honest party can do.
+// waitForOneStepProofWin waits for `rollup`'s first edge confirmed by one-step
+// proof, and fails unless `asserter` confirmed it, as only the honest party can.
 func waitForOneStepProofWin(env *systest.Env, rollup common.Address, asserter string) {
 	chalManager := challengeManager(env, rollup)
-	filterer, err := challengeV2gen.NewEdgeChallengeManagerFilterer(chalManager, env.L1.Client)
+	managerABI, err := challengeV2gen.EdgeChallengeManagerMetaData.GetAbi()
 	env.Require(err)
-	winner := env.L1.Info.GetAddress(asserter)
-	next := env.L1.BlockNumber()
-	// The wait reads receipts because eth_getLogs fails while the parent chain's
-	// log index trails its head.
-	env.WaitForL1State(asserter+" wins a one-step proof", func() bool {
-		for head := env.L1.BlockNumber(); next <= head; next++ {
-			receipts, err := env.L1.Client.BlockReceipts(env.Ctx, rpc.BlockNumberOrHashWithNumber(rpc.BlockNumber(arbmath.SaturatingCast[int64](next))))
-			env.Require(err)
-			for _, receipt := range receipts {
-				for _, l := range receipt.Logs {
-					if l.Address != chalManager {
-						continue
-					}
-					if _, err := filterer.ParseEdgeConfirmedByOneStepProof(*l); err != nil {
-						continue
-					}
-					tx, _, err := env.L1.Client.TransactionByHash(env.Ctx, receipt.TxHash)
-					env.Require(err)
-					sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), tx)
-					env.Require(err)
-					if sender == winner {
-						return true
-					}
-				}
-			}
-		}
-		return false
+	confirmed := env.L1.WaitForEvent(ethereum.FilterQuery{
+		FromBlock: new(big.Int).SetUint64(env.L1.BlockNumber()),
+		Addresses: []common.Address{chalManager},
+		Topics:    [][]common.Hash{{managerABI.Events["EdgeConfirmedByOneStepProof"].ID}},
 	})
+	tx, _, err := env.L1.Client.TransactionByHash(env.Ctx, confirmed.TxHash)
+	env.Require(err)
+	sender, err := types.Sender(env.L1.Info.Signer, tx)
+	env.Require(err)
+	env.Equal(env.L1.Info.GetAddress(asserter), sender, "the one-step proof winner")
 }
 
 func challengeManager(env *systest.Env, rollup common.Address) common.Address {

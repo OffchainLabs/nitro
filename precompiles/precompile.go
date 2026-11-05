@@ -574,6 +574,9 @@ func Precompiles() map[addr]ArbosPrecompile {
 		method.arbosVersion = ArbWasm.arbosVersion
 	}
 	ArbWasm.methodsByName["ActivationGas"].arbosVersion = params.ArbosVersion_59
+	for _, method := range []string{"DeactivateCodehash", "IsActivator", "AllActivators", "IsDeactivator", "AllDeactivators"} {
+		ArbWasm.methodsByName[method].arbosVersion = params.ArbosVersion_70
+	}
 
 	ArbWasmCacheImpl := &ArbWasmCache{Address: types.ArbWasmCacheAddress}
 	ArbWasmCache := insert(MakePrecompile(precompilesgen.ArbWasmCacheMetaData, ArbWasmCacheImpl))
@@ -648,6 +651,9 @@ func Precompiles() map[addr]ArbosPrecompile {
 	ArbOwnerPublic.methodsByName["IsCalldataPriceIncreaseEnabled"].arbosVersion = params.ArbosVersion_40
 	ArbOwner.methodsByName["SetCalldataPriceIncrease7976And7981"].arbosVersion = params.ArbosVersion_70
 	ArbOwnerPublic.methodsByName["IsCalldataPriceIncrease7976And7981Enabled"].arbosVersion = params.ArbosVersion_70
+	for _, method := range []string{"AddWasmActivator", "RemoveWasmActivator", "AddWasmDeactivator", "RemoveWasmDeactivator"} {
+		ArbOwner.methodsByName[method].arbosVersion = params.ArbosVersion_70
+	}
 
 	ArbOwner.methodsByName["SetWasmMaxSize"].arbosVersion = params.ArbosVersion_40
 	ArbOwner.methodsByName["SetWasmActivationGas"].arbosVersion = params.ArbosVersion_59

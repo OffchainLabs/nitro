@@ -198,6 +198,7 @@ impl FreezerTable {
 #[cfg(test)]
 mod tests {
     use alloy_rlp::Encodable;
+    use arb_chainspec::ARBITRUM_ONE_NITRO_GENESIS_BLOCK;
 
     use super::*;
 
@@ -497,7 +498,7 @@ mod tests {
             .expect("set CLASSIC_CHAIN_DATA to the export's nitro/l2chaindata directory");
         let tip = Freezer::open(chain_data.join("ancient"))
             .expect("open freezer")
-            .header(22_207_816)
+            .header(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1)
             .expect("read Classic tip");
         assert_eq!(
             tip.hash(),

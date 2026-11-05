@@ -265,7 +265,7 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 		if !ok {
 			Fatal(t, "expected legacy block recorder")
 		}
-		legacyRecorder.TrimAllPrepared(t)
+		legacyRecorder.TrimAllPrepared()
 		finalRefCount := legacyRecorder.RecordingDBReferenceCount()
 		lastBlockNow, err := testClientB.Client.BlockByNumber(ctx, nil)
 		Require(t, err)

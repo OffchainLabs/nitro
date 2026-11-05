@@ -52,6 +52,9 @@ func dialOptional(t testing.TB, url string) *ethclient.Client {
 }
 
 func waitForReceipt(ctx context.Context, client *ethclient.Client, hash common.Hash) (*types.Receipt, error) {
+	// Subscribe before the first read, so a block mined in between wakes the wait.
+	heads, unsubscribe := subscribeHeads(ctx, client)
+	defer unsubscribe()
 	var receipt *types.Receipt
 	err := defaultBackoff.until(ctx, func() (bool, error) {
 		r, err := client.TransactionReceipt(ctx, hash)
@@ -70,7 +73,7 @@ func waitForReceipt(ctx context.Context, client *ethclient.Client, hash common.H
 		}
 		receipt = r
 		return true, nil
-	})
+	}, heads)
 	if err != nil {
 		return nil, err
 	}
