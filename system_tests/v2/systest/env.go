@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -351,8 +352,8 @@ func (e *Env) ChainConfig() *params.ChainConfig {
 	return cloneConfig(e.L2.boot.chainCfg)
 }
 
-// WaitForFollowersSync blocks until every follower catches up to the sequencer.
-// Fails the test if there is no follower.
+// WaitForFollowersSync blocks until every follower catches up to the sequencer, a ParentChainOnly
+// follower only to the last posted batch. Fails the test if there is no follower.
 func (e *Env) WaitForFollowersSync() {
 	e.t.Helper()
 	e.requireFollower()
@@ -376,15 +377,18 @@ func (e *Env) waitFollowersSynced() error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
-	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
+	seqTarget, err := e.sequencerTarget()
 	if err != nil {
 		return err
 	}
-	target, err = e.reachableTarget(target)
-	if err != nil {
-		return err
-	}
+	postedTarget := sync.OnceValues(func() (arbutil.MessageIndex, error) { return e.postedTarget(seqTarget) })
 	for _, f := range e.L2Followers {
+		target := seqTarget
+		if f.parentChainOnly {
+			if target, err = postedTarget(); err != nil {
+				return err
+			}
+		}
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
 		heads, unsubscribeHeads := f.subscribeHeads(e.Ctx)
@@ -479,6 +483,32 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 		return fmt.Errorf("%s: block %v hash %v, sequencer has %v", f.name, blockNum, followerHeader.Hash(), seqHeader.Hash())
 	}
 	return nil
+}
+
+func (e *Env) sequencerTarget() (arbutil.MessageIndex, error) {
+	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
+	if err != nil {
+		return 0, err
+	}
+	return e.reachableTarget(target)
+}
+
+// postedTarget is the message count of the parent chain's last batch, once the sequencer reads it,
+// capped at `seqTarget` so a batch posted after the sequencer's count was read can't raise it.
+func (e *Env) postedTarget(seqTarget arbutil.MessageIndex) (arbutil.MessageIndex, error) {
+	count, err := e.L1.SequencerInbox().BatchCount(&bind.CallOpts{Context: e.Ctx})
+	if err != nil || count.Sign() == 0 {
+		return 0, err
+	}
+	batches := count.Uint64()
+	if err := e.L2.waitForBatchCount(batches); err != nil {
+		return 0, err
+	}
+	posted, err := e.L2.consensus.InboxTracker.GetBatchMessageCount(batches - 1)
+	if err != nil {
+		return 0, err
+	}
+	return min(seqTarget, posted), nil
 }
 
 // reachableTarget drops trailing batch-posting reports, which the poster leaves

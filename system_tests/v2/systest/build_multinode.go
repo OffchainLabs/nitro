@@ -100,7 +100,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 		},
-		unstarted: fp.spec.startsLater,
+		unstarted:       fp.spec.startsLater,
+		parentChainOnly: fp.spec.parentChainOnly,
 	}
 	if fp.spec.parentChainFaults {
 		h.boot.injectParentChainFaults()
@@ -188,7 +189,7 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool, 
 	}
 }
 
-// applyExternalFollowerHooks expects the caller to set the feed first, so a `Config` hook can
+// applyExternalFollowerHooks expects the caller to set any feed first, so a `Config` hook can
 // replace the feed URL.
 func applyExternalFollowerHooks(cfg *NodeConfig, env *Env, spec Spec, o overrides, fp followerParams) error {
 	if err := applyHooks(cfg, env, fp.name, nil, o.NodeConfig, nil); err != nil {
@@ -197,7 +198,7 @@ func applyExternalFollowerHooks(cfg *NodeConfig, env *Env, spec Spec, o override
 	if err := applyHooks(cfg, env, fp.name, externalFollowerPins(spec, fp), nil, fp.spec.config); err != nil {
 		return err
 	}
-	if len(cfg.Node.Feed.Input.URL) == 0 {
+	if externalFollowerReadsFeed(spec, o.Followers) && len(cfg.Node.Feed.Input.URL) == 0 {
 		return fmt.Errorf("systest: %s: a hook cleared Node.Feed.Input.URL. The external follower checks block hashes against a feed, so keep a feed URL or register the test with WithoutExternalFollower()", fp.name)
 	}
 	return nil
@@ -235,10 +236,12 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	chainConfig := chainConfigFor(t, spec, overrides)
 	cfg, _ := newFollowerConfig(t, spec, fp, rollup, feedURL, "")
-	// The sequencer's feed carries its block hash per message; the follower's
-	// consensus verifies each digest against it and fatals on mismatch.
-	cfg.Node.Feed.Input = broadcastclient.DefaultTestConfig
-	cfg.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
+	if externalFollowerReadsFeed(spec, overrides.Followers) {
+		// The sequencer's feed carries its block hash per message; the follower's
+		// consensus verifies each digest against it and fatals on mismatch.
+		cfg.Node.Feed.Input = broadcastclient.DefaultTestConfig
+		cfg.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
+	}
 	if err := applyExternalFollowerHooks(cfg, env, spec, overrides, fp); err != nil {
 		t.Fatal(err)
 	}
@@ -271,10 +274,11 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
-		stack:       stack,
-		consensus:   consensusNode,
-		externalCfg: &NodeConfig{Node: nodeConfig, Stack: stackCfg, Rollup: cfg.Rollup},
+		ChainHandle:     ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
+		stack:           stack,
+		consensus:       consensusNode,
+		externalCfg:     &NodeConfig{Node: nodeConfig, Stack: stackCfg, Rollup: cfg.Rollup},
+		parentChainOnly: fp.spec.parentChainOnly,
 	}
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, nil, consensusNode)
 	if err != nil {

@@ -318,7 +318,8 @@ type L2Handle struct {
 	// stop is nil while the node isn't running.
 	stop func()
 	// unstarted is true for a StartsLater follower until its Start.
-	unstarted bool
+	unstarted       bool
+	parentChainOnly bool
 
 	parentOfL3 bool
 }

@@ -4,8 +4,8 @@
 package systest
 
 // WithSequencer configures env.L2, the sequencer every test has. Its options
-// accumulate across calls. Panics on `Sequences`, `ExecutionClientOnly`, `StartsLater`, or
-// `ExpectsFatal`, which only a follower takes.
+// accumulate across calls. Panics on `Sequences`, `ExecutionClientOnly`, `StartsLater`,
+// `ExpectsFatal`, or `ParentChainOnly`, which only a follower takes.
 func WithSequencer(opts ...NodeOption) TestOption {
 	return func(b *builder) {
 		for _, o := range opts {
@@ -22,6 +22,9 @@ func WithSequencer(opts ...NodeOption) TestOption {
 		}
 		if b.sequencer.expectsFatal {
 			panic("systest: ExpectsFatal is for followers")
+		}
+		if b.sequencer.parentChainOnly {
+			panic("systest: ParentChainOnly is for followers")
 		}
 	}
 }
@@ -56,10 +59,12 @@ type nodeSpec struct {
 	addressFilter      bool
 	parentChainFaults  bool
 	expectsFatal       bool
+	parentChainOnly    bool
 }
 
 func (s nodeSpec) customized() bool {
-	return len(s.config) > 0 || s.execClientOnly || s.validates || s.validatesOnRequest || s.sequences || s.startsLater || s.addressFilter || s.parentChainFaults || s.expectsFatal
+	return len(s.config) > 0 || s.execClientOnly || s.validates || s.validatesOnRequest || s.sequences || s.startsLater || s.addressFilter || s.parentChainFaults || s.expectsFatal ||
+		s.parentChainOnly
 }
 
 func (s nodeSpec) usesValnode() bool {
@@ -140,6 +145,12 @@ func ParentChainFaults() NodeOption {
 // scenario. A failed start counts as a fatal and leaves the handle without usable clients.
 func ExpectsFatal() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.expectsFatal, "ExpectsFatal") }
+}
+
+// ParentChainOnly makes a follower read only the parent chain, even on arb-reth, whose blocks are
+// then checked only after the scenario, at the last posted batch. Followers only. Implies WithL1.
+func ParentChainOnly() NodeOption {
+	return func(s *nodeSpec) { setRole(&s.parentChainOnly, "ParentChainOnly") }
 }
 
 // Config changes this node's configuration before the node starts. f runs after the

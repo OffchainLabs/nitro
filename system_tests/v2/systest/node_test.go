@@ -32,6 +32,8 @@ func TestNodeOptionPanics(t *testing.T) {
 		{"ExpectsFatal with a staking follower", []TestOption{WithFollower(ExpectsFatal()), WithFollower(Stakes())}, "ExpectsFatal conflicts with Validates and Stakes"},
 		{"ExpectsFatal on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ExpectsFatal())}, "WithL3Follower takes only Config hooks"},
 		{"StartsLater on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(StartsLater())}, "WithL3Follower takes only Config hooks"},
+		{"ParentChainOnly on the sequencer", []TestOption{WithSequencer(ParentChainOnly())}, "ParentChainOnly is for followers"},
+		{"ParentChainOnly on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ParentChainOnly())}, "WithL3Follower takes only Config hooks"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -140,13 +142,14 @@ func TestFollowerWithoutAParentChain(t *testing.T) {
 	}
 }
 
-func TestParentChainFaultsAddsTheParentChain(t *testing.T) {
+func TestParentChainRolesAddTheParentChain(t *testing.T) {
 	cases := []struct {
 		opt  TestOption
 		want Topology
 	}{
 		{WithSequencer(ParentChainFaults()), TopologyL1L2},
 		{WithFollower(ParentChainFaults()), TopologyMultiNode},
+		{WithFollower(ParentChainOnly()), TopologyMultiNode},
 	}
 	for _, c := range cases {
 		b := newBuilder()
