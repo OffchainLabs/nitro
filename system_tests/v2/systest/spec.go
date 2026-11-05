@@ -23,7 +23,7 @@ type Scenario func(*Env)
 type checkFunc func(*Env) error
 
 // weight is how many scheduler slots a scenario consumes, derived from its
-// nodes and capabilities (see builder.weight). Never set directly.
+// nodes and capabilities (see `builder.weight`). Never set directly.
 type weight int
 
 const (
