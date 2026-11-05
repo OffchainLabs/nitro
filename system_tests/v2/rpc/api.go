@@ -59,7 +59,7 @@ func init() {
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath }))
+		systest.WithSequencer(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath })))
 	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
 	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,
