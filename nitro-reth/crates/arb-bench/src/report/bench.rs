@@ -50,15 +50,20 @@ pub fn render_record(record: &BenchRecord, definitions: &MetricDefinitions) -> S
     render(None, sections, vec![], &[NOISE_LEGEND])
 }
 
-pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefinitions) -> String {
+pub fn render_comparison(
+    comparison: &BenchComparison,
+    definitions: &MetricDefinitions,
+    labels: [&str; 2],
+) -> String {
     let (first, second) = (&comparison.first, &comparison.second);
+    let [first_label, second_label] = labels;
     let header = format!(
-        "baseline `{:.10}` {:.10} · current `{:.10}` {:.10} · setup `{}`",
+        "{first_label} `{:.10}` {:.10} · {second_label} `{:.10}` {:.10} · setup `{}`",
         first.commit, first.date, second.commit, second.date, first.setup
     );
     let mut sections = vec![];
-    let mut only_in_baseline = BTreeMap::new();
-    let mut only_in_current = BTreeMap::new();
+    let mut only_in_first = BTreeMap::new();
+    let mut only_in_second = BTreeMap::new();
     for stage in &comparison.stages {
         match stage {
             StageComparison::Compared {
@@ -84,22 +89,22 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
                     title: format!(
                         "<code>{corpus}</code> · {first_repetitions} vs {second_repetitions} runs"
                     ),
-                    table: markdown_table(&["Metric", "baseline", "current", "delta"], rows),
+                    table: markdown_table(&["Metric", first_label, second_label, "delta"], rows),
                     notes: command_note
                         .into_iter()
-                        .chain(metric_notes(metrics, definitions))
+                        .chain(metric_notes(metrics, definitions, labels))
                         .collect(),
                 });
             }
             StageComparison::OnlyInFirst {
                 stage: BenchStage::Synthetic { corpus, digest },
             } => {
-                only_in_baseline.insert(corpus, digest);
+                only_in_first.insert(corpus, digest);
             }
             StageComparison::OnlyInSecond {
                 stage: BenchStage::Synthetic { corpus, digest },
             } => {
-                only_in_current.insert(corpus, digest);
+                only_in_second.insert(corpus, digest);
             }
         }
     }
@@ -107,7 +112,7 @@ pub fn render_comparison(comparison: &BenchComparison, definitions: &MetricDefin
     if sections.is_empty() {
         trailer.push("No stage in common, nothing compared.".into());
     }
-    trailer.extend(stage_notes(only_in_baseline, only_in_current));
+    trailer.extend(stage_notes(only_in_first, only_in_second, labels));
     let legend: &[&str] = if sections.is_empty() {
         &[]
     } else {
@@ -191,6 +196,7 @@ fn delta(baseline: &MetricStatistic, current: &MetricStatistic, threshold: f64) 
 fn metric_notes(
     metrics: &BTreeMap<String, MetricComparison>,
     definitions: &MetricDefinitions,
+    [first_label, second_label]: [&str; 2],
 ) -> Vec<String> {
     metrics
         .iter()
@@ -198,13 +204,13 @@ fn metric_notes(
             MetricComparison::Compared { .. } => None,
             MetricComparison::OnlyInFirst { statistic } => {
                 Some(format!(
-                    "- `{name}` only in baseline: {}",
+                    "- `{name}` only in {first_label}: {}",
                     format_compact(statistic.median, definitions.unit(name))
                 ))
             }
             MetricComparison::OnlyInSecond { statistic } => {
                 Some(format!(
-                    "- `{name}` only in current: {}",
+                    "- `{name}` only in {second_label}: {}",
                     format_compact(statistic.median, definitions.unit(name))
                 ))
             }
@@ -212,7 +218,7 @@ fn metric_notes(
                 first_samples,
                 second_samples,
             } => Some(format!(
-                "- `{name}` missing in some runs: baseline {first_samples}, current {second_samples}"
+                "- `{name}` missing in some runs: {first_label} {first_samples}, {second_label} {second_samples}"
             )),
         })
         .collect()
@@ -220,26 +226,25 @@ fn metric_notes(
 
 /// Same corpus on both sides means its inputs changed.
 fn stage_notes(
-    only_in_baseline: BTreeMap<&String, &String>,
-    mut only_in_current: BTreeMap<&String, &String>,
+    only_in_first: BTreeMap<&String, &String>,
+    mut only_in_second: BTreeMap<&String, &String>,
+    [first_label, second_label]: [&str; 2],
 ) -> Vec<String> {
-    let mut notes: Vec<String> = only_in_baseline
+    let mut notes: Vec<String> = only_in_first
         .into_iter()
         .map(
-            |(corpus, baseline_digest)| match only_in_current.remove(corpus) {
-                Some(current_digest) => {
-                    format!(
-                        "- `{corpus}` inputs changed: `{baseline_digest}` vs `{current_digest}`"
-                    )
+            |(corpus, first_digest)| match only_in_second.remove(corpus) {
+                Some(second_digest) => {
+                    format!("- `{corpus}` inputs changed: `{first_digest}` vs `{second_digest}`")
                 }
-                None => format!("- `{corpus}` only in baseline"),
+                None => format!("- `{corpus}` only in {first_label}"),
             },
         )
         .collect();
     notes.extend(
-        only_in_current
+        only_in_second
             .keys()
-            .map(|corpus| format!("- `{corpus}` only in current")),
+            .map(|corpus| format!("- `{corpus}` only in {second_label}")),
     );
     notes
 }
@@ -380,7 +385,7 @@ mod tests {
                 },
             ],
         };
-        let report = render_comparison(&comparison, &definitions);
+        let report = render_comparison(&comparison, &definitions, ["baseline", "current"]);
         for line in [
             "baseline `aaaaaaaaaa` 2026-11-03 · current `bbbbbbbbbb` 2026-11-03 · setup `local`",
             "<summary><code>synthetic/x/short</code> · 3 vs 1 runs</summary>",
@@ -443,7 +448,7 @@ mod tests {
         };
         let definitions: MetricDefinitions =
             from_value(json!({ "threshold": 0.1, "metrics": [] })).unwrap();
-        let report = render_comparison(&comparison, &definitions);
+        let report = render_comparison(&comparison, &definitions, ["baseline", "current"]);
         assert!(
             report.contains("No stage in common, nothing compared."),
             "{report}"

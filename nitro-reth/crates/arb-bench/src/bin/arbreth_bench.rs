@@ -30,7 +30,7 @@ use arb_bench::{
     },
     stage::synthetic::{METRIC_DEFINITIONS, SyntheticStage},
 };
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use eyre::{bail, eyre};
 use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -193,6 +193,8 @@ struct BenchCompareCommand {
     out: PathBuf,
     #[arg(long)]
     report: Option<PathBuf>,
+    #[arg(long, num_args = 2, action = ArgAction::Set, default_values = ["a", "b"])]
+    labels: Vec<String>,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -514,7 +516,11 @@ fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
     write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let (Some(report), Some(definitions)) = (cmd.report, definitions) {
-        fs::write(&report, render_comparison(&comparison, &definitions))?;
+        let labels = [cmd.labels[0].as_str(), cmd.labels[1].as_str()];
+        fs::write(
+            &report,
+            render_comparison(&comparison, &definitions, labels),
+        )?;
         println!("{}", report.display());
     }
     Ok(())
@@ -594,6 +600,10 @@ mod tests {
         let base = ["arbreth-bench", "bench-compare", "a.json"];
         assert!(Cli::try_parse_from(base).is_err());
         let two = base.into_iter().chain(["b.json"]);
-        assert!(Cli::try_parse_from(two).is_ok());
+        assert!(Cli::try_parse_from(two.clone()).is_ok());
+        let labelled = two.chain(["--labels", "a", "b"]);
+        assert!(Cli::try_parse_from(labelled.clone()).is_ok());
+        let repeated = labelled.chain(["--labels", "c", "d"]);
+        assert!(Cli::try_parse_from(repeated).is_err());
     }
 }

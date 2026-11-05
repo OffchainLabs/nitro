@@ -109,7 +109,7 @@ jobs:
             docker run --rm --name "bench-$GITHUB_RUN_ID" \
               -v "$GITHUB_WORKSPACE:/w" -w /w/nitro-reth ubuntu:24.04 \
               target/release/arbreth-bench bench-compare latest.json record.json \
-                --out compare.json --report report.md
+                --out compare.json --report report.md --labels baseline current
           elif grep -q 'Not Found' <<<"$head"; then
             { echo "No baseline for \`$SETUP\` yet; this is the record."; echo; cat report.md; } > full.md
             mv full.md report.md

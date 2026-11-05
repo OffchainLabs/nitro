@@ -56,7 +56,7 @@ node crash fails the command and writes nothing.
 
 ```bash
 arbreth-bench bench-compare first.json second.json \
-  --out compare.json --report report.md
+  --out compare.json --report report.md --labels baseline current
 ```
 
 Writes both records' provenance and one entry per stage: the metric statistics
@@ -65,7 +65,8 @@ present in one record only are listed the same way. Different `setup` or a
 stage run twice in one record fails the command.
 
 `--report` renders it as markdown: per stage, each median with its noise floor
-and the delta. Thresholds come from `bench/metrics/<stage>.json`.
+and the delta, the sides named by `--labels` (`a b` by default). Thresholds
+come from `bench/metrics/<stage>.json`.
 
 ### Promote a bench record
 
