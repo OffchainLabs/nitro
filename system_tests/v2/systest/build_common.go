@@ -68,7 +68,7 @@ type overrides struct {
 	coordinator  *coordinatorSpec
 }
 
-// buildNode builds the run's nodes into e and returns a cleanup that the runner owns.
+// buildNode builds the run's nodes into `e` and returns a cleanup that the runner owns.
 func buildNode(t *testing.T, ctx context.Context, e *Env, o overrides) func() {
 	t.Helper()
 	r := &buildRun{t: t, ctx: ctx, e: e, o: o, chainConfig: chainConfigFor(t, e.Spec, o)}
@@ -82,7 +82,7 @@ func prepareL2(r *buildRun) {
 	r.e.startPreBuilds(r.ctx, r.o.preBuilds, r.l2Info)
 }
 
-// buildSequencer starts env.L2, wired to the parent chain when the run has one.
+// buildSequencer starts `env.L2`, wired to the parent chain when the run has one.
 func buildSequencer(r *buildRun) {
 	t, ctx, e := r.t, r.ctx, r.e
 	t.Helper()
@@ -102,7 +102,7 @@ func buildSequencer(r *buildRun) {
 	if r.l1 == nil {
 		boot.wasmRoot = moduleRootFor(t, spec)
 	} else {
-		// v1's BuildL1 sets this too. The batch poster's gas-delta probe is
+		// v1's `BuildL1` sets this too. The batch poster's gas-delta probe is
 		// unreliable on Amsterdam.
 		if r.l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
 			cfg.Node.BatchPoster.ParentChainEip7623 = "yes"

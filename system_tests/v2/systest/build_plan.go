@@ -39,7 +39,7 @@ type buildRun struct {
 	stops    []func()
 }
 
-// onStop schedules fn to run at teardown, or in the rollback if the build fails.
+// onStop schedules `fn` to run at teardown, or in the rollback if the build fails.
 func (r *buildRun) onStop(fn func()) { r.stops = append(r.stops, fn) }
 
 func (r *buildRun) stop() {
@@ -48,7 +48,7 @@ func (r *buildRun) stop() {
 	}
 }
 
-// planFor lists the steps that build a run of spec, in the order they run unless a
+// planFor lists the steps that build a run of `spec`, in the order they run unless a
 // step's `after` field reorders them.
 func planFor(spec Spec, o overrides) []buildStep {
 	var plan []buildStep
@@ -81,7 +81,7 @@ func planFor(spec Spec, o overrides) []buildStep {
 	return plan
 }
 
-// runPlan runs plan's steps and returns a cleanup that stops what they started,
+// runPlan runs `plan`'s steps and returns a cleanup that stops what they started,
 // last started first. A step that fails stops everything started so far instead.
 func runPlan(r *buildRun, plan []buildStep) func() {
 	r.t.Helper()
@@ -149,7 +149,7 @@ func buildFollower(r *buildRun, fp followerParams) {
 	r.onStop(h.stopNode)
 }
 
-// buildL3Follower builds an L3 follower. WithNodeConfig hooks don't apply to it.
+// buildL3Follower builds an L3 follower. `WithNodeConfig` hooks don't apply to it.
 func buildL3Follower(r *buildRun, fp followerParams) {
 	r.t.Helper()
 	h := buildFollowerNode(r.t, r.ctx, r.e.Spec, overrides{}, r.e, r.e.L2.Info, r.e.L3, r.e.L3.boot.addresses, fp)

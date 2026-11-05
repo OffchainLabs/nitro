@@ -14,7 +14,7 @@ import (
 
 const l3ChainID = 333333
 
-// buildL3 deploys an L3 rollup on env.L2 and starts the L3 sequencer.
+// buildL3 deploys an L3 rollup on `env.L2` and starts the L3 sequencer.
 func buildL3(r *buildRun) {
 	t, ctx, env := r.t, r.ctx, r.e
 	t.Helper()

@@ -91,7 +91,7 @@ func startL1(r *buildRun) {
 	r.onStop(l1.close)
 }
 
-// deployL2Rollup deploys the rollup on the parent chain and fills e.L1, which the
+// deployL2Rollup deploys the rollup on the parent chain and fills `e.L1`, which the
 // pre-builds read.
 func deployL2Rollup(r *buildRun) {
 	t, ctx, e := r.t, r.ctx, r.e
