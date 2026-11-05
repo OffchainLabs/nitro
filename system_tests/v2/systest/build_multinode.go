@@ -246,7 +246,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 	consensusNode := newConsensusNode(t, ctx, fp.name, stack, nil, consensusDB, nodeConfig, chainConfig,
 		l1Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
-		parentChain, false)
+		parentChain, fp.spec.execClientOnly)
 	if l1Client == nil {
 		// Consensus doesn't ingest feed messages until it holds message 0. An L1 follower reads
 		// that message from its inbox, so a follower with no L1 is given it here.

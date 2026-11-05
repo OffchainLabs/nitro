@@ -498,12 +498,21 @@ func (p *followerExecProc) stop() {
 // Genesis options don't count, because the follower's genesis is built from the sequencer's.
 func (b *builder) followerExecEligible() string {
 	switch {
-	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, nodeSpec.customized):
-		return "configured or extra followers run in-process"
+	case len(b.followers) > 1:
+		return "extra followers run in-process"
+	case slices.ContainsFunc(b.followers, nodeSpec.needsInProcessExec):
+		return "a follower role arb-reth can't serve runs in-process"
 	case b.skipExternalFollower:
 		return "the scenario needs an in-process follower"
 	}
 	return ""
+}
+
+// needsInProcessExec reports whether the node has a role that only the in-process geth client
+// serves. It starts from customized, so a role added later runs in-process by default.
+func (s nodeSpec) needsInProcessExec() bool {
+	s.execClientOnly = false
+	return s.customized()
 }
 
 // applyFollowerExec attaches an external exec follower to an eligible builder;
