@@ -115,7 +115,7 @@ func testRunBatchPosterL1SurplusMatchesBatchGas(env *systest.Env) {
 	batchL1Block := env.L1.HeaderByNumber(batchReceipt.BlockNumber)
 	postCost, _ := new(big.Int).Mul(batchL1Block.BaseFee, new(big.Int).SetUint64(batchReceipt.GasUsed)).Float64()
 
-	// This batch's report brings the delayed message count to batchNum+1.
+	// This batch's report brings the delayed message count to `batchNum+1`.
 	reportBlock := env.L2.WaitForDelayedMessagesRead(batchNum + 1).Number.Uint64()
 
 	gasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
@@ -157,7 +157,7 @@ func testRunBatchPosterPostsReportOnlyBatchAfterMaxEmptyBatchDelay(env *systest.
 	// The poster posts only once its clock passes the timestamp plus MaxEmptyBatchDelay.
 	l1Head := time.Unix(int64(env.L1.HeaderByNumber(nil).Time), 0) // #nosec G115 -- block timestamps fit in int64
 
-	// The first batch's report brings the delayed message count to initialBatchCount+1. Waiting
+	// The first batch's report brings the delayed message count to `initialBatchCount+1`. Waiting
 	// for it first leaves the post attempt below depending only on the poster's clock.
 	env.L2.WaitForDelayedMessagesRead(initialBatchCount.Uint64() + 1)
 

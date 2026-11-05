@@ -103,8 +103,8 @@ func startChallengeStack(env *systest.Env, h *systest.L2Handle, name string, rol
 	env.Cleanup(stack.StopAndWait)
 }
 
-// waitForOneStepProofWin waits for rollup's first edge confirmed by one-step
-// proof, and fails unless asserter confirmed it, as only the honest party can.
+// waitForOneStepProofWin waits for `rollup`'s first edge confirmed by one-step
+// proof, and fails unless `asserter` confirmed it, as only the honest party can.
 func waitForOneStepProofWin(env *systest.Env, rollup common.Address, asserter string) {
 	chalManager := challengeManager(env, rollup)
 	managerABI, err := challengeV2gen.EdgeChallengeManagerMetaData.GetAbi()

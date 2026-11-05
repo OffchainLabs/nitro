@@ -216,7 +216,7 @@ func TestWaitForDelayedMessagesReadAndItsInboxEvent(t *testing.T) {
 		tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, big.NewInt(1), nil)
 		l1Receipt := env.PostSignedTxToDelayedInbox(tx)
 
-		// The message was delivered before the wait began, so FromBlock has to reach back to it.
+		// The message was delivered before the wait began, so `FromBlock` has to reach back to it.
 		delivered := env.L1.WaitForEvent(ethereum.FilterQuery{
 			FromBlock: l1Receipt.BlockNumber,
 			Addresses: []common.Address{env.L1.Info.GetAddress("Inbox")},

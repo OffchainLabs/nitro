@@ -409,7 +409,7 @@ func (h *L2Handle) WaitForBlock(n uint64) *types.Header {
 	return h.HeaderByNumber(new(big.Int).SetUint64(n))
 }
 
-// WaitForDelayedMessagesRead returns the first canonical header to have read n delayed messages.
+// WaitForDelayedMessagesRead returns the first canonical header to have read `n` delayed messages.
 // It mines parent-chain blocks on any node, because the delayed sequencer waits for finality.
 func (h *L2Handle) WaitForDelayedMessagesRead(n uint64) *types.Header {
 	h.e.t.Helper()
@@ -453,8 +453,8 @@ func (h *L2Handle) WaitForDelayedMessagesRead(n uint64) *types.Header {
 	return h.HeaderByNumber(new(big.Int).SetUint64(lo))
 }
 
-// WaitForEvent returns the first log matching q on c's canonical chain, from q.FromBlock or
-// genesis, once one exists. On env.L1 it mines blocks while nothing matches.
+// WaitForEvent returns the first log matching `q` on `c`'s canonical chain, from `q.FromBlock`
+// or genesis, once one exists. On `env.L1` it mines blocks while nothing matches.
 func (c *ChainHandle) WaitForEvent(q ethereum.FilterQuery) types.Log {
 	c.e.t.Helper()
 	if q.FromBlock == nil {
@@ -474,7 +474,7 @@ func (c *ChainHandle) WaitForEvent(q ethereum.FilterQuery) types.Log {
 		signals: []<-chan struct{}{heads},
 		check: func() (bool, string, error) {
 			var logs []types.Log
-			// eth_getLogs can fail while the log index trails the head, so the
+			// `eth_getLogs` can fail while the log index trails the head, so the
 			// wait retries an error and reports it at the deadline.
 			logs, readErr = c.Client.FilterLogs(c.e.Ctx, q)
 			if readErr != nil || len(logs) == 0 {
