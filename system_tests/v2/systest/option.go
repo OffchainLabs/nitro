@@ -377,10 +377,10 @@ func WithExclusive() TestOption {
 }
 
 // WithLogCapture records log output at level or above from before the node build
-// until after teardown, for Env.WaitForLog and Env.RequireNotLogged, which any
-// goroutine may call. The level sets what's captured, not what's printed. The
-// test runs alone, as with WithExclusive, because a record carries no scenario
-// identity. Panics if applied twice.
+// until after teardown, for Env.WaitForLog, Env.RequireNotLogged, and
+// Env.LogCursor, which any goroutine may call. The level sets what's captured,
+// not what's printed. The test runs alone, as with WithExclusive, because a
+// record carries no scenario identity. Panics if applied twice.
 func WithLogCapture(level slog.Level) TestOption {
 	return func(b *builder) {
 		if b.logCapture.IsSome() {
@@ -419,7 +419,7 @@ func WithCheck(f func(*Env)) TestOption {
 // WithPreBuild runs p's start once per run, after the rollup deploys on the L1
 // of a test that has one, and before the first L2 node is configured. Every
 // matrix cell and Named registration gets its own resource. The scenario and the
-// nodes' Config hooks read the result with p.Get.
+// WithNodeConfig and Config hooks read the result with p.Get.
 //
 // Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
 // fails through T, panics, or returns after the time limit fails the run before

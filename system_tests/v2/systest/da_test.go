@@ -66,6 +66,17 @@ func TestMatrixDACellsRegisterTheirBackend(t *testing.T) {
 				t.Errorf("%s: %s pre-build registered = %v, want %v", cell.Spec.Name, mode, got, want)
 			}
 		}
+		env := &Env{t: t, preBuilt: map[any]any{anyTrustCommittee: &anyTrustServer{restURL: "http://rest"}, referenceDAProvider: "http://dap"}}
+		c := arbnode.ConfigDefaultL1Test()
+		for _, f := range cell.overrides.NodeConfig {
+			f(&NodeConfig{Node: c}, env)
+		}
+		if got := c.DA.AnyTrust.Enable; got != anyTrust {
+			t.Errorf("%s: DA.AnyTrust.Enable = %v, want %v", cell.Spec.Name, got, anyTrust)
+		}
+		if got, want := c.DA.ExternalProvider.Enable, cell.Spec.DA == DAReferenceDA; got != want {
+			t.Errorf("%s: DA.ExternalProvider.Enable = %v, want %v", cell.Spec.Name, got, want)
+		}
 	}
 }
 

@@ -5,7 +5,10 @@
 //! [`ArbosHarness`] bootstraps ArbOS, the bundle that falls out becomes a trie,
 //! and every node of that trie is filed under its own hash.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use alloy_consensus::Header;
 use alloy_primitives::{Address, B64, B256, Bytes, U256, address, b256, keccak256};
@@ -43,6 +46,9 @@ pub const RECIPIENT: Address = Address::repeat_byte(0xbb);
 pub const TRANSFER_VALUE: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 pub const SENDER_BALANCE: U256 = U256::from_limbs([10_000_000_000_000_000_000, 0, 0, 0]);
 pub const TRANSFER_GAS_PRICE: u128 = 1_000_000_000;
+/// A nonce far ahead of the sender's, so ArbOS refuses the transfer outright
+/// instead of running it and reverting.
+pub const REJECTED_TRANSFER_NONCE: u64 = 7;
 
 /// The sequencer message the fixture's batch occupies.
 pub const BATCH_POSITION: u64 = 0;
@@ -66,6 +72,9 @@ pub const RETRYABLE_MAX_SUBMISSION_FEE: U256 =
     U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 pub const RETRYABLE_REQUEST_ID: B256 =
     b256!("0x00000000000000000000000000000000000000000000000000000000000000d2");
+/// Gas and a fee cap above the base fee, so the submit schedules an auto-redeem.
+pub const RETRYABLE_AUTO_REDEEM_GAS: u64 = 100_000;
+pub const RETRYABLE_AUTO_REDEEM_FEE_CAP: U256 = U256::from_limbs([2_000_000_000, 0, 0, 0]);
 
 /// What the fixture's parent-chain messages report the L1 base fee was.
 pub const PARENT_L1_BASE_FEE: U256 = U256::from_limbs([1_000_000_000, 0, 0, 0]);
@@ -109,7 +118,7 @@ pub enum FixtureBlock {
     Transfer(SignedTransfer),
     Deposit(EthDeposit),
     Report(BatchPostingReport),
-    Retryable(SubmitRetryable),
+    Retryable(Box<SubmitRetryable>), // Boxed for clippy's `large_enum_variant`
     Stylus { sender: Address },
 }
 
@@ -240,6 +249,7 @@ impl ChainFixture {
             inbox_position: BATCH_POSITION,
             position_within_message: 0,
             send_root: None,
+            preimage_requests: Arc::default(),
         }
     }
 }
@@ -258,7 +268,21 @@ impl ChainFixtureBuilder {
     /// Bootstraps ArbOS, funds the block's sender, and files the lot. The block
     /// is one signed transfer, carried in a sequencer batch.
     pub fn transfer() -> Self {
-        let transfer = signed_transfer(CHAIN_ID, 0, RECIPIENT, TRANSFER_VALUE, TRANSFER_GAS_PRICE);
+        Self::transfer_with_nonce(0)
+    }
+
+    pub fn rejected_transfer() -> Self {
+        Self::transfer_with_nonce(REJECTED_TRANSFER_NONCE)
+    }
+
+    fn transfer_with_nonce(nonce: u64) -> Self {
+        let transfer = signed_transfer(
+            CHAIN_ID,
+            nonce,
+            RECIPIENT,
+            TRANSFER_VALUE,
+            TRANSFER_GAS_PRICE,
+        );
         let sequencer_batch = l2_message_batch(&transfer.message.l2_msg);
         Self {
             block: FixtureBlock::Transfer(transfer),
@@ -305,7 +329,19 @@ impl ChainFixtureBuilder {
     }
 
     /// The same chain, but the block is one submit-retryable.
+    ///
+    /// The ticket buys no gas, so the block holds the submit alone.
     pub fn retryable() -> Self {
+        Self::retryable_buying_gas(0, U256::ZERO)
+    }
+
+    /// The same chain, but the ticket pays for its own redeem, so the block holds
+    /// the retry behind the submit that scheduled it.
+    pub fn retryable_auto_redeem() -> Self {
+        Self::retryable_buying_gas(RETRYABLE_AUTO_REDEEM_GAS, RETRYABLE_AUTO_REDEEM_FEE_CAP)
+    }
+
+    fn retryable_buying_gas(gas_limit: u64, max_fee_per_gas: U256) -> Self {
         let retryable = submit_retryable(RetryableTicket {
             from: RETRYABLE_FROM,
             retry_to: RETRYABLE_TO,
@@ -313,13 +349,17 @@ impl ChainFixtureBuilder {
             call_value: RETRYABLE_CALL_VALUE,
             deposit: RETRYABLE_DEPOSIT,
             max_submission_fee: RETRYABLE_MAX_SUBMISSION_FEE,
-            gas_limit: 0,
+            gas_limit,
+            max_fee_per_gas,
             request_id: RETRYABLE_REQUEST_ID,
             l1_base_fee: PARENT_L1_BASE_FEE,
             calldata: [&[0x2e, 0x56, 0x7b, 0x36][..], &[0x11; 32][..]].concat(),
         });
         let delayed_message = retryable.message.serialize();
-        Self::from_delayed(FixtureBlock::Retryable(retryable), delayed_message)
+        Self::from_delayed(
+            FixtureBlock::Retryable(Box::new(retryable)),
+            delayed_message,
+        )
     }
 
     /// A chain whose one block arrives on the delayed inbox, behind a batch that
@@ -407,11 +447,16 @@ pub struct FixtureOracle {
     inbox_position: u64,
     position_within_message: u64,
     send_root: Option<B256>,
+    preimage_requests: Arc<Mutex<Vec<(PreimageType, B256)>>>,
 }
 
 impl FixtureOracle {
     pub fn send_root(&self) -> Option<B256> {
         self.send_root
+    }
+
+    pub fn preimage_requests(&self) -> Vec<(PreimageType, B256)> {
+        self.preimage_requests.lock().unwrap().clone()
     }
 }
 
@@ -467,6 +512,7 @@ impl WavmioOracle for FixtureOracle {
     }
 
     fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
+        self.preimage_requests.lock().unwrap().push((ty, hash));
         self.preimages
             .get(&ty)
             .and_then(|bucket| bucket.get(&hash))

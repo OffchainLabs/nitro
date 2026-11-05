@@ -61,7 +61,7 @@ $ git remote -v (you should see mynitrorepo and upstream in the list of remotes)
 $ git checkout -b feature-in-progress-branch
 ```
 
-**7. Make improvements to the code.**
+**7. Make improvements to the code, following [STYLE.md](STYLE.md).**
 
 Each time you work on the code be sure that you are working on the branch that you have created as opposed to your local copy of the Nitro repo. Keeping your changes segregated in this branch will make it easier to merge your changes into the repo later.
 
