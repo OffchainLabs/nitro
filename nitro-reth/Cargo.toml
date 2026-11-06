@@ -12,6 +12,7 @@ members = [
     "crates/arb-errors",
     "crates/arb-evm",
     "crates/arb-inbox",
+    "crates/arb-da",
     "crates/arb-precompiles",
     "crates/arb-node",
     "crates/arb-payload",
@@ -63,6 +64,7 @@ arb-storage-errors = { path = "crates/arb-storage-errors" }
 arb-errors = { path = "crates/arb-errors" }
 arb-evm = { path = "crates/arb-evm" }
 arb-inbox = { path = "crates/arb-inbox" }
+arb-da = { path = "crates/arb-da" }
 arb-precompiles = { path = "crates/arb-precompiles" }
 arb-node = { path = "crates/arb-node" }
 arb-payload = { path = "crates/arb-payload" }
@@ -228,6 +230,7 @@ tracing = { version = "0.1" }
 rustc-hash = { version = "2.1" }
 rayon = { version = "1.11" }
 clap = { version = "4" }
+comfy-table = { version = "7", default-features = false }
 async-trait = { version = "0.1.68" }
 eyre = { version = "0.6" }
 anyhow = { version = "1" }

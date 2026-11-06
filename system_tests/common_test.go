@@ -1149,6 +1149,15 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
 			Require(t, err)
 		}
+
+		if b.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_70 {
+			arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), b.L2.Client)
+			Require(t, err)
+			tx, err = arbowner.AddWasmActivator(&debugAuth, debugAuth.From)
+			Require(t, err)
+			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
+			Require(t, err)
+		}
 	}
 
 	return func() {
@@ -1234,6 +1243,15 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 			// DisableArbOwnerEthCall before Build.
 			debugAuth.GasLimit = 32_000_000
 			tx, err = arbowner.SetCollectTips(&debugAuth, true)
+			Require(t, err)
+			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
+			Require(t, err)
+		}
+
+		if b.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_70 {
+			arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), b.L2.Client)
+			Require(t, err)
+			tx, err = arbowner.AddWasmActivator(&debugAuth, debugAuth.From)
 			Require(t, err)
 			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
 			Require(t, err)
@@ -1407,39 +1425,6 @@ func (b *NodeBuilder) Build2ndNode(t *testing.T, params *SecondNodeParams) (*Tes
 
 		b.addresses,
 		b.initMessage,
-		b.NoHistoryIndexDelay,
-	)
-}
-
-func (b *NodeBuilder) Build2ndNodeOnL3(t *testing.T, params *SecondNodeParams) (*TestClient, func()) {
-	DontWaitAndRun(t, b.ctx, 1)
-	if b.L3 == nil {
-		t.Fatal("builder did not previously built an L3 Node")
-	}
-	if b.L2 == nil {
-		t.Fatal("builder did not previously build an L2 Node")
-	}
-	if b.L1 == nil {
-		t.Fatal("builder did not previously build an L1 Node")
-	}
-	return build2ndNode(
-		t,
-		b.ctx,
-
-		b.l3Config.stackConfig,
-		b.l3Config.execConfig,
-		b.l3Config.nodeConfig,
-		b.L3Info,
-		b.L3,
-		b.l3Config.valnodeConfig,
-
-		b.L2,
-		b.L2Info,
-
-		params,
-
-		b.l3Addresses,
-		b.l3InitMessage,
 		b.NoHistoryIndexDelay,
 	)
 }
@@ -2890,23 +2875,6 @@ func sequenceTransactions(
 		Require(t, err)
 	})
 	return block, hooks.SequencedTxes()
-}
-
-// sequenceTransactionsInTheSameBlock sequences all the given transactions into a
-// single block, using the sequencer's real pre/post tx filters and bypassing the
-// txQueue. It returns the produced block and the per-transaction results.
-func sequenceTransactionsInTheSameBlock(
-	t *testing.T,
-	builder *NodeBuilder,
-	txes types.Transactions,
-) (*types.Block, []gethexec.TxResult) {
-	sequencer := builder.L2.ExecNode.Sequencer
-	sequencer.Pause()
-	defer sequencer.Activate()
-	header, hooks := sequencer.MakeSameBlockSequencingHooksAndHeaderForTest(t, txes)
-	block, sequencedTxes := sequenceTransactions(t, builder, header, hooks)
-	sequencer.DispatchPendingFilteredTxReportsForTest(t)
-	return block, sequencedTxes
 }
 
 func waitForTCP(t *testing.T, addr string, timeout time.Duration) {

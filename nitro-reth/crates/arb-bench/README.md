@@ -47,20 +47,26 @@ arbreth-bench bench --commit $(git rev-parse HEAD) --setup local \
 Runs every `--synthetic` manifest (file or directory, repeatable) `-k` times,
 each on a fresh `arb-reth`, and writes `record.json`: commit, setup, date, and
 per manifest the workload digest, the node command line and every sample with
-median/min/max per metric. `<datadir>/genesis.json` in the command line is
-`--genesis` plus the workload's accounts and contracts. Metrics come from
-`bench/metrics/synthetic.json`. A node crash fails the command and writes nothing.
+median/min/max per metric. `--report report.md` renders it as markdown.
+`<datadir>/genesis.json` in the command line is `--genesis` plus the workload's
+accounts and contracts. Metrics come from `bench/metrics/synthetic.json`. A
+node crash fails the command and writes nothing.
 
 ### Compare two bench records
 
 ```bash
-arbreth-bench bench-compare first.json second.json --out compare.json
+arbreth-bench bench-compare first.json second.json \
+  --out compare.json --report report.md --labels baseline current
 ```
 
 Writes both records' provenance and one entry per stage: the metric statistics
 side by side when both records ran it, or which record it is only in. Metrics
 present in one record only are listed the same way. Different `setup` or a
 stage run twice in one record fails the command.
+
+`--report` renders it as markdown: per stage, each median with its noise floor
+and the delta, the sides named by `--labels` (`a b` by default). Thresholds
+come from `bench/metrics/<stage>.json`.
 
 ### Promote a bench record
 
@@ -141,9 +147,9 @@ back to the harness's own CPU time.
 
 ## CI workflows
 
-- `.github/workflows/bench-pr.yml` — PR gate, ABBA × 3 over `pr-gate` preset
-- `.github/workflows/bench-nightly.yml` — full short+medium matrix, daily
-- `.github/workflows/bench-soak.yml` — weekly endurance with rolling-window
-  monotonic-slowdown / RSS-growth detection
-- `.github/workflows/bench-release-gate.yml` — manual full-matrix sweep before
-  releases
+- `.github/workflows/_nitro-reth-bench-pr.yml`: PR gate, ABBA x 3 over the
+  `pr-gate` preset.
+- `.github/workflows/nitro-reth-bench.yml`: `/bench` comment on a PR runs the
+  synthetic stage on `nitro-reth-bench-synthetic`, compares against its
+  baseline and updates one comment with the report. A PR that edits the
+  workflow runs it too.

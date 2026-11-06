@@ -23,26 +23,15 @@ type Scenario func(*Env)
 type checkFunc func(*Env) error
 
 // weight is how many scheduler slots a scenario consumes, derived from its
-// topology and capabilities (see specWeight). Never set directly.
+// nodes and capabilities (see `builder.weight`). Never set directly.
 type weight int
 
 const (
-	weightLight  weight = iota + 1 // L2-only, single node
-	weightMedium                   // L1 + L2
-	weightHeavy                    // multi-node
-	weightMax                      // any validating run, or more than one follower
+	weightLight weight = iota + 1
+	weightMedium
+	weightHeavy
+	weightMax
 )
-
-// specWeight projects a topology onto a scheduler-slot cost.
-func specWeight(topology Topology) weight {
-	switch topology {
-	case TopologyL1L2:
-		return weightMedium
-	case TopologyMultiNode:
-		return weightHeavy
-	}
-	return weightLight
-}
 
 // StateScheme is the geth trie storage backend.
 type StateScheme string
@@ -97,7 +86,7 @@ func (m DAMode) Valid() bool {
 	return false
 }
 
-// Topology selects which node layout buildNode constructs.
+// Topology is the node layout that a test's nodes imply. It sets the test's weight.
 type Topology int
 
 const (

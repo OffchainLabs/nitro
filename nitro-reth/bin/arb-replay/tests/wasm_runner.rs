@@ -619,6 +619,20 @@ fn replay_wasm_derives_the_next_block_header() {
     });
 }
 
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_reads_a_blob_posted_batch() {
+    fn global_state(stdout: &str) -> &str {
+        stdout
+            .lines()
+            .find(|line| line.starts_with("arb-replay global state: ok"))
+            .expect("guest reported its global state")
+    }
+    let (calldata, _) = run_over(served_chain());
+    let (blobs, _) = run_over(&ChainFixtureBuilder::transfer().posted_as_blobs().build());
+    assert_eq!(global_state(&blobs), global_state(&calldata));
+}
+
 /// Every `programs` import's ABI and the call sequence `CallProgramLoop`
 /// drives them in, for a call that loads one storage slot.
 #[test]

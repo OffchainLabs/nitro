@@ -13,11 +13,33 @@ import (
 )
 
 var oldCoordinatorRedis, newCoordinatorRedis = systest.NewRedis(), systest.NewRedis()
+var priorityRedis = systest.NewRedis()
 
 func init() {
 	systest.Test(testRunRedisSwitchover, noBatchPoster,
 		systest.WithL1(), systest.WithFollower(systest.Sequences()),
 		systest.WithSeqCoordinator(oldCoordinatorRedis, systest.CoordinatorSwitchTo(newCoordinatorRedis)))
+	systest.Test(testRunCoordinatorPriorityRewrite, noBatchPoster,
+		systest.WithL1(), systest.WithFollower(systest.Sequences()),
+		systest.WithSeqCoordinator(priorityRedis))
+}
+
+func testRunCoordinatorPriorityRewrite(env *systest.Env) {
+	standby := env.Follower()
+	env.L2.Info.GenerateAccount("User2")
+	user2 := env.L2.Info.GetAddress("User2")
+	amount := big.NewInt(1e12)
+
+	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, amount, nil)
+	env.Require(standby.TrySend(tx))
+	env.L2.Succeeds(tx, nil)
+
+	env.SetCoordinatorPriorities(standby, env.L2)
+	env.WaitForChosenSequencer(standby)
+	tx = env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, amount, nil)
+	env.Require(env.L2.TrySend(tx))
+	standby.Succeeds(tx, nil)
+	env.EqualBig(new(big.Int).Mul(amount, big.NewInt(2)), standby.BalanceAt(user2), "balance on the new chosen sequencer")
 }
 
 func testRunRedisSwitchover(env *systest.Env) {

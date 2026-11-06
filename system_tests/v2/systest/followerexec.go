@@ -65,6 +65,7 @@ type followerExecProc struct {
 	exitErr error
 	workdir string
 	httpURL string
+	wsURL   string
 	rpc     *rpc.Client
 	log     *os.File
 	// chainSpec is the chain-info document this instance's genesis was built from.
@@ -165,7 +166,7 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, chainS
 	if err := os.WriteFile(chainPath, chainSpec, 0600); err != nil {
 		return nil, fmt.Errorf("write chain spec: %w", err)
 	}
-	// Hold both listeners until every port is picked, so the two don't collide.
+	// Hold the listeners until every port is picked, so none collide.
 	httpListener, err := testhelpers.FreeTCPPortListener()
 	if err != nil {
 		return nil, fmt.Errorf("http port: %w", err)
@@ -175,10 +176,18 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, chainS
 		httpListener.Close()
 		return nil, fmt.Errorf("authrpc port: %w", err)
 	}
+	wsListener, err := testhelpers.FreeTCPPortListener()
+	if err != nil {
+		httpListener.Close()
+		authListener.Close()
+		return nil, fmt.Errorf("ws port: %w", err)
+	}
 	httpPort := testhelpers.AddrTCPPort(httpListener.Addr(), t)
 	authPort := testhelpers.AddrTCPPort(authListener.Addr(), t)
+	wsPort := testhelpers.AddrTCPPort(wsListener.Addr(), t)
 	httpListener.Close()
 	authListener.Close()
+	wsListener.Close()
 
 	// #nosec G204 -- binPath comes from the operator's -systest.follower-exec flag.
 	cmd := exec.Command(binPath, "node",
@@ -186,6 +195,8 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, chainS
 		"--datadir="+filepath.Join(workdir, "db"),
 		"--http", "--http.addr=127.0.0.1", fmt.Sprintf("--http.port=%d", httpPort),
 		"--http.api=eth,web3,net,debug",
+		"--ws", "--ws.addr=127.0.0.1", fmt.Sprintf("--ws.port=%d", wsPort),
+		"--ws.api=eth,web3,net,debug",
 		"--authrpc.addr=127.0.0.1", fmt.Sprintf("--authrpc.port=%d", authPort),
 		"--disable-discovery", "--port=0", "--db.exclusive=true", "--ipcdisable")
 	logFile, err := os.Create(filepath.Join(workdir, "node.log"))
@@ -197,7 +208,7 @@ func spawnFollowerExec(t *testing.T, ctx context.Context, binPath string, chainS
 		logFile.Close()
 		return nil, fmt.Errorf("can't start arb-reth at %s (did you forget to build it?): %w", binPath, err)
 	}
-	proc := &followerExecProc{cmd: cmd, exited: make(chan struct{}), workdir: workdir, httpURL: fmt.Sprintf("http://127.0.0.1:%d", httpPort), log: logFile, chainSpec: chainSpec}
+	proc := &followerExecProc{cmd: cmd, exited: make(chan struct{}), workdir: workdir, httpURL: fmt.Sprintf("http://127.0.0.1:%d", httpPort), wsURL: fmt.Sprintf("ws://127.0.0.1:%d", wsPort), log: logFile, chainSpec: chainSpec}
 	go func() {
 		proc.exitErr = cmd.Wait()
 		close(proc.exited)
@@ -455,8 +466,9 @@ func followerCallAllowed(method string, args []any) error {
 }
 
 // dialClient dials the exec client's public endpoint, wrapped in the follower guard.
+// It dials over WS, because the harness's waits subscribe to new heads.
 func (p *followerExecProc) dialClient(ctx context.Context) (*ethclient.Client, error) {
-	inner, err := rpc.DialContext(ctx, p.httpURL)
+	inner, err := rpc.DialContext(ctx, p.wsURL)
 	if err != nil {
 		return nil, err
 	}
@@ -486,14 +498,21 @@ func (p *followerExecProc) stop() {
 // Genesis options don't count, because the follower's genesis is built from the sequencer's.
 func (b *builder) followerExecEligible() string {
 	switch {
-	case !b.hasParentChain():
-		return "L2-only scenarios assume no parent chain"
-	case len(b.followers) > 1 || slices.ContainsFunc(b.followers, nodeSpec.customized):
-		return "configured or extra followers run in-process"
+	case len(b.followers) > 1:
+		return "extra followers run in-process"
+	case slices.ContainsFunc(b.followers, nodeSpec.needsInProcessExec):
+		return "a follower role arb-reth can't serve runs in-process"
 	case b.skipExternalFollower:
 		return "the scenario needs an in-process follower"
 	}
 	return ""
+}
+
+// needsInProcessExec reports whether the node has a role that only the in-process geth client
+// serves. It starts from `customized`, so a role added later runs in-process by default.
+func (s nodeSpec) needsInProcessExec() bool {
+	s.config, s.execClientOnly = nil, false
+	return s.customized()
 }
 
 // applyFollowerExec attaches an external exec follower to an eligible builder;

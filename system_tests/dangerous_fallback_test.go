@@ -7,9 +7,7 @@ package arbtest
 
 import (
 	"context"
-	"errors"
 	"math/big"
-	"strings"
 	"testing"
 	"time"
 
@@ -95,69 +93,6 @@ func TestDangerousAlwaysFallback_OverridesEnabledAnyTrust(t *testing.T) {
 
 	checkBatchPosting(t, ctx, builder, l2B.Client)
 	assertNoAnyTrustBatchesOnL1(t, ctx, builder)
-}
-
-func TestDangerousAlwaysFallback_SyncingFatalsOnAnyTrustBatch(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.chainConfig = devTestAnyTrustChainConfig()
-	builder.parallelise = false
-	builder.BuildL1(t)
-
-	rpcServer, pubkey, backendConfig, restServer, restURL := startLocalAnyTrustServer(t, ctx, t.TempDir(), builder.L1.Client, builder.addresses.SequencerInbox)
-	defer func() { _ = rpcServer.Shutdown(ctx) }()
-	defer func() { _ = restServer.Shutdown() }()
-	authorizeAnyTrustKeyset(t, ctx, pubkey, builder.L1Info, builder.L1.Client)
-
-	builder.nodeConfig.DA.AnyTrust.Enable = true
-	builder.nodeConfig.DA.AnyTrust.RPCAggregator = aggConfigForBackend(backendConfig)
-	builder.nodeConfig.DA.AnyTrust.RestAggregator = anytrust.DefaultRestfulClientAggregatorConfig
-	builder.nodeConfig.DA.AnyTrust.RestAggregator.Enable = true
-	builder.nodeConfig.DA.AnyTrust.RestAggregator.Urls = []string{restURL}
-
-	builder.L2Info = NewArbTestInfo(t, builder.chainConfig.ChainID)
-	cleanup := builder.BuildL2OnL1(t)
-	defer cleanup()
-
-	builder.L2Info.GenerateAccount("Recipient")
-	recipient := builder.L2Info.GetAddress("Recipient")
-	tx := builder.L2Info.PrepareTxTo("Owner", &recipient, builder.L2Info.TransferGas, big.NewInt(1e12), nil)
-	builder.L2.SendWaitTestTransactions(t, []*types.Transaction{tx})
-	AdvanceL1(t, ctx, builder.L1.Client, builder.L1Info, 30)
-
-	waitForAnyTrustBatchOnL1(t, ctx, builder, 30*time.Second)
-
-	nodeBFatalErrChan := make(chan error, 10)
-	nodeConfigB := arbnode.ConfigDefaultL1NonSequencerTest()
-	nodeConfigB.BlockValidator.Enable = false
-	nodeConfigB.Dangerous.AlwaysFallbackToParentChainDA = true
-	nodeConfigB.DA.AnyTrust.Enable = true
-
-	_, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{
-		nodeConfig:   nodeConfigB,
-		initData:     &builder.L2Info.ArbInitData,
-		fatalErrChan: nodeBFatalErrChan,
-	})
-	defer cleanupB()
-
-	select {
-	case err := <-nodeBFatalErrChan:
-		if !errors.Is(err, daprovider.ErrAnyTrustRequiresFallback) {
-			t.Fatalf("expected error to wrap ErrAnyTrustRequiresFallback, got: %v", err)
-		}
-		var typed *daprovider.AnyTrustRequiresFallbackError
-		if !errors.As(err, &typed) {
-			t.Fatalf("expected error to wrap *AnyTrustRequiresFallbackError, got: %v", err)
-		}
-		if !strings.Contains(err.Error(), "inbox reader:") {
-			t.Fatalf("expected error to be wrapped with \"inbox reader:\" prefix, got: %v", err)
-		}
-		t.Logf("Node B fataled on batch %d: %v", typed.BatchNum, err)
-	case <-time.After(60 * time.Second):
-		t.Fatal("timed out waiting for Node B to fatal on AnyTrust batch")
-	}
 }
 
 // Phase-out: sequencer (no flag) posts real AnyTrust batches; a syncing node

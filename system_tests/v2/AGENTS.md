@@ -26,6 +26,7 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | Tx succeeded / reverted | `Send`, `Succeeds`, `Reverts` |
 | Receipt without checks | `WaitForReceipt(tx.Hash())` |
 | Tx never included | `RequireNoReceipt` |
+| A condition stays false for a whole interval | `env.Never(desc, d, cond)`. Fails if `cond` turns true within `d`, or if `env.Ctx` ends first. Polling can miss a brief change, so have `cond` read a flag the test sets when the event happens. |
 | The sequencer finished with every tx it received, before a negative assertion | `WaitForSequencerQuiescent()` |
 | n txs in a paused sequencer's queue | `WaitForSequencerQueue(n)` |
 | State no other wait in this table covers | `env.WaitFor(desc, fn, wake...)`. Pass a `changefeed.Feed` channel the test's own component notifies. |
@@ -35,6 +36,10 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 | A node has stored at least n messages | `WaitForMessageCount(n)`. After a parent-chain reorg, wait on `WaitForBatchCount` first. |
 | A node has read the batch holding message i | `WaitForBatchContaining(i)` |
 | A node has read parent-chain block n, before reading its parent-chain state | `WaitForParentHead(n)` |
+| A node has executed block n | `WaitForBlock(n)`, which returns block n's header |
+| A node has executed n delayed messages | `WaitForDelayedMessagesRead(n)`, which returns the first header to have read them all. It mines parent-chain blocks, because the delayed sequencer waits for finality. |
+| A chain holds a log matching a filter, from `FromBlock` on | `WaitForEvent(q)`. On `env.L1` it mines blocks while nothing matches. |
+| A follower's expected fatal, such as a halt on a batch it can't read | `ExpectsFatal()` on the follower, then `WaitForFatal()` |
 | Followers caught up | `env.WaitForFollowersSync()` |
 | A sequencer holds the coordinator's lockout | `env.WaitForChosenSequencer(h)` |
 | Delayed inbox | `env.SendSignedTxViaL1`, or `env.PostSignedTxToDelayedInbox` then `env.L1.WaitForDelayBlocks()` |
@@ -46,7 +51,6 @@ Never wait with a timer or a hand-rolled retry loop. Under `system_tests/v2/`, `
 
 A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` on its line:
 
-- Asserting that nothing happens over an interval.
 - A delay the test injects as its input, such as the jitter in `testRunSequencerParallelNonces` that interleaves concurrent senders. Never one that waits for something to happen.
 - In harness code and its unit tests, a bound or grace period, such as a deadline that fails a hung unit test.
 - In harness code, polling a condition that has no signal. Build harness waits on `Env.await` in `wait.go`, or on `waitFor` and `defaultBackoff.until` where no `Env` exists.
@@ -56,7 +60,11 @@ A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` 
 - Run `make fmt` and `make lint` before committing.
 - After a harness change, run `go test ./system_tests/v2/systest`, then again with `-race`. The run needs no build tag, but `TestReadWasmRoundTrips` needs the Stylus test programs from `make test-go-deps`.
 - Scenarios must pass under every `TestRunner` flag set in `.github/workflows/_go-tests.yml`.
+- Keep a helper unexported in the suite that uses it. Move it to `systest` when a second suite needs it or when it needs `Env` internals. A helper in `systest` follows the pitfalls below.
+- Cover a config that reloads while the node runs with a unit test, not a scenario. Hand the component a config-fetcher closure, then change what it returns, as `broadcastclients_test.go` does.
+- A new option lists its conflicts, panics, and non-obvious skips in its doc comment, where `go doc` shows them.
 - `TestCIRunsEveryScenario` fails when a scenario, or one of its runs, skips in every CI job. Fix the skip or pin the axis explicitly. A test the reth step names must stay eligible for its external follower.
+- Before pinning `hash` or calling `h.Internals()`, read the README's [State scheme](README.md#state-scheme) and [Reaching a node's components](README.md#reaching-a-nodes-components).
 - Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes.
 
 ## Pitfalls

@@ -1059,6 +1059,7 @@ dependencies = [
  "brotli 0.1.0",
  "chrono",
  "clap",
+ "comfy-table",
  "criterion",
  "csv",
  "eyre",
@@ -1127,6 +1128,19 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "revm",
+]
+
+[[package]]
+name = "arb-da"
+version = "0.1.5"
+dependencies = [
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-rlp",
+ "arb-inbox",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -1436,6 +1450,7 @@ dependencies = [
  "arb-chain-state",
  "arb-chainspec",
  "arb-crypto",
+ "arb-da",
  "arb-evm",
  "arb-inbox",
  "arb-primitives",
@@ -1703,6 +1718,7 @@ dependencies = [
  "alloy-primitives",
  "arb-chain-state",
  "arb-chainspec",
+ "arb-da",
  "arb-inbox",
  "arb-storage",
  "arb-stylus",

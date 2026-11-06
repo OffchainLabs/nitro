@@ -47,9 +47,6 @@ type StylusTargetConfig struct {
 	NativeStackSize         uint64   `koanf:"native-stack-size"`
 	MaxSinglepassOutputSize uint64   `koanf:"max-singlepass-output-size"`
 
-	// non-configurable values
-	MaxWavmOps uint64 // `koanf:"max-wavm-ops"`
-
 	wasmTargets []rawdb.WasmTarget
 }
 
@@ -57,15 +54,7 @@ func (c *StylusTargetConfig) WasmTargets() []rawdb.WasmTarget {
 	return c.wasmTargets
 }
 
-func (c *StylusTargetConfig) SetUnconfigurableDefaults() {
-	// override non-configurables, if not configured from test
-	if c.MaxWavmOps == 0 {
-		c.MaxWavmOps = DefaultStylusTargetConfig.MaxWavmOps
-	}
-}
-
 func (c *StylusTargetConfig) Validate() error {
-	c.SetUnconfigurableDefaults()
 	targetsSet := make(map[rawdb.WasmTarget]bool, len(c.ExtraArchs))
 	for _, arch := range c.ExtraArchs {
 		target := rawdb.WasmTarget(arch)
@@ -106,7 +95,6 @@ var DefaultStylusTargetConfig = StylusTargetConfig{
 	MaxStorageCacheSlots:    0,                // 0 disables the limit
 	NativeStackSize:         0,                // 0 means use the Wasmer default (1 MB)
 	MaxSinglepassOutputSize: 10 * 1024 * 1024, // 0 disables the limit
-	MaxWavmOps:              1 << 23,
 }
 
 func StylusTargetConfigAddOptions(prefix string, f *pflag.FlagSet) {
@@ -121,7 +109,6 @@ func StylusTargetConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint32(prefix+".max-storage-cache-slots", DefaultStylusTargetConfig.MaxStorageCacheSlots, "maximum storage slots cached by one Stylus call frame. Exceeding the limit rejects calls not executed onchain and filters directly sequenced transactions. Chain following and delayed inbox processing are exempt. A value of 0 disables the limit")
 	f.Uint64(prefix+".native-stack-size", DefaultStylusTargetConfig.NativeStackSize, "initial native stack size in bytes for Wasmer coroutines used by Stylus execution (0 = default 1MB)")
 	f.Uint64(prefix+".max-singlepass-output-size", DefaultStylusTargetConfig.MaxSinglepassOutputSize, "maximum Singlepass compiler output size in bytes per Stylus module (0 disables the limit)")
-	// f.Uint64(prefix+".max-wavm-ops", DefaultStylusTargetConfig.MaxWavmOps, "maximum wavm opcodes")
 }
 
 // getStylusConfigOrNil returns the Stylus target configuration stored on the

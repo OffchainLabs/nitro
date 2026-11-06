@@ -13,10 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	filterTypes "github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -30,9 +28,7 @@ import (
 	"github.com/offchainlabs/nitro/cmd/filtering-report/signer/signertest"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
-	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
-	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/sqsclient"
@@ -71,15 +67,6 @@ func CheckCommonReportFields(t *testing.T, ctx context.Context, builder *NodeBui
 	parentBlock, err := builder.L2.Client.BlockByNumber(ctx, big.NewInt(int64(report.BlockNumber-1))) // #nosec G115
 	require.NoError(t, err)
 	require.Equal(t, parentBlock.Hash(), report.ParentBlockHash, "parent block hash should match hash of block N-1")
-}
-
-// checkDelayedReportFields asserts FilteredTxReport fields specific to delayed messages.
-func checkDelayedReportFields(t *testing.T, report *addressfilter.FilteredTxReport) {
-	t.Helper()
-	require.True(t, report.IsDelayed)
-	require.NotNil(t, report.DelayedReportData, "delayed report data should be set")
-	require.NotEqual(t, common.Hash{}, report.DelayedReportData.InboxRequestId,
-		"InboxRequestId should be populated")
 }
 
 func sendDelayedTx(t *testing.T, ctx context.Context, builder *NodeBuilder, tx *types.Transaction) (common.Hash, uint64) {
@@ -193,13 +180,6 @@ func waitForDelayedSequencerHaltOnHashes(t *testing.T, ctx context.Context, buil
 	})
 }
 
-// waitForDelayedSequencerResume waits until the delayed sequencer is no longer halted.
-func waitForDelayedSequencerResume(t *testing.T, ctx context.Context, builder *NodeBuilder, timeout time.Duration) {
-	t.Helper()
-	waitForFilteredTxState(t, ctx, builder, "delayed sequencer to resume", timeout,
-		func(_ []common.Hash, waiting bool) bool { return !waiting })
-}
-
 func SetupFilteringReport(t *testing.T) (*node.Node, *forwarder.MockExternalEndpoint) {
 	t.Helper()
 
@@ -260,68 +240,6 @@ func setupFilteredTxTestBuilder(t *testing.T, ctx context.Context) *NodeBuilder 
 	builder.nodeConfig.DelayedSequencer.FinalizeDistance = 1
 
 	return builder
-}
-
-// TestDelayedMessageFilterHalting verifies that the sequencer halts on a filtered delayed message.
-func TestDelayedMessageFilterHalting(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := setupFilteredTxTestBuilder(t, ctx)
-	filteringReportStack, reportAPI := SetupFilteringReport(t)
-	builder.execConfig.TransactionFiltering.FilteringReportRPCClient.URL = filteringReportStack.HTTPEndpoint()
-	s3Filter := setupFakeS3AddressFilter(t, builder)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	// Create accounts
-	builder.L2Info.GenerateAccount("FilteredUser")
-	builder.L2Info.GenerateAccount("Sender")
-	builder.L2.TransferBalance(t, "Owner", "Sender", big.NewInt(1e18), builder.L2Info)
-
-	filteredAddr := builder.L2Info.GetAddress("FilteredUser")
-
-	// Get initial balance
-	initialBalance, err := builder.L2.Client.BalanceAt(ctx, filteredAddr, nil)
-	require.NoError(t, err)
-
-	// Set up address filter to block FilteredUser
-	s3Filter.setFilteredAddresses(t, ctx, builder.L2.ExecNode, []common.Address{filteredAddr})
-
-	// Prepare and send delayed tx TO filtered address
-	delayedTx := builder.L2Info.PrepareTx("Sender", "FilteredUser", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
-	txHash, _ := sendDelayedTx(t, ctx, builder, delayedTx)
-
-	// Advance L1 to trigger delayed message processing
-	advanceL1ForDelayed(t, ctx, builder)
-
-	// Verify sequencer is halted on this tx
-	waitForDelayedSequencerHaltOnHashes(t, ctx, builder, []common.Hash{txHash}, 10*time.Second)
-
-	// Verify balance did NOT change (block not created)
-	finalBalance, err := builder.L2.Client.BalanceAt(ctx, filteredAddr, nil)
-	require.NoError(t, err)
-	require.Equal(t, initialBalance, finalBalance, "filtered address balance should not change")
-
-	// Verify filtering-report service received the report
-	report := reportAPI.NextReport(t)
-	CheckCommonReportFields(t, ctx, builder, report, delayedTx)
-	checkDelayedReportFields(t, report)
-	// Position 1: internal ArbOS start-block tx is at 0, delayed user tx follows at 1
-	require.Equal(t, uint64(1), report.PositionInBlock, "positionInBlock should be 1 (first user tx after internal start-block tx)")
-
-	require.NotEmpty(t, report.FilteredAddresses)
-	foundTo := false
-	for _, addr := range report.FilteredAddresses {
-		if addr.Address == filteredAddr && addr.Reason == filterTypes.ReasonTo {
-			require.Nil(t, addr.EventRuleMatch,
-				"direct address filter should not have EventRuleMatch")
-			foundTo = true
-			break
-		}
-	}
-	require.True(t, foundTo,
-		"report should contain filtered address with reason 'to'")
 }
 
 // TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage asserts that the filtered
@@ -454,49 +372,12 @@ func TestDelayedMessageFilterResumeNotBlockedByLaterUnfinalizedMessage(t *testin
 	require.Equal(t, big.NewInt(0).Uint64(), finalBalance.Uint64(), "filtered address should not receive funds")
 }
 
-// deployAddressFilterTestContractForDelayed deploys the AddressFilterTest contract via regular L2 tx.
-func deployAddressFilterTestContractForDelayed(t *testing.T, ctx context.Context, builder *NodeBuilder) (common.Address, *localgen.AddressFilterTest) {
-	t.Helper()
-	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	addr, tx, contract, err := localgen.DeployAddressFilterTest(&auth, builder.L2.Client)
-	require.NoError(t, err, "could not deploy AddressFilterTest contract")
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	require.NoError(t, err)
-	return addr, contract
-}
-
-// prepareDelayedContractCall prepares a delayed tx that calls a contract method.
-func prepareDelayedContractCall(t *testing.T, builder *NodeBuilder, sender string, contract common.Address, data []byte) *types.Transaction {
-	t.Helper()
-	info := builder.L2Info.GetInfoWithPrivKey(sender)
-	nonce := info.Nonce.Add(1) - 1
-	chainID := builder.L2Info.Signer.ChainID()
-
-	tx := types.NewTx(&types.DynamicFeeTx{
-		ChainID:   chainID,
-		Nonce:     nonce,
-		GasTipCap: big.NewInt(1e9),
-		GasFeeCap: big.NewInt(1e12),
-		Gas:       500000,
-		To:        &contract,
-		Value:     big.NewInt(0),
-		Data:      data,
-	})
-
-	signedTx, err := types.SignTx(tx, types.NewLondonSigner(chainID), info.PrivateKey)
-	require.NoError(t, err)
-	return signedTx
-}
-
 // retryableFilterTestParams holds common params for retryable filter tests.
 type retryableFilterTestParams struct {
-	builder            *NodeBuilder
-	ctx                context.Context
-	delayedInbox       *bridgegen.Inbox
-	delayedBridge      *arbnode.DelayedBridge
-	filtererName       string
-	fundsRecipientAddr common.Address
-	s3Filter           *fakeS3AddressFilter
+	builder       *NodeBuilder
+	ctx           context.Context
+	delayedInbox  *bridgegen.Inbox
+	delayedBridge *arbnode.DelayedBridge
 }
 
 // lookupRetryableSubmissionTx parses the L1 receipt's delayed message and returns
@@ -521,73 +402,6 @@ func lookupRetryableSubmissionTx(t *testing.T, p *retryableFilterTestParams, l1R
 	}
 	require.Len(t, submissionTxs, 1, "expected exactly 1 retryable submission tx")
 	return submissionTxs[0]
-}
-
-// setupRetryableFilterTest sets up a node for retryable filtering tests.
-// It creates a Filterer account with the transaction-filterer role.
-// When setFundsRecipient is true, it also sets the filteredFundsRecipient.
-func setupRetryableFilterTest(t *testing.T, ctx context.Context, setFundsRecipient bool, eventFilterRules []eventfilter.EventRule) (*retryableFilterTestParams, func()) {
-	t.Helper()
-	builder := setupFilteredTxTestBuilder(t, ctx)
-	if eventFilterRules != nil {
-		builder.WithEventFilterRules(eventFilterRules)
-	}
-	s3Filter := setupFakeS3AddressFilter(t, builder)
-	cleanup := builder.Build(t)
-
-	delayedInbox, err := bridgegen.NewInbox(builder.L1Info.GetAddress("Inbox"), builder.L1.Client)
-	require.NoError(t, err)
-
-	delayedBridge, err := arbnode.NewDelayedBridge(builder.L1.Client, builder.L1Info.GetAddress("Bridge"), 0)
-	require.NoError(t, err)
-
-	builder.L2Info.GenerateAccount("Filterer")
-	builder.L2Info.GenerateAccount("FundsRecipient")
-	builder.L2.TransferBalance(t, "Owner", "Filterer", big.NewInt(1e18), builder.L2Info)
-
-	ownerTxOpts := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, builder.L2.Client)
-	require.NoError(t, err)
-
-	tx, err := arbOwner.AddTransactionFilterer(&ownerTxOpts, builder.L2Info.GetAddress("Filterer"))
-	require.NoError(t, err)
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	require.NoError(t, err)
-
-	fundsRecipientAddr := builder.L2Info.GetAddress("FundsRecipient")
-	if setFundsRecipient {
-		tx, err = arbOwner.SetFilteredFundsRecipient(&ownerTxOpts, fundsRecipientAddr)
-		require.NoError(t, err)
-		_, err = builder.L2.EnsureTxSucceeded(tx)
-		require.NoError(t, err)
-	}
-
-	return &retryableFilterTestParams{
-		builder:            builder,
-		ctx:                ctx,
-		delayedInbox:       delayedInbox,
-		delayedBridge:      delayedBridge,
-		filtererName:       "Filterer",
-		fundsRecipientAddr: fundsRecipientAddr,
-		s3Filter:           s3Filter,
-	}, cleanup
-}
-
-// submitRetryableViaL1 submits a retryable ticket via the L1 delayed inbox.
-// Returns the L1 receipt and the L2 submission tx hash (ticketId).
-func submitRetryableViaL1(
-	t *testing.T,
-	p *retryableFilterTestParams,
-	l1Sender string,
-	destAddr common.Address,
-	callValue *big.Int,
-	beneficiary common.Address,
-	feeRefundAddr common.Address,
-	data []byte,
-) (*types.Receipt, common.Hash) {
-	t.Helper()
-	gasLimit := big.NewInt(100000)
-	return submitRetryableViaL1WithGasLimit(t, p, l1Sender, destAddr, callValue, beneficiary, feeRefundAddr, data, gasLimit)
 }
 
 func submitRetryableViaL1WithGasLimit(
@@ -628,126 +442,4 @@ func submitRetryableViaL1WithGasLimit(
 
 	l2Tx := lookupRetryableSubmissionTx(t, p, l1Receipt)
 	return l1Receipt, l2Tx.Hash()
-}
-
-// TestDelayedMessageFilterCatchesEventFilter verifies that the delayed
-// message PostTxFilter runs the event filter. A normal delayed tx that
-// emits a Transfer event naming a filtered address causes the sequencer
-// to halt. After adding the tx hash to the onchain filter, the sequencer
-// resumes and the tx is processed.
-func TestDelayedMessageFilterCatchesEventFilter(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	selector, _, err := eventfilter.CanonicalSelectorFromEvent("Transfer(address,address,uint256)")
-	require.NoError(t, err)
-	rules := []eventfilter.EventRule{{
-		Event:          "Transfer(address,address,uint256)",
-		Selector:       selector,
-		TopicAddresses: []int{1, 2},
-	}}
-
-	arbOSInit := &params.ArbOSInit{
-		TransactionFilteringEnabled: true,
-	}
-	builder := NewNodeBuilder(ctx).
-		DefaultConfig(t, true).
-		WithArbOSVersion(params.ArbosVersion_60).
-		WithArbOSInit(arbOSInit).
-		WithEventFilterRules(rules)
-	builder.isSequencer = true
-	builder.nodeConfig.DelayedSequencer.Enable = true
-	builder.nodeConfig.DelayedSequencer.FinalizeDistance = 1
-
-	filteringReportStack, reportAPI := SetupFilteringReport(t)
-	builder.execConfig.TransactionFiltering.FilteringReportRPCClient.URL = filteringReportStack.HTTPEndpoint()
-	s3Filter := setupFakeS3AddressFilter(t, builder)
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	builder.L2Info.GenerateAccount("Sender")
-	builder.L2Info.GenerateAccount("Filterer")
-	builder.L2Info.GenerateAccount("FilteredTarget")
-	builder.L2.TransferBalance(t, "Owner", "Sender", big.NewInt(1e18), builder.L2Info)
-	builder.L2.TransferBalance(t, "Owner", "Filterer", big.NewInt(1e18), builder.L2Info)
-
-	// Grant Filterer the transaction filterer role
-	ownerTxOpts := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, builder.L2.Client)
-	require.NoError(t, err)
-	tx, err := arbOwner.AddTransactionFilterer(&ownerTxOpts, builder.L2Info.GetAddress("Filterer"))
-	require.NoError(t, err)
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	require.NoError(t, err)
-
-	senderAddr := builder.L2Info.GetAddress("Sender")
-	filteredAddr := builder.L2Info.GetAddress("FilteredTarget")
-
-	contractAddr, _ := deployAddressFilterTestContractForDelayed(t, ctx, builder)
-
-	s3Filter.setFilteredAddresses(t, ctx, builder.L2.ExecNode, []common.Address{filteredAddr})
-
-	contractABI, err := localgen.AddressFilterTestMetaData.GetAbi()
-	require.NoError(t, err)
-	callData, err := contractABI.Pack("emitTransfer", senderAddr, filteredAddr)
-	require.NoError(t, err)
-
-	delayedTx := prepareDelayedContractCall(t, builder, "Sender", contractAddr, callData)
-	txHash, _ := sendDelayedTx(t, ctx, builder, delayedTx)
-
-	advanceL1ForDelayed(t, ctx, builder)
-
-	// Sequencer should halt because event filter detects the Transfer event
-	// with the filtered address in a topic
-	waitForDelayedSequencerHaltOnHashes(t, ctx, builder, []common.Hash{txHash}, 10*time.Second)
-
-	// Verify filtering report
-	report := reportAPI.NextReport(t)
-	CheckCommonReportFields(t, ctx, builder, report, delayedTx)
-	checkDelayedReportFields(t, report)
-	// Position 1: internal ArbOS start-block tx is at 0, delayed user tx follows at 1
-	require.Equal(t, uint64(1), report.PositionInBlock, "positionInBlock should be 1 (first user tx after internal start-block tx)")
-
-	foundEventRule := false
-	for _, addr := range report.FilteredAddresses {
-		if addr.Address == filteredAddr && addr.Reason == filterTypes.ReasonEventRule {
-			require.NotNil(t, addr.EventRuleMatch, "event rule match should be populated")
-			require.Equal(t, "Transfer(address,address,uint256)", addr.EventRuleMatch.MatchedEvent)
-			require.Equal(t, 2, addr.EventRuleMatch.MatchedTopicIndex,
-				"filteredAddr is in topic index 2 (the 'to' parameter)")
-			require.NotNil(t, addr.EventRuleMatch.RawLog, "raw log should be populated")
-
-			rawLog := addr.EventRuleMatch.RawLog
-			require.Equal(t, contractAddr, rawLog.Address,
-				"raw log emitter should be the contract")
-			require.Len(t, rawLog.Topics, 3, "Transfer has selector + 2 indexed params")
-			require.Equal(t, crypto.Keccak256Hash([]byte("Transfer(address,address,uint256)")), rawLog.Topics[0],
-				"first topic should be Transfer event selector")
-			require.Equal(t, common.BytesToHash(senderAddr.Bytes()), rawLog.Topics[1],
-				"second topic should be sender (from)")
-			require.Equal(t, common.BytesToHash(filteredAddr.Bytes()), rawLog.Topics[2],
-				"third topic should be filtered target (to)")
-			expectedData := common.BigToHash(big.NewInt(1))
-			require.Equal(t, expectedData.Bytes(), []byte(rawLog.Data),
-				"data should be ABI-encoded uint256(1)")
-
-			foundEventRule = true
-			break
-		}
-	}
-	require.True(t, foundEventRule,
-		"report should contain filtered address with event_rule reason")
-
-	// Add tx hash to onchain filter to allow it through
-	addTxHashToOnChainFilter(t, ctx, builder, txHash, "Filterer")
-
-	waitForDelayedSequencerResume(t, ctx, builder, 10*time.Second)
-
-	advanceL1ForDelayed(t, ctx, builder)
-
-	// Tx should now be processed (as a filtered no-op with failed receipt)
-	receipt, err := WaitForTx(ctx, builder.L2.Client, txHash, time.Second*10)
-	require.NoError(t, err)
-	require.Equal(t, types.ReceiptStatusFailed, receipt.Status,
-		"filtered tx should have failed receipt status")
 }

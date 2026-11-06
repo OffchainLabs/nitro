@@ -30,9 +30,9 @@ func testRunStylusTracer(env *systest.Env) {
 	evmMulticall := deployLocalgen(env, localgen.DeployMultiCallTest)
 
 	key, value := testhelpers.RandomHash(), testhelpers.RandomHash()
-	loadStore := multicallAppendLoad(multicallAppendStore(multicallEmptyArgs(), key, value, false, false), key, false)
-	callStylus := argsForMulticall(vm.CALL, stylusMulticall, nil, multicallEmptyArgs())
-	callEvm := argsForMulticall(vm.CALL, evmMulticall, nil, multicallEmptyArgs())
+	loadStore := systest.MulticallAppendLoad(systest.MulticallAppendStore(systest.MulticallEmptyArgs(), key, value, false, false), key, false)
+	callStylus := systest.ArgsForMulticall(vm.CALL, stylusMulticall, nil, systest.MulticallEmptyArgs())
+	callEvm := systest.ArgsForMulticall(vm.CALL, evmMulticall, nil, systest.MulticallEmptyArgs())
 	// multicall grows no memory at startup, so its pay_for_memory_grow asks for zero pages.
 	emptyMulticall := []gethexec.HostioTraceInfo{
 		{Name: "user_entrypoint", Args: uint32Bytes(1)},

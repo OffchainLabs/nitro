@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use std::{collections::VecDeque, mem};
+use std::{collections::VecDeque, mem, sync::Arc};
 
 use alloy_consensus::{Transaction, TransactionEnvelope, TxReceipt};
 use alloy_eips::eip2718::{Decodable2718, Encodable2718, Typed2718};
@@ -16,7 +16,9 @@ use alloy_evm::{
     },
     tx::{FromRecoveredTx, FromTxWithEncoded},
 };
-use alloy_primitives::{Address, B256, Bytes, Log, TxKind, U256, aliases::I512, keccak256};
+use alloy_primitives::{
+    Address, B256, Bytes, Log, LogData, TxKind, U256, aliases::I512, keccak256,
+};
 use arb_alloy_consensus::tx::ArbRetryTx;
 use arb_chainspec::{
     arbos_version::{
@@ -25,11 +27,16 @@ use arb_chainspec::{
     },
     spec_id_by_arbos_version,
 };
-use arb_primitives::{TX_MIN_GAS, signed_tx::ArbTransactionExt, tx_types::ArbTxType};
+use arb_context::{ArbPrecompileCtx, BlockCtx};
+use arb_primitives::{
+    SetArbReceiptFields, SubmitRetryableInfo, TX_MIN_GAS, signed_tx::ArbTransactionExt,
+    tx_types::ArbTxType,
+};
+use arb_storage::write_storage_at;
 use arbos::{
     arbos_state::ArbosState,
     balance_ledger::{BalanceLedger, to_i512},
-    burn::SystemBurner,
+    burn::{Burner, SystemBurner},
     compute_budget::ComputeBudget,
     header::extract_l1_block_number_from_mix_hash,
     internal_tx::{self, InternalTxContext},
@@ -38,25 +45,31 @@ use arbos::{
         EndTxFeeDistribution, EndTxRetryableParams, RevertedTxAction, SubmitRetryableParams,
         compute_poster_gas, compute_submit_retryable_fees,
     },
-    util::{self as arb_util, BalanceError, burn_balance, mint_balance, tx_type_has_poster_costs},
+    util::{self as arb_util, BalanceError, tx_type_has_poster_costs},
 };
 use reth_evm::TransactionEnvMut;
 use revm::{
     context::{
-        Block, TxEnv,
-        result::{ExecutionResult, ResultAndState},
+        Block, Transaction as _, TxEnv,
+        result::{self, ExecutionResult, ResultAndState},
     },
     context_interface::cfg::gas::calculate_initial_tx_gas_for_tx,
     database::State,
     inspector::Inspector,
     primitives::hardfork::SpecId,
 };
-use revm_database::{TransitionAccount, states::CacheAccount};
+use revm_database::{AccountStatus, PlainAccount, TransitionAccount, states::CacheAccount};
+use revm_state::AccountInfo;
+use rustc_hash::FxHashSet;
 use tracing::{trace, warn};
 
 use crate::{
-    boxed_executor::ArbBoxedExecutor, context::ArbBlockExecutionCtx, evm::reset_stylus_pages,
-    executor::ArbOsHooks, hooks::EndTxContext, state_overlay::StateOverlay,
+    boxed_executor::ArbBoxedExecutor,
+    context::ArbBlockExecutionCtx,
+    evm::{ArbEvmFactoryStaged, reset_stylus_pages},
+    executor::ArbOsHooks,
+    hooks::EndTxContext,
+    state_overlay::StateOverlay,
 };
 
 /// The executor's block-gas-limit rejection.
@@ -158,7 +171,7 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
         R: ReceiptBuilder,
         Spec: EthExecutorSpec + Clone,
         I: Inspector<EvmF::Context<&'a mut State<DB>>> + 'a,
-        EvmF: EvmFactory + crate::evm::ArbEvmFactoryStaged,
+        EvmF: EvmFactory + ArbEvmFactoryStaged,
     {
         let extra_bytes = ctx.extra_data.as_ref();
         let (delayed_messages_read, l2_block_number) = decode_extra_fields(extra_bytes);
@@ -185,9 +198,9 @@ impl<R, Spec, EvmF> ArbBlockExecutorFactory<R, Spec, EvmF> {
             gas_used_for_l1: Vec::new(),
             balance_ledger: BalanceLedger::new(),
             redeem_queue: VecDeque::new(),
-            zombie_accounts: rustc_hash::FxHashSet::default(),
-            finalise_deleted: rustc_hash::FxHashSet::default(),
-            touched_accounts: rustc_hash::FxHashSet::default(),
+            zombie_accounts: FxHashSet::default(),
+            finalise_deleted: FxHashSet::default(),
+            touched_accounts: FxHashSet::default(),
             state_overlay: StateOverlay::new(),
             commit_error: None,
         }
@@ -198,7 +211,7 @@ impl<R, Spec, EvmF> BlockExecutorFactory for ArbBlockExecutorFactory<R, Spec, Ev
 where
     R: ReceiptBuilder<
             Transaction: Transaction + Encodable2718 + ArbTransactionExt,
-            Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
+            Receipt: TxReceipt<Log = Log> + SetArbReceiptFields,
         > + 'static,
     Spec: EthExecutorSpec + Clone + 'static,
     EvmF: EvmFactory<
@@ -206,7 +219,7 @@ where
             Tx: FromRecoveredTx<R::Transaction>
                     + FromTxWithEncoded<R::Transaction>
                     + ArbTransactionEnv,
-        > + crate::evm::ArbEvmFactoryStaged,
+        > + ArbEvmFactoryStaged,
     <R::Transaction as TransactionEnvelope>::TxType: Send + 'static,
     Self: 'static,
 {
@@ -272,7 +285,7 @@ struct PendingArbTx {
 
 /// Context for a retry tx that needs end-tx processing after EVM execution.
 struct PendingRetryContext {
-    ticket_id: alloy_primitives::B256,
+    ticket_id: B256,
     refund_to: Address,
     max_refund: U256,
     submission_fee_refund: U256,
@@ -293,8 +306,8 @@ impl RetryStateCheckpoint {
     fn capture<DB: Database>(
         state: &State<DB>,
         addresses: impl IntoIterator<Item = Address>,
-        touched_accounts: &rustc_hash::FxHashSet<Address>,
-        zombie_accounts: &rustc_hash::FxHashSet<Address>,
+        touched_accounts: &FxHashSet<Address>,
+        zombie_accounts: &FxHashSet<Address>,
     ) -> Self {
         let mut addresses = addresses.into_iter().collect::<Vec<_>>();
         addresses.sort_unstable();
@@ -330,8 +343,8 @@ impl RetryStateCheckpoint {
     fn restore<DB: Database>(
         self,
         state: &mut State<DB>,
-        touched_accounts: &mut rustc_hash::FxHashSet<Address>,
-        zombie_accounts: &mut rustc_hash::FxHashSet<Address>,
+        touched_accounts: &mut FxHashSet<Address>,
+        zombie_accounts: &mut FxHashSet<Address>,
     ) {
         for (address, account) in self.accounts {
             if let Some(account) = account {
@@ -387,7 +400,7 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     /// Arbitrum-specific block context.
     pub arb_ctx: ArbBlockExecutionCtx,
     /// Per-block precompile context handle (per-tx scratch writes).
-    pub precompile_ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>,
+    pub precompile_ctx: Arc<ArbPrecompileCtx>,
     /// Per-tx state between execute and commit.
     pending_tx: Option<PendingArbTx>,
     /// Paid by the sender before execution for poster and held gas.
@@ -405,13 +418,13 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     pub redeem_queue: VecDeque<Vec<u8>>,
     /// Zombie accounts: empty accounts preserved from EIP-161 deletion because
     /// they were touched by a zero-value transfer on pre-Stylus ArbOS.
-    zombie_accounts: rustc_hash::FxHashSet<Address>,
+    zombie_accounts: FxHashSet<Address>,
     /// Accounts removed by per-tx Finalise (EIP-161). Tracked so the producer
     /// can mark them for trie deletion if they existed pre-block.
-    finalise_deleted: rustc_hash::FxHashSet<Address>,
+    finalise_deleted: FxHashSet<Address>,
     /// Accounts modified in the current tx (bypass ops + EVM state).
     /// Per-tx Finalise only processes these, matching Go's journal.dirties.
-    touched_accounts: rustc_hash::FxHashSet<Address>,
+    touched_accounts: FxHashSet<Address>,
     /// Per-transaction overlay of pre-mutation account snapshots. Reset at the
     /// start of each tx and drained into the state's transition set when the
     /// tx commits.
@@ -439,20 +452,19 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
     /// Zombie accounts are empty accounts that should be preserved in the
     /// state trie (not deleted by EIP-161) because they were re-created by
     /// a zero-value transfer on pre-Stylus ArbOS.
-    pub fn zombie_accounts(&self) -> rustc_hash::FxHashSet<Address> {
+    pub fn zombie_accounts(&self) -> FxHashSet<Address> {
         self.zombie_accounts.clone()
     }
 
     /// Returns accounts deleted by per-tx Finalise (EIP-161).
     /// These may need trie deletion if they existed pre-block.
-    pub fn finalise_deleted(&self) -> &rustc_hash::FxHashSet<Address> {
+    pub fn finalise_deleted(&self) -> &FxHashSet<Address> {
         &self.finalise_deleted
     }
 
-    /// Deduct TX_GAS from block gas budget for a failed/invalid transaction.
-    /// Call this when a user transaction fails execution so the block budget
-    /// and user-tx counter stay in sync (TX_GAS is charged for invalid txs
-    /// and userTxsProcessed is incremented).
+    /// Deduct TX_GAS from the block gas budget for a tx rejected before reaching
+    /// `execute_transaction_without_commit` (e.g. sender recovery failure); failures
+    /// inside the executor are charged automatically.
     pub fn deduct_failed_tx_gas(&mut self, is_user_tx: bool) {
         self.compute_budget.charge_failed_tx(is_user_tx);
     }
@@ -474,10 +486,10 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
 /// (notably the executor's `inner.db_mut()`) free for concurrent reborrow.
 fn load_state_params<D: Database>(
     arb_ctx: &mut ArbBlockExecutionCtx,
-    precompile_ctx: &mut std::sync::Arc<arb_context::ArbPrecompileCtx>,
+    precompile_ctx: &mut Arc<ArbPrecompileCtx>,
     arb_hooks: &mut Option<ArbOsHooks>,
-    state: &mut revm::database::State<D>,
-    arb_state: &ArbosState<D, impl arbos::burn::Burner>,
+    state: &mut State<D>,
+    arb_state: &ArbosState<D, impl Burner>,
 ) {
     let arbos_version = arb_state.arbos_version();
     arb_ctx.arbos_version = arbos_version;
@@ -558,7 +570,7 @@ fn load_state_params<D: Database>(
 /// header, deeper committed ancestors from `lookup`, stopping at the first gap.
 /// Entries already present (chunk-internal predecessors) are kept.
 fn populate_l2_block_hash_window(
-    block: &arb_context::BlockCtx,
+    block: &BlockCtx,
     current_l2: u64,
     parent_hash: B256,
     mut lookup: impl FnMut(u64) -> Option<B256>,
@@ -598,6 +610,8 @@ where
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
+    /// Pops the next scheduled retry tx (e.g. an auto-redeem) in FIFO order, skipping retries
+    /// whose ticket no longer exists. Go skips those without charging gas.
     pub fn next_scheduled_tx(&mut self) -> Result<Option<R::Transaction>, BlockExecutionError>
     where
         R::Transaction: Decodable2718,
@@ -616,6 +630,7 @@ where
         Ok(None)
     }
 
+    /// Whether the retryable exists and hasn't expired.
     fn retryable_exists(&mut self, ticket_id: B256) -> Result<bool, BlockExecutionError> {
         let current_time = Block::timestamp(self.inner.evm().block()).to::<u64>();
         let database: &mut State<DB> = self.inner.evm_mut().db_mut();
@@ -682,9 +697,9 @@ where
     /// Returns a synthetic execution result (endTxNow=true).
     fn execute_submit_retryable(
         &mut self,
-        ticket_id: alloy_primitives::B256,
+        ticket_id: B256,
         tx_type: <R::Transaction as TransactionEnvelope>::TxType,
-        mut info: arb_primitives::SubmitRetryableInfo,
+        mut info: SubmitRetryableInfo,
     ) -> Result<
         EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>,
         BlockExecutionError,
@@ -793,11 +808,11 @@ where
             });
 
             return Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: ResultAndState {
                     result: ExecutionResult::Revert {
                         gas: synthetic_result_gas(0),
                         logs: Vec::new(),
-                        output: alloy_primitives::Bytes::new(),
+                        output: Bytes::new(),
                     },
                     state: Default::default(),
                 },
@@ -885,11 +900,11 @@ where
             });
 
             return Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: ResultAndState {
                     result: ExecutionResult::Revert {
                         gas: synthetic_result_gas(0),
                         logs: Vec::new(),
-                        output: alloy_primitives::Bytes::new(),
+                        output: Bytes::new(),
                     },
                     state: Default::default(),
                 },
@@ -927,9 +942,9 @@ where
         let mut receipt_logs: Vec<Log> = Vec::new();
         receipt_logs.push(Log {
             address: arb_precompiles::ARBRETRYABLETX_ADDRESS,
-            data: alloy_primitives::LogData::new_unchecked(
+            data: LogData::new_unchecked(
                 vec![arb_precompiles::ticket_created_topic(), ticket_id],
-                alloy_primitives::Bytes::new(),
+                Bytes::new(),
             ),
         });
 
@@ -1021,7 +1036,7 @@ where
 
                                 receipt_logs.push(Log {
                                     address: arb_precompiles::ARBRETRYABLETX_ADDRESS,
-                                    data: alloy_primitives::LogData::new_unchecked(
+                                    data: LogData::new_unchecked(
                                         vec![
                                             arb_precompiles::redeem_scheduled_topic(),
                                             ticket_id,
@@ -1103,14 +1118,14 @@ where
         // Construct synthetic execution result. Filtered retryables always
         // return a failure receipt (filteredErr). Non-filtered txs
         // succeed even when can't pay for gas (retryable was created).
-        let ticket_bytes = alloy_primitives::Bytes::copy_from_slice(ticket_id.as_slice());
+        let ticket_bytes = Bytes::copy_from_slice(ticket_id.as_slice());
 
         if is_filtered {
             Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: ResultAndState {
                     result: ExecutionResult::Revert {
                         gas: synthetic_result_gas(gas_used),
-                        logs: Vec::new(),
+                        logs: receipt_logs,
                         output: ticket_bytes,
                     },
                     state: Default::default(),
@@ -1120,11 +1135,11 @@ where
             })
         } else {
             Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: ResultAndState {
                     result: ExecutionResult::Success {
-                        reason: revm::context::result::SuccessReason::Return,
+                        reason: result::SuccessReason::Return,
                         gas: synthetic_result_gas(gas_used),
-                        output: revm::context::result::Output::Call(ticket_bytes),
+                        output: result::Output::Call(ticket_bytes),
                         logs: receipt_logs,
                     },
                     state: Default::default(),
@@ -1136,7 +1151,7 @@ where
     }
 }
 
-impl<'db, DB, E, Spec, R> BlockExecutor for ArbBlockExecutor<'_, E, Spec, R>
+impl<'db, DB, E, Spec, R> ArbBlockExecutor<'_, E, Spec, R>
 where
     DB: Database + 'db,
     E: Evm<
@@ -1149,127 +1164,19 @@ where
     Spec: EthExecutorSpec,
     R: ReceiptBuilder<
             Transaction: Transaction + Encodable2718 + ArbTransactionExt,
-            Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
+            Receipt: TxReceipt<Log = Log> + SetArbReceiptFields,
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
-    type Transaction = R::Transaction;
-    type Receipt = R::Receipt;
-    type Evm = E;
-    type Result = EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
-
-    fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
-        self.balance_ledger
-            .expect_delta(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
-        self.inner.apply_pre_execution_changes()?;
-
-        // Populate header-derived fields from the EVM block/cfg environment.
-        {
-            let block = self.inner.evm().block();
-            let timestamp = Block::timestamp(block).to::<u64>();
-            if self.arb_ctx.block_timestamp == 0 {
-                self.arb_ctx.block_timestamp = timestamp;
-            }
-            self.arb_ctx.coinbase = Block::beneficiary(block);
-            self.arb_ctx.basefee = U256::from(Block::basefee(block));
-            // The block env carries no chain id, so the generic execution path
-            // (e.g. re-execute) leaves it defaulted; the producer sets it via
-            // with_arb_ctx. Source it from the EVM cfg when unset so retryable
-            // auto-redeem tx hashes are correct.
-            if self.arb_ctx.chain_id == 0 {
-                self.arb_ctx.chain_id = self.inner.evm().chain_id();
-            }
-            if let Some(prevrandao) = Block::prevrandao(block)
-                && self.arb_ctx.l1_block_number == 0
-            {
-                self.arb_ctx.l1_block_number = extract_l1_block_number_from_mix_hash(prevrandao);
-            }
-        }
-
-        // Ensure L2 block number is set for precompile access.
-        // block_env.number holds L1 block number; L2 comes from the sealed header
-        // (set via arb_context_for_block or with_arb_ctx). If still 0, we're in a
-        // path where it wasn't explicitly set — this shouldn't happen in production.
-        if self.arb_ctx.l2_block_number > 0 {
-            self.precompile_ctx
-                .block
-                .cache_l1_block_number(self.arb_ctx.l2_block_number, self.arb_ctx.l1_block_number);
-        }
-
-        // Load ArbOS state parameters from the EVM database.
-        // Block-start operations (pricing model update, retryable reaping, etc.)
-        // are triggered by the startBlock internal tx, NOT here.
-        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-        let arb_state = ArbosState::open(db, SystemBurner::new(None, false))
-            .map_err(BlockExecutionError::other)?;
-        // SAFETY: see `Storage::state_mut()` invariant. The returned reference
-        // inherits the storage handle's `'a` lifetime, decoupled from `&arb_state`.
-        let state_ref = unsafe { arb_state.backing_storage.state_mut() };
-
-        if let Ok(base_fee) = arb_state.l2_pricing_state.base_fee_wei(state_ref) {
-            self.arb_ctx.basefee = base_fee;
-        }
-
-        load_state_params(
-            &mut self.arb_ctx,
-            &mut self.precompile_ctx,
-            &mut self.arb_hooks,
-            state_ref,
-            &arb_state,
-        );
-
-        self.compute_budget = ComputeBudget::new(
-            arb_state
-                .l2_pricing_state
-                .per_block_gas_limit(state_ref)
-                .unwrap_or(0),
-        );
-
-        if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
-            let lower = l1_block_number.saturating_sub(256);
-            for n in lower..l1_block_number {
-                // Reborrow `state_ref` for the read; the borrow ends before
-                // the subsequent `block_hashes.insert` writes to the cache.
-                if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
-                    state_ref.block_hashes.insert(n, hash);
-                }
-            }
-        }
-
-        // L2 block hashes for arbBlockHash(): parent from the header, deeper
-        // committed ancestors from the state provider. The producer additionally
-        // surfaces unflushed in-memory ancestors via its own header-chain walk.
-        {
-            let parent_hash = self.arb_ctx.parent_hash;
-            let current_l2 = self.arb_ctx.l2_block_number;
-            let block = std::sync::Arc::clone(&self.precompile_ctx.block);
-            populate_l2_block_hash_window(&block, current_l2, parent_hash, |n| {
-                match state_ref.database.block_hash(n) {
-                    Ok(hash) if hash != B256::ZERO => Some(hash),
-                    _ => None,
-                }
-            });
-        }
-
-        trace!(
-            target: "arb::executor",
-            l1_block = self.arb_ctx.l1_block_number,
-            delayed_msgs = self.arb_ctx.delayed_messages_read,
-            chain_id = self.arb_ctx.chain_id,
-            basefee = %self.arb_ctx.basefee,
-            arbos_version = self.arb_ctx.arbos_version,
-            has_hooks = self.arb_hooks.is_some(),
-            "starting block execution"
-        );
-
-        Ok(())
-    }
-
-    fn execute_transaction_without_commit(
+    /// Called only by [`BlockExecutor::execute_transaction_without_commit`], which charges the
+    /// block budget on failure.
+    fn execute_transaction_impl(
         &mut self,
         tx: impl ExecutableTx<Self>,
-    ) -> Result<Self::Result, BlockExecutionError> {
-        self.check_commit_error()?;
+    ) -> Result<
+        EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>,
+        BlockExecutionError,
+    > {
         // Decompose the transaction to extract sender, type, and gas limit.
         let (tx_env, recovered) = tx.into_parts();
         let sender = *recovered.signer();
@@ -1327,14 +1234,13 @@ where
         let actual_gas_price: U256 = {
             let base_fee = self.arb_ctx.basefee;
             let base_fee_u128: u128 = base_fee.try_into().unwrap_or(u128::MAX);
-            let max_fee: u128 = revm::context_interface::Transaction::gas_price(&tx_env);
-            let effective: u128 =
-                match revm::context_interface::Transaction::max_priority_fee_per_gas(&tx_env) {
-                    Some(max_priority) => {
-                        std::cmp::min(max_fee, base_fee_u128.saturating_add(max_priority))
-                    }
-                    None => max_fee,
-                };
+            let max_fee: u128 = tx_env.gas_price();
+            let effective: u128 = match tx_env.max_priority_fee_per_gas() {
+                Some(max_priority) => {
+                    std::cmp::min(max_fee, base_fee_u128.saturating_add(max_priority))
+                }
+                None => max_fee,
+            };
             let drop = self
                 .arb_hooks
                 .as_ref()
@@ -1406,9 +1312,9 @@ where
                     );
                 }
 
-                let touched_ptr = &mut self.touched_accounts as *mut rustc_hash::FxHashSet<Address>;
-                let zombie_ptr = &mut self.zombie_accounts as *mut rustc_hash::FxHashSet<Address>;
-                let finalise_ptr = &self.finalise_deleted as *const rustc_hash::FxHashSet<Address>;
+                let touched_ptr = &mut self.touched_accounts as *mut FxHashSet<Address>;
+                let zombie_ptr = &mut self.zombie_accounts as *mut FxHashSet<Address>;
+                let finalise_ptr = &self.finalise_deleted as *const FxHashSet<Address>;
                 let overlay_ptr = &mut self.state_overlay as *mut StateOverlay;
                 let arbos_ver = self.arb_ctx.arbos_version;
                 let transfer_storage = closure_storage.clone();
@@ -1514,11 +1420,11 @@ where
             }
 
             return Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: ResultAndState {
                     result: ExecutionResult::Success {
-                        reason: revm::context::result::SuccessReason::Return,
+                        reason: result::SuccessReason::Return,
                         gas: synthetic_result_gas(0),
-                        output: revm::context::result::Output::Call(alloy_primitives::Bytes::new()),
+                        output: result::Output::Call(Bytes::new()),
                         logs: Vec::new(),
                     },
                     state: Default::default(),
@@ -1596,19 +1502,19 @@ where
                 ExecutionResult::Revert {
                     gas: synthetic_result_gas(0),
                     logs: Vec::new(),
-                    output: alloy_primitives::Bytes::from("filtered transaction"),
+                    output: Bytes::from("filtered transaction"),
                 }
             } else {
                 ExecutionResult::Success {
-                    reason: revm::context::result::SuccessReason::Return,
+                    reason: result::SuccessReason::Return,
                     gas: synthetic_result_gas(0),
-                    output: revm::context::result::Output::Call(alloy_primitives::Bytes::new()),
+                    output: result::Output::Call(Bytes::new()),
                     logs: Vec::new(),
                 }
             };
 
             return Ok(EthTxResult {
-                result: revm::context::result::ResultAndState {
+                result: ResultAndState {
                     result,
                     state: Default::default(),
                 },
@@ -1701,11 +1607,11 @@ where
                             actual_gas_price: self.arb_ctx.basefee,
                         });
                         return Ok(EthTxResult {
-                            result: revm::context::result::ResultAndState {
+                            result: ResultAndState {
                                 result: ExecutionResult::Revert {
                                     gas: synthetic_result_gas(0),
                                     logs: Vec::new(),
-                                    output: alloy_primitives::Bytes::new(),
+                                    output: Bytes::new(),
                                 },
                                 state: Default::default(),
                             },
@@ -1772,11 +1678,11 @@ where
                     });
                     let err_msg = format!("retryable ticket {} not found", info.ticket_id,);
                     return Ok(EthTxResult {
-                        result: revm::context::result::ResultAndState {
+                        result: ResultAndState {
                             result: ExecutionResult::Revert {
                                 gas: synthetic_result_gas(0),
                                 logs: Vec::new(),
-                                output: alloy_primitives::Bytes::from(err_msg.into_bytes()),
+                                output: Bytes::from(err_msg.into_bytes()),
                             },
                             state: Default::default(),
                         },
@@ -1803,11 +1709,11 @@ where
                         actual_gas_price: self.arb_ctx.basefee,
                     });
                     return Ok(EthTxResult {
-                        result: revm::context::result::ResultAndState {
+                        result: ResultAndState {
                             result: ExecutionResult::Revert {
                                 gas: synthetic_result_gas(0),
                                 logs: Vec::new(),
-                                output: alloy_primitives::Bytes::from(
+                                output: Bytes::from(
                                     format!("error opening retryable {}", info.ticket_id,)
                                         .into_bytes(),
                                 ),
@@ -1916,7 +1822,7 @@ where
         let mut tx_env = tx_env;
         let gas_deduction = poster_gas.saturating_add(compute_hold_gas);
         if gas_deduction > 0 {
-            let evm_gas_limit_before = revm::context_interface::Transaction::gas_limit(&tx_env);
+            let evm_gas_limit_before = tx_env.gas_limit();
             tx_env.set_gas_limit(evm_gas_limit_before.saturating_sub(gas_deduction));
         }
 
@@ -1927,19 +1833,18 @@ where
         // Save the original gas price before tip drop for upfront balance check.
         // The balance check uses GasFeeCap (full gas price), not the
         // effective gas price after tip drop.
-        let upfront_gas_price: u128 = revm::context_interface::Transaction::gas_price(&tx_env);
+        let upfront_gas_price: u128 = tx_env.gas_price();
 
         // Stash the pre-cap effective price for Stylus `tx.gasprice` before
         // the tip-drop cap below rewrites `tx_env.gas_price` to base_fee.
         {
             let base_fee_u128: u128 = self.arb_ctx.basefee.try_into().unwrap_or(u128::MAX);
-            let effective: u128 =
-                match revm::context_interface::Transaction::max_priority_fee_per_gas(&tx_env) {
-                    Some(max_priority) => {
-                        upfront_gas_price.min(base_fee_u128.saturating_add(max_priority))
-                    }
-                    None => upfront_gas_price,
-                };
+            let effective: u128 = match tx_env.max_priority_fee_per_gas() {
+                Some(max_priority) => {
+                    upfront_gas_price.min(base_fee_u128.saturating_add(max_priority))
+                }
+                None => upfront_gas_price,
+            };
             self.precompile_ctx.set_effective_gas_price(effective);
         }
 
@@ -1950,7 +1855,7 @@ where
             let bf: u128 = self.arb_ctx.basefee.try_into().unwrap_or(u128::MAX);
             let max_fee: u128 = upfront_gas_price; // gas_price() returns max_fee_per_gas for EIP-1559
             let max_minus_bf = max_fee.saturating_sub(bf);
-            match revm::context_interface::Transaction::max_priority_fee_per_gas(&tx_env) {
+            match tx_env.max_priority_fee_per_gas() {
                 Some(max_priority) => max_priority.min(max_minus_bf),
                 None => max_minus_bf,
             }
@@ -1977,7 +1882,7 @@ where
         }
 
         self.precompile_ctx
-            .set_tx_is_aliased(arbos::util::does_tx_type_alias(tx_type_raw));
+            .set_tx_is_aliased(arb_util::does_tx_type_alias(tx_type_raw));
 
         {
             let poster_fee_val = self
@@ -2033,7 +1938,7 @@ where
 
             // Nonce check: ContractTx skips (skipNonceChecks=true).
             if !is_contract_tx {
-                let tx_nonce = revm::context_interface::Transaction::nonce(&tx_env);
+                let tx_nonce = tx_env.nonce();
                 if tx_nonce != sender_nonce {
                     rollback_pre_exec_state(self, calldata_units)?;
                     return Err(BlockExecutionError::msg(format!(
@@ -2060,7 +1965,7 @@ where
             }
 
             let gas_cost = U256::from(tx_gas_limit) * U256::from(upfront_gas_price);
-            let tx_value = revm::context_interface::Transaction::value(&tx_env);
+            let tx_value = tx_env.value();
             let total_cost = gas_cost.saturating_add(tx_value);
             if sender_balance < total_cost {
                 rollback_pre_exec_state(self, calldata_units)?;
@@ -2204,9 +2109,11 @@ where
         if !charged_before_execution.is_zero() {
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-            if let Err(err) = burn_balance(&sender, charged_before_execution, |from, to, amount| {
-                apply_balance_op(db, overlay, from, to, amount)
-            }) {
+            if let Err(err) =
+                arb_util::burn_balance(&sender, charged_before_execution, |from, to, amount| {
+                    apply_balance_op(db, overlay, from, to, amount)
+                })
+            {
                 rollback_pre_exec_state(self, calldata_units)?;
                 return Err(BlockExecutionError::other(err));
             }
@@ -2225,9 +2132,11 @@ where
                 if !charged_before_execution.is_zero() {
                     let overlay = &mut self.state_overlay;
                     let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-                    mint_balance(&sender, charged_before_execution, |from, to, amount| {
-                        apply_balance_op(db, overlay, from, to, amount)
-                    })
+                    arb_util::mint_balance(
+                        &sender,
+                        charged_before_execution,
+                        |from, to, amount| apply_balance_op(db, overlay, from, to, amount),
+                    )
                     .map_err(BlockExecutionError::other)?;
                     overlay.drain_and_apply(db, &self.zombie_accounts);
                 }
@@ -2386,6 +2295,142 @@ where
 
         Ok(output)
     }
+}
+
+impl<'db, DB, E, Spec, R> BlockExecutor for ArbBlockExecutor<'_, E, Spec, R>
+where
+    DB: Database + 'db,
+    E: Evm<
+            DB = &'db mut State<DB>,
+            Spec: Into<SpecId> + Clone,
+            Tx: FromRecoveredTx<R::Transaction>
+                    + FromTxWithEncoded<R::Transaction>
+                    + ArbTransactionEnv,
+        >,
+    Spec: EthExecutorSpec,
+    R: ReceiptBuilder<
+            Transaction: Transaction + Encodable2718 + ArbTransactionExt,
+            Receipt: TxReceipt<Log = Log> + SetArbReceiptFields,
+        >,
+    R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
+{
+    type Transaction = R::Transaction;
+    type Receipt = R::Receipt;
+    type Evm = E;
+    type Result = EthTxResult<E::HaltReason, <R::Transaction as TransactionEnvelope>::TxType>;
+
+    fn apply_pre_execution_changes(&mut self) -> Result<(), BlockExecutionError> {
+        self.balance_ledger
+            .expect_delta(state_balance_delta(self.inner.evm().db()).unwrap_or_default());
+        self.inner.apply_pre_execution_changes()?;
+
+        {
+            let block = self.inner.evm().block();
+            let timestamp = Block::timestamp(block).to::<u64>();
+            if self.arb_ctx.block_timestamp == 0 {
+                self.arb_ctx.block_timestamp = timestamp;
+            }
+            self.arb_ctx.coinbase = Block::beneficiary(block);
+            self.arb_ctx.basefee = U256::from(Block::basefee(block));
+            // The block env carries no chain id, so the generic execution path
+            // (e.g. re-execute) leaves it defaulted; the producer sets it via
+            // with_arb_ctx. Source it from the EVM cfg when unset so retryable
+            // auto-redeem tx hashes are correct.
+            if self.arb_ctx.chain_id == 0 {
+                self.arb_ctx.chain_id = self.inner.evm().chain_id();
+            }
+            if let Some(prevrandao) = Block::prevrandao(block)
+                && self.arb_ctx.l1_block_number == 0
+            {
+                self.arb_ctx.l1_block_number = extract_l1_block_number_from_mix_hash(prevrandao);
+            }
+        }
+
+        // `block_env.number` is the L1 block number; the L2 number comes from the sealed header
+        // (`arb_context_for_block` or `with_arb_ctx`) and is 0 only on paths that never set it.
+        if self.arb_ctx.l2_block_number > 0 {
+            self.precompile_ctx
+                .block
+                .cache_l1_block_number(self.arb_ctx.l2_block_number, self.arb_ctx.l1_block_number);
+        }
+
+        // Load ArbOS state parameters from the EVM database.
+        // Block-start operations (pricing model update, retryable reaping, etc.)
+        // are triggered by the startBlock internal tx, NOT here.
+        let db: &mut State<DB> = self.inner.evm_mut().db_mut();
+        let arb_state = ArbosState::open(db, SystemBurner::new(None, false))
+            .map_err(BlockExecutionError::other)?;
+        // SAFETY: see `Storage::state_mut()` invariant. The returned reference
+        // inherits the storage handle's `'a` lifetime, decoupled from `&arb_state`.
+        let state_ref = unsafe { arb_state.backing_storage.state_mut() };
+
+        if let Ok(base_fee) = arb_state.l2_pricing_state.base_fee_wei(state_ref) {
+            self.arb_ctx.basefee = base_fee;
+        }
+
+        load_state_params(
+            &mut self.arb_ctx,
+            &mut self.precompile_ctx,
+            &mut self.arb_hooks,
+            state_ref,
+            &arb_state,
+        );
+
+        self.compute_budget = ComputeBudget::new(
+            arb_state
+                .l2_pricing_state
+                .per_block_gas_limit(state_ref)
+                .unwrap_or(0),
+        );
+
+        if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
+            let lower = l1_block_number.saturating_sub(256);
+            for n in lower..l1_block_number {
+                if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
+                    state_ref.block_hashes.insert(n, hash);
+                }
+            }
+        }
+
+        {
+            let parent_hash = self.arb_ctx.parent_hash;
+            let current_l2 = self.arb_ctx.l2_block_number;
+            let block = Arc::clone(&self.precompile_ctx.block);
+            populate_l2_block_hash_window(&block, current_l2, parent_hash, |n| {
+                match state_ref.database.block_hash(n) {
+                    Ok(hash) if hash != B256::ZERO => Some(hash),
+                    _ => None,
+                }
+            });
+        }
+
+        trace!(
+            target: "arb::executor",
+            l1_block = self.arb_ctx.l1_block_number,
+            delayed_msgs = self.arb_ctx.delayed_messages_read,
+            chain_id = self.arb_ctx.chain_id,
+            basefee = %self.arb_ctx.basefee,
+            arbos_version = self.arb_ctx.arbos_version,
+            has_hooks = self.arb_hooks.is_some(),
+            "starting block execution"
+        );
+
+        Ok(())
+    }
+
+    fn execute_transaction_without_commit(
+        &mut self,
+        tx: impl ExecutableTx<Self>,
+    ) -> Result<Self::Result, BlockExecutionError> {
+        self.check_commit_error()?;
+        let (tx_env, recovered) = tx.into_parts();
+        let is_user_tx = is_user_tx_type(ArbTxType::from_u8(recovered.tx().ty()).ok());
+        let result = self.execute_transaction_impl((tx_env, recovered));
+        if result.is_err() {
+            self.compute_budget.charge_failed_tx(is_user_tx);
+        }
+        result
+    }
 
     fn execute_transaction_with_commit_condition(
         &mut self,
@@ -2430,7 +2475,7 @@ where
         // Set Arbitrum-specific fields on each receipt from tracking vectors.
         for (i, receipt) in result.receipts.iter_mut().enumerate() {
             if let Some(&l1_gas) = self.gas_used_for_l1.get(i) {
-                arb_primitives::SetArbReceiptFields::set_gas_used_for_l1(receipt, l1_gas);
+                SetArbReceiptFields::set_gas_used_for_l1(receipt, l1_gas);
             }
         }
         Ok((self.inner.evm, result))
@@ -2462,7 +2507,7 @@ where
     Spec: EthExecutorSpec,
     R: ReceiptBuilder<
             Transaction: Transaction + Encodable2718 + ArbTransactionExt,
-            Receipt: TxReceipt<Log = Log> + arb_primitives::SetArbReceiptFields,
+            Receipt: TxReceipt<Log = Log> + SetArbReceiptFields,
         >,
     R::Transaction: TransactionEnvelope<TxType: Send + 'static>,
 {
@@ -2593,9 +2638,9 @@ where
         // forms a single state transition.
         if let Some((escrow, beneficiary)) = self.precompile_ctx.take_cancel_escrow_sweep() {
             let arbos_ver = self.arb_ctx.arbos_version;
-            let touched_ptr = &mut self.touched_accounts as *mut rustc_hash::FxHashSet<Address>;
-            let zombie_ptr = &mut self.zombie_accounts as *mut rustc_hash::FxHashSet<Address>;
-            let finalise_ptr = &self.finalise_deleted as *const rustc_hash::FxHashSet<Address>;
+            let touched_ptr = &mut self.touched_accounts as *mut FxHashSet<Address>;
+            let zombie_ptr = &mut self.zombie_accounts as *mut FxHashSet<Address>;
+            let finalise_ptr = &self.finalise_deleted as *const FxHashSet<Address>;
             let overlay_ptr = &mut self.state_overlay as *mut StateOverlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
             let amount = get_balance(db, escrow);
@@ -2672,13 +2717,13 @@ where
                         apply_balance_op(db, overlay, from, to, amount)
                     };
                 if extra_cost > charged_before_execution {
-                    burn_balance(
+                    arb_util::burn_balance(
                         &pending.sender,
                         extra_cost - charged_before_execution,
                         apply_balance_change,
                     )
                 } else {
-                    mint_balance(
+                    arb_util::mint_balance(
                         &pending.sender,
                         charged_before_execution - extra_cost,
                         apply_balance_change,
@@ -2693,9 +2738,9 @@ where
                 let gas_left = pending.tx_gas_limit.saturating_sub(gas_used_total);
 
                 let db: &mut State<DB> = self.inner.evm_mut().db_mut();
-                let touched_ptr = &mut self.touched_accounts as *mut rustc_hash::FxHashSet<Address>;
-                let zombie_ptr = &mut self.zombie_accounts as *mut rustc_hash::FxHashSet<Address>;
-                let finalise_ptr = &self.finalise_deleted as *const rustc_hash::FxHashSet<Address>;
+                let touched_ptr = &mut self.touched_accounts as *mut FxHashSet<Address>;
+                let zombie_ptr = &mut self.zombie_accounts as *mut FxHashSet<Address>;
+                let finalise_ptr = &self.finalise_deleted as *const FxHashSet<Address>;
                 let overlay_ptr = &mut self.state_overlay as *mut StateOverlay;
                 let arbos_ver = self.arb_ctx.arbos_version;
 
@@ -3047,7 +3092,7 @@ where
         // dirtied by a non-zero transfer, it's removed from zombie_accounts
         // (matching Go's dirtyCount > zombieEntries check).
         {
-            let keccak_empty = alloy_primitives::B256::from(alloy_primitives::keccak256([]));
+            let keccak_empty = B256::from(keccak256([]));
             let overlay = &mut self.state_overlay;
             let db: &mut State<DB> = self.inner.evm_mut().db_mut();
             let to_remove: Vec<Address> = self
@@ -3081,7 +3126,7 @@ where
                 overlay.record_pre_touch(db, *addr);
                 if let Some(cached) = db.cache.accounts.get_mut(addr) {
                     cached.account = None;
-                    cached.status = revm_database::AccountStatus::LoadedNotExisting;
+                    cached.status = AccountStatus::LoadedNotExisting;
                 }
             }
             self.finalise_deleted.extend(to_remove);
@@ -3102,8 +3147,8 @@ where
 // ---------------------------------------------------------------------------
 
 /// Builds the gas accounting for a synthetic (non-EVM) execution result.
-fn synthetic_result_gas(gas_used: u64) -> revm::context::result::ResultGas {
-    revm::context::result::ResultGas::default().with_total_gas_spent(gas_used)
+fn synthetic_result_gas(gas_used: u64) -> result::ResultGas {
+    result::ResultGas::default().with_total_gas_spent(gas_used)
 }
 
 /// Adjust gas_used in an `ExecutionResult` by adding extra gas.
@@ -3135,8 +3180,8 @@ fn apply_mint_to_state<DB: Database>(
         if let Some(ref mut acct) = cache_acct.account {
             acct.info.balance = acct.info.balance.saturating_add(amount);
         } else {
-            cache_acct.account = Some(revm_database::states::plain_account::PlainAccount {
-                info: revm_state::AccountInfo {
+            cache_acct.account = Some(PlainAccount {
+                info: AccountInfo {
                     balance: amount,
                     ..Default::default()
                 },
@@ -3154,18 +3199,18 @@ fn materialise_empty<DB: Database>(
     state: &mut State<DB>,
     overlay: &mut StateOverlay,
     addr: Address,
-    touched: &mut rustc_hash::FxHashSet<Address>,
+    touched: &mut FxHashSet<Address>,
 ) {
     overlay.record_pre_touch(state, addr);
     let _ = state.load_cache_account(addr);
     if let Some(cached) = state.cache.accounts.get_mut(&addr)
         && cached.account.is_none()
     {
-        cached.account = Some(revm_database::states::plain_account::PlainAccount {
-            info: revm_state::AccountInfo::default(),
+        cached.account = Some(PlainAccount {
+            info: AccountInfo::default(),
             storage: Default::default(),
         });
-        cached.status = revm_database::AccountStatus::InMemoryChange;
+        cached.status = AccountStatus::InMemoryChange;
     }
     touched.insert(addr);
 }
@@ -3232,9 +3277,8 @@ fn apply_balance_op<DB: Database>(
 /// Net balance change across all accounts in the state's pending transitions; `None` without
 /// transition tracking.
 fn state_balance_delta<DB: Database>(state: &State<DB>) -> Option<I512> {
-    let balance = |info: &Option<revm_state::AccountInfo>| {
-        to_i512(info.as_ref().map_or(U256::ZERO, |i| i.balance))
-    };
+    let balance =
+        |info: &Option<AccountInfo>| to_i512(info.as_ref().map_or(U256::ZERO, |i| i.balance));
     let delta = state
         .transition_state
         .as_ref()?
@@ -3278,9 +3322,9 @@ fn create_zombie_if_deleted<DB: Database>(
     state: &mut State<DB>,
     overlay: &mut StateOverlay,
     addr: Address,
-    finalise_deleted: &rustc_hash::FxHashSet<Address>,
-    zombie_accounts: &mut rustc_hash::FxHashSet<Address>,
-    touched_accounts: &mut rustc_hash::FxHashSet<Address>,
+    finalise_deleted: &FxHashSet<Address>,
+    zombie_accounts: &mut FxHashSet<Address>,
+    touched_accounts: &mut FxHashSet<Address>,
 ) {
     overlay.record_pre_touch(state, addr);
     let account_missing = state
@@ -3290,11 +3334,11 @@ fn create_zombie_if_deleted<DB: Database>(
         .is_none_or(|c| c.account.is_none());
     if account_missing && finalise_deleted.contains(&addr) {
         if let Some(cached) = state.cache.accounts.get_mut(&addr) {
-            cached.account = Some(revm_database::states::plain_account::PlainAccount {
-                info: revm_state::AccountInfo::default(),
+            cached.account = Some(PlainAccount {
+                info: AccountInfo::default(),
                 storage: Default::default(),
             });
-            cached.status = revm_database::AccountStatus::InMemoryChange;
+            cached.status = AccountStatus::InMemoryChange;
         }
         zombie_accounts.insert(addr);
         touched_accounts.insert(addr);
@@ -3433,7 +3477,7 @@ fn process_parent_block_hash<DB: Database>(
     let slot = U256::from((l2_block_number - 1) % HISTORY_SERVE_WINDOW);
     let value = U256::from_be_slice(prev_hash.as_slice());
 
-    arb_storage::write_storage_at(state, HISTORY_STORAGE_ADDRESS, slot, value)
+    write_storage_at(state, HISTORY_STORAGE_ADDRESS, slot, value)
         .expect("HISTORY_STORAGE write must succeed: in-memory state writes are infallible");
 }
 

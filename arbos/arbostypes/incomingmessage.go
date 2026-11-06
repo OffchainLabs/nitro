@@ -179,13 +179,30 @@ func GetDataStats(data []byte) *BatchDataStats {
 	}
 }
 
+// LegacyCostForStats can't change since its result is stored in messages.
 func LegacyCostForStats(stats *BatchDataStats) uint64 {
+	return costForStats(stats, params.SstoreSetGasEIP2200)
+}
+
+func costForStats(stats *BatchDataStats, storageSetGas uint64) uint64 {
 	gas := params.TxDataZeroGas*(stats.Length-stats.NonZeros) + params.TxDataNonZeroGasEIP2028*stats.NonZeros
 	// the poster also pays to keccak the batch and place it and a batch-posting report into the inbox
 	keccakWords := arbmath.WordsForBytes(stats.Length)
 	gas += params.Keccak256Gas + (keccakWords * params.Keccak256WordGas)
-	gas += 2 * params.SstoreSetGasEIP2200
+	gas += 2 * storageSetGas
 	return gas
+}
+
+const (
+	// the inbox writes new storage slots for every batch and Glamsterdam reprices them
+	GlamsterdamStorageSetGas = params.StorageCreationSize*params.CostPerStateByte + params.StorageWriteAmsterdam
+
+	// every batch writes two new slots, the inbox accumulator and the batch posting report
+	GlamsterdamBatchPostingGasIncrease = 2 * (GlamsterdamStorageSetGas - params.SstoreSetGasEIP2200)
+)
+
+func GlamsterdamCostForStats(stats *BatchDataStats) uint64 {
+	return costForStats(stats, GlamsterdamStorageSetGas)
 }
 
 // IsBatchGasFieldsMissing returns true for only L1MessageType_BatchPostingReport when batch gas fields are not filled in

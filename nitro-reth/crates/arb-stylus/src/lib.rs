@@ -290,11 +290,6 @@ pub fn fragment_read_gas(warm: bool, code_size: u64) -> u64 {
 ///
 /// `wasm` must be the decompressed WASM bytes (call `decompress_wasm` first).
 /// `gas` is decremented by the activation cost.
-/// Cap on wavm ops when building a module during activation. Mirrors Go's non-configurable
-/// `DefaultStylusTargetConfig.MaxWavmOps` (`arbos/programs/node_config.go`).
-#[cfg(not(target_family = "wasm"))]
-const MAX_WAVM_OPS: usize = 1 << 23;
-
 #[cfg(not(target_family = "wasm"))]
 pub fn activate_program(
     wasm: &[u8],
@@ -314,9 +309,8 @@ pub fn activate_program(
         page_limit,
         debug,
         gas,
-        MAX_WAVM_OPS,
     )
-    .map_err(|e| StylusError::Activation(format!("{e}")))?;
+    .map_err(|err| StylusError::Activation(format!("{err}")))?;
 
     Ok(arbos::programs::types::ActivationResult {
         module_hash: alloy_primitives::B256::from(module.hash().0),

@@ -49,8 +49,9 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 			"A test that declares its validator with WithValidatorKind still runs once, on that validator, and a test that doesn't validate runs once"),
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
-			"A test with a parent chain and no follower gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, "+
-			"declare more than one follower or a follower with options, or opt out with WithoutExternalFollower. The runner logs the reason. "+
+			"A test with no follower gains such a follower, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. Tests run without it when they "+
+			"declare more than one follower or a follower with any role but Config and ExecutionClientOnly, or opt out with WithoutExternalFollower. The runner logs the reason. "+
+			"arb-reth reads no Exec setting, so a follower Config hook that changes Exec fails the build unless the test has WithoutExternalFollower. "+
 			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; arb-reth fails to start above it, at the suite's default version or a test's own pin"),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
@@ -216,12 +217,15 @@ func nodesColumn(it scheduledTest) string {
 			if fp.spec.sequences {
 				roles = append(roles, "sequences")
 			}
-			if fp.spec.execClientOnly {
-				roles = append(roles, "exec-client-only")
-			}
 			if fp.spec.startsLater {
 				roles = append(roles, "starts-later")
 			}
+			if fp.spec.expectsFatal {
+				roles = append(roles, "expects-fatal")
+			}
+		}
+		if fp.spec.execClientOnly {
+			roles = append(roles, "exec-client-only")
 		}
 		if fp.spec.parentChainFaults {
 			roles = append(roles, "parent-chain-faults")
