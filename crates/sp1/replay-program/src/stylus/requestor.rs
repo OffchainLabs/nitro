@@ -7,13 +7,13 @@ use arbutil::evm::{
 };
 use wasmer_vm::install_unwinder;
 
-use super::{EvmRequest, ResumeInput, Suspend, coroutine::install_trap_unwinder};
+use super::{EvmRequest, EvmResponse, Suspend, coroutine::install_trap_unwinder};
 use crate::yielder::Yielder;
 
 /// The stylus coroutine's own yielder is the `RequestHandler`: `request` serves an EVM API
 /// call by suspending the coroutine carrying the request, and wakes up holding the response.
 /// The impl lives here, not in `yielder`, to keep that module free of EVM specifics.
-pub type ReplayRequestor = Yielder<ResumeInput, Suspend>;
+pub type ReplayRequestor = Yielder<Option<EvmResponse>, Suspend>;
 
 impl RequestHandler<VecReader> for ReplayRequestor {
     fn request(
@@ -29,7 +29,6 @@ impl RequestHandler<VecReader> for ReplayRequestor {
         install_unwinder(None);
         let response = self
             .suspend(Suspend::EvmRequest(request))
-            .response
             .expect("coroutine resumed without a response");
         install_trap_unwinder(Yielder::new(self));
         (
@@ -46,14 +45,12 @@ mod tests {
     use corosensei::{Coroutine, CoroutineResult};
 
     use super::*;
-    use crate::stylus::EvmResponse;
 
     /// Runs `request` inside a real coroutine and plays the event loop by hand: catch the
     /// suspended request, resume with a response, and check both survive the round trip.
-    /// The instance pointer is null because nothing in this test dereferences it.
     #[test]
     fn request_round_trips_through_a_suspend() {
-        let mut coroutine = Coroutine::new(|yielder, _: ResumeInput| {
+        let mut coroutine = Coroutine::new(|yielder, _: Option<EvmResponse>| {
             let mut requestor = ReplayRequestor::new(yielder);
             let result = requestor.request(EvmApiMethod::GetBytes32, [8u8]);
             // The unwinder slot is global: don't leak this stack's callback past the test.
@@ -61,11 +58,7 @@ mod tests {
             result
         });
 
-        let input = ResumeInput {
-            instance: 0,
-            response: None,
-        };
-        let CoroutineResult::Yield(Suspend::EvmRequest(sent)) = coroutine.resume(input) else {
+        let CoroutineResult::Yield(Suspend::EvmRequest(sent)) = coroutine.resume(None) else {
             panic!("expected the requestor to suspend with an evm request");
         };
         assert_eq!(
@@ -74,15 +67,12 @@ mod tests {
         );
         assert_eq!(sent.req_data, vec![8]);
 
-        let input = ResumeInput {
-            instance: 0,
-            response: Some(EvmResponse {
-                result: vec![42],
-                raw_data: vec![1, 2, 3],
-                cost: Gas(5),
-            }),
-        };
-        let CoroutineResult::Return((result, reader, cost)) = coroutine.resume(input) else {
+        let response = Some(EvmResponse {
+            result: vec![42],
+            raw_data: vec![1, 2, 3],
+            cost: Gas(5),
+        });
+        let CoroutineResult::Return((result, reader, cost)) = coroutine.resume(response) else {
             panic!("expected the entrypoint to finish");
         };
         assert_eq!(result, vec![42]);

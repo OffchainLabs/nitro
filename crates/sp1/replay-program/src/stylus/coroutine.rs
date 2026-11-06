@@ -47,7 +47,7 @@ pub type EntrypointResult = Result<u32, RuntimeError>;
 
 /// A stylus user program hosted in its own coroutine: one per program call.
 pub struct StylusCoroutine {
-    pub coroutine: Coroutine<ResumeInput, Suspend, EntrypointResult>,
+    coroutine: Coroutine<Option<EvmResponse>, Suspend, EntrypointResult>,
     /// Boxed for a stable address: the coroutine body keeps borrows into it across suspends,
     /// so it must not move even when the owning `StylusCoroutine` does.
     instance: Box<StylusInstance>,
@@ -73,7 +73,7 @@ impl StylusCoroutine {
         instance.set_stack_limit();
 
         Self {
-            coroutine: entrypoint_coroutine(args_len),
+            coroutine: entrypoint_coroutine(args_len, &mut *instance),
             instance,
             trapped: false,
         }
@@ -85,10 +85,6 @@ impl StylusCoroutine {
         &mut self,
         response: Option<EvmResponse>,
     ) -> CoroutineResult<Suspend, EntrypointResult> {
-        let input = ResumeInput {
-            instance: &mut *self.instance as *mut StylusInstance as usize,
-            response,
-        };
         assert!(
             !self.trapped,
             "resuming a trapped stylus program would return from wasmer's unwinder"
@@ -97,7 +93,7 @@ impl StylusCoroutine {
         // each leave the context stack balanced (the count seeded at first entry is
         // absorbed by the trampoline's pause).
         let _store_context = unsafe { self.instance.store.coroutine_store_guard() };
-        let result = self.coroutine.resume(input);
+        let result = self.coroutine.resume(response);
         self.trapped = matches!(result, CoroutineResult::Yield(Suspend::Unwind(_)));
         result
     }
@@ -118,8 +114,8 @@ impl Drop for StylusCoroutine {
     }
 }
 
-/// The instantiated program the coroutine runs: owned here, lent to the coroutine's body
-/// through a [`ResumeInput`] on every resume. [`InstanceView`](super::InstanceView) is its
+/// The instantiated program the coroutine runs: owned here, its boxed address captured
+/// once by the coroutine's closure. [`InstanceView`](super::InstanceView) is its
 /// hostio-time counterpart, borrowed out of a single host call's env.
 struct StylusInstance {
     store: Store,
@@ -198,15 +194,23 @@ impl StylusInstance {
 /// The coroutine's body: wires the yielder into the requestor, installs the unwinder that
 /// turns traps into cooperative suspends, and runs `user_entrypoint`. Nothing executes until
 /// the first resume.
-fn entrypoint_coroutine(args_len: u32) -> Coroutine<ResumeInput, Suspend, EntrypointResult> {
+fn entrypoint_coroutine(
+    args_len: u32,
+    instance_pointer: *mut StylusInstance,
+) -> Coroutine<Option<EvmResponse>, Suspend, EntrypointResult> {
     Coroutine::with_stack(
         DefaultStack::new(STACK_SIZE).expect("create stylus default stack"),
-        move |yielder: &corosensei::Yielder<ResumeInput, Suspend>, input: ResumeInput| {
+        move |yielder: &corosensei::Yielder<Option<EvmResponse>, Suspend>,
+              _: Option<EvmResponse>| {
+            // SAFETY: the pointer targets the box owned by the same `StylusCoroutine` that
+            // owns this coroutine: its address survives owner moves, the owner outlives
+            // every resume, and no borrow of the instance exists outside the coroutine
+            // while the coroutine runs. SP1 is single-threaded.
             let StylusInstance {
                 store,
                 instance,
                 function_env,
-            } = input.instance_mut();
+            } = unsafe { &mut *instance_pointer };
 
             let env = function_env.as_mut(store);
             env.evm_api = Some(EvmApiRequestor::new(
@@ -231,21 +235,4 @@ pub(super) fn install_trap_unwinder(yielder: ReplayRequestor) {
     install_unwinder(Some(Box::new(move |reason| {
         yielder.suspend(Suspend::Unwind(reason));
     })));
-}
-
-/// What each resume carries in: the answer to the suspended [`EvmRequest`], if any, and the
-/// [`StylusInstance`] to run against, smuggled as a raw pointer because it belongs to the
-/// owning [`StylusCoroutine`] and so cannot move into its coroutine's closure. SP1 is
-/// single-threaded, the owner outlives every resume, and the box keeps the address stable
-/// even if the owner moves, so the smuggling is sound.
-pub struct ResumeInput {
-    pub(super) instance: usize,
-    pub(super) response: Option<EvmResponse>,
-}
-
-impl ResumeInput {
-    #[allow(clippy::mut_from_ref)]
-    fn instance_mut(&self) -> &mut StylusInstance {
-        unsafe { &mut *(self.instance as *mut _) }
-    }
 }
