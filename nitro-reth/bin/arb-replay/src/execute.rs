@@ -12,7 +12,7 @@ use alloy_evm::{
 use alloy_primitives::{Address, B256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
-    block_producer::{execute_and_commit_tx, take_block_bundle},
+    block_production::{execute_and_commit_tx, take_block_bundle},
     build::block_execution_ctx,
     config::ArbEvmConfig,
 };

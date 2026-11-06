@@ -8,7 +8,7 @@
 extern crate alloc;
 
 pub mod assembler;
-pub mod block_producer;
+pub mod block_production;
 pub mod boxed_executor;
 pub mod build;
 pub mod config;
@@ -21,7 +21,7 @@ pub mod state_overlay;
 pub mod transaction;
 
 pub use assembler::ArbBlockAssembler;
-pub use block_producer::{BlockProducerError, ProducedBlock};
+pub use block_production::{BlockProducerError, ProducedBlock};
 pub use boxed_executor::ArbBoxedExecutor;
 pub use build::{
     ArbBlockExecutor, ArbBlockExecutorFactory, ArbTransactionEnv, TryCommitTransaction,

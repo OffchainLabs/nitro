@@ -1,10 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-//! Block production types and helpers.
+//! Everything between execution and hashing: the bundle and the trie deletions it implies.
 
-use alloy_consensus::transaction::SignerRecoverable;
 use alloy_primitives::{Address, B256};
-use arb_primitives::signed_tx::ArbTransactionSigned;
 use revm::{Database, database::BundleState};
 use revm_database::{
     AccountStatus, BundleAccount, CacheState, State, StorageWithOriginalValues,
@@ -13,56 +11,7 @@ use revm_database::{
 use rustc_hash::FxHashSet;
 use tracing::debug;
 
-use crate::build::TryCommitTransaction;
-
-/// Result of producing a block.
-#[derive(Debug, Clone)]
-pub struct ProducedBlock {
-    /// Hash of the produced block.
-    pub block_hash: B256,
-    /// Send root from the block's extra_data.
-    pub send_root: B256,
-}
-
-/// Error type for block production.
-#[derive(Debug, thiserror::Error)]
-pub enum BlockProducerError {
-    #[error("state access: {0}")]
-    StateAccess(String),
-    #[error("execution: {0}")]
-    Execution(String),
-    #[error("storage: {0}")]
-    Storage(String),
-    #[error("parse: {0}")]
-    Parse(String),
-    #[error("unexpected: {0}")]
-    Unexpected(String),
-}
-
-/// Execute and commit an internal transaction via the block executor.
-pub fn execute_and_commit_tx<E>(
-    executor: &mut E,
-    tx: &ArbTransactionSigned,
-    label: &str,
-) -> Result<(), BlockProducerError>
-where
-    E: TryCommitTransaction<Transaction = ArbTransactionSigned>,
-{
-    let recovered = tx
-        .clone()
-        .try_into_recovered()
-        .map_err(|e| BlockProducerError::Execution(format!("{label} recovery: {e}")))?;
-
-    let result = executor
-        .execute_transaction_without_commit(recovered)
-        .map_err(|e| BlockProducerError::Execution(format!("{label} execution: {e}")))?;
-
-    executor
-        .try_commit_transaction(result)
-        .map_err(|e| BlockProducerError::Execution(format!("{label} commit: {e}")))?;
-
-    Ok(())
-}
+use super::types::BlockProducerError;
 
 /// EIP-161: mark empty non-zombie accounts for trie deletion.
 /// `db` must read parent-block state, not the in-flight `State` overlay.

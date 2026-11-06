@@ -27,7 +27,7 @@ use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction,
-    block_producer::{BlockProducerError, ProducedBlock, execute_and_commit_tx, take_block_bundle},
+    block_production::{BlockProducerError, ProducedBlock, execute_and_commit_tx, take_block_bundle},
     build::{block_execution_ctx, is_block_gas_limit_reached},
     config::ArbEvmConfig,
 };
