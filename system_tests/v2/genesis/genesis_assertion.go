@@ -4,6 +4,7 @@
 package genesis
 
 import (
+	"log/slog"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -19,6 +20,10 @@ func init() {
 	systest.Test(testRunGenesisAssertionMigratedChainWrongRollup,
 		systest.WithL1(),
 		systest.WithRollupConfigOverride(anchorGenesisAssertion))
+	systest.Test(testRunGenesisAssertionMigratedChainOnArbitrumParent,
+		systest.WithL1(), systest.WithL3(),
+		systest.WithL3RollupConfigOverride(anchorGenesisAssertion),
+		systest.WithLogCapture(slog.LevelInfo))
 }
 
 // anchoredGenesis sits past the chain's genesis block, as on a pre-BoLD chain whose
@@ -46,4 +51,14 @@ func testRunGenesisAssertionMigratedChainWrongRollup(env *systest.Env) {
 	wrongBridge.Bridge = common.HexToAddress("0x000000000000000000000000000000000000dEaD")
 	err := nitroinit.GetAndValidateGenesisAssertion(env.Ctx, l2BlockChain, initDataReader, &wrongBridge, env.L1.Client, true)
 	env.ErrorContains(err, "reports bridge", "expected the error to name the bridge mismatch")
+}
+
+// Validation passes on an Arbitrum parent too, where the genesis assertion's creation event
+// can't be found from `rollupDeploymentBlock`, which is an L1 block number.
+func testRunGenesisAssertionMigratedChainOnArbitrumParent(env *systest.Env) {
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
+	l3BlockChain := env.L3.Internals().Exec.Backend.ArbInterface().BlockChain()
+	err := nitroinit.GetAndValidateGenesisAssertion(env.Ctx, l3BlockChain, initDataReader, env.L3.Config().Rollup, env.L2.Client, true)
+	env.Require(err)
+	env.WaitForLog("Genesis assertion is anchored past the local genesis block")
 }

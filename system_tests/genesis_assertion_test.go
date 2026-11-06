@@ -186,31 +186,6 @@ func TestGenesisAssertionMigratedChain(t *gotesting.T) {
 	}
 }
 
-// Same as above but with an Arbitrum parent chain, where the rollup indexes its
-// assertion creation blocks by ArbSys block number while rollupDeploymentBlock
-// stays an L1 block number. Looking the genesis assertion up by its creation
-// event can't work here; deriving and testing its hash can.
-func TestGenesisAssertionMigratedChainOnArbitrumParent(t *gotesting.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	logHandler := testhelpers.InitTestLog(t, log.LvlInfo)
-	anchor, inboxCount := anchoredGenesisState()
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
-	builder.DontParalellise()
-	cleanup := builder.Build(t)
-	defer cleanup()
-	cleanupL3 := builder.BuildL3OnL2(t)
-	defer cleanupL3()
-
-	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
-	err := nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L3.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, builder.l3Addresses, builder.L2.Client, true)
-	Require(t, err)
-	if !logHandler.WasLogged("Genesis assertion is anchored past the local genesis block") {
-		t.Fatal("expected the anchored-genesis skip to be logged")
-	}
-}
-
 // A rollup address pointing at something that isn't an initialized rollup must
 // not be mistaken for a migrated chain and waved through.
 func TestGetAndValidateGenesisAssertion_Uninitialized(t *gotesting.T) {
