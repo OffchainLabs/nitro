@@ -1125,7 +1125,7 @@ where
                 result: ResultAndState {
                     result: ExecutionResult::Revert {
                         gas: synthetic_result_gas(gas_used),
-                        logs: Vec::new(),
+                        logs: receipt_logs,
                         output: ticket_bytes,
                     },
                     state: Default::default(),
