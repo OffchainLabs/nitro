@@ -2,17 +2,13 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! arbreth-bench CLI.
 
-use std::{
-    fs,
-    num::NonZeroUsize,
-    path::{Path, PathBuf},
-};
+use std::{fs, num::NonZeroUsize, path::PathBuf};
 
 use arb_bench::{
     capture::synthetic::generate,
     compare::BenchComparison,
     corpus::manifest::{Manifest, MessageSource},
-    metrics::{RunResult, definitions::MetricDefinitions},
+    metrics::RunResult,
     record::BenchRecord,
     report::{
         self,
@@ -28,7 +24,7 @@ use arb_bench::{
         in_process::InProcessRunner,
         subprocess::{SubprocessConfig, SubprocessRunner},
     },
-    stage::synthetic::{METRIC_DEFINITIONS, SyntheticStage},
+    stage::{StageDefinitions, synthetic::SyntheticStage},
 };
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use eyre::{bail, eyre};
@@ -497,8 +493,7 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let Some(report) = cmd.report {
-        let definitions = MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS))?;
-        fs::write(&report, render_record(&record, &definitions))?;
+        fs::write(&report, render_record(&record, &StageDefinitions::load()?))?;
         println!("{}", report.display());
     }
     Ok(())
@@ -510,7 +505,7 @@ fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
     let definitions = cmd
         .report
         .as_ref()
-        .map(|_| MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS)))
+        .map(|_| StageDefinitions::load())
         .transpose()?;
     let comparison = BenchComparison::new(&first, &second)?;
     write_json(&comparison, &cmd.out)?;

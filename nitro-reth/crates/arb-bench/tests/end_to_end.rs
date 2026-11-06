@@ -38,9 +38,11 @@ fn manifests_in_repo_are_well_formed() {
 
 #[test]
 fn metric_definitions_in_repo_are_well_formed() {
-    let path = Path::new("../../bench/metrics/synthetic.json");
-    let definitions = MetricDefinitions::from_path(path).expect("parse");
-    assert!(!definitions.metrics.is_empty());
+    for stage in ["synthetic", "historical_replay"] {
+        let path = format!("../../bench/metrics/{stage}.json");
+        let definitions = MetricDefinitions::from_path(Path::new(&path)).expect("parse");
+        assert!(!definitions.metrics.is_empty());
+    }
 }
 
 #[test]
