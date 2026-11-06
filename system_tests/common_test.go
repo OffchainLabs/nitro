@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -48,14 +47,12 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
-	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	arbosutil "github.com/offchainlabs/nitro/arbos/util"
-	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/blsSignatures"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
@@ -2896,19 +2893,6 @@ func keepChainMoving(t *testing.T, delay time.Duration, ctx context.Context, l1I
 			}
 		}
 	}
-}
-
-func writeTxToBatch(writer io.Writer, tx *types.Transaction) error {
-	txData, err := tx.MarshalBinary()
-	if err != nil {
-		return err
-	}
-	var segment []byte
-	segment = append(segment, arbstate.BatchSegmentKindL2Message)
-	segment = append(segment, arbos.L2MessageKind_SignedTx)
-	segment = append(segment, txData...)
-	err = rlp.Encode(writer, segment)
-	return err
 }
 
 func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTestInfo, backend *ethclient.Client) {
