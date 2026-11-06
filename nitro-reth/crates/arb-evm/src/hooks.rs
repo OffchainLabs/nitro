@@ -22,8 +22,6 @@ pub struct ArbOsHooks {
     pub per_tx_gas_limit: u64,
     /// Block coinbase (poster address).
     pub coinbase: Address,
-    /// Whether this is an eth_call (non-mutating).
-    pub is_eth_call: bool,
     /// Whether calldata pricing increase feature is enabled (ArbOS >= 40 + feature flag).
     pub calldata_pricing_increase_enabled: bool,
     /// Whether tip collection is enabled (ArbOS >= 60 + state flag).
@@ -40,7 +38,6 @@ impl ArbOsHooks {
         min_base_fee: U256,
         per_block_gas_limit: u64,
         per_tx_gas_limit: u64,
-        is_eth_call: bool,
         calldata_pricing_increase_enabled: bool,
         collect_tips_enabled: bool,
     ) -> Self {
@@ -53,7 +50,6 @@ impl ArbOsHooks {
             per_block_gas_limit,
             per_tx_gas_limit,
             coinbase,
-            is_eth_call,
             calldata_pricing_increase_enabled,
             collect_tips_enabled,
         }

@@ -557,7 +557,6 @@ fn load_state_params<D: Database>(
         arb_ctx.min_base_fee,
         per_block_gas_limit,
         per_tx_gas_limit,
-        false,
         calldata_pricing_increase_enabled,
         collect_tips_enabled,
     );
@@ -1767,9 +1766,7 @@ where
         // per-block (< v50) or per-tx (>= v50) gas limit. Applies to ALL
         // non-endTxNow txs (including retry txs with poster_gas=0), as the
         // GasChargingHook runs for every tx that enters the EVM.
-        if let Some(hooks) = self.arb_hooks.as_mut()
-            && !hooks.is_eth_call
-        {
+        if let Some(hooks) = self.arb_hooks.as_mut() {
             let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
             let intrinsic_gas =
                 calculate_initial_tx_gas_for_tx(&tx_env, spec, None).initial_total_gas();
