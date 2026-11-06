@@ -159,11 +159,13 @@ mod tests {
         let non_canonical_single_byte = [0x81, 0x05];
         let non_canonical_size = [0xb8, 0x05, 1, 2, 3, 4, 5];
         let length_past_the_end = [0xba, 0xff, 0xff, 0xff];
+        let leading_zero_size = [0xb9, 0x00, 0x40];
         for stream in [
             &list_header[..],
             &non_canonical_single_byte,
             &non_canonical_size,
             &length_past_the_end,
+            &leading_zero_size,
         ] {
             let mut blob = vec![0u8; BYTES_PER_BLOB];
             blob[1..=stream.len()].copy_from_slice(stream);
