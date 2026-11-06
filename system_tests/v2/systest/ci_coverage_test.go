@@ -20,8 +20,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ethereum/go-ethereum/params/forks"
-
-	"github.com/offchainlabs/nitro/util/containers"
 )
 
 type ciJob struct {
@@ -33,17 +31,14 @@ type ciJob struct {
 	l1Fork string
 }
 
-func newCIJob(name string, systestArgs []string, scheme StateScheme, race bool) (ciJob, error) {
+func newCIJob(name string, systestArgs []string, race bool) (ciJob, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	f := registerFlags(fs)
 	if err := fs.Parse(systestArgs); err != nil {
 		return ciJob{}, fmt.Errorf("%s: --systest-args: %w", name, err)
 	}
-	if !scheme.Valid() {
-		return ciJob{}, fmt.Errorf("%s: invalid --test_state_scheme %q", name, scheme)
-	}
-	p, err := f.params(containers.Some(scheme))
+	p, err := f.params()
 	if err != nil {
 		return ciJob{}, fmt.Errorf("%s: %w", name, err)
 	}
@@ -186,7 +181,7 @@ func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok boo
 		}
 	}
 	var systestArgs []string
-	scheme, race, runPattern := StateSchemeHash, false, ""
+	race, runPattern := false, ""
 	for i := 1; i < len(args); i++ {
 		a := args[i]
 		value := func() (string, error) {
@@ -206,9 +201,6 @@ func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok boo
 		case "--systest-args":
 			v, err = value()
 			systestArgs = strings.Fields(v)
-		case "--test_state_scheme":
-			v, err = value()
-			scheme = StateScheme(v)
 		case "--run":
 			runPattern, err = value()
 		default:
@@ -228,7 +220,7 @@ func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok boo
 			return ciJob{}, false, nil
 		}
 	}
-	job, err = newCIJob(name, systestArgs, scheme, race)
+	job, err = newCIJob(name, systestArgs, race)
 	return job, err == nil, err
 }
 
@@ -412,7 +404,7 @@ jobs:
       - name: race
         if: inputs.run-systest
         run: >-
-          gotestsum.sh --tags systest --race --test_state_scheme path
+          gotestsum.sh --tags systest --race
       - name: reth
         if: inputs.run-systest
         run: >-
@@ -459,7 +451,7 @@ jobs:
 	if !slices.Equal(jobs[0].params.MatrixStates, []StateScheme{StateSchemeHash, StateSchemePath}) {
 		t.Errorf("main matrix %v", jobs[0].params.MatrixStates)
 	}
-	if !jobs[1].race || jobs[1].params.DefaultStateScheme.UnwrapOr("") != StateSchemePath {
+	if !jobs[1].race {
 		t.Errorf("race job %+v", jobs[1])
 	}
 	if jobs[2].params.FollowerExec != "GITHUB_EXPR/arb-reth" {
@@ -504,7 +496,7 @@ func TestCIJobsRejectsUnmodeledArgument(t *testing.T) {
 
 func TestCICoverageFindings(t *testing.T) {
 	job := func(name string, race bool, args ...string) ciJob {
-		j, err := newCIJob(name, args, StateSchemeHash, race)
+		j, err := newCIJob(name, args, race)
 		if err != nil {
 			t.Fatal(err)
 		}
