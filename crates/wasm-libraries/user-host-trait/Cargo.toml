@@ -7,7 +7,7 @@ homepage.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+rust-version = "1.93"
 
 [lib]
 path = "lib.rs"
