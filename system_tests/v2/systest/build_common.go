@@ -255,6 +255,9 @@ func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaini
 func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	c := newNodeConfig(t, spec, base, rollup)
+	if spec.L3 {
+		c.Stack.HTTPHost = "127.0.0.1"
+	}
 	var addressFilter gofakes3.Backend
 	if o.Sequencer.addressFilter {
 		addressFilter = newAddressFilter(t, c.Exec)

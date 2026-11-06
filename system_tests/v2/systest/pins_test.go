@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,17 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 		{
 			name: "env.L2 not sequencing",
 			own:  func(c *NodeConfig) { c.Exec.Sequencer.Enable = false }, wantErr: "env.L2, which always sequences",
+		},
+		{
+			name: "env.L2 under an L3 without HTTP", spec: Spec{L3: true},
+			own:     func(c *NodeConfig) { c.Stack.HTTPHost = "" },
+			wantErr: `systest: l2: its own Config hook set Stack.HTTPHost to "", which WithL3 pins to "127.0.0.1". The L3 nodes read the L2 over HTTP.`,
+		},
+		{
+			name: "env.L2 under an L3 without the arb module", spec: Spec{L3: true},
+			own: func(c *NodeConfig) {
+				c.Stack.HTTPModules = slices.DeleteFunc(c.Stack.HTTPModules, func(m string) bool { return m == "arb" })
+			},
 		},
 		{
 			name: "sequencing follower stopping", follower: sequencing,
