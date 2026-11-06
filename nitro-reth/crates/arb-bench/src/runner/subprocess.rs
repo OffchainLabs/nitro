@@ -205,8 +205,11 @@ impl SubprocessRunner {
         let mut node = NodeProcess::spawn(&sub)?;
         let mut probes = NodeProbes::for_pid(node.pid());
         let url = format!("http://127.0.0.1:{}", self.sub.http_port);
+        // The node is reached over plain HTTP, and the bench container has no system CA
+        // certificates for the default TLS setup to load.
         let client = reqwest::blocking::Client::builder()
             .timeout(self.sub.request_timeout)
+            .tls_certs_only([])
             .build()?;
         wait_for_ready(&client, &url, self.sub.startup_timeout)?;
 
