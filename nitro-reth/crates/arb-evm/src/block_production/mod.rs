@@ -3,6 +3,7 @@
 //! Block production types and helpers.
 
 mod bundle;
+mod hooks;
 mod produce;
 mod types;
 
