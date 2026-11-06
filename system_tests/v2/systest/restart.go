@@ -6,6 +6,7 @@ package systest
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/node"
 
@@ -106,7 +107,7 @@ func (e *Env) requireRunning() error {
 	if err := requireStarted(e); err != nil {
 		return err
 	}
-	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
+	for _, h := range slices.Concat([]*L2Handle{e.L2}, e.L2Followers, []*L2Handle{e.L3}, e.L3Followers) {
 		if h != nil && h.stopped() {
 			if h.boot != nil && h.boot.fatals.get() != nil {
 				return fmt.Errorf("systest: %s stopped on the fatal it expected", h.name)

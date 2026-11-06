@@ -99,6 +99,35 @@ func TestAnUnstartedFollowerFailsTheChecksAndRestart(t *testing.T) {
 	}
 }
 
+func TestAStoppedL3NodeFailsTheChecks(t *testing.T) {
+	running := &L2Handle{stop: func() {}}
+	stopped := func(name string) *L2Handle { return &L2Handle{ChainHandle: ChainHandle{name: name}} }
+	cases := []struct {
+		env  *Env
+		want string
+	}{
+		{&Env{L2: running, L3: stopped("l3")}, "the scenario left l3 stopped"},
+		{&Env{L2: running, L3: running, L3Followers: []*L2Handle{stopped("l3-follower")}}, "the scenario left l3-follower stopped"},
+	}
+	for _, c := range cases {
+		if err := c.env.requireRunning(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("requireRunning = %v, want an error containing %q", err, c.want)
+		}
+	}
+}
+
+func TestWaitForFollowersSyncAcceptsOnlyL3Followers(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		e.L2 = &L2Handle{stop: func() {}}
+		e.L3 = &L2Handle{stop: func() {}}
+		e.L3Followers = []*L2Handle{{ChainHandle: ChainHandle{name: "l3-follower"}}}
+		e.WaitForFollowersSync()
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "the scenario left l3-follower stopped") {
+		t.Fatalf("failures = %q, want one saying the scenario left l3-follower stopped", failures)
+	}
+}
+
 func TestStartRejectsAFollowerNotWaitingToStart(t *testing.T) {
 	failures := recordFailures(func(e *Env) {
 		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}}).Start()
