@@ -3,9 +3,10 @@
 //! Drives a real `arb-reth` subprocess via the `nitroexecution_digestMessage` RPC.
 
 use std::{
+    fs,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -18,7 +19,8 @@ use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::Address;
 use arb_chainspec::arbos_version::MAX_ARBOS_VERSION_SUPPORTED;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use eyre::eyre;
+use eyre::{bail, ensure, eyre};
+use libc::{SIG_DFL, SIGINT, SIGTERM, c_int, kill, pid_t, sighandler_t, signal};
 use rand::{Rng, SeedableRng, rngs::ChaCha20Rng};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -43,6 +45,10 @@ const METRICS_SUMMARY_WINDOW_SECS: u64 = 86_400;
 const HTTP_PORT: u16 = 38545;
 const AUTHRPC_PORT: u16 = 38551;
 pub const METRICS_PORT: u16 = 38552;
+
+const DROP_GRACE: Duration = Duration::from_secs(30);
+
+pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubprocessConfig {
@@ -212,7 +218,7 @@ impl SubprocessRunner {
             .timeout(self.sub.request_timeout)
             .tls_certs_only([])
             .build()?;
-        wait_for_ready(&client, &url, self.sub.startup_timeout)?;
+        wait_for_ready(&client, &url, self.sub.startup_timeout, &mut node)?;
 
         let mut msg_idx: u64 = 0;
         send_init_message(&client, &url, workload.chain_id, &mut msg_idx)?;
@@ -412,9 +418,9 @@ fn encode_l2_batch(txs: &[arb_primitives::ArbTransactionSigned]) -> Vec<u8> {
     out
 }
 
-fn write_jwt_secret(path: &Path) -> std::io::Result<()> {
+pub(crate) fn write_jwt_secret(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
     if path.exists() {
         return Ok(());
@@ -467,10 +473,11 @@ fn send_init_message(
     Ok(())
 }
 
-fn wait_for_ready(
+pub(crate) fn wait_for_ready(
     client: &reqwest::blocking::Client,
     url: &str,
     timeout: Duration,
+    node: &mut NodeProcess,
 ) -> eyre::Result<()> {
     let start = Instant::now();
     let body = serde_json::json!({
@@ -480,6 +487,10 @@ fn wait_for_ready(
         "params": [],
     });
     while start.elapsed() < timeout {
+        ensure!(!INTERRUPTED.load(Ordering::Relaxed), "interrupted");
+        if let Some(status) = node.try_wait()? {
+            bail!("node exited during startup: {status}");
+        }
         if let Ok(resp) = client.post(url).json(&body).send()
             && resp.status().is_success()
             && let Ok(json) = resp.json::<serde_json::Value>()
@@ -495,14 +506,28 @@ fn wait_for_ready(
     ))
 }
 
-struct NodeProcess {
+pub fn install_interrupt_handler() {
+    extern "C" fn interrupt(received: c_int) {
+        INTERRUPTED.store(true, Ordering::Relaxed);
+        // SAFETY: `signal` is async-signal-safe; a second signal then ends the process.
+        unsafe { signal(received, SIG_DFL) };
+    }
+    let handler = interrupt as extern "C" fn(c_int) as sighandler_t;
+    // SAFETY: the handler only stores to an atomic and resets its own disposition.
+    unsafe {
+        signal(SIGINT, handler);
+        signal(SIGTERM, handler);
+    }
+}
+
+pub(crate) struct NodeProcess {
     child: Child,
     log_thread: Option<thread::JoinHandle<()>>,
     stop: Arc<AtomicBool>,
 }
 
 impl NodeProcess {
-    fn spawn(cfg: &SubprocessConfig) -> eyre::Result<Self> {
+    pub(crate) fn spawn(cfg: &SubprocessConfig) -> eyre::Result<Self> {
         let mut cmd = Command::new(&cfg.binary);
         cmd.args(cfg.args()).envs(cfg.env());
         cmd.stdout(Stdio::piped());
@@ -554,6 +579,29 @@ impl NodeProcess {
         self.child.id()
     }
 
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    pub(crate) fn terminate(&mut self, grace: Duration) -> std::io::Result<()> {
+        if self.child.try_wait()?.is_none() {
+            // SAFETY: `kill` with a pid this process spawned and a valid signal number.
+            unsafe { kill(self.child.id() as pid_t, SIGTERM) };
+        }
+        let deadline = Instant::now() + grace;
+        while self.child.try_wait()?.is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(250));
+        }
+        if self.child.try_wait()?.is_none() {
+            warn!(
+                pid = self.child.id(),
+                "no exit within {grace:?} of SIGTERM; killing"
+            );
+        }
+        self.shutdown();
+        Ok(())
+    }
+
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.child.kill();
@@ -566,7 +614,7 @@ impl NodeProcess {
 
 impl Drop for NodeProcess {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.terminate(DROP_GRACE);
     }
 }
 
