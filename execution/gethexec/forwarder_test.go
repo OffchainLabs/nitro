@@ -373,6 +373,7 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 		firstTarget         func(t *testing.T, cancel context.CancelFunc) string
 		cancelBeforePublish bool
 		wantErr             error
+		timedOut            bool
 	}{
 		{
 			name:    "cancelled before the submission",
@@ -395,7 +396,8 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 			firstTarget: func(t *testing.T, _ context.CancelFunc) string {
 				return "http://" + stallingAddr(t)
 			},
-			wantErr: context.DeadlineExceeded,
+			wantErr:  context.DeadlineExceeded,
+			timedOut: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -415,6 +417,15 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("expected %v, got %v", tc.wantErr, err)
 			}
+			if tc.timedOut {
+				// The target may have sequenced the tx: a sync submitter gets the EIP-7966 answer
+				// with the hash, a plain one the bare deadline.
+				if op.waitsForReceipt {
+					assertSyncTimeout(t, err, testTransaction())
+				} else if err != context.DeadlineExceeded {
+					t.Fatalf("expected the bare context.DeadlineExceeded, got %v", err)
+				}
+			}
 			if strings.Contains(err.Error(), first) {
 				t.Fatalf("forwarding target reached the submitter: %v", err)
 			}
@@ -428,10 +439,11 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 // publishOp is one of the forwarder's publish methods, paired with the JSON-RPC call it makes
 // and the rejections a target answers it with.
 type publishOp struct {
-	rpcMethod  string
-	accepts    sequencerResponse
-	rejections []string
-	publish    func(ctx context.Context, forwarder *TxForwarder) error
+	rpcMethod       string
+	accepts         sequencerResponse
+	rejections      []string
+	waitsForReceipt bool
+	publish         func(ctx context.Context, forwarder *TxForwarder) error
 }
 
 func publishTransaction() publishOp {
@@ -448,9 +460,10 @@ func publishTransaction() publishOp {
 
 func publishTransactionSync() publishOp {
 	return publishOp{
-		rpcMethod:  "eth_sendRawTransactionSync",
-		accepts:    sequencerReturnsReceipt,
-		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
+		rpcMethod:       "eth_sendRawTransactionSync",
+		accepts:         sequencerReturnsReceipt,
+		rejections:      []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
+		waitsForReceipt: true,
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{Timeout: 100 * time.Millisecond, WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
 			return err

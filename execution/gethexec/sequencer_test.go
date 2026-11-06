@@ -18,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
@@ -790,6 +791,27 @@ func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transac
 	return err
 }
 
+// publishForReceipt submits tx as eth_sendRawTransactionSync does, with the client's timeout,
+// and returns its outcome.
+func publishForReceipt(seq *Sequencer, ctx context.Context, tx *types.Transaction, timeout time.Duration) error {
+	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{Timeout: timeout, WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
+	return err
+}
+
+// assertSyncTimeout checks that err is the EIP-7966 code 4 answer carrying tx's hash, as the
+// RPC server reads it, and that it still unwraps to the deadline.
+func assertSyncTimeout(t *testing.T, err error, tx *types.Transaction) {
+	t.Helper()
+	var coded rpc.Error
+	var data rpc.DataError
+	if !errors.As(err, &coded) || coded.ErrorCode() != txSyncTimeoutErrorCode || !errors.As(err, &data) || data.ErrorData() != tx.Hash().Hex() {
+		t.Fatalf("expected the code %d sync timeout with data %s, got %v", txSyncTimeoutErrorCode, tx.Hash().Hex(), err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sync timeout %v does not unwrap to context.DeadlineExceeded", err)
+	}
+}
+
 func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	ctx := context.Background()
 	engine := newTestRecorderEngine(t, 0)
@@ -977,6 +999,19 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	if res := awaitResult(t, secondResult, "resubmission"); res != nil {
 		t.Errorf("resubmission = %v, want nil", res)
 	}
+
+	// A sync submission whose own timeout elapses, with the submitter still waiting, gets the
+	// EIP-7966 answer instead of the bare deadline, and frees the nonce the same way.
+	timedOutResult := make(chan error, 1)
+	go func() { timedOutResult <- publishForReceipt(seq, context.Background(), tx, 50*time.Millisecond) }()
+	assertSyncTimeout(t, awaitResult(t, timedOutResult, "timed out submission"), tx)
+	if n := seq.pendingTxs.len(); n != 0 {
+		t.Errorf("pendingTxs.len() = %d, want 0 after the timed out submission returned", n)
+	}
+	expired := <-seq.txQueue
+	if !errors.Is(expired.ctx.Err(), context.Canceled) {
+		t.Errorf("the expired queue item ctx err = %v, want context.Canceled", expired.ctx.Err())
+	}
 }
 
 func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
@@ -1017,6 +1052,22 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		if res := awaitResult(t, results, "submission"); res != nil {
 			t.Errorf("submission = %v, want nil", res)
 		}
+	}
+
+	// The queue timeout answers a drained item with the bare deadline. A sync submitter gets the
+	// EIP-7966 answer for it; a plain one keeps the bare error, as eth_sendRawTransaction does.
+	syncResult := make(chan error, 1)
+	go func() { syncResult <- publishForReceipt(seq, ctx, tx, 10*time.Second) }()
+	plainResult := make(chan error, 1)
+	go func() { plainResult <- publishForCompletion(seq, ctx, tx) }()
+	waitForQueuedTxCount(t, seq, 2)
+	for range 2 {
+		item := <-seq.txQueue
+		item.returnResult(context.DeadlineExceeded)
+	}
+	assertSyncTimeout(t, awaitResult(t, syncResult, "sync submission"), tx)
+	if res := awaitResult(t, plainResult, "plain submission"); res != context.DeadlineExceeded {
+		t.Errorf("plain submission = %v, want the bare context.DeadlineExceeded", res)
 	}
 }
 
