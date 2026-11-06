@@ -434,12 +434,6 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
 }
 
 impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
-    /// Set the ArbOS hooks for this block execution.
-    pub fn with_hooks(mut self, hooks: ArbOsHooks) -> Self {
-        self.arb_hooks = Some(hooks);
-        self
-    }
-
     /// Set the Arbitrum execution context.
     pub fn with_arb_ctx(mut self, ctx: ArbBlockExecutionCtx) -> Self {
         self.arb_ctx = ctx;
