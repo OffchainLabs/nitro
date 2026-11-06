@@ -243,7 +243,7 @@ fn console_tee<T: Into<Value> + Copy>(mut env: WasmEnvMut, value: T) -> Result<T
 
 fn null_host(_: WasmEnvMut) {}
 
-/// Builds a stylus program's import object; mirrors the jit host's list.
+/// Builds a stylus program's import object; mirrors the native host's list.
 pub(super) fn build_imports(
     store: &mut Store,
     function_env: &FunctionEnv<StylusEnv>,

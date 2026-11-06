@@ -42,7 +42,8 @@ pub struct EvmResponse {
     pub cost: Gas,
 }
 
-/// What `user_entrypoint` ultimately returns: its status code, or the trap that ended it.
+/// What `user_entrypoint` ultimately returns: its status code. The error arm stays empty
+/// on baremetal, where a trap leaves through [`Suspend::Unwind`] instead of returning.
 pub type EntrypointResult = Result<u32, RuntimeError>;
 
 /// A stylus user program hosted in its own coroutine: one per program call.
@@ -140,15 +141,17 @@ impl StylusInstance {
 
         let mut store = Store::new(Engine::headless());
         store.set_stylus_version(env.compile.version);
-        let module = unsafe { Module::deserialize(&store, wasmu) }.expect("creating module");
+        let module = unsafe { Module::deserialize(&store, wasmu) }
+            .expect("wasmu is a trusted artifact for this target");
         let function_env = FunctionEnv::new(&mut store, env);
         let imports = host::build_imports(&mut store, &function_env, debug_funcs);
-        let instance = Instance::new(&mut store, &module, &imports).expect("instantiating module");
+        let instance = Instance::new(&mut store, &module, &imports)
+            .expect("the vm_hooks host supplies every import of an activated program");
 
         let memory = instance
             .exports
             .get_memory("memory")
-            .expect("fetching memory");
+            .expect("activated programs export their linear memory");
         function_env.as_mut(&mut store).memory = Some(memory.clone());
 
         Self {

@@ -18,7 +18,9 @@ use crate::{STACK_SIZE, host_env::HostEnv, platform, programs};
 /// Replay's sole request when suspending: run the last-launched stylus program.
 pub struct RunLastProgram;
 
-/// Parks replay.wasm in a coroutine ready to run to completion when first resumed.
+/// Parks replay.wasm in a coroutine ready to run to completion when first resumed. It never
+/// returns: the guest always halts inside a hostio (`proc_exit`, or the bootload sentinel
+/// read), and a trap aborts without returning.
 pub fn coroutine(wasmu: &'static [u8]) -> Coroutine<(), RunLastProgram, ()> {
     Coroutine::with_stack(
         DefaultStack::new(STACK_SIZE).expect("create default stack"),
