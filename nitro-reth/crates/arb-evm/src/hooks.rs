@@ -79,8 +79,4 @@ impl ArbOsHooks {
         self.tx_proc
             .drop_tip_with_collect(self.arbos_version, self.collect_tips_enabled)
     }
-
-    pub fn is_calldata_pricing_increase_enabled(&self) -> bool {
-        self.calldata_pricing_increase_enabled
-    }
 }

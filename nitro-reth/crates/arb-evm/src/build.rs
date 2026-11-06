@@ -1180,7 +1180,7 @@ where
         let calldata_floor_gas = if self
             .arb_hooks
             .as_ref()
-            .map(|h| h.is_calldata_pricing_increase_enabled())
+            .map(|h| h.calldata_pricing_increase_enabled)
             .unwrap_or(false)
         {
             tx_floor_data_gas(recovered.tx())
