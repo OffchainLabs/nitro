@@ -394,7 +394,7 @@ func CheckCICoverage(t *testing.T, dir string) {
 	}
 }
 
-func TestCIJobsReadsEnabledTestRunnerSteps(t *testing.T) {
+func TestCIJobsReadsEnabledRunnerSteps(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "_go-tests.yml"), `
 jobs:
