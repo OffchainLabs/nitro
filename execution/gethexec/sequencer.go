@@ -725,7 +725,8 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 // PublishTransaction forwards while this sequencer is on standby. The queued tx lives as long
 // as this call: returning withdraws it, so a tx answered at execution is dropped if its block
 // is retried. A zero params.Timeout leaves the queue timeout and the abort deadline. A sync
-// submitter whose params.Timeout elapses gets the EIP-7966 code 4 error carrying the tx hash.
+// submitter whose wait ends on a deadline, its own or the queue's, gets the EIP-7966 code 4
+// error carrying the tx hash.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -775,6 +776,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 			return nil, sequencerInternalError
 		}
 		if res.Err != nil || !params.WaitMode.ReturnsReceipt() {
+			if params.WaitMode.ReturnsReceipt() && errors.Is(res.Err, context.DeadlineExceeded) && parentCtx.Err() == nil {
+				// The queue timeout ran out before params.Timeout: the same answer as the submitter's own deadline.
+				return nil, txSyncTimeoutError{timeout: time.Since(now).Round(time.Millisecond), hash: tx.Hash()}
+			}
 			return nil, res.Err
 		}
 		if res.Receipt == nil {
