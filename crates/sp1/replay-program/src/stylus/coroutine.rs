@@ -5,7 +5,7 @@
 
 use arbutil::evm::{EvmData, api::Gas, req::EvmApiRequestor};
 use bytes::Bytes;
-use corosensei::{Coroutine, stack::DefaultStack};
+use corosensei::{Coroutine, CoroutineResult, stack::DefaultStack};
 use prover::programs::{
     STYLUS_ENTRY_POINT,
     config::{CompileConfig, StylusConfig},
@@ -75,13 +75,21 @@ impl StylusCoroutine {
         }
     }
 
-    /// The input for the next resume: `response` answers the [`EvmRequest`] the coroutine
-    /// suspended with, and is `None` on the first resume.
-    pub fn resume_input(&mut self, response: Option<EvmResponse>) -> ResumeInput {
-        ResumeInput {
+    /// Runs the program until it suspends or returns. `response` answers the [`EvmRequest`]
+    /// the coroutine suspended with, and is `None` on the first resume.
+    pub fn resume(
+        &mut self,
+        response: Option<EvmResponse>,
+    ) -> CoroutineResult<Suspend, EntrypointResult> {
+        let input = ResumeInput {
             instance: &mut *self.instance as *mut StylusInstance as usize,
             response,
-        }
+        };
+        // SAFETY: first entry, a mid-request suspend, completion and an abandoned trap
+        // each leave the context stack balanced (the count seeded at first entry is
+        // absorbed by the trampoline's pause).
+        let _store_context = unsafe { self.instance.store.coroutine_store_guard() };
+        self.coroutine.resume(input)
     }
 }
 

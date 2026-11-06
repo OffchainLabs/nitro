@@ -25,5 +25,5 @@ sp1-zkvm = { workspace = true, features = ["may_dump_elf", "untrusted_programs"]
 thiserror = { workspace = true }
 user-host-trait = { workspace = true }
 validation = { workspace = true, features = ["rkyv"] }
-wasmer = { workspace = true, features = ["baremetal"] }
+wasmer = { workspace = true, features = ["baremetal", "unsafe-cothread"] }
 wasmer-vm = { workspace = true, features = ["baremetal"] }
