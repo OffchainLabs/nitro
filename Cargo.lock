@@ -1133,7 +1133,7 @@ dependencies = [
 name = "arb-da"
 version = "0.1.5"
 dependencies = [
- "alloy-eips 2.5.0",
+ "alloy-eips",
  "alloy-primitives",
  "alloy-rlp",
  "arb-inbox",
