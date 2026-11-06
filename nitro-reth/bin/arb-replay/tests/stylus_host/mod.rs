@@ -299,7 +299,6 @@ pub(super) fn activate(
         page_limit,
         debug,
         gas,
-        0,
     )?;
     Ok((module.hash().0, data))
 }

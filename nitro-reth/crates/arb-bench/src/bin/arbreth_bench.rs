@@ -2,16 +2,21 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! arbreth-bench CLI.
 
-use std::{num::NonZeroUsize, path::PathBuf};
+use std::{
+    fs,
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+};
 
 use arb_bench::{
     capture::synthetic::generate,
     compare::BenchComparison,
     corpus::manifest::{Manifest, MessageSource},
-    metrics::RunResult,
+    metrics::{RunResult, definitions::MetricDefinitions},
     record::BenchRecord,
     report::{
         self,
+        bench::{render_comparison, render_record},
         compare::{ComparisonReport, Verdict, compare},
         json::{read_json, write_json},
         markdown,
@@ -23,9 +28,9 @@ use arb_bench::{
         in_process::InProcessRunner,
         subprocess::{SubprocessConfig, SubprocessRunner},
     },
-    stage::synthetic::SyntheticStage,
+    stage::synthetic::{METRIC_DEFINITIONS, SyntheticStage},
 };
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use eyre::{bail, eyre};
 use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -176,6 +181,8 @@ struct BenchCommand {
     genesis: PathBuf,
     #[arg(long, default_value = "record.json")]
     out: PathBuf,
+    #[arg(long)]
+    report: Option<PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -184,6 +191,10 @@ struct BenchCompareCommand {
     second: PathBuf,
     #[arg(long, default_value = "compare.json")]
     out: PathBuf,
+    #[arg(long)]
+    report: Option<PathBuf>,
+    #[arg(long, num_args = 2, action = ArgAction::Set, default_values = ["a", "b"])]
+    labels: Vec<String>,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -485,15 +496,33 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     let record = BenchRecord::new(cmd.commit, cmd.setup, runs);
     write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
+    if let Some(report) = cmd.report {
+        let definitions = MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS))?;
+        fs::write(&report, render_record(&record, &definitions))?;
+        println!("{}", report.display());
+    }
     Ok(())
 }
 
 fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
     let first = BenchRecord::read(&cmd.first)?;
     let second = BenchRecord::read(&cmd.second)?;
+    let definitions = cmd
+        .report
+        .as_ref()
+        .map(|_| MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS)))
+        .transpose()?;
     let comparison = BenchComparison::new(&first, &second)?;
     write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
+    if let (Some(report), Some(definitions)) = (cmd.report, definitions) {
+        let labels = [cmd.labels[0].as_str(), cmd.labels[1].as_str()];
+        fs::write(
+            &report,
+            render_comparison(&comparison, &definitions, labels),
+        )?;
+        println!("{}", report.display());
+    }
     Ok(())
 }
 
@@ -571,6 +600,10 @@ mod tests {
         let base = ["arbreth-bench", "bench-compare", "a.json"];
         assert!(Cli::try_parse_from(base).is_err());
         let two = base.into_iter().chain(["b.json"]);
-        assert!(Cli::try_parse_from(two).is_ok());
+        assert!(Cli::try_parse_from(two.clone()).is_ok());
+        let labelled = two.chain(["--labels", "a", "b"]);
+        assert!(Cli::try_parse_from(labelled.clone()).is_ok());
+        let repeated = labelled.chain(["--labels", "c", "d"]);
+        assert!(Cli::try_parse_from(repeated).is_err());
     }
 }
