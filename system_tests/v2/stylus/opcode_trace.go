@@ -180,9 +180,9 @@ func testRunStylusOpcodeTraceCall(env *systest.Env) {
 	inner := argsForStorageRead(testhelpers.RandomHash())
 	innerSize := uint64Bytes(len(inner))
 
-	args := argsForMulticall(vm.CALL, storage, nil, inner)
-	args = multicallAppend(args, vm.DELEGATECALL, storage, inner)
-	args = multicallAppend(args, vm.STATICCALL, storage, inner)
+	args := systest.ArgsForMulticall(vm.CALL, storage, nil, inner)
+	args = systest.MulticallAppend(args, vm.DELEGATECALL, storage, inner)
+	args = systest.MulticallAppend(args, vm.STATICCALL, storage, inner)
 	logs := traceProgramTx(env, multicall, nil, args, false)
 
 	requireOpcode(env, logs, 3, vm.CALL, skipStack, storage[:], nil, nil, innerSize, nil, nil)
@@ -218,12 +218,12 @@ func testRunStylusOpcodeTraceCreate(env *systest.Env) {
 func testRunStylusOpcodeTraceEquivalence(env *systest.Env) {
 	key, value := testhelpers.RandomHash(), testhelpers.RandomHash()
 	// Stylus drops a load that follows a store to the same slot, so the load goes first.
-	args := multicallAppendStore(multicallAppendLoad(multicallEmptyArgs(), key, true), key, value, true, false)
+	args := systest.MulticallAppendStore(systest.MulticallAppendLoad(systest.MulticallEmptyArgs(), key, true), key, value, true, false)
 
 	wasmMulticall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
-	wasmLogs := traceProgramTx(env, wasmMulticall, nil, argsForMulticall(vm.CALL, wasmMulticall, nil, args), false)
+	wasmLogs := traceProgramTx(env, wasmMulticall, nil, systest.ArgsForMulticall(vm.CALL, wasmMulticall, nil, args), false)
 	evmMulticall := deployLocalgen(env, localgen.DeployMultiCallTest)
-	evmLogs := traceProgramTx(env, evmMulticall, nil, argsForMulticall(vm.CALL, evmMulticall, nil, args), false)
+	evmLogs := traceProgramTx(env, evmMulticall, nil, systest.ArgsForMulticall(vm.CALL, evmMulticall, nil, args), false)
 
 	argsSize, returnSize := uint64Bytes(len(args)), uint64Bytes(0x20)
 	topic := common.Hex2Bytes("6ab08a9a891703dcd5859f8e8328215fef6d9f250e7d58267bee45aabaee2fa8")

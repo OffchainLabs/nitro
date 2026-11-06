@@ -288,14 +288,18 @@ func argsForMulticall(opcode vm.OpCode, address common.Address, value *big.Int, 
 	return args
 }
 
+func multicallEmptyArgs() []byte {
+	return []byte{0} // number of actions
+}
+
+// Only files tagged `stylustest` or `block_recording` call this, and the linter's default
+// build doesn't include them.
+//
+//nolint:unused
 func multicallAppend(calls []byte, opcode vm.OpCode, address common.Address, inner []byte) []byte {
 	calls[0] += 1 // add another call
 	calls = append(calls, argsForMulticall(opcode, address, nil, inner)[1:]...)
 	return calls
-}
-
-func multicallEmptyArgs() []byte {
-	return []byte{0} // number of actions
 }
 
 func multicallAppendStore(args []byte, key, value common.Hash, emitLog bool, notFlush bool) []byte {
