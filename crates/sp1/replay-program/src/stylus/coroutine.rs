@@ -70,6 +70,14 @@ impl StylusCoroutine {
         evm_data: EvmData,
         gas: u64,
     ) -> Self {
+        assert_eq!(
+            compile.version, config.version,
+            "a program compiles and prices at one stylus version"
+        );
+        assert!(
+            !evm_data.tracing,
+            "SP1 runs stylus programs without hostio tracing"
+        );
         let args_len = args.len() as u32;
         let env = StylusEnv::new(args, compile, config, evm_data);
 
