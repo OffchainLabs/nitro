@@ -57,15 +57,16 @@ import (
 // overrides bundles the mutators and node specs carried schedule→buildNode. Each
 // slice runs in registration order.
 type overrides struct {
-	NodeConfig   []func(*NodeConfig, *Env)
-	Sequencer    nodeSpec
-	InitData     []func(*arbtest.BlockchainTestInfo)
-	ChainConfig  []func(*params.ChainConfig)
-	RollupConfig []func(*rollupgen.Config)
-	Followers    []nodeSpec
-	L3Followers  []nodeSpec
-	preBuilds    []preBuilder
-	coordinator  *coordinatorSpec
+	NodeConfig     []func(*NodeConfig, *Env)
+	Sequencer      nodeSpec
+	InitData       []func(*arbtest.BlockchainTestInfo)
+	ChainConfig    []func(*params.ChainConfig)
+	RollupConfig   []func(*rollupgen.Config)
+	L3RollupConfig []func(*rollupgen.Config)
+	Followers      []nodeSpec
+	L3Followers    []nodeSpec
+	preBuilds      []preBuilder
+	coordinator    *coordinatorSpec
 }
 
 // buildNode builds the run's nodes into `e` and returns a cleanup that the runner owns.

@@ -28,7 +28,7 @@ func buildL3(r *buildRun) {
 	wasmModuleRoot := env.L2.boot.wasmRoot
 	// An Arbitrum parent chain has no blobs.
 	addresses, initMsg := deployRollup(t, ctx, env.L2.Info, env.L2.Client, chainConfig, wasmModuleRoot,
-		rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}, false, nil)
+		rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}, false, r.o.L3RollupConfig)
 	registerRollup(env.L2.Info, addresses)
 	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1Test(), addresses)
 	// The L3 nodes read the L2 over HTTP, as a production node does, so the L2

@@ -600,6 +600,12 @@ func WithL3Follower(opts ...NodeOption) TestOption {
 	}
 }
 
+// WithL3RollupConfigOverride mutates the L3 rollup's deploy config, as `WithRollupConfigOverride`
+// does the L2's. Concurrent runs each call `f` once, so keep it stateless. Panics without `WithL3`.
+func WithL3RollupConfigOverride(f func(*rollupgen.Config)) TestOption {
+	return func(b *builder) { b.l3RollupConfig = append(b.l3RollupConfig, f) }
+}
+
 // WithValidatorKind declares the validator every validating node in this test runs. Panics
 // unless the test validates, if applied twice, or if combined with MatrixValidatorKind.
 func WithValidatorKind(k ValidatorKind) TestOption {
