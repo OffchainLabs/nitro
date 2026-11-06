@@ -342,7 +342,7 @@ func (h *L2Handle) Stop() {
 	h.stop = nil
 	// Restart must not boot over a data directory a hung or panicked stop may
 	// still hold.
-	if !h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.Spec.Name), stop) {
+	if !h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.spec.Name), stop) {
 		h.e.guarded(h.e.t.FailNow)
 	}
 }
@@ -368,7 +368,7 @@ func (h *L2Handle) stopped() bool {
 // serves its RPC.
 func (h *L2Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
-	h.e.True(h.e.Spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
+	h.e.True(h.e.spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
 	h.e.NotNil(h.boot, "%s runs on an external execution client, whose HTTP endpoint the harness doesn't expose", h.name)
 	return h.stack.HTTPEndpoint()
 }

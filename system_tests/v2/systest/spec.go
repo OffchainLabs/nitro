@@ -86,8 +86,8 @@ func (m DAMode) Valid() bool {
 	return false
 }
 
-// Spec is the resolved per-variant config. Scenarios receive it by value on
-// Env.Spec, so any mutation is local to that scenario and affects nothing else.
+// Spec is the resolved per-variant config. Its `ArbOSVersion` and `DBEngine` are None, meaning the
+// default, unless the test, a flag, a matrix cell, or a `MaxArbOS` below the default sets them.
 type Spec struct {
 	Name         string
 	Weight       weight

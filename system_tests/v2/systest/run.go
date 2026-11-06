@@ -149,7 +149,7 @@ func poolCapacity(base int, items []scheduledTest) int {
 	return max(base, int(maxWeight(items)))
 }
 
-// buildFunc constructs the node layout for env.Spec into env and returns the
+// buildFunc constructs the node layout for `env.spec` into `env` and returns the
 // node cleanup. buildNode in production; a stub in unit tests so runOneWith's
 // teardown/recover logic is exercisable without spinning a real node. A buildFunc
 // calls env.startPreBuilds before configuring the first L2 node.

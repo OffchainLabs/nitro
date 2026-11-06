@@ -34,7 +34,7 @@ import (
 // newEnv seeds the runtime Env for a node build.
 func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Env{t: t, Ctx: ctx, cancel: cancel, Spec: spec, afterNodes: newPreBuildT(t, spec.Name)}
+	return &Env{t: t, Ctx: ctx, cancel: cancel, spec: spec, afterNodes: newPreBuildT(t, spec.Name)}
 }
 
 // Env is the runtime handle passed to a Scenario. A failed assertion ends only
@@ -63,12 +63,7 @@ type Env struct {
 	L3 *L2Handle
 	// L3Followers are the WithL3Follower handles.
 	L3Followers []*L2Handle
-	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
-	// unless the test, a flag, a matrix cell, or a MaxArbOS below the default sets them,
-	// and None means the default.
-	//
-	// Deprecated: Use InitialArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
-	Spec Spec
+	spec        Spec
 
 	goWG sync.WaitGroup
 	// running counts in-flight goroutines from env.Go and env.Group alike,
@@ -340,8 +335,8 @@ func (e *Env) StateScheme() StateScheme {
 // fails the scenario when no node validates.
 func (e *Env) ValidatorKind() ValidatorKind {
 	e.t.Helper()
-	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates() or systest.ValidatesOnRequest()")
-	return e.Spec.validator.Unwrap()
+	e.True(e.spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates() or systest.ValidatesOnRequest()")
+	return e.spec.validator.Unwrap()
 }
 
 // ChainConfig returns a copy of the L2 chain config the run built.
@@ -363,7 +358,7 @@ func (e *Env) WaitForFollowersSync() {
 func (e *Env) requireFollower() {
 	e.t.Helper()
 	msg := "follower helper called on a scenario without followers; register it with systest.WithFollower()"
-	if e.isBuilding() && e.Spec.followers > 0 {
+	if e.isBuilding() && e.spec.followers > 0 {
 		msg = "follower isn't built yet. " + hookScope
 	}
 	e.NotEmpty(e.L2Followers, msg)
@@ -690,8 +685,8 @@ func (e *Env) guarded(fn func()) {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	if e.dead {
-		if e.Spec.Name != "" {
-			log.Printf("systest: %q: dropped a test write after teardown (leaked goroutine)", e.Spec.Name)
+		if e.spec.Name != "" {
+			log.Printf("systest: %q: dropped a test write after teardown (leaked goroutine)", e.spec.Name)
 		}
 		runtime.Goexit()
 	}
@@ -720,7 +715,7 @@ func (e *Env) reportFatal(err error) {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	if e.abandoned {
-		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
+		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.spec.Name, err)
 		return
 	}
 	e.t.Errorf("fatal error from consensus node: %v", testhelpers.WithStaleMachineHint(err))
@@ -848,10 +843,10 @@ func (e *Env) recoverCleanup() {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	if e.dead {
-		log.Printf("systest: %q: env.Cleanup panicked after its teardown was abandoned: %v\n%s", e.Spec.Name, r, debug.Stack())
+		log.Printf("systest: %q: env.Cleanup panicked after its teardown was abandoned: %v\n%s", e.spec.Name, r, debug.Stack())
 		return
 	}
-	e.t.Errorf("env.Cleanup for %q panicked: %v\n%s", e.Spec.Name, r, debug.Stack())
+	e.t.Errorf("env.Cleanup for %q panicked: %v\n%s", e.spec.Name, r, debug.Stack())
 }
 
 func (e *Env) popCleanup() (func(), bool) {
@@ -886,7 +881,7 @@ func (e *Env) Group() *Group {
 		// Same guard as guarded(), inlined because we already hold asyncMu.
 		// Registering now would append past reportUnreportedGroupErrors and let Go
 		// call Add on a goWG whose Wait has already returned.
-		log.Printf("systest: %q: dropped an env.Group created after teardown (leaked goroutine)", e.Spec.Name)
+		log.Printf("systest: %q: dropped an env.Group created after teardown (leaked goroutine)", e.spec.Name)
 		runtime.Goexit()
 	}
 	e.groups = append(e.groups, g)

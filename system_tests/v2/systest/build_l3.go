@@ -18,7 +18,7 @@ const l3ChainID = 333333
 func buildL3(r *buildRun) {
 	t, ctx, env := r.t, r.ctx, r.e
 	t.Helper()
-	spec := env.Spec
+	spec := env.spec
 
 	env.L2.parentOfL3 = true
 	fundL3ParentAccounts(env.L2)
