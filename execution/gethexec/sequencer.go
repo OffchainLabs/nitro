@@ -724,7 +724,8 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 
 // PublishTransaction forwards while this sequencer is on standby. The queued tx lives as long
 // as this call: returning withdraws it, so a tx answered at execution is dropped if its block
-// is retried. A zero params.Timeout leaves the queue timeout and the abort deadline.
+// is retried. A zero params.Timeout leaves the queue timeout and the abort deadline. A sync
+// submitter whose params.Timeout elapses gets the EIP-7966 code 4 error carrying the tx hash.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -782,7 +783,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		}
 		return res.Receipt, nil
 	case <-waitCtx.Done():
-		return nil, waitCtx.Err()
+		if parentCtx.Err() != nil {
+			// The submitter hung up.
+			return nil, waitCtx.Err()
+		}
+		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
 	case <-abortCtx.Done():
 		// We use abortCtx here and not queueCtx, because the QueueTimeout only applies to the background queue.
 		// We want to give the background queue as much time as possible to make a response.
@@ -1128,6 +1133,26 @@ func (queueFullError) Error() string  { return "sequencer transaction queue is f
 func (queueFullError) ErrorCode() int { return queueFullErrorCode }
 
 var ErrQueueFull error = queueFullError{}
+
+// txSyncTimeoutErrorCode is the EIP-7966 eth_sendRawTransactionSync timeout: the tx was accepted
+// but did not execute within the wait. The error data carries the tx hash for the client to poll.
+const txSyncTimeoutErrorCode = 4
+
+// txSyncTimeoutError must reach the RPC server unwrapped: it reads the code and data through
+// type assertions, not errors.As.
+type txSyncTimeoutError struct {
+	timeout time.Duration
+	hash    common.Hash
+}
+
+func (e txSyncTimeoutError) Error() string {
+	return fmt.Sprintf("the transaction was submitted but did not execute within %v", e.timeout)
+}
+func (e txSyncTimeoutError) ErrorCode() int         { return txSyncTimeoutErrorCode }
+func (e txSyncTimeoutError) ErrorData() interface{} { return e.hash.Hex() }
+
+// Unwrap keeps the answer a deadline for errors.Is callers.
+func (e txSyncTimeoutError) Unwrap() error { return context.DeadlineExceeded }
 
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout
 // deadline has passed: it is no longer the chosen sequencer and commits would
