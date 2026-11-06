@@ -218,7 +218,7 @@ func TestEnvNamesTheNodeAHookReadsBeforeItStarts(t *testing.T) {
 		{"Follower", func(e *Env) { e.Follower() }, "follower isn't built yet"},
 	} {
 		errs := recordFailures(func(e *Env) {
-			e.Spec.Topology = TopologyMultiNode
+			e.Spec.followers = 1
 			e.setBuilding(true)
 			tc.read(e)
 		})

@@ -51,7 +51,7 @@ type Env struct {
 	// Faucet, both funded at genesis. Owner is a chain owner unless the test uses
 	// WithoutChainOwner.
 	L2 *L2Handle
-	// L2Followers are the follower handles. Empty unless TopologyMultiNode.
+	// L2Followers are the follower handles. Empty unless the test declares a follower.
 	// Without a parent chain, each follower syncs from the sequencer's feed.
 	L2Followers []*L2Handle
 	// L1 is the parent chain handle. Nil without a parent chain. L1.Info
@@ -363,7 +363,7 @@ func (e *Env) WaitForFollowersSync() {
 func (e *Env) requireFollower() {
 	e.t.Helper()
 	msg := "follower helper called on a scenario without followers; register it with systest.WithFollower()"
-	if e.isBuilding() && e.Spec.Topology == TopologyMultiNode {
+	if e.isBuilding() && e.Spec.followers > 0 {
 		msg = "follower isn't built yet. " + hookScope
 	}
 	e.NotEmpty(e.L2Followers, msg)

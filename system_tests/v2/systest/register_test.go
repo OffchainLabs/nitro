@@ -34,7 +34,7 @@ func TestScheduleDoesNotMutateRegistry(t *testing.T) {
 	stubRegistry(t, b)
 
 	out := schedule(scheduleParams{FollowerExec: "arb-reth"})
-	if len(out) != 1 || out[0].Spec.FollowerExec != "arb-reth" || out[0].Spec.Topology != TopologyMultiNode {
+	if len(out) != 1 || out[0].Spec.FollowerExec != "arb-reth" || out[0].Spec.followers != 1 {
 		t.Fatalf("scheduled copy not upgraded: %+v", out)
 	}
 	if b.sequencer.validates || b.followerExec != "" || len(b.checks) != 0 || b.topology() != TopologyL1L2 {

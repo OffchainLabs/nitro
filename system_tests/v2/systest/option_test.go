@@ -250,7 +250,6 @@ func TestOptionValueValidation(t *testing.T) {
 }
 
 func TestWithL1(t *testing.T) {
-	// Default builder is L2-only and freezes to TopologyL2Only.
 	base := newBuilder()
 	if base.topology() != TopologyL2Only {
 		t.Fatalf("default topology = %v, want TopologyL2Only", base.topology())
@@ -264,8 +263,8 @@ func TestWithL1(t *testing.T) {
 	if w := b.weight(); w != weightMedium {
 		t.Fatalf("weight = %d, want weightMedium (%d)", w, weightMedium)
 	}
-	if spec := b.freeze(""); spec.Topology != TopologyL1L2 {
-		t.Fatalf("frozen Spec.Topology = %v, want TopologyL1L2", spec.Topology)
+	if !b.freeze("").parentChain {
+		t.Fatal("frozen Spec has no parent chain")
 	}
 }
 
@@ -317,14 +316,14 @@ func TestParentChainOptionsAddTheParentChain(t *testing.T) {
 	}
 }
 
-func TestExpandMatrixCarriesTopology(t *testing.T) {
+func TestExpandMatrixCarriesNodes(t *testing.T) {
 	for _, tc := range []struct {
-		opt  TestOption
-		want Topology
+		opt           TestOption
+		wantFollowers int
 	}{
-		{WithL1(), TopologyL1L2},
-		{Compose(WithL1(), WithFollower()), TopologyMultiNode},
-		{WithFollower(Stakes()), TopologyMultiNode},
+		{WithL1(), 0},
+		{Compose(WithL1(), WithFollower()), 1},
+		{WithFollower(Stakes()), 1},
 	} {
 		b := newBuilder()
 		b.name = "X"
@@ -335,8 +334,8 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 			t.Fatalf("got %d cells, want 2", len(out))
 		}
 		for _, e := range out {
-			if e.Spec.Topology != tc.want {
-				t.Fatalf("cell %q topology = %v, want %v", e.Spec.Name, e.Spec.Topology, tc.want)
+			if !e.Spec.parentChain || e.Spec.followers != tc.wantFollowers {
+				t.Fatalf("cell %q parentChain = %v, followers = %d, want true and %d", e.Spec.Name, e.Spec.parentChain, e.Spec.followers, tc.wantFollowers)
 			}
 		}
 	}
@@ -517,8 +516,8 @@ func TestDAImpliesParentChain(t *testing.T) {
 		b.name = "X"
 		opt(b)
 		for _, cell := range expandMatrix(b, scheduleParams{}) {
-			if cell.Spec.Topology != TopologyL1L2 {
-				t.Errorf("%s: %s topology = %v, want TopologyL1L2", name, cell.Spec.Name, cell.Spec.Topology)
+			if !cell.Spec.parentChain {
+				t.Errorf("%s: %s has no parent chain", name, cell.Spec.Name)
 			}
 		}
 	}
