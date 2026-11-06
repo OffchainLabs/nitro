@@ -558,7 +558,6 @@ fn load_state_params<D: Database>(
         per_block_gas_limit,
         per_tx_gas_limit,
         false,
-        arb_ctx.l1_base_fee,
         calldata_pricing_increase_enabled,
         collect_tips_enabled,
     );
