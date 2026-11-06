@@ -57,7 +57,11 @@ pub struct StylusCoroutine {
 }
 
 impl StylusCoroutine {
-    pub fn new(
+    /// # Safety
+    ///
+    /// `wasmu` is loaded as executable code without validation: it must be a trusted
+    /// artifact, serialized by this target's stylus compilation of the activated program.
+    pub unsafe fn new(
         wasmu: Bytes,
         args: Vec<u8>,
         compile: CompileConfig,
@@ -68,7 +72,8 @@ impl StylusCoroutine {
         let args_len = args.len() as u32;
         let env = StylusEnv::new(args, compile, config, evm_data);
 
-        let mut instance = Box::new(StylusInstance::new(wasmu, env));
+        // SAFETY: the caller promises `wasmu` is a trusted artifact.
+        let mut instance = Box::new(unsafe { StylusInstance::new(wasmu, env) });
         instance.wire_meter(gas);
         instance.set_stack_limit();
 
@@ -126,7 +131,11 @@ struct StylusInstance {
 impl StylusInstance {
     /// Deserializes the precompiled program and instantiates it against the `vm_hooks` host,
     /// handing the instance's memory to the env.
-    fn new(wasmu: Bytes, env: StylusEnv) -> Self {
+    ///
+    /// # Safety
+    ///
+    /// See [`StylusCoroutine::new`].
+    unsafe fn new(wasmu: Bytes, env: StylusEnv) -> Self {
         let debug_funcs = env.compile.debug.debug_funcs;
 
         let mut store = Store::new(Engine::headless());
