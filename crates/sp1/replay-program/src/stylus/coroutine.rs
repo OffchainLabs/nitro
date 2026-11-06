@@ -51,6 +51,9 @@ pub struct StylusCoroutine {
     /// Boxed for a stable address: the coroutine body keeps borrows into it across suspends,
     /// so it must not move even when the owning `StylusCoroutine` does.
     instance: Box<StylusInstance>,
+    /// Set once the program yields [`Suspend::Unwind`]: the coroutine is then parked inside
+    /// wasmer's unwinder, which must never return, so resuming is forbidden forever.
+    trapped: bool,
 }
 
 impl StylusCoroutine {
@@ -72,6 +75,7 @@ impl StylusCoroutine {
         Self {
             coroutine: entrypoint_coroutine(args_len),
             instance,
+            trapped: false,
         }
     }
 
@@ -85,11 +89,32 @@ impl StylusCoroutine {
             instance: &mut *self.instance as *mut StylusInstance as usize,
             response,
         };
+        assert!(
+            !self.trapped,
+            "resuming a trapped stylus program would return from wasmer's unwinder"
+        );
         // SAFETY: first entry, a mid-request suspend, completion and an abandoned trap
         // each leave the context stack balanced (the count seeded at first entry is
         // absorbed by the trampoline's pause).
         let _store_context = unsafe { self.instance.store.coroutine_store_guard() };
-        self.coroutine.resume(input)
+        let result = self.coroutine.resume(input);
+        self.trapped = matches!(result, CoroutineResult::Yield(Suspend::Unwind(_)));
+        result
+    }
+}
+
+/// A suspended coroutine cannot be dropped: corosensei's `Drop` force-unwinds the stack,
+/// and that unwind cannot cross wasmer's `extern "C"` trap frames, so the guest would
+/// abort. Abandon the stack without running destructors instead.
+impl Drop for StylusCoroutine {
+    fn drop(&mut self) {
+        if self.coroutine.started() && !self.coroutine.done() {
+            // SAFETY: no skipped destructor on the abandoned stack is needed for
+            // soundness. Wasmer's thread-local bookkeeping is already settled: the resume
+            // guard removed the store-context entry wholesale, and the unwinder slot is
+            // empty while a program is parked or trapped. Everything else only leaks.
+            unsafe { self.coroutine.force_reset() };
+        }
     }
 }
 
