@@ -422,7 +422,7 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 				// with the hash, a plain one the bare deadline.
 				if op.waitsForReceipt {
 					assertSyncTimeout(t, err, testTransaction())
-				} else if err != context.DeadlineExceeded {
+				} else if err != context.DeadlineExceeded { //nolint:errorlint // the bare deadline, not one wrapped in a coded answer
 					t.Fatalf("expected the bare context.DeadlineExceeded, got %v", err)
 				}
 			}

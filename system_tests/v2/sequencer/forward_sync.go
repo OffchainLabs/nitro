@@ -24,6 +24,8 @@ func init() {
 		txSyncForward, systest.WithL1(), forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncForwardRelaysSequencerError, noBatchPoster, systest.WithRPCEndpoints(),
 		txSyncForward, systest.WithL1(), forwardingFollower(true))
+	systest.Test(testRunSendRawTransactionSyncForwardRelaysSequencerTimeout, noBatchPoster, systest.WithRPCEndpoints(),
+		txSyncForward, systest.WithL1(), forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock, noBatchPoster, systest.WithRPCEndpoints(),
 		systest.WithL1(), forwardingFollower(false))
 	systest.Test(testRunSendRawTransactionSyncForwardFromStandbySequencer, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),
@@ -77,6 +79,23 @@ func testRunSendRawTransactionSyncForwardRelaysSequencerError(env *systest.Env) 
 		"expected JSON-RPC errors, got sequencer %v, follower %v", seqErr, fwdErr)
 	env.Equal(seqRPCErr.ErrorCode(), fwdRPCErr.ErrorCode(), "relayed error code")
 	env.Equal(seqRPCErr.Error(), fwdRPCErr.Error(), "relayed error message")
+}
+
+func testRunSendRawTransactionSyncForwardRelaysSequencerTimeout(env *systest.Env) {
+	// A paused sequencer queues the tx but builds no block, so the submitter's timeout ends the
+	// wait. The sequencer answers with the EIP-7966 code 4 error, and the follower must relay
+	// it with the hash as its data.
+	env.L2.Internals().Exec.Pause()
+	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
+	_, err := sendRawTransactionSync(env, env.Follower().Client, tx, 500)
+	var rpcErr rpc.Error
+	var dataErr rpc.DataError
+	env.True(errors.As(err, &rpcErr) && rpcErr.ErrorCode() == 4 && errors.As(err, &dataErr) && dataErr.ErrorData() == tx.Hash().Hex(),
+		"expected the relayed code 4 Sync timeout for %s, got %v", tx.Hash(), err)
+
+	// Returning withdrew the queued tx, so the same tx is accepted again once sequencing resumes.
+	env.L2.Internals().Exec.Activate()
+	env.L2.Send(tx)
 }
 
 func testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock(env *systest.Env) {

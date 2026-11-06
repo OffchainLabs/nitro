@@ -1066,7 +1066,7 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		item.returnResult(context.DeadlineExceeded)
 	}
 	assertSyncTimeout(t, awaitResult(t, syncResult, "sync submission"), tx)
-	if res := awaitResult(t, plainResult, "plain submission"); res != context.DeadlineExceeded {
+	if res := awaitResult(t, plainResult, "plain submission"); res != context.DeadlineExceeded { //nolint:errorlint // the bare deadline, not one wrapped in a coded answer
 		t.Errorf("plain submission = %v, want the bare context.DeadlineExceeded", res)
 	}
 }
