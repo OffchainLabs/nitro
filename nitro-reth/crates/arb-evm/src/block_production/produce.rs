@@ -4,14 +4,13 @@
 
 use core::fmt::{Debug, Display};
 
-use alloy_consensus::{Header, transaction::SignerRecoverable};
+use alloy_consensus::Header;
 use alloy_evm::{
     EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
     eth::spec::EthExecutorSpec,
 };
 use arb_chainspec::ArbitrumChainSpec;
-use arb_primitives::signed_tx::ArbTransactionSigned;
 use reth_chainspec::{EthChainSpec, Hardforks};
 use reth_evm::ConfigureEvm;
 use revm::Database;
@@ -27,10 +26,7 @@ use super::{
     },
     types::{BlockInput, BlockProducerError, ExecutedBody},
 };
-use crate::{
-    build::{TryCommitTransaction, block_execution_ctx},
-    config::ArbEvmConfig,
-};
+use crate::{build::block_execution_ctx, config::ArbEvmConfig};
 
 /// Executes the block a message implies over `state`: the counterpart of Go's
 /// `ProduceBlockAdvanced`.
@@ -117,29 +113,4 @@ where
         gas_used: result.gas_used,
         bundle,
     })
-}
-
-/// Execute and commit an internal transaction via the block executor.
-pub fn execute_and_commit_tx<E>(
-    executor: &mut E,
-    tx: &ArbTransactionSigned,
-    label: &str,
-) -> Result<(), BlockProducerError>
-where
-    E: TryCommitTransaction<Transaction = ArbTransactionSigned>,
-{
-    let recovered = tx
-        .clone()
-        .try_into_recovered()
-        .map_err(|e| BlockProducerError::Execution(format!("{label} recovery: {e}")))?;
-
-    let result = executor
-        .execute_transaction_without_commit(recovered)
-        .map_err(|e| BlockProducerError::Execution(format!("{label} execution: {e}")))?;
-
-    executor
-        .try_commit_transaction(result)
-        .map_err(|e| BlockProducerError::Execution(format!("{label} commit: {e}")))?;
-
-    Ok(())
 }
