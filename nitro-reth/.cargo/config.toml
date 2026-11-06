@@ -35,6 +35,7 @@ wasm-check = [
     "-p", "arb-errors",
     "-p", "arb-evm",
     "-p", "arb-inbox",
+    "-p", "arb-da",
     "-p", "arb-math",
     "-p", "mel-chain-storage",
     "-p", "mel-inbox",

@@ -12,6 +12,7 @@ members = [
     "crates/arb-errors",
     "crates/arb-evm",
     "crates/arb-inbox",
+    "crates/arb-da",
     "crates/arb-precompiles",
     "crates/arb-node",
     "crates/arb-payload",
@@ -63,6 +64,7 @@ arb-storage-errors = { path = "crates/arb-storage-errors" }
 arb-errors = { path = "crates/arb-errors" }
 arb-evm = { path = "crates/arb-evm" }
 arb-inbox = { path = "crates/arb-inbox" }
+arb-da = { path = "crates/arb-da" }
 arb-precompiles = { path = "crates/arb-precompiles" }
 arb-node = { path = "crates/arb-node" }
 arb-payload = { path = "crates/arb-payload" }
