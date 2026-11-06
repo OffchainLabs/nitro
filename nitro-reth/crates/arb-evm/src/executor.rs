@@ -3,8 +3,6 @@
 use alloy_primitives::{Address, U256};
 use arbos::tx_processor::{EndTxFeeDistribution, EndTxNormalParams, TxProcessor};
 
-use crate::hooks::EndTxContext;
-
 /// ArbOS hooks state backed by `TxProcessor`.
 #[derive(Debug)]
 pub struct ArbOsHooks {
@@ -66,12 +64,17 @@ impl ArbOsHooks {
     }
 
     /// Compute the end-of-tx fee distribution for a normal transaction.
-    pub fn compute_end_tx_fees(&self, ctx: &EndTxContext) -> EndTxFeeDistribution {
+    pub fn compute_end_tx_fees(
+        &self,
+        gas_used: u64,
+        gas_price: U256,
+        base_fee: U256,
+    ) -> EndTxFeeDistribution {
         self.tx_proc
             .compute_end_tx_fee_distribution(&EndTxNormalParams {
-                gas_used: ctx.gas_used,
-                gas_price: ctx.gas_price,
-                base_fee: ctx.base_fee,
+                gas_used,
+                gas_price,
+                base_fee,
                 coinbase: self.coinbase,
                 network_fee_account: self.network_fee_account,
                 infra_fee_account: self.infra_fee_account,

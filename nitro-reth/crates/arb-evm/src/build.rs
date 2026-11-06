@@ -68,7 +68,6 @@ use crate::{
     context::ArbBlockExecutionCtx,
     evm::{ArbEvmFactoryStaged, reset_stylus_pages},
     executor::ArbOsHooks,
-    hooks::EndTxContext,
     state_overlay::StateOverlay,
 };
 
@@ -2942,19 +2941,12 @@ where
                 // Normal tx fee distribution: standard EOA-signed txs, plus
                 // UnsignedTx/ContractTx (L1->L2 messages that pass through normal
                 // EVM gas charging). Poster cost is zero for the latter two.
-                let gas_left = pending.tx_gas_limit.saturating_sub(gas_used_total);
-
                 let fee_dist = self.arb_hooks.as_ref().map(|hooks| {
-                    hooks.compute_end_tx_fees(&EndTxContext {
-                        sender: pending.sender,
-                        gas_left,
-                        gas_used: gas_used_total,
-                        gas_price: self.arb_ctx.basefee,
-                        base_fee: self.arb_ctx.basefee,
-                        tx_type: pending.arb_tx_type.unwrap_or(ArbTxType::ArbitrumLegacyTx),
-                        success,
-                        refund_to: pending.sender,
-                    })
+                    hooks.compute_end_tx_fees(
+                        gas_used_total,
+                        self.arb_ctx.basefee,
+                        self.arb_ctx.basefee,
+                    )
                 });
 
                 if let Some(ref dist) = fee_dist {
