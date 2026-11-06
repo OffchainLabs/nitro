@@ -62,7 +62,7 @@ pub struct SubprocessConfig {
     /// Stream the node's stderr to our stderr.
     pub stream_node_logs: bool,
     pub metrics_port: Option<u16>,
-    pub arbos_version: u64,
+    pub arbos_version: Option<u64>,
 }
 
 impl SubprocessConfig {
@@ -83,22 +83,22 @@ impl SubprocessConfig {
             flush_interval: 128,
             stream_node_logs: stream,
             metrics_port: None,
-            arbos_version: MAX_ARBOS_VERSION_SUPPORTED,
+            arbos_version: Some(MAX_ARBOS_VERSION_SUPPORTED),
         }
     }
 
     /// Paths replaced by placeholders so records from different machines compare equal.
     pub fn command_line(&self) -> String {
         let data_dir = self.data_dir.to_str().expect("datadir utf8");
-        let genesis = self.genesis.to_str().expect("genesis path utf8");
         self.env()
             .into_iter()
             .map(|(key, value)| format!("{key}={value}"))
             .chain(std::iter::once("arb-reth".to_string()))
-            .chain(self.args().into_iter().map(|arg| {
-                arg.replace(data_dir, "<datadir>")
-                    .replace(genesis, "<datadir>/genesis.json")
-            }))
+            .chain(
+                self.args()
+                    .into_iter()
+                    .map(|arg| arg.replace(data_dir, "<datadir>")),
+            )
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -142,10 +142,11 @@ impl SubprocessConfig {
     }
 
     fn env(&self) -> Vec<(&'static str, String)> {
-        vec![
-            ("ARB_FLUSH_INTERVAL", self.flush_interval.to_string()),
-            ("ARB_INITIAL_ARBOS_VERSION", self.arbos_version.to_string()),
-        ]
+        let mut env = vec![("ARB_FLUSH_INTERVAL", self.flush_interval.to_string())];
+        if let Some(version) = self.arbos_version {
+            env.push(("ARB_INITIAL_ARBOS_VERSION", version.to_string()));
+        }
+        env
     }
 }
 
@@ -195,7 +196,7 @@ impl SubprocessRunner {
         build_custom_genesis(&self.sub.genesis, &custom_genesis, &workload)?;
         let mut sub = self.sub.clone();
         sub.genesis = custom_genesis;
-        sub.arbos_version = workload.arbos_version;
+        sub.arbos_version = Some(workload.arbos_version);
 
         info!(
             data_dir = %sub.data_dir.display(),
@@ -601,6 +602,36 @@ mod tests {
     fn encode_batch_empty_yields_only_kind_byte() {
         let bytes = encode_l2_batch(&[]);
         assert_eq!(bytes, vec![L2_KIND_BATCH]);
+    }
+
+    #[test]
+    fn command_line_hides_the_datadir_only() {
+        let mut config = SubprocessConfig::new(
+            "/opt/arb-reth".into(),
+            "genesis/robinhood-mainnet.json".into(),
+            "/mnt/nvme2/rh/reth".into(),
+        );
+        config.arbos_version = None;
+        let command = config.command_line();
+        assert!(
+            command.starts_with("ARB_FLUSH_INTERVAL=128 arb-reth node"),
+            "{command}"
+        );
+        assert!(
+            command.contains("--chain genesis/robinhood-mainnet.json"),
+            "{command}"
+        );
+        assert!(
+            command.contains("--authrpc.jwtsecret <datadir>/jwt.hex"),
+            "{command}"
+        );
+        assert!(!command.contains("/mnt"), "{command}");
+        config.arbos_version = Some(60);
+        assert!(
+            config
+                .command_line()
+                .contains("ARB_INITIAL_ARBOS_VERSION=60")
+        );
     }
 
     #[test]

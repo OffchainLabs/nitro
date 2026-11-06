@@ -28,7 +28,6 @@ struct Section {
 
 pub fn render_record(record: &BenchRecord, definitions: &MetricDefinitions) -> String {
     let sections = record.runs.iter().map(|run| {
-        let BenchStage::Synthetic { corpus, .. } = &run.stage;
         let (zero, measured): (Vec<_>, Vec<_>) = run
             .result
             .metrics
@@ -42,7 +41,11 @@ pub fn render_record(record: &BenchRecord, definitions: &MetricDefinitions) -> S
             format!("- zero: {}", names.join(", "))
         });
         Section {
-            title: format!("<code>{corpus}</code> · {} runs", run.result.samples.len()),
+            title: format!(
+                "<code>{}</code> · {} runs",
+                run.stage.name(),
+                run.result.samples.len()
+            ),
             table: markdown_table(&["Metric", "median"], rows),
             notes: zero_note.into_iter().collect(),
         }
@@ -64,10 +67,11 @@ pub fn render_comparison(
     let mut sections = vec![];
     let mut only_in_first = BTreeMap::new();
     let mut only_in_second = BTreeMap::new();
+    let mut only_in = vec![];
     for stage in &comparison.stages {
         match stage {
             StageComparison::Compared {
-                stage: BenchStage::Synthetic { corpus, .. },
+                stage,
                 first_repetitions,
                 second_repetitions,
                 first_command,
@@ -87,7 +91,8 @@ pub fn render_comparison(
                     (first_command != second_command).then(|| "- node command differs".to_string());
                 sections.push(Section {
                     title: format!(
-                        "<code>{corpus}</code> · {first_repetitions} vs {second_repetitions} runs"
+                        "<code>{}</code> · {first_repetitions} vs {second_repetitions} runs",
+                        stage.name()
                     ),
                     table: markdown_table(&["Metric", first_label, second_label, "delta"], rows),
                     notes: command_note
@@ -106,6 +111,12 @@ pub fn render_comparison(
             } => {
                 only_in_second.insert(corpus, digest);
             }
+            StageComparison::OnlyInFirst { stage } => {
+                only_in.push(format!("- `{}` only in {first_label}", stage.name()));
+            }
+            StageComparison::OnlyInSecond { stage } => {
+                only_in.push(format!("- `{}` only in {second_label}", stage.name()));
+            }
         }
     }
     let mut trailer = vec![];
@@ -113,6 +124,7 @@ pub fn render_comparison(
         trailer.push("No stage in common, nothing compared.".into());
     }
     trailer.extend(stage_notes(only_in_first, only_in_second, labels));
+    trailer.extend(only_in);
     let legend: &[&str] = if sections.is_empty() {
         &[]
     } else {
@@ -424,6 +436,34 @@ mod tests {
             assert!(report.contains(line), "missing {line:?} in:\n{report}");
         }
         assert!(!report.contains("| stall"), "{report}");
+    }
+
+    #[test]
+    fn historical_replay_stage_only_in_one_record() {
+        let provenance = Provenance {
+            commit: "a".into(),
+            setup: "local".into(),
+            date: "2026-11-06".into(),
+        };
+        let comparison = BenchComparison {
+            first: provenance.clone(),
+            second: provenance,
+            stages: vec![StageComparison::OnlyInFirst {
+                stage: BenchStage::HistoricalReplay {
+                    chain: "robinhood-mainnet".into(),
+                    from: 8_000_000,
+                    count: 100_000,
+                },
+            }],
+        };
+        let definitions: MetricDefinitions =
+            from_value(json!({ "threshold": 0.1, "metrics": [] })).unwrap();
+        let report = render_comparison(&comparison, &definitions, ["baseline", "current"]);
+        assert!(
+            report.contains("- `robinhood-mainnet 8000001..8100000` only in baseline"),
+            "{report}"
+        );
+        assert!(!report.contains("inputs changed"), "{report}");
     }
 
     #[test]

@@ -39,10 +39,12 @@ impl SyntheticStage {
                 data_dir.to_path_buf(),
             );
             subprocess.metrics_port = Some(METRICS_PORT);
-            subprocess.arbos_version = self.workload.arbos_version;
+            subprocess.arbos_version = Some(self.workload.arbos_version);
             subprocess
         };
-        let command = subprocess(&config.work_dir).command_line();
+        let mut command = subprocess(&config.work_dir);
+        command.genesis = config.work_dir.join("genesis.json");
+        let command = command.command_line();
         let result = run_bench(config, &definitions, |data_dir| {
             let result = SubprocessRunner::new(RunnerConfig::default(), subprocess(data_dir))
                 .run(self.workload.clone())?;

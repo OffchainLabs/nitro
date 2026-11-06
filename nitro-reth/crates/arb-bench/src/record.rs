@@ -38,7 +38,26 @@ pub struct StageRun {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum BenchStage {
-    Synthetic { corpus: String, digest: String },
+    Synthetic {
+        corpus: String,
+        digest: String,
+    },
+    HistoricalReplay {
+        chain: String,
+        from: u64,
+        count: u64,
+    },
+}
+
+impl BenchStage {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Synthetic { corpus, .. } => corpus.clone(),
+            Self::HistoricalReplay { chain, from, count } => {
+                format!("{chain} {}..{}", from + 1, from + count)
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -93,10 +112,21 @@ mod tests {
                     "samples": [{ "gas_per_second": 1.0 }, { "gas_per_second": 3.0 }],
                     "metrics": { "gas_per_second": { "median": 2.0, "min": 1.0, "max": 3.0 } }
                 }
+            }, {
+                "stage": "historical_replay",
+                "chain": "robinhood-mainnet",
+                "from": 8000000,
+                "count": 100000,
+                "command": "arb-reth node --chain genesis/robinhood-mainnet.json --datadir <datadir>",
+                "result": { "samples": [{ "gas_per_second": 1.0 }], "metrics": { "gas_per_second": { "median": 1.0, "min": 1.0, "max": 1.0 } } }
             }]
         });
         let record: BenchRecord = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(&record).unwrap(), json);
+        assert_eq!(
+            record.runs[1].stage.name(),
+            "robinhood-mainnet 8000001..8100000"
+        );
     }
 
     #[test]
