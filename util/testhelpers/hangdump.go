@@ -90,11 +90,11 @@ func createDumpFile(suffix string) (*os.File, string, error) {
 	if dir == "" {
 		dir = os.TempDir()
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G703
 		return nil, "", err
 	}
 	path := filepath.Join(dir, fmt.Sprintf("hang-dump-%s-%d%s.txt", filepath.Base(os.Args[0]), os.Getpid(), suffix))
-	out, err := os.Create(path)
+	out, err := os.Create(path) // #nosec G703
 	return out, path, err
 }
 

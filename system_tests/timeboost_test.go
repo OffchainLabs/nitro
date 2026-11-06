@@ -694,7 +694,7 @@ func TestTimeboostBulkBlockMetadataFetcher(t *testing.T) {
 		}
 	}
 	var sampleBulkData []common.BlockMetadata
-	for i := 1; i <= int(latestL2); i++ {
+	for i := 1; i <= int(latestL2); i++ { // #nosec G115
 		// #nosec G115
 		blockMetadata := []byte{0, uint8(i)}
 		sampleBulkData = append(sampleBulkData, blockMetadata)
