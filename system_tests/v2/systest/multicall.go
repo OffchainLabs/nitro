@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-package stylus
+package systest
 
 import (
 	"encoding/binary"
@@ -13,8 +13,8 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-// argsForMulticall encodes one call action for the multicall test program.
-func argsForMulticall(opcode vm.OpCode, address common.Address, value *big.Int, calldata []byte) []byte {
+// ArgsForMulticall encodes one call action for the multicall test program.
+func ArgsForMulticall(opcode vm.OpCode, address common.Address, value *big.Int, calldata []byte) []byte {
 	kinds := map[vm.OpCode]byte{vm.CALL: 0x00, vm.DELEGATECALL: 0x01, vm.STATICCALL: 0x02}
 
 	args := []byte{0x01}
@@ -35,16 +35,16 @@ func argsForMulticall(opcode vm.OpCode, address common.Address, value *big.Int, 
 	return append(args, calldata...)
 }
 
-func multicallEmptyArgs() []byte {
+func MulticallEmptyArgs() []byte {
 	return []byte{0} // number of actions
 }
 
-func multicallAppend(calls []byte, opcode vm.OpCode, address common.Address, inner []byte) []byte {
+func MulticallAppend(calls []byte, opcode vm.OpCode, address common.Address, inner []byte) []byte {
 	calls[0] += 1
-	return append(calls, argsForMulticall(opcode, address, nil, inner)[1:]...)
+	return append(calls, ArgsForMulticall(opcode, address, nil, inner)[1:]...)
 }
 
-func multicallAppendStore(args []byte, key, value common.Hash, emitLog bool, notFlush bool) []byte {
+func MulticallAppendStore(args []byte, key, value common.Hash, emitLog bool, notFlush bool) []byte {
 	var action byte = 0x10
 	if emitLog {
 		action |= 0x08
@@ -59,7 +59,7 @@ func multicallAppendStore(args []byte, key, value common.Hash, emitLog bool, not
 	return append(args, value.Bytes()...)
 }
 
-func multicallAppendLoad(args []byte, key common.Hash, emitLog bool) []byte {
+func MulticallAppendLoad(args []byte, key common.Hash, emitLog bool) []byte {
 	var action byte = 0x11
 	if emitLog {
 		action |= 0x08
@@ -70,7 +70,7 @@ func multicallAppendLoad(args []byte, key common.Hash, emitLog bool) []byte {
 	return append(args, key.Bytes()...)
 }
 
-func multicallAppendClearCache(args []byte) []byte {
+func MulticallAppendClearCache(args []byte) []byte {
 	args[0] += 1
 	args = binary.BigEndian.AppendUint32(args, 1) // length
 	return append(args, 0x20)

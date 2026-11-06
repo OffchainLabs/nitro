@@ -27,7 +27,7 @@ func testRunStylusStorageFlush(env *systest.Env) {
 	program := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	slot := common.BytesToHash(bytes.Repeat([]byte{0x22}, common.HashLength))
 	store := func(value byte) []byte {
-		return multicallAppendStore(multicallEmptyArgs(), slot, common.BytesToHash(bytes.Repeat([]byte{value}, common.HashLength)), false, true)
+		return systest.MulticallAppendStore(systest.MulticallEmptyArgs(), slot, common.BytesToHash(bytes.Repeat([]byte{value}, common.HashLength)), false, true)
 	}
 
 	// Warming the slot keeps SSTORE pricing the same across the cases below.

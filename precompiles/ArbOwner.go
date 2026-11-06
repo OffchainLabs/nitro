@@ -516,6 +516,38 @@ func (con ArbOwner) RemoveWasmCacheManager(c ctx, _ mech, manager addr) error {
 	return managers.Remove(manager, c.State.ArbOSVersion())
 }
 
+func (con ArbOwner) AddWasmActivator(c ctx, _ mech, activator addr) error {
+	return c.State.Programs().Activators().Add(activator)
+}
+
+func (con ArbOwner) RemoveWasmActivator(c ctx, _ mech, activator addr) error {
+	activators := c.State.Programs().Activators()
+	isMember, err := activators.IsMember(activator)
+	if err != nil {
+		return err
+	}
+	if !isMember {
+		return errors.New("tried to remove non-activator")
+	}
+	return activators.Remove(activator, c.State.ArbOSVersion())
+}
+
+func (con ArbOwner) AddWasmDeactivator(c ctx, _ mech, deactivator addr) error {
+	return c.State.Programs().Deactivators().Add(deactivator)
+}
+
+func (con ArbOwner) RemoveWasmDeactivator(c ctx, _ mech, deactivator addr) error {
+	deactivators := c.State.Programs().Deactivators()
+	isMember, err := deactivators.IsMember(deactivator)
+	if err != nil {
+		return err
+	}
+	if !isMember {
+		return errors.New("tried to remove non-deactivator")
+	}
+	return deactivators.Remove(deactivator, c.State.ArbOSVersion())
+}
+
 // Sets serialized chain config in ArbOS state
 func (con ArbOwner) SetChainConfig(c ctx, evm mech, serializedChainConfig []byte) error {
 	if c == nil {

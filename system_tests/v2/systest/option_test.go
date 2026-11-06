@@ -47,25 +47,6 @@ func TestDoublePinPanics(t *testing.T) {
 	}
 }
 
-func TestSpecWeightDerivation(t *testing.T) {
-	tests := []struct {
-		name     string
-		topology Topology
-		want     weight
-	}{
-		{"L2-only", TopologyL2Only, weightLight},
-		{"L1L2", TopologyL1L2, weightMedium},
-		{"multi-node", TopologyMultiNode, weightHeavy},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := specWeight(tt.topology); got != tt.want {
-				t.Fatalf("specWeight(%v) = %d, want %d", tt.topology, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestWithTimeoutCarriesToSpec(t *testing.T) {
 	b := newBuilder()
 	if got := b.freeze("").Timeout; got != 0 {
@@ -280,7 +261,7 @@ func TestWithL1(t *testing.T) {
 	if b.topology() != TopologyL1L2 {
 		t.Fatalf("topology = %v, want TopologyL1L2", b.topology())
 	}
-	if w := specWeight(b.topology()); w != weightMedium {
+	if w := b.weight(); w != weightMedium {
 		t.Fatalf("weight = %d, want weightMedium (%d)", w, weightMedium)
 	}
 	if spec := b.freeze(""); spec.Topology != TopologyL1L2 {
@@ -446,6 +427,29 @@ func TestWithL3WeighsEachL3Node(t *testing.T) {
 		{"L1L2, L3, and an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower()}, weightMax},
 		{"multi-node and L3", []TestOption{WithL1(), WithFollower(), WithL3()}, weightMax},
 		{"L3 and two L3 followers", []TestOption{WithL1(), WithL3(), WithL3Follower(), WithL3Follower()}, weightMax},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range c.opts {
+				o(b)
+			}
+			if got := b.weight(); got != c.want {
+				t.Fatalf("weight = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestFollowerWeighsMoreWithParentChain(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []TestOption
+		want weight
+	}{
+		{"L2-only and a follower", []TestOption{WithFollower()}, weightMedium},
+		{"L1L2 and a follower", []TestOption{WithL1(), WithFollower()}, weightHeavy},
+		{"L2-only and two followers", []TestOption{WithFollower(), WithFollower()}, weightMax},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

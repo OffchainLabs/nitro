@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/johannesboyne/gofakes3"
@@ -107,11 +106,11 @@ func testRunAddressFilterDirectTransferScheme(lists *systest.PreBuild[*addressLi
 
 		tx := env.L2.Info.PrepareTx("NormalUser", "FilteredUser", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
 		requireFilteredSend(env, tx, fmt.Sprintf("a transfer to an address listed under %s", l.scheme))
-		checkCommonReportFields(env, nextReport(env, endpoint), tx)
+		checkSequencerReport(env, nextReport(env, endpoint), tx.Hash())
 
 		env.L2.TransferBalance("NormalUser", "AnotherUser", big.NewInt(1e12))
 
-		env.Require(endpoint.NoReport(env.Ctx, 500*time.Millisecond))
+		requireNoReport(env, endpoint)
 	}
 }
 

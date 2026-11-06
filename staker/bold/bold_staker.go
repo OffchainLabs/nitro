@@ -50,20 +50,6 @@ var (
 	boldStakerAmountStakedGauge = metrics.GetOrRegisterGauge("arb/staker/amount_staked", nil)
 )
 
-var assertionCreatedId common.Hash
-
-func init() {
-	rollupAbi, err := rollupgen.RollupCoreMetaData.GetAbi()
-	if err != nil {
-		panic(err)
-	}
-	assertionCreatedEvent, ok := rollupAbi.Events["AssertionCreated"]
-	if !ok {
-		panic("RollupCore ABI missing AssertionCreated event")
-	}
-	assertionCreatedId = assertionCreatedEvent.ID
-}
-
 type BoldConfig struct {
 	// How often to post assertions onchain.
 	AssertionPostingInterval time.Duration `koanf:"assertion-posting-interval"`
@@ -754,7 +740,7 @@ func ReadBoldAssertionCreationInfo(
 		FromBlock: new(big.Int).SetUint64(creationBlock),
 		ToBlock:   new(big.Int).SetUint64(creationBlock),
 		Addresses: []common.Address{rollupAddress},
-		Topics:    [][]common.Hash{{assertionCreatedId}, {assertionHash}},
+		Topics:    [][]common.Hash{sol.AssertionCreatedTopics(), {assertionHash}},
 	}
 	logs, err := client.FilterLogs(ctx, query)
 	if err != nil {
@@ -766,36 +752,21 @@ func ReadBoldAssertionCreationInfo(
 	if len(logs) > 1 {
 		return nil, errors.New("found multiple instances of requested node")
 	}
-	return parseAssertionCreatedLog(ctx, rollup, client, logs[0])
+	return parseAssertionCreatedLog(ctx, client, logs[0])
 }
 
 func parseAssertionCreatedLog(
 	ctx context.Context,
-	rollup *rollupgen.RollupUserLogic,
 	client bind.ContractBackend,
 	ethLog ethtypes.Log,
 ) (*protocol.AssertionCreatedInfo, error) {
-	parsedLog, err := rollup.ParseAssertionCreated(ethLog)
+	info, err := sol.DecodeAssertionCreated(ethLog)
 	if err != nil {
 		return nil, err
 	}
-	creationL1Block, err := arbutil.CorrespondingL1BlockNumber(ctx, client, ethLog.BlockNumber)
+	info.CreationL1Block, err = arbutil.CorrespondingL1BlockNumber(ctx, client, ethLog.BlockNumber)
 	if err != nil {
 		return nil, err
 	}
-	return &protocol.AssertionCreatedInfo{
-		ConfirmPeriodBlocks: parsedLog.ConfirmPeriodBlocks,
-		RequiredStake:       parsedLog.RequiredStake,
-		ParentAssertionHash: protocol.AssertionHash{Hash: parsedLog.ParentAssertionHash},
-		BeforeState:         parsedLog.Assertion.BeforeState,
-		AfterState:          parsedLog.Assertion.AfterState,
-		InboxMaxCount:       parsedLog.InboxMaxCount,
-		AfterInboxBatchAcc:  parsedLog.AfterInboxBatchAcc,
-		AssertionHash:       protocol.AssertionHash{Hash: parsedLog.AssertionHash},
-		WasmModuleRoot:      parsedLog.WasmModuleRoot,
-		ChallengeManager:    parsedLog.ChallengeManager,
-		TransactionHash:     ethLog.TxHash,
-		CreationParentBlock: ethLog.BlockNumber,
-		CreationL1Block:     creationL1Block,
-	}, nil
+	return info, nil
 }

@@ -30,7 +30,7 @@ func init() {
 
 // withTransferRule filters the ERC-20 Transfer event by the addresses in its topics.
 var withTransferRule = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
-	c.Exec.TransactionFiltering.EventFilter.Rules = []eventfilter.EventRule{transferEventRule("Transfer(address,address,uint256)", 1, 2)}
+	c.Exec.TransactionFiltering.EventFilter.Rules = []eventfilter.EventRule{transferEventRule(transferEvent, 1, 2)}
 })
 
 // cleanBeneficiary creates CleanBeneficiary, for a retryable whose own addresses

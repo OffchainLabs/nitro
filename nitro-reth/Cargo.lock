@@ -1130,6 +1130,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-da"
+version = "0.1.5"
+dependencies = [
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-rlp",
+ "arb-inbox",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "arb-errors"
 version = "0.1.5"
 dependencies = [
@@ -1231,6 +1244,7 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "alloy-rlp",
+ "arb-chainspec",
  "reth-primitives-traits",
  "snap",
  "tempfile",
@@ -1481,6 +1495,7 @@ dependencies = [
  "alloy-genesis",
  "alloy-primitives",
  "alloy-trie",
+ "arb-chainspec",
  "arb-node",
  "arb-primitives",
  "arbos",

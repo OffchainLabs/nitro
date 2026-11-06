@@ -241,7 +241,6 @@ func activateModule(
 	arbosVersionForGas uint64,
 	debug bool,
 	gasLeft *uint64,
-	op_limit uint32,
 ) (*activationInfo, []byte, error) {
 	output := &rustBytes{}
 	moduleHash := &bytes32{}
@@ -259,7 +258,6 @@ func activateModule(
 		moduleHash,
 		stylusData,
 		(*u64)(gasLeft),
-		u32(op_limit),
 	))
 
 	module, msg, err := status_mod.toResult(rustBytesIntoBytes(output), debug)
@@ -354,7 +352,7 @@ func activateProgramInternal(
 		go func() {
 			var err error
 			var module []byte
-			info, module, err = activateModule(addressForLogging, codehash, wasm, page_limit, stylusVersion, arbosVersionForGas, debug, gasLeft, uint32(nodeConfig.MaxWavmOps))
+			info, module, err = activateModule(addressForLogging, codehash, wasm, page_limit, stylusVersion, arbosVersionForGas, debug, gasLeft)
 			results <- result{target: rawdb.TargetWavm, asm: module, err: err}
 		}()
 	}

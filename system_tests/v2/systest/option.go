@@ -442,7 +442,7 @@ func WithPreBuild[T any](p *PreBuild[T]) TestOption {
 func WithPrestateTracerChecks() TestOption {
 	return func(b *builder) {
 		b.checks = append(b.checks, func(e *Env) error {
-			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.execNode.Backend.BlockChain(), e.L2.Client.Client())
+			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.gethExec().Backend.BlockChain(), e.L2.Client.Client())
 		})
 	}
 }
@@ -474,8 +474,9 @@ func WithGenesisAccount(name string, balance *big.Int) TestOption {
 	}
 }
 
-// WithoutExternalFollower opts the scenario out of -systest.follower-exec, as a
-// scenario that stops or restarts a node needs.
+// WithoutExternalFollower overrides `-systest.follower-exec` and keeps the follower on
+// in-process geth. Use it to stop or restart a node, or to change `Exec` in a follower's
+// `Config` hook.
 func WithoutExternalFollower() TestOption {
 	return func(b *builder) { b.skipExternalFollower = true }
 }

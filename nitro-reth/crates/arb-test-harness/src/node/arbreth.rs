@@ -147,27 +147,41 @@ impl ArbrethProcess {
         Ok(())
     }
 
+    pub fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    pub fn binary(&self) -> &str {
+        &self.binary
+    }
+
     pub fn restart(&mut self) -> Result<()> {
-        if let Some(mut child) = self.child.take() {
-            let status = Command::new("kill")
-                .arg("-TERM")
-                .arg(child.id().to_string())
-                .status()
-                .map_err(HarnessError::Io)?;
-            if !status.success() {
-                return Err(HarnessError::Rpc(format!("kill -TERM failed: {status}")));
-            }
-            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-            while child.try_wait().map_err(HarnessError::Io)?.is_none() {
-                if Instant::now() >= deadline {
-                    return Err(HarnessError::Rpc(format!(
-                        "arbreth did not exit within {SHUTDOWN_TIMEOUT:?} of SIGTERM"
-                    )));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
+        self.stop()?;
         self.launch()
+    }
+
+    pub fn stop(&mut self) -> Result<()> {
+        let Some(mut child) = self.child.take() else {
+            return Ok(());
+        };
+        let status = Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().to_string())
+            .status()
+            .map_err(HarnessError::Io)?;
+        if !status.success() {
+            return Err(HarnessError::Rpc(format!("kill -TERM failed: {status}")));
+        }
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        while child.try_wait().map_err(HarnessError::Io)?.is_none() {
+            if Instant::now() >= deadline {
+                return Err(HarnessError::Rpc(format!(
+                    "arbreth did not exit within {SHUTDOWN_TIMEOUT:?} of SIGTERM"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
     }
 
     fn launch(&mut self) -> Result<()> {
