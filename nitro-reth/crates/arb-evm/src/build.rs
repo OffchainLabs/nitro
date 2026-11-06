@@ -3483,7 +3483,7 @@ fn process_parent_block_hash<DB: Database>(
 
 /// Go's `isUserTx`: everything the sequencing hooks hand over except the internal tx.
 /// Retries never come from the hooks, only from the block's redeem queue.
-fn is_user_tx_type(arb_tx_type: Option<ArbTxType>) -> bool {
+pub(crate) fn is_user_tx_type(arb_tx_type: Option<ArbTxType>) -> bool {
     !matches!(
         arb_tx_type,
         Some(ArbTxType::ArbitrumInternalTx) | Some(ArbTxType::ArbitrumRetryTx)
