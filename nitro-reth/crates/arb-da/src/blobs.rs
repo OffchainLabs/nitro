@@ -89,8 +89,10 @@ fn versioned_hashes(sequencer_msg: &[u8]) -> Result<Vec<B256>, DaError> {
         )));
     }
     Ok(hashes
-        .chunks_exact(B256::len_bytes())
-        .map(B256::from_slice)
+        .as_chunks::<{ B256::len_bytes() }>()
+        .0
+        .iter()
+        .map(B256::from)
         .collect())
 }
 

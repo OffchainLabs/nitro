@@ -28,9 +28,3 @@ impl<Input, Yield> Yielder<Input, Yield> {
         }
     }
 }
-
-/// What replay's coroutine requests of the event loop when it suspends.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum YieldRequest {
-    RunLastCothread,
-}

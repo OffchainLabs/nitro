@@ -205,8 +205,10 @@ impl StylusRoot {
             ));
         }
         let addresses = address_data
-            .chunks_exact(20)
-            .map(alloy_primitives::Address::from_slice)
+            .as_chunks::<20>()
+            .0
+            .iter()
+            .map(alloy_primitives::Address::from)
             .collect();
         Ok(Self {
             dictionary: bytecode[3],

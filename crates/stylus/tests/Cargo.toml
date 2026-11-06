@@ -23,7 +23,7 @@ homepage = "https://arbitrum.io"
 license = "BSL"
 publish = false
 repository = "https://github.com/OffchainLabs/nitro.git"
-rust-version = "1.93"
+rust-version = "1.99"
 
 [workspace.dependencies]
 stylus-sdk = { path = "../../langs/rust/stylus-sdk" }

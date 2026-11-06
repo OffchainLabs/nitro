@@ -6,7 +6,7 @@
 ARG BINARY_STAGE=compile
 
 # Stage 1: Compile
-FROM rust:1.95-bookworm AS compile
+FROM rust:1.99-bookworm AS compile
 
 RUN apt-get update && apt-get install -y \
     clang \
