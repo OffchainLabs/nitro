@@ -8,7 +8,7 @@ use alloy_consensus::Header;
 use alloy_primitives::{Address, B256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
-    block_production::{BlockHooks, BlockInput, BlockProducerError, produce_block},
+    block_production::{BlockHooks, BlockInput, BlockProducerError, ExecutedBody, produce_block},
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
@@ -83,7 +83,12 @@ pub fn execute_block<R: PreimageResolver + Debug>(
         ParsedL2Message::NoBlock(reason) => panic!("cannot process block: {reason}"),
     };
 
-    let body = produce_block(
+    let ExecutedBody {
+        transactions,
+        receipts,
+        gas_used,
+        bundle,
+    } = produce_block(
         &evm_config,
         &mut state,
         BlockInput {
@@ -102,30 +107,25 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
-        &post_state(&body.bundle),
+        &post_state(&bundle),
     )
     .expect("the host must serve the trie nodes the new root needs");
 
     let (header, send_root) = finalize_block(
         provisional,
         &parent_header.extra_data,
-        &body.bundle,
+        &bundle,
         slot_reader(&state.database),
         message.message.header.poster,
-        &ExecutionOutcome::new(
-            &body.transactions,
-            &body.receipts,
-            body.gas_used,
-            post_state_root,
-        ),
+        &ExecutionOutcome::new(&transactions, &receipts, gas_used, post_state_root),
     )
     .expect("should finalize block");
 
     ExecutedBlock {
         header: SealedHeader::seal_slow(header),
-        transactions: body.transactions,
-        receipts: body.receipts,
-        bundle: body.bundle,
+        transactions,
+        receipts,
+        bundle,
         send_root,
     }
 }

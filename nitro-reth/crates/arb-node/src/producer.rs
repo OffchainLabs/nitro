@@ -21,7 +21,8 @@ use alloy_primitives::{Address, B256};
 use alloy_rpc_types_eth::BlockNumberOrTag;
 use arb_evm::{
     block_production::{
-        BlockHooks, BlockInput, BlockProducerError, Phase, ProducedBlock, produce_block,
+        BlockHooks, BlockInput, BlockProducerError, ExecutedBody, Phase, ProducedBlock,
+        produce_block,
     },
     config::ArbEvmConfig,
 };
@@ -282,12 +283,6 @@ struct NodeHooks<'a> {
     pending: Option<PendingTransaction>,
 }
 
-struct PendingTransaction {
-    hash: B256,
-    started: Instant,
-    trace: Vec<HostioTraceInfo>,
-}
-
 impl BlockHooks for NodeHooks<'_> {
     fn phase<T>(&mut self, phase: Phase, run: impl FnOnce() -> T) -> T {
         match phase {
@@ -360,6 +355,12 @@ impl BlockHooks for NodeHooks<'_> {
         self.pending = None;
         warn!(target: "block_producer", error = %err, "Transaction execution failed, skipping");
     }
+}
+
+struct PendingTransaction {
+    hash: B256,
+    started: Instant,
+    trace: Vec<HostioTraceInfo>,
 }
 
 struct PrefetchedBlock {
@@ -1112,7 +1113,12 @@ where
             cache_lookups: CacheLookups::default(),
             pending: None,
         };
-        let body = produce_block(
+        let ExecutedBody {
+            transactions,
+            receipts,
+            gas_used,
+            bundle,
+        } = produce_block(
             &self.evm_config,
             &mut db,
             BlockInput {
@@ -1130,10 +1136,6 @@ where
             .execution_duration
             .expect("produce_block ran the post-execution phase before returning Ok");
         let cache_lookups = hooks.cache_lookups;
-        let gas_used = body.gas_used;
-        let receipts = body.receipts;
-        let transactions = body.transactions;
-        let bundle = body.bundle;
 
         let state_hashing_start = Instant::now();
         let hashed_state = hash_block_state(state_provider.as_ref(), &bundle)?;

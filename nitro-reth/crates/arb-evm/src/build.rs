@@ -77,12 +77,6 @@ use crate::{
 #[error("block gas limit reached")]
 pub struct BlockGasLimitReached;
 
-/// True if the error is the executor's block-gas-limit rejection.
-pub fn is_block_gas_limit_reached(err: &BlockExecutionError) -> bool {
-    err.as_internal()
-        .is_some_and(|internal| internal.is_other::<BlockGasLimitReached>())
-}
-
 /// Commits a transaction, returning the failure instead of deferring it.
 ///
 /// [`BlockExecutor::commit_transaction`] is infallible, so [`ArbBlockExecutor`]
