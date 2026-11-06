@@ -180,19 +180,24 @@ fn entrypoint_coroutine(args_len: u32) -> Coroutine<ResumeInput, Suspend, Entryp
                 ReplayRequestor::new(yielder),
                 env.evm_data.storage_cache_limit,
             ));
-            let unwind_yielder = Yielder::new(yielder);
-            install_unwinder(Some(Box::new(move |reason| {
-                unwind_yielder.suspend(Suspend::Unwind(reason));
-            })));
+            install_trap_unwinder(Yielder::new(yielder));
 
             let start = instance
                 .exports
                 .get_typed_function::<u32, u32>(&store, STYLUS_ENTRY_POINT)
                 .expect("fetching stylus entrypoint function");
 
-            start.call(store, args_len)
+            let result = start.call(store, args_len);
+            install_unwinder(None);
+            result
         },
     )
+}
+
+pub(super) fn install_trap_unwinder(yielder: ReplayRequestor) {
+    install_unwinder(Some(Box::new(move |reason| {
+        yielder.suspend(Suspend::Unwind(reason));
+    })));
 }
 
 /// What each resume carries in: the answer to the suspended [`EvmRequest`], if any, and the

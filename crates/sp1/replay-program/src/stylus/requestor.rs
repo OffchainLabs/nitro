@@ -5,8 +5,9 @@ use arbutil::evm::{
     api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas, VecReader},
     req::RequestHandler,
 };
+use wasmer_vm::install_unwinder;
 
-use super::{EvmRequest, ResumeInput, Suspend};
+use super::{EvmRequest, ResumeInput, Suspend, coroutine::install_trap_unwinder};
 use crate::yielder::Yielder;
 
 /// The stylus coroutine's own yielder is the `RequestHandler`: `request` serves an EVM API
@@ -25,10 +26,12 @@ impl RequestHandler<VecReader> for ReplayRequestor {
             req_data: req_data.as_ref().to_vec(),
         };
 
+        install_unwinder(None);
         let response = self
             .suspend(Suspend::EvmRequest(request))
             .response
             .expect("coroutine resumed without a response");
+        install_trap_unwinder(Yielder::new(self));
         (
             response.result,
             VecReader::new(response.raw_data),
@@ -52,7 +55,10 @@ mod tests {
     fn request_round_trips_through_a_suspend() {
         let mut coroutine = Coroutine::new(|yielder, _: ResumeInput| {
             let mut requestor = ReplayRequestor::new(yielder);
-            requestor.request(EvmApiMethod::GetBytes32, [8u8])
+            let result = requestor.request(EvmApiMethod::GetBytes32, [8u8]);
+            // The unwinder slot is global: don't leak this stack's callback past the test.
+            install_unwinder(None);
+            result
         });
 
         let input = ResumeInput {
