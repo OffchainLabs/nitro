@@ -852,14 +852,14 @@ const BROTLI_DEFAULT_WINDOW_SIZE: u32 = 22;
 /// Computes the brotli-compressed size at a given compression level.
 ///
 /// Compresses with the vendored C brotli (quality clamped to 11, window 22,
-/// no dictionary) via the nitro-brotli wrapper, falling back to the
+/// no dictionary) via the brotli wrapper, falling back to the
 /// uncompressed length if the encoder fails.
 pub fn byte_count_after_brotli_level(data: &[u8], level: u64) -> u64 {
-    nitro_brotli::compress(
+    brotli::compress(
         data,
         level.min(11) as u32,
         BROTLI_DEFAULT_WINDOW_SIZE,
-        nitro_brotli::Dictionary::Empty,
+        brotli::Dictionary::Empty,
     )
     .map(|compressed| compressed.len() as u64)
     .unwrap_or(data.len() as u64)

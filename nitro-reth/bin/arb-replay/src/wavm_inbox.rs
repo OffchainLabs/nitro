@@ -137,7 +137,7 @@ mod tests {
         let mut raw = vec![0x80 + segment.len() as u8];
         raw.extend_from_slice(&segment);
         let compressed =
-            nitro_brotli::compress(&raw, 9, 22, nitro_brotli::Dictionary::Empty).expect("compress");
+            brotli::compress(&raw, 9, 22, brotli::Dictionary::Empty).expect("compress");
 
         let mut data = Vec::new();
         for bound in [0, u64::MAX, 0, u64::MAX, 0] {

@@ -3,8 +3,8 @@ services:
     image: ghcr.io/0xbloctopus/arbitrum-reth:${ARBRETH_TAG:-latest}
     pull_policy: missing
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: nitro-reth/Dockerfile
     container_name: arbitrum-reth
     restart: "no"
     ports:

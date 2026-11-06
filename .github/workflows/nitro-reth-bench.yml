@@ -21,12 +21,12 @@ concurrency:
 env:
   SETUP: nitro-reth-bench-synthetic
   MANIFESTS: >-
-    bench/corpus/synthetic/thousand-tx-block/short.json
-    bench/corpus/synthetic/max-calldata/short.json
-    bench/corpus/synthetic/precompile-fanout/short.json
-    bench/corpus/synthetic/stylus-deep-call-stack/short.json
-    bench/corpus/synthetic/stylus-cold-cache/short.json
-    bench/corpus/synthetic/retryable-timeout-sweep/short.json
+    nitro-reth/bench/corpus/synthetic/thousand-tx-block/short.json
+    nitro-reth/bench/corpus/synthetic/max-calldata/short.json
+    nitro-reth/bench/corpus/synthetic/precompile-fanout/short.json
+    nitro-reth/bench/corpus/synthetic/stylus-deep-call-stack/short.json
+    nitro-reth/bench/corpus/synthetic/stylus-cold-cache/short.json
+    nitro-reth/bench/corpus/synthetic/retryable-timeout-sweep/short.json
   BUCKET: nitro-reth-bench
 
 jobs:
@@ -73,9 +73,6 @@ jobs:
     needs: [request, build]
     runs-on: [self-hosted, nitro-reth-bench-synthetic]
     timeout-minutes: 90
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
         with:
@@ -85,7 +82,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: bench-binaries
-          path: nitro-reth/target/release
+          path: target/release
       - run: chmod +x target/release/arb-reth target/release/arbreth-bench
       - name: Bench
         env:
@@ -97,9 +94,9 @@ jobs:
             synthetic="$synthetic --synthetic $manifest"
           done
           docker run --rm --name "bench-$GITHUB_RUN_ID" \
-            -v "$GITHUB_WORKSPACE:/w" -w /w/nitro-reth -e TMPDIR=/w/nitro-reth/tmp ubuntu:24.04 \
+            -v "$GITHUB_WORKSPACE:/w" -w /w -e TMPDIR=/w/tmp ubuntu:24.04 \
             target/release/arbreth-bench bench --commit "$REF" --setup "$SETUP" -k 3 $synthetic \
-              --arbreth-binary target/release/arb-reth --genesis genesis/arbitrum-sepolia.json \
+              --arbreth-binary target/release/arb-reth --genesis nitro-reth/genesis/arbitrum-sepolia.json \
               --out record.json --report report.md
       - name: Compare against the baseline
         run: |
@@ -107,7 +104,7 @@ jobs:
           if head=$(aws s3api head-object --bucket "$BUCKET" --key "$key" 2>&1); then
             aws s3 cp "s3://$BUCKET/$key" latest.json
             docker run --rm --name "bench-$GITHUB_RUN_ID" \
-              -v "$GITHUB_WORKSPACE:/w" -w /w/nitro-reth ubuntu:24.04 \
+              -v "$GITHUB_WORKSPACE:/w" -w /w ubuntu:24.04 \
               target/release/arbreth-bench bench-compare latest.json record.json \
                 --out compare.json --report report.md --labels baseline current
           elif grep -q 'Not Found' <<<"$head"; then
@@ -121,9 +118,9 @@ jobs:
         with:
           name: bench
           path: |
-            nitro-reth/record.json
-            nitro-reth/compare.json
-            nitro-reth/report.md
+            record.json
+            compare.json
+            report.md
           if-no-files-found: error
       - if: always()
         run: docker rm -f "bench-$GITHUB_RUN_ID" 2>/dev/null || true

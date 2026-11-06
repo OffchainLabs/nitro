@@ -1,6 +1,6 @@
 [package]
 name = "arb-test"
-authors.workspace = true
+authors = ["0xBloctopus", "Offchain Labs"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -18,7 +18,7 @@ anyhow = { workspace = true }
 arb-spec-tests = { workspace = true }
 arb-test-harness = { workspace = true }
 clap = { workspace = true, features = ["env", "derive"] }
-hex = { workspace = true }
+hex = { workspace = true, default-features = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 ureq = { workspace = true, features = ["json", "tls"] }

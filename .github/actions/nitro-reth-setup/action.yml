@@ -36,10 +36,6 @@ runs:
     - name: Install build deps
       shell: bash
       run: '"${{ github.action_path }}/../../workflows/ci-apt-install.sh" build-essential clang libclang-dev cmake'
-    - name: Build brotli static libs
-      if: inputs.brotli == 'true'
-      shell: bash
-      run: ./scripts/build-brotli.sh -l
     - name: Read the Rust channel
       id: toolchain
       shell: bash
@@ -59,5 +55,10 @@ runs:
         targets: ${{ inputs.targets }}
     - uses: Swatinem/rust-cache@v2
       with:
-        workspaces: nitro-reth
+        workspaces: .
         shared-key: ${{ inputs.cache-shared-key }}
+    # After the cache restore, which cleans everything in target that is not Cargo output.
+    - name: Build brotli static libs
+      if: inputs.brotli == 'true'
+      shell: bash
+      run: ./scripts/build-brotli.sh -l

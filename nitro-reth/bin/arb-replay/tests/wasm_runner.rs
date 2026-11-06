@@ -51,16 +51,16 @@ use arb_wavmio::{
     PreimageType, QUERY_SIZE, WavmioOracle,
 };
 use arbos_types::BATCH_POSTER_ADDRESS;
+use arbutil::evm::{
+    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiStatus},
+    user::UserOutcomeKind,
+};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     arbcrypto::host as arbcrypto,
     brotli::host as brotli,
     wasip1_stub::host as wasi,
     wasmer_traits::{HasMemory, WasmerMem},
-};
-use nitro_arbutil::evm::{
-    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiStatus},
-    user::UserOutcomeKind,
 };
 use stylus_host::{
     ActivationCall, Call, EvmDataCall, NewProgramCall, PrepareCall, SetResponseCall, StylusHost,
@@ -286,7 +286,7 @@ fn build_wasm(features: &[&str]) -> Vec<u8> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let workspace_root = manifest_dir.ancestors().nth(3).unwrap();
     let features = features.join(",");
     let mut cargo = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cargo.args([

@@ -180,7 +180,7 @@ pub(crate) fn decompress_brotli(
     max_size: usize,
 ) -> Result<Vec<u8>, InvalidSequencerMessage> {
     let mut buf = vec![MaybeUninit::<u8>::uninit(); max_size];
-    let out = nitro_brotli::decompress_fixed(compressed, &mut buf, nitro_brotli::Dictionary::Empty)
+    let out = brotli::decompress_fixed(compressed, &mut buf, brotli::Dictionary::Empty)
         .map_err(|_| InvalidSequencerMessage::DecompressionFailed)?;
     Ok(out.to_vec())
 }

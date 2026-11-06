@@ -73,7 +73,7 @@ jobs:
         run: make build-replay-env
 
       - name: Clippy check (non-SP1)
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --exclude 'arb-*' --exclude 'arbos*' --exclude 'mel-*' -- -D warnings
 
       - name: Run rust tests
         id: run-rust-tests
