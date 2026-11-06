@@ -67,7 +67,7 @@ use crate::{
     boxed_executor::ArbBoxedExecutor,
     context::ArbBlockExecutionCtx,
     evm::{ArbEvmFactoryStaged, reset_stylus_pages},
-    executor::ArbOsHooks,
+    hooks::ArbOsHooks,
     state_overlay::StateOverlay,
 };
 
