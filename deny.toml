@@ -123,6 +123,11 @@ crate = "wasmer-compiler-singlepass"
 expression = "BUSL-1.1"
 license-files = []
 
+[[licenses.clarify]]
+crate = "wasmer-compiler-llvm"
+expression = "BUSL-1.1"
+license-files = []
+
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"

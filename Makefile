@@ -334,9 +334,13 @@ fmt: format
 lint: .make/lint
 	@printf $(done)
 
-.PHONY: lint-rust ## Check formatting and run clippy on the nitro-reth crates.
-lint-rust:
+.PHONY: fmt-rust ## Check Rust formatting.
+fmt-rust:
 	cargo +nightly fmt -- --check
+	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
+
+.PHONY: lint-rust ## Check formatting and run clippy on the nitro-reth crates.
+lint-rust: fmt-rust
 	cargo clippy -p 'arb-*' -p 'arbos*' -p 'mel-*' --all-targets -- -D warnings
 	@printf $(done)
 
@@ -794,8 +798,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 
 .make/fmt: $(DEP_PREDICATE) build-node-deps .make/yarndeps .make/golangci-lint-$(GOLANGCI_LINT_VERSION) $(ORDER_ONLY_PREDICATE) .make
 	$(golangci_lint) fmt
-	cargo +nightly fmt -- --check
-	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
+	$(MAKE) fmt-rust
 	forge fmt --root contracts-local
 	@touch $@
 

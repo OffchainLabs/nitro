@@ -19,8 +19,7 @@ use alloy_primitives::Address;
 use arb_chainspec::arbos_version::MAX_ARBOS_VERSION_SUPPORTED;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use eyre::eyre;
-use rand::{RngCore, SeedableRng};
-use rand_chacha::ChaCha20Rng;
+use rand::{Rng, SeedableRng, rngs::ChaCha20Rng};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 

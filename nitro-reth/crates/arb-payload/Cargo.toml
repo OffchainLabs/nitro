@@ -17,7 +17,7 @@ reth-engine-primitives = { workspace = true }
 reth-payload-primitives = { workspace = true }
 reth-primitives-traits = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-sha2 = { version = "0.11" }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

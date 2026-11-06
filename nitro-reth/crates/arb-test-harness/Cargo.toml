@@ -18,8 +18,8 @@ arb-primitives = { workspace = true }
 arb-storage = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
-# Mock L1 server backend (kept lightweight; reused by spec tests)
-axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
+# Mock L1 server backend, reused by spec tests
+axum = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true, default-features = true }
 k256 = { workspace = true, features = ["ecdsa"] }

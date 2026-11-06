@@ -35,15 +35,9 @@ hex = { workspace = true, default-features = true }
 # CPU time syscalls
 libc = { workspace = true }
 # Bootstrap CI + synthetic generators + prewarm alloc
-rand = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
-rand_chacha = { workspace = true }
+rand = { workspace = true, features = ["std", "std_rng", "chacha"] }
 # Frozen-corpus fetcher
-reqwest = { version = "0.12", default-features = false, features = [
-    "rustls-tls",
-    "blocking",
-    "stream",
-    "json",
-] }
+reqwest = { workspace = true, features = ["blocking", "stream", "json"] }
 reth-chainspec = { workspace = true }
 reth-evm = { workspace = true }
 revm = { workspace = true, features = [
