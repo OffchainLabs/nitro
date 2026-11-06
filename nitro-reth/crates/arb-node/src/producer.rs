@@ -1262,6 +1262,8 @@ where
                 Ok(recovered) => recovered,
                 Err(err) => {
                     warn!(target: "block_producer", error = %err, "Failed to recover tx sender, skipping");
+                    // Go charges TX_GAS when types.Sender fails.
+                    executor.deduct_failed_tx_gas(true);
                     continue;
                 }
             };
@@ -1287,7 +1289,7 @@ where
                         }
                     }
                 }
-                Err(ref err) if is_block_gas_limit_reached(err) => break,
+                Err(ref err) if is_block_gas_limit_reached(err) => continue,
                 Err(err) => {
                     warn!(target: "block_producer", error = %err, "Transaction execution failed, skipping");
                 }
