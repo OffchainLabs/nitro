@@ -157,7 +157,8 @@ pub fn decompress_wasm(bytecode: &[u8]) -> Result<Vec<u8>, StylusError> {
         _ => return Err(StylusError::InvalidProgram("unsupported dictionary type")),
     };
 
-    brotli::decompress(compressed, dict).map_err(|e| StylusError::Decompression(format!("{e:?}")))
+    brotli::decompress(compressed, dict)
+        .map_err(|err| StylusError::Decompression(format!("{err:?}")))
 }
 
 /// Compress raw WASM into classic Stylus contract bytecode.

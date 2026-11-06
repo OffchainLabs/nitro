@@ -23,6 +23,13 @@ brotli/buildfiles/**/*
 
 # these are used by environment outside the docker:
 nitro-testnode/**/*
+nitro-reth/arbitrum-reth-data/
+nitro-reth/nitro-data/
+nitro-reth/arbreth-data/
+nitro-reth/.env
+nitro-reth/.env.*
+nitro-reth/.idea/
+nitro-reth/.claude/
 
 # Arbitrator ignores
 crates/tools/module_roots

@@ -23,6 +23,8 @@ COPY .cargo/ .cargo/
 COPY crates/ crates/
 COPY nitro-reth/ nitro-reth/
 COPY cmd/chaininfo/arbitrum_chain_info.json cmd/chaininfo/
+COPY contracts/src/node-interface/ contracts/src/node-interface/
+COPY contracts-local/src/precompiles/ contracts-local/src/precompiles/
 COPY brotli/ brotli/
 
 RUN cargo build --release --locked -p arb-reth --bin arb-reth \
