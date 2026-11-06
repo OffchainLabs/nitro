@@ -14,6 +14,7 @@ alloy-eips = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
 arb-chain-state = { workspace = true, features = ["test-utils"] }
 arb-chainspec = { workspace = true }
+arb-da = { workspace = true, features = ["test-utils"] }
 arb-inbox = { workspace = true, features = ["test-utils"] }
 arb-storage = { workspace = true }
 arb-stylus = { workspace = true }
