@@ -572,7 +572,7 @@ func TestCICoverageFindings(t *testing.T) {
 				registered("RethOptOut", WithL1(), WithoutExternalFollower()),
 			},
 			jobs: []ciJob{main, reth},
-			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: configured or extra followers run in-process)"},
+			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: a follower role arb-reth can't serve runs in-process)"},
 		},
 		{
 			name:  "follower job that names no test",

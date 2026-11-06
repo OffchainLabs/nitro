@@ -71,6 +71,16 @@ func followerPins(spec Spec, fp followerParams) []pin {
 	return append(pins, validationPins(spec, fp.spec.validates, fp.spec.usesValnode())...)
 }
 
+func externalFollowerPins(spec Spec, fp followerParams) []pin {
+	return append(followerPins(spec, fp), pin{
+		field: "Exec", role: "-systest.follower-exec",
+		fix: "arb-reth reads no Exec setting. Register the test with WithoutExternalFollower() to run its follower on the in-process geth client.",
+		// `cloneConfig` isn't used because it would panic in `Validate` on an `Exec` that a hook
+		// left invalid.
+		get: func(c *NodeConfig) any { return gobCopy(c.Exec) },
+	})
+}
+
 func stakerPin(stakes bool) pin {
 	p := pin{
 		field: "Node.Staker.Enable", role: "a node without Stakes()",
@@ -128,7 +138,7 @@ func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []fu
 			if reflect.DeepEqual(got, want[i]) {
 				continue
 			}
-			if reflect.TypeOf(got).Kind() == reflect.Slice {
+			if kind := reflect.TypeOf(got).Kind(); kind == reflect.Slice || kind == reflect.Pointer {
 				return fmt.Errorf("systest: %s: %s changed %s, which %s pins. %s", node, scope, p.field, p.role, p.fix)
 			}
 			return fmt.Errorf("systest: %s: %s set %s to %v, which %s pins to %v. %s", node, scope, p.field, got, p.role, want[i], p.fix)

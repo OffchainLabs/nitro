@@ -25,7 +25,7 @@ func init() {
 			cfg.Exec.TxPreChecker.MaxPendingConditionalTxs = conditionalCap
 		}))
 	systest.Test(testRunPrecheckerConditionalCap, noBatchPoster, systest.WithoutChainOwner(), systest.WithRPCEndpoints(),
-		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, env *systest.Env) {
+		systest.WithoutExternalFollower(), systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, env *systest.Env) {
 			cfg.Exec.ForwardingTarget = env.L2.HTTPEndpoint()
 			cfg.Exec.TxPreChecker.MaxPendingConditionalTxs = conditionalCap
 		})))
