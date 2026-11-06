@@ -67,8 +67,9 @@ jobs:
               - '.github/workflows/_nitro-reth*.yml'
               - '.github/workflows/_detect-changes.yml'
               # Root configs that nitro-reth builds inherit (no local copies),
-              # so format bumps also run the reth suite.
+              # so format and toolchain bumps also run the reth suite.
               - 'rustfmt.toml'
+              - 'rust-toolchain.toml'
               # Root crates that nitro-reth path-depends.
               - 'crates/arbutil/**'
               - 'crates/brotli/**'
@@ -97,6 +98,7 @@ jobs:
               - 'crates/wasm-libraries/forward/**'
               - 'cmd/chaininfo/arbitrum_chain_info.json'
               - 'Cargo.toml'
+              - 'rust-toolchain.toml'
               - 'scripts/build-brotli.sh'
               - '.github/actions/nitro-reth-setup/**'
               - '.github/workflows/_nitro-reth-bench-pr.yml'

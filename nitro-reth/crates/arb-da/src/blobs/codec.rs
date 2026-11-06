@@ -17,7 +17,7 @@ const SPARE_BITS: usize = USABLE_BITS_PER_FIELD_ELEMENT - 8 * (FIELD_ELEMENT_BYT
 pub(crate) fn decode_blobs(blobs: &[Vec<u8>]) -> Result<Vec<u8>, alloy_rlp::Error> {
     let mut stream = Vec::with_capacity(blobs.len() * USABLE_BYTES_PER_BLOB);
     for blob in blobs {
-        for element in blob.chunks_exact(FIELD_ELEMENT_BYTES_USIZE) {
+        for element in blob.as_chunks::<FIELD_ELEMENT_BYTES_USIZE>().0 {
             stream.extend_from_slice(&element[1..]);
         }
         let mut accumulator = 0u32;
@@ -49,7 +49,9 @@ pub fn encode_blobs(data: &[u8]) -> Vec<Vec<u8>> {
         let mut blob = vec![0u8; BYTES_PER_BLOB];
         let (bodies, packed) = chunk.split_at(chunk.len().min(ALL_BODIES_BYTES));
         for (element, body) in blob
-            .chunks_exact_mut(FIELD_ELEMENT_BYTES_USIZE)
+            .as_chunks_mut::<FIELD_ELEMENT_BYTES_USIZE>()
+            .0
+            .iter_mut()
             .zip(bodies.chunks(BODY_BYTES))
         {
             element[1..=body.len()].copy_from_slice(body);

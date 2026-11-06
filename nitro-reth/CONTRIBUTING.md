@@ -11,7 +11,7 @@ cargo check
 cargo test
 ```
 
-**Requirements:** Rust 1.95+, clang, cmake
+**Requirements:** Rust 1.99+, clang, cmake
 
 ## Development Workflow
 
