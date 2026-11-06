@@ -14,14 +14,15 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbos"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-func stubBuild(order *[]string, got *overrides) buildFunc {
+func stubBuild(order *[]string) buildFunc {
 	return func(ctx context.Context, env *Env, ov overrides) func() {
-		ov = env.startPreBuilds(ctx, ov, nil)
+		env.startPreBuilds(ctx, ov.preBuilds, nil)
 		*order = append(*order, "build")
-		*got = ov
+		for _, f := range ov.NodeConfig {
+			f(&NodeConfig{}, env)
+		}
 		return func() { *order = append(*order, "nodes") }
 	}
 }
@@ -40,63 +41,32 @@ func preBuildItem(scenario Scenario, opts ...TestOption) scheduledTest {
 func TestPreBuildRunsBeforeBuildAndReachesScenario(t *testing.T) {
 	rt := &recordingT{}
 	var order []string
-	var got overrides
 	url := NewPreBuild(func(s *PreBuildEnv) string {
 		order = append(order, "start")
-		s.ExecConfig(func(c *gethexec.Config) { c.TransactionFiltering.FilteringReportRPCClient.URL = "per-run" })
 		return "per-run"
 	})
-	static := WithNodeConfig(func(c *NodeConfig, _ *Env) { c.Exec.TransactionFiltering.FilteringReportRPCClient.URL = "static" })
-	item := preBuildItem(func(e *Env) { order = append(order, "scenario "+url.Get(e)) }, static, WithPreBuild(url))
+	hook := WithNodeConfig(func(_ *NodeConfig, e *Env) { order = append(order, "config "+url.Get(e)) })
+	item := preBuildItem(func(e *Env) { order = append(order, "scenario "+url.Get(e)) }, WithPreBuild(url), hook)
 
-	runOneWith(rt, item, stubBuild(&order, &got))
+	runOneWith(rt, item, stubBuild(&order))
 
-	want := []string{"start", "build", "scenario per-run", "nodes"}
+	want := []string{"start", "build", "config per-run", "scenario per-run", "nodes"}
 	if !slices.Equal(order, want) {
 		t.Errorf("order %v, want %v", order, want)
-	}
-	var cfg gethexec.Config
-	for _, f := range got.NodeConfig {
-		f(&NodeConfig{Exec: &cfg}, nil)
-	}
-	if cfg.TransactionFiltering.FilteringReportRPCClient.URL != "per-run" {
-		t.Errorf("pre-build mutator must run after the static override, got %q", cfg.TransactionFiltering.FilteringReportRPCClient.URL)
 	}
 	if rt.errCount() != 0 {
 		t.Errorf("unexpected errors: %v", rt.errors)
 	}
 }
 
-func TestPreBuildMutatorsStayPerRun(t *testing.T) {
-	p := NewPreBuild(func(s *PreBuildEnv) int {
-		s.ExecConfig(func(c *gethexec.Config) { c.TransactionFiltering.FilteringReportRPCClient.URL = s.Spec.Name })
-		return 0
-	})
-	base := preBuildItem(func(*Env) {}, WithNodeConfig(func(*NodeConfig, *Env) {}), WithPreBuild(p)).overrides
-	// Spare capacity is what an unclipped append would write into.
-	base.NodeConfig = append(make([]func(*NodeConfig, *Env), 0, 4), base.NodeConfig...)
-	for _, name := range []string{"a", "b"} {
-		ov := runPreBuilds(PreBuildEnv{T: &recordingT{}, Ctx: context.Background(), Spec: Spec{Name: name}}, base)
-		var cfg gethexec.Config
-		ov.NodeConfig[1](&NodeConfig{Exec: &cfg}, nil)
-		if got := cfg.TransactionFiltering.FilteringReportRPCClient.URL; got != name {
-			t.Errorf("run %q applied %q", name, got)
-		}
-	}
-	if base.NodeConfig[:2][1] != nil {
-		t.Error("a run's mutator was written into the cell's shared backing array")
-	}
-}
-
 func TestPreBuildCleanupRunsAfterNodesStop(t *testing.T) {
 	var order []string
-	var got overrides
 	server := NewPreBuild(func(s *PreBuildEnv) int {
 		s.T.Cleanup(func() { order = append(order, "server") })
 		return 0
 	})
 	item := preBuildItem(func(*Env) {}, WithPreBuild(server))
-	t.Run("run", func(t *testing.T) { runOneWith(t, item, stubBuild(&order, &got)) })
+	t.Run("run", func(t *testing.T) { runOneWith(t, item, stubBuild(&order)) })
 
 	want := []string{"build", "nodes", "server"}
 	if !slices.Equal(order, want) {
@@ -119,7 +89,6 @@ func TestPreBuildFailureSkipsBuildAndCleansUp(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			rt := &recordingT{}
 			var order []string
-			var got overrides
 			first := NewPreBuild(func(s *PreBuildEnv) int {
 				s.T.Cleanup(func() { order = append(order, "first stopped") })
 				return 0
@@ -131,7 +100,7 @@ func TestPreBuildFailureSkipsBuildAndCleansUp(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				runOneWith(rt, item, stubBuild(&order, &got))
+				runOneWith(rt, item, stubBuild(&order))
 			}()
 			<-done
 

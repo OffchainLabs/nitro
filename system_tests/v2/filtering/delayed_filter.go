@@ -24,21 +24,20 @@ var withShortFullRetry = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *s
 })
 
 func init() {
-	withFilterer := systest.WithPreBuild(transactionFilterer)
 	systest.Test(testRunDelayedMessageFilterHaltDoesNotBlockRegularTxs, withFilteredDelayedSequencing)
-	systest.Test(testRunDelayedMessageFilterBypass, withFilteredDelayedSequencing, withFilterer)
+	systest.Test(testRunDelayedMessageFilterBypass, withFilteredDelayedSequencing, withTransactionFilterer)
 	systest.Test(testRunDisableDelayedSequencingFilterConfig, withFilteredDelayedSequencing,
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
 			c.Exec.TransactionFiltering.DisableDelayedSequencingFilter = true
 		}))
-	systest.Test(testRunDelayedMessageFilterBlocksSubsequent, withFilteredDelayedSequencing, withFilterer)
-	systest.Test(testRunDelayedMessageFilterBatch, withFilteredDelayedSequencing, withFilterer)
+	systest.Test(testRunDelayedMessageFilterBlocksSubsequent, withFilteredDelayedSequencing, withTransactionFilterer)
+	systest.Test(testRunDelayedMessageFilterBatch, withFilteredDelayedSequencing, withTransactionFilterer)
 	systest.Test(testRunDelayedMessageFilterNonFilteredPasses, withFilteredDelayedSequencing)
-	systest.TestCase(testRunDelayedMessageFilter, "Call", delayedCallTarget, withFilteredDelayedSequencing, withFilterer)
-	systest.TestCase(testRunDelayedMessageFilter, "StaticCall", delayedStaticcallTarget, withFilteredDelayedSequencing, withFilterer)
-	systest.TestCase(testRunDelayedMessageFilter, "Create", delayedCreate, withFilteredDelayedSequencing, withFilterer)
-	systest.TestCase(testRunDelayedMessageFilter, "Create2", delayedCreate2, withFilteredDelayedSequencing, withFilterer)
-	systest.TestCase(testRunDelayedMessageFilter, "Selfdestruct", delayedSelfdestruct, withFilteredDelayedSequencing, withFilterer)
+	systest.TestCase(testRunDelayedMessageFilter, "Call", delayedCallTarget, withFilteredDelayedSequencing, withTransactionFilterer)
+	systest.TestCase(testRunDelayedMessageFilter, "StaticCall", delayedStaticcallTarget, withFilteredDelayedSequencing, withTransactionFilterer)
+	systest.TestCase(testRunDelayedMessageFilter, "Create", delayedCreate, withFilteredDelayedSequencing, withTransactionFilterer)
+	systest.TestCase(testRunDelayedMessageFilter, "Create2", delayedCreate2, withFilteredDelayedSequencing, withTransactionFilterer)
+	systest.TestCase(testRunDelayedMessageFilter, "Selfdestruct", delayedSelfdestruct, withFilteredDelayedSequencing, withTransactionFilterer)
 	systest.Test(testRunDelayedMessageFilterTxHashesUpdateOnchainFilter, withFilteredDelayedSequencing, withShortFullRetry)
 	systest.Test(testRunDelayedMessageFilterTxHashesUpdateAddressSetChange, withFilteredDelayedSequencing, withShortFullRetry)
 	systest.Test(testRunFilteredArbitrumDepositTx, withFilteredDelayedSequencing)

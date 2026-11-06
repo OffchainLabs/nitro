@@ -185,7 +185,8 @@ func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt 
 	return receipt
 }
 
-// Reverts requires a sent tx to be mined and revert, with err as in Succeeds.
+// Reverts requires a sent tx to be mined and revert, with `err` as in `Succeeds`. To check
+// the revert reason, pass the receipt to `arbutil.DetailTxError`.
 func (c *ChainHandle) Reverts(tx *types.Transaction, err error) *types.Receipt {
 	c.e.t.Helper()
 	c.requireSent(tx, err)
@@ -301,6 +302,9 @@ type L2Handle struct {
 
 	// boot is nil on the external follower.
 	boot *nodeBoot
+	// externalCfg holds the external follower's config. That node doesn't have a `boot` to read
+	// it from.
+	externalCfg *NodeConfig
 
 	stopMu sync.Mutex
 	// stop is nil while the node isn't running.
@@ -361,20 +365,27 @@ func (h *L2Handle) HTTPEndpoint() string {
 	return h.stack.HTTPEndpoint()
 }
 
-// Internals returns the node's in-process objects, for what no method covers. A scenario that
-// calls it can only run on the in-process geth client.
+// Internals returns the node's in-process objects. Calling it on an external execution
+// client fails the scenario, because that client has no in-process execution node.
 func (h *L2Handle) Internals() NodeInternals {
-	return NodeInternals{Stack: h.stack, Exec: h.execNode}
+	h.e.t.Helper()
+	return NodeInternals{Stack: h.stack, Exec: h.gethExec()}
 }
 
-// NodeInternals holds the geth-specific objects behind an L2 node.
+// NodeInternals holds geth-specific in-process objects on an L2 node.
 type NodeInternals struct {
 	Stack *node.Node
-	Exec  *gethexec.ExecutionNode // nil on the external execution client
+	Exec  *gethexec.ExecutionNode
 }
 
-// Consensus returns the node's in-process consensus node, for what no method covers. Unlike
-// Internals, Consensus works on every execution client.
+// gethExec returns the node's in-process execution node. Calling it on an external execution
+// client fails the scenario, because that client has no in-process execution node.
+func (h *L2Handle) gethExec() *gethexec.ExecutionNode {
+	h.e.t.Helper()
+	h.e.NotNil(h.boot, "%s runs on an external execution client, not the in-process geth client", h.name)
+	return h.execNode
+}
+
 func (h *L2Handle) Consensus() *arbnode.Node {
 	return h.consensus
 }
@@ -387,23 +398,24 @@ func (h *L2Handle) FeedURL() string {
 	return fmt.Sprintf("ws://%s/feed", h.consensus.BroadcastServer.ListenerAddr())
 }
 
-// Config returns a copy of the configuration this node runs with, whose Stack
-// shares its slices with the node's. It fails the scenario on the external
-// follower, which runs no Nitro execution config.
+// Config returns a copy of the configuration that this node runs with, whose `Stack`
+// shares its slices with the node's. `Exec` is nil on an external execution client.
 func (h *L2Handle) Config() NodeConfig {
-	h.e.t.Helper()
-	h.e.NotNil(h.boot, "%s runs on an external execution client and has no node config", h.name)
-	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
-	stack := *h.boot.stackCfg
-	return NodeConfig{
-		Node:   cloneConfig(h.boot.nodeCfg),
-		Exec:   cloneConfig(h.boot.execCfg),
-		Stack:  &stack,
-		Rollup: cloneRollup(h.boot.addresses),
-
-		TrieNoAsyncFlush:    h.boot.trieNoAsyncFlush,
-		NoHistoryIndexDelay: h.boot.noHistoryIndexDelay,
+	src := h.externalCfg
+	if h.boot != nil {
+		src = &NodeConfig{Node: h.boot.nodeCfg, Exec: h.boot.execCfg, Stack: h.boot.stackCfg, Rollup: h.boot.addresses,
+			TrieNoAsyncFlush: h.boot.trieNoAsyncFlush, NoHistoryIndexDelay: h.boot.noHistoryIndexDelay}
 	}
+	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
+	stack := *src.Stack
+	c := NodeConfig{
+		Node: cloneConfig(src.Node), Stack: &stack, Rollup: cloneRollup(src.Rollup),
+		TrieNoAsyncFlush: src.TrieNoAsyncFlush, NoHistoryIndexDelay: src.NoHistoryIndexDelay,
+	}
+	if src.Exec != nil {
+		c.Exec = cloneConfig(src.Exec)
+	}
+	return c
 }
 
 // ParentChainFaults returns the injector for this node's parent-chain faults. It

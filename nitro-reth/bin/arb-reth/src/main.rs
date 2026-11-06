@@ -199,7 +199,6 @@ fn run_offline(sub: &str) -> eyre::Result<()> {
         }
         "re-execute" => {
             let cmd = commands::re_execute::Command::<ArbChainSpecParser>::parse_from(arguments);
-            ensure_offline_chain_is_resolved(cmd.chain_spec(), "re-execute")?;
             runner.run_until_ctrl_c(cmd.execute::<ArbNode>(cli_components, runtime))
         }
         "repair" => {

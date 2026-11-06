@@ -260,6 +260,9 @@ func testActivateTwice(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)
 	colors.PrintBlue("keccak program B deployed to ", keccakB)
 
 	multiAddr := deployWasm(t, ctx, auth, l2client, rustFile("multicall"))
+	if builder.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_70 {
+		ensure(arbOwner.AddWasmActivator(&auth, multiAddr))
+	}
 
 	wasmDB := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().WasmStore()
 	checkWasmStoreContent(t, wasmDB, builder.execConfig.StylusTarget.WasmTargets(), 1)

@@ -49,9 +49,9 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 			"A test that declares its validator with WithValidatorKind still runs once, on that validator, and a test that doesn't validate runs once"),
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
-			"A test with a parent chain and no follower gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including an ArbOS version the test sets, or an ArbOS matrix from the test or a flag; -systest.arbos applies to the follower as well), "+
+			"A test with no follower gains such a follower, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. Tests run without it when they "+
 			"declare more than one follower or a follower with options, or opt out with WithoutExternalFollower. The runner logs the reason. "+
-			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; the suite's default version is ahead of it and arb-reth fails to start there"),
+			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; arb-reth fails to start above it, at the suite's default version or a test's own pin"),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
 
@@ -221,6 +221,9 @@ func nodesColumn(it scheduledTest) string {
 			}
 			if fp.spec.startsLater {
 				roles = append(roles, "starts-later")
+			}
+			if fp.spec.expectsFatal {
+				roles = append(roles, "expects-fatal")
 			}
 		}
 		if fp.spec.parentChainFaults {

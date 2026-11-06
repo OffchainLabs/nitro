@@ -18,6 +18,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbcompress"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
@@ -77,6 +78,10 @@ const (
 	InitialPerUnitReward      = 10
 	InitialPerBatchGasCostV6  = 100_000
 	InitialPerBatchGasCostV12 = 210_000 // overridden as part of the upgrade
+	// set on Arbitrum One and Nova by https://github.com/ArbitrumFoundation/governance/pull/384
+	GlamsterdamCompensatedPerBatchGasCost = 480_000
+	// GlamsterdamCostForStats now charges the repriced storage writes itself
+	InitialPerBatchGasCostV70 = GlamsterdamCompensatedPerBatchGasCost - int64(arbostypes.GlamsterdamBatchPostingGasIncrease)
 )
 
 // one minute at 100000 bytes / sec
