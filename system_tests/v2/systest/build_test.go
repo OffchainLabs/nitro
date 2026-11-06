@@ -289,8 +289,8 @@ func TestNodeConfigRollupPointsOnlyItsOwnNodeAtAPreBuiltInbox(t *testing.T) {
 		env.Equal(deployedInbox, env.Followers()[0].consensus.DeployInfo.SequencerInbox, "plain follower's inbox")
 		env.Equal(stubInbox, env.Followers()[1].consensus.DeployInfo.SequencerInbox, "stub follower's inbox")
 	}, WithL1(), WithPreBuild(stub),
-		// With `WithoutChainOwner`, setup sends no L2 transaction, so the sequencer posts no batch.
-		// The stub's `getTimeBounds` returns zeros, so the sequencer reorgs on each batch it reads.
+		// `WithoutChainOwner` skips setup's L2 transactions, because the sequencer reorgs on
+		// each batch it reads back. `SequencerInboxStub` overrides `getTimeBounds` to return zeros.
 		WithoutChainOwner(),
 		WithSequencer(Config(readStub)),
 		WithFollower(),
