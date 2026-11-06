@@ -333,11 +333,11 @@ func TestBlockRecorderPerCell(t *testing.T) {
 		wantChainTip bool
 	}{
 		{"validation on pinned path", []TestOption{WithL1(), WithStateScheme(StateSchemePath), WithSequencer(Validates())}, scheduleParams{}, true},
-		{"validation on env-default path", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}, true},
+		{"validation on forced path", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{StateScheme: containers.Some(StateSchemePath)}, true},
 		{"staking-validation on forced path", []TestOption{WithFollower(Stakes())}, scheduleParams{StateScheme: containers.Some(StateSchemePath)}, true},
-		{"follower validation on env-default path", []TestOption{WithFollower(Validates())}, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}, true},
+		{"follower validation on forced path", []TestOption{WithFollower(Validates())}, scheduleParams{StateScheme: containers.Some(StateSchemePath)}, true},
 		{"validation on hash", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{StateScheme: containers.Some(StateSchemeHash)}, false},
-		{"validation on unresolved scheme", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{}, false},
+		{"validation on default hash", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{}, false},
 		{"no validation on path", []TestOption{WithL1(), WithStateScheme(StateSchemePath)}, scheduleParams{}, false},
 	}
 	for _, c := range tests {
