@@ -1,6 +1,6 @@
 [package]
 name = "arb-payload"
-authors.workspace = true
+authors = ["0xBloctopus", "Offchain Labs"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -17,7 +17,7 @@ reth-engine-primitives = { workspace = true }
 reth-payload-primitives = { workspace = true }
 reth-primitives-traits = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-sha2 = { workspace = true }
+sha2 = { version = "0.11" }
 thiserror = { workspace = true }
 
 [dev-dependencies]

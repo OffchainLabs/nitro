@@ -254,6 +254,10 @@ push: lint test-go .make/fmt
 	@printf "%bdone building %s%b\n" $(color_pink) $$(expr $$(echo $? | wc -w) - 1) $(color_reset)
 	@printf "%bready for push!%b\n" $(color_pink) $(color_reset)
 
+.PHONY: pr-rust ## Check formatting, then run clippy and the Rust tests.
+pr-rust: lint-rust test-rust
+	@printf $(done)
+
 ##@ Build
 
 .PHONY: all ## Build primary artifacts and generated proofs.
@@ -328,6 +332,12 @@ fmt: format
 
 .PHONY: lint ## Run linters.
 lint: .make/lint
+	@printf $(done)
+
+.PHONY: lint-rust ## Check formatting and run clippy on the nitro-reth crates.
+lint-rust:
+	cargo +nightly fmt -- --check
+	cargo clippy -p 'arb-*' -p 'arbos*' -p 'mel-*' --all-targets -- -D warnings
 	@printf $(done)
 
 .PHONY: lint-fix ## Run linters and apply automatic fixes.
@@ -528,8 +538,8 @@ FORCE:
 
 $(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs)
 	mkdir -p `dirname $@`
-	cd nitro-reth && cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
-	cd nitro-reth && cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm ../$@
+	cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
+	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
@@ -795,6 +805,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 
 .make/test-rust: $(DEP_PREDICATE) wasm-ci-build $(ORDER_ONLY_PREDICATE) .make
 	cargo test --release
+	cargo test -p 'arb-*' -p 'arbos*' -p 'mel-*'
 	@touch $@
 
 # Stale packages must not survive a regenerate.

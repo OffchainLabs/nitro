@@ -1,6 +1,6 @@
 [package]
 name = "arb-bench"
-authors.workspace = true
+authors = ["0xBloctopus", "Offchain Labs"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -26,19 +26,19 @@ arb-test-utils = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true, features = ["clock", "serde"] }
 clap = { workspace = true, features = ["derive"] }
+brotli = { workspace = true, features = ["link"] }
 comfy-table = { workspace = true }
-nitro-brotli = { workspace = true, features = ["link"] }
 # Reporting
 csv = { workspace = true }
 eyre = { workspace = true }
-hex = { workspace = true }
+hex = { workspace = true, default-features = true }
 # CPU time syscalls
 libc = { workspace = true }
 # Bootstrap CI + synthetic generators + prewarm alloc
-rand = { workspace = true, features = ["std", "std_rng"] }
+rand = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
 rand_chacha = { workspace = true }
 # Frozen-corpus fetcher
-reqwest = { workspace = true, features = [
+reqwest = { version = "0.12", default-features = false, features = [
     "rustls-tls",
     "blocking",
     "stream",

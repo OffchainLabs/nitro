@@ -72,7 +72,7 @@ struct RunCommand {
     #[arg(num_args = 1..)]
     manifests: Vec<PathBuf>,
     /// Output directory (one JSON + one CSV per manifest).
-    #[arg(long, default_value = "bench/baselines/local")]
+    #[arg(long, default_value = "nitro-reth/bench/baselines/local")]
     out: PathBuf,
     /// Override the rolling-window size from the manifest.
     #[arg(long)]
@@ -88,7 +88,7 @@ struct RunCommand {
     #[arg(long, default_value = "target/release/arb-reth")]
     arbreth_binary: PathBuf,
     /// Genesis JSON (subprocess mode only).
-    #[arg(long, default_value = "genesis/arbitrum-sepolia.json")]
+    #[arg(long, default_value = "nitro-reth/genesis/arbitrum-sepolia.json")]
     genesis: PathBuf,
 }
 
@@ -116,7 +116,7 @@ struct AbbaCommand {
     #[arg(long, default_value_t = 10_000)]
     bootstrap_iters: usize,
     /// Output directory.
-    #[arg(long, default_value = "bench/baselines/abba")]
+    #[arg(long, default_value = "nitro-reth/bench/baselines/abba")]
     out: PathBuf,
     /// Optional path used to record what we ran for CI artifacts.
     #[arg(long)]
@@ -133,7 +133,7 @@ struct AbbaCommand {
     #[arg(long)]
     feature_bin: Option<PathBuf>,
     /// Genesis JSON used by both subprocess runners.
-    #[arg(long, default_value = "genesis/arbitrum-sepolia.json")]
+    #[arg(long, default_value = "nitro-reth/genesis/arbitrum-sepolia.json")]
     genesis: PathBuf,
 }
 
@@ -177,7 +177,7 @@ struct BenchCommand {
     repetitions: NonZeroUsize,
     #[arg(long, default_value = "target/release/arb-reth")]
     arbreth_binary: PathBuf,
-    #[arg(long, default_value = "genesis/arbitrum-sepolia.json")]
+    #[arg(long, default_value = "nitro-reth/genesis/arbitrum-sepolia.json")]
     genesis: PathBuf,
     #[arg(long, default_value = "record.json")]
     out: PathBuf,
@@ -209,7 +209,7 @@ enum Preset {
 
 impl Preset {
     fn manifests(&self) -> Vec<PathBuf> {
-        let root = PathBuf::from("bench/corpus");
+        let root = PathBuf::from("nitro-reth/bench/corpus");
         let pick =
             |paths: &[&str]| -> Vec<PathBuf> { paths.iter().map(|p| root.join(p)).collect() };
         match self {

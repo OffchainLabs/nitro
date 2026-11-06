@@ -73,6 +73,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s 
 COPY ./Makefile ./
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY nitro-reth/ nitro-reth/
 COPY brotli brotli
 COPY scripts/build-brotli.sh scripts/
 COPY scripts/remove_reference_types.sh scripts/
@@ -138,6 +139,7 @@ RUN CBINDGEN_VERSION=$(/versions/scripts/read-version.sh CBINDGEN_VERSION) && \
 COPY Cargo.* ./
 COPY ./Makefile ./
 COPY crates/ crates/
+COPY nitro-reth/ nitro-reth/
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
 COPY brotli brotli
@@ -161,6 +163,7 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
 COPY --from=brotli-library-export / target/
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY nitro-reth/ nitro-reth/
 COPY ./Makefile ./
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
@@ -446,6 +449,7 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
 COPY --from=brotli-library-export / target/
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY nitro-reth/ nitro-reth/
 COPY ./Makefile ./
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/

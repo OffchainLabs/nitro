@@ -67,9 +67,12 @@ jobs:
               - '.github/workflows/_nitro-reth*.yml'
               - '.github/workflows/_detect-changes.yml'
               # Root configs that nitro-reth builds inherit (no local copies),
-              # so format and toolchain bumps also run the reth suite.
+              # so format, toolchain and Cargo config changes also run the reth suite.
               - 'rustfmt.toml'
               - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.config/nextest.toml'
+              - 'deny.toml'
               # Root crates that nitro-reth path-depends.
               - 'crates/arbutil/**'
               - 'crates/brotli/**'
@@ -78,16 +81,16 @@ jobs:
               - 'crates/validation/**'
               - 'crates/wasm-libraries/forward/**'
               - 'cmd/chaininfo/arbitrum_chain_info.json'
-              # The root crates above inherit their deps from Cargo.toml. arb-reth
+              # nitro-reth builds from the root manifest and lockfile. arb-reth
               # builds with this brotli script and setup action.
               - 'Cargo.toml'
+              - 'Cargo.lock'
               - 'scripts/build-brotli.sh'
               - '.github/actions/nitro-reth-setup/**'
             nitro_reth_bench:
               - 'nitro-reth/crates/**'
               - 'nitro-reth/bin/**'
-              - 'nitro-reth/Cargo.toml'
-              - 'nitro-reth/Cargo.lock'
+              - '.cargo/config.toml'
               - 'nitro-reth/bench/corpus/**'
               - 'nitro-reth/genesis/**'
               - 'crates/arbutil/**'
@@ -98,6 +101,7 @@ jobs:
               - 'crates/wasm-libraries/forward/**'
               - 'cmd/chaininfo/arbitrum_chain_info.json'
               - 'Cargo.toml'
+              - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'scripts/build-brotli.sh'
               - '.github/actions/nitro-reth-setup/**'

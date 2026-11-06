@@ -44,10 +44,10 @@ wat = { workspace = true }
 [target.'cfg(target_family = "wasm")'.dependencies]
 alloy-primitives = { workspace = true, features = ["native-keccak"] }
 arb-crypto = { workspace = true }
-nitro-brotli = { workspace = true }
+brotli = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-nitro-brotli = { workspace = true, features = ["link"] }
+brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 arb-replay-abi = { workspace = true }
@@ -57,8 +57,8 @@ arb-stylus = { workspace = true }
 arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 eyre = { workspace = true }
-nitro-arbutil = { workspace = true }
-nitro-prover = { workspace = true }
+arbutil = { workspace = true }
+prover = { workspace = true }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [lints]

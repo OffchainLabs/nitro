@@ -4,8 +4,7 @@
 use crate::{mux::BatchSegmentKind, sequencer_message::BROTLI_HEADER_BYTE};
 
 pub fn brotli_compress(raw: &[u8]) -> Vec<u8> {
-    nitro_brotli::compress(raw, 9, 22, nitro_brotli::Dictionary::Empty)
-        .expect("brotli fixture compress")
+    brotli::compress(raw, 9, 22, brotli::Dictionary::Empty).expect("brotli fixture compress")
 }
 
 /// Builds the fixed 40-byte batch header followed by `payload`.

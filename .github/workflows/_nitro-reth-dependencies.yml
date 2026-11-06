@@ -15,9 +15,6 @@ jobs:
     name: cargo deny & audit
     runs-on: ocl-8cpu-32ram
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/nitro-reth-setup
@@ -29,6 +26,14 @@ jobs:
           tool: cargo-deny,cargo-audit
       # Advisories are checked separately below via cargo audit, so this
       # only runs the categories cargo-deny uniquely covers.
-      - run: cargo deny check bans licenses sources
-      # The ignore list lives in nitro-reth/.cargo/audit.toml.
+      # The excluded root crates are outside arb-reth's dependency graph.
+      - run: >-
+          cargo deny
+          --exclude arbcompress --exclude arbcrypto --exclude bench --exclude caller-env
+          --exclude host-io --exclude jit --exclude program-exec --exclude prover-ffi
+          --exclude stylus --exclude user-host --exclude user-host-trait --exclude user-test
+          --exclude validator --exclude wasi-stub
+          check bans licenses sources
+      # cargo audit reads its ignore list only from .cargo/audit.toml in the working
+      # directory. It scans the whole lockfile, Nitro crates included.
       - run: cargo audit

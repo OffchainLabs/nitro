@@ -3,10 +3,10 @@
 ## Getting Started
 
 ```bash
-git clone https://github.com/0xBloctopus/arbitrum-reth.git
-cd arbitrum-reth
-cargo check
-cargo test
+git clone --recurse-submodules https://github.com/OffchainLabs/nitro.git
+cd nitro
+cargo check -p 'arb-*' -p 'arbos*' -p 'mel-*'
+cargo test -p 'arb-*' -p 'arbos*' -p 'mel-*'
 ```
 
 **Requirements:** Rust 1.99+, clang, cmake
@@ -15,15 +15,16 @@ cargo test
 
 1. Fork the repository and create a feature branch
 2. Make your changes
-3. Run all checks:
+3. Run all checks from the repository root. The workspace also holds the Nitro crates,
+   so `-p` selects the nitro-reth ones:
 
 ```bash
-cargo +nightly fmt --all          # format
-cargo clippy --workspace \
-  --all-targets -- -D warnings    # lint
-cargo test --workspace            # test
+cargo +nightly fmt                               # format
+cargo clippy -p 'arb-*' -p 'arbos*' -p 'mel-*' \
+  --all-targets -- -D warnings                   # lint
+cargo test -p 'arb-*' -p 'arbos*' -p 'mel-*'     # test
 RUSTDOCFLAGS="-D warnings" \
-  cargo doc --workspace --no-deps # docs
+  cargo doc -p 'arb-*' -p 'arbos*' -p 'mel-*' --no-deps # docs
 ```
 
 4. Open a pull request against `master`

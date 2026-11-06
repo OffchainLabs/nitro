@@ -157,7 +157,7 @@ dependencies = [
  "num_enum 0.7.3",
  "ruint2",
  "serde",
- "thiserror 1.0.63",
+ "thiserror 2.0.18",
  "tiny-keccak",
  "wasmparser 0.245.1",
 ]
