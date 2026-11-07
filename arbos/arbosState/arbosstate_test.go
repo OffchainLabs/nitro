@@ -196,3 +196,23 @@ func TestStorageSlots(t *testing.T) {
 		Fail(t, "page offset mismatch")
 	}
 }
+
+func BenchmarkOpenArbosStateParallel(b *testing.B) {
+	_, statedb := NewArbosMemoryBackedArbOSState()
+	if _, err := OpenArbosState(statedb, burn.NewSystemBurner(nil, false)); err != nil {
+		b.Fatal(err)
+	}
+	b.SetParallelism(16)
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		db := statedb.Copy()
+		burner := burn.NewSystemBurner(nil, false)
+		for pb.Next() {
+			if _, err := OpenArbosState(db, burner); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+}
