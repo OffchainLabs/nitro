@@ -296,7 +296,7 @@ func (h *L2Handle) parentChain() *ChainHandle {
 // drivesParent reports whether this node's waits mine parent-chain blocks,
 // because a follower with no feed reads only what the on-demand parent holds.
 func (h *L2Handle) drivesParent() bool {
-	return h.boot != nil && !h.boot.execCfg.Sequencer.Enable && len(h.boot.nodeCfg.Feed.Input.URL) == 0
+	return h.parentChainOnly || h.boot != nil && !h.boot.execCfg.Sequencer.Enable && len(h.boot.nodeCfg.Feed.Input.URL) == 0
 }
 
 func (h *L2Handle) parentDrive() func(ctx context.Context) error {

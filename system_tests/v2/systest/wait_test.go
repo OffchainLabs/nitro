@@ -230,3 +230,12 @@ func TestWaitForDelayedMessagesReadAndItsInboxEvent(t *testing.T) {
 		env.True(parent.Nonce.Uint64() < n, "the returned header isn't the first to read the message")
 	}, WithL1()))
 }
+
+func TestExternalParentChainOnlyFollowerDrivesItsParent(t *testing.T) {
+	if !(&L2Handle{parentChainOnly: true}).drivesParent() {
+		t.Fatal("drivesParent = false for an external ParentChainOnly follower, want true")
+	}
+	if (&L2Handle{}).drivesParent() {
+		t.Fatal("drivesParent = true for an external follower that reads a feed, want false")
+	}
+}
