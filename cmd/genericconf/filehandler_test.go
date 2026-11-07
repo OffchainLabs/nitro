@@ -175,8 +175,9 @@ func TestCrashOutputWrittenToLogFile(t *testing.T) {
 	}
 
 	logFile := filepath.Join(t.TempDir(), "node.log")
-	testBinary := os.Args[0]
-	cmd := exec.Command(testBinary, "-test.run=^TestCrashOutputWrittenToLogFile$") // #nosec G702
+	testBinary, err := os.Executable()
+	testhelpers.RequireImpl(t, err)
+	cmd := exec.Command(testBinary, "-test.run=^TestCrashOutputWrittenToLogFile$")
 	cmd.Env = append(os.Environ(), "TEST_CRASH_LOG_FILE="+logFile)
 	output, err := cmd.CombinedOutput()
 	if err == nil {
@@ -240,8 +241,9 @@ func TestCrashOutputReloadRearmsCrashFile(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	testBinary := os.Args[0]
-	cmd := exec.Command(testBinary, "-test.run=^TestCrashOutputReloadRearmsCrashFile$") // #nosec G702
+	testBinary, err := os.Executable()
+	testhelpers.RequireImpl(t, err)
+	cmd := exec.Command(testBinary, "-test.run=^TestCrashOutputReloadRearmsCrashFile$")
 	cmd.Env = append(os.Environ(), "TEST_REARM_DIR="+dir)
 	output, err := cmd.CombinedOutput()
 	if err == nil {
