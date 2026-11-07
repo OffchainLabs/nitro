@@ -69,14 +69,19 @@ func followerPins(spec Spec, fp followerParams) []pin {
 		get: func(c *NodeConfig) any { return c.Node.BatchPoster.Enable },
 	}, stakerPin(fp.spec.stakes)}
 	pins = append(pins, addressFilterPins(fp.spec)...)
-	if fp.spec.parentChainOnly {
-		pins = append(pins, pin{
-			field: "Node.Feed.Input.URL", role: "ParentChainOnly()",
-			fix: "Declare the follower without ParentChainOnly() to have it read a feed.",
-			get: func(c *NodeConfig) any { return slices.Clone(c.Node.Feed.Input.URL) },
-		})
-	}
+	pins = append(pins, parentChainOnlyPins(fp.spec)...)
 	return append(pins, validationPins(spec, fp.spec.validates, fp.spec.usesValnode())...)
+}
+
+func parentChainOnlyPins(ns nodeSpec) []pin {
+	if !ns.parentChainOnly {
+		return nil
+	}
+	return []pin{{
+		field: "Node.Feed.Input.URL", role: "ParentChainOnly()",
+		fix: "Declare the follower without ParentChainOnly() to have it read a feed.",
+		get: func(c *NodeConfig) any { return slices.Clone(c.Node.Feed.Input.URL) },
+	}}
 }
 
 func externalFollowerPins(spec Spec, fp followerParams) []pin {

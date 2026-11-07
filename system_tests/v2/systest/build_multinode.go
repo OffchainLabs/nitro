@@ -192,7 +192,7 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool, 
 // applyExternalFollowerHooks expects the caller to set any feed first, so a `Config` hook can
 // replace the feed URL.
 func applyExternalFollowerHooks(cfg *NodeConfig, env *Env, spec Spec, o overrides, fp followerParams) error {
-	if err := applyHooks(cfg, env, fp.name, nil, o.NodeConfig, nil); err != nil {
+	if err := applyHooks(cfg, env, fp.name, parentChainOnlyPins(fp.spec), o.NodeConfig, nil); err != nil {
 		return err
 	}
 	if err := applyHooks(cfg, env, fp.name, externalFollowerPins(spec, fp), nil, fp.spec.config); err != nil {
