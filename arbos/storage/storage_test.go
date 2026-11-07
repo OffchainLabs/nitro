@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
@@ -215,5 +216,34 @@ func TestSubStorageCachesOnlyStaticKeys(t *testing.T) {
 				t.Fatalf("%s via %s: storage key was added to the hash cache", c.name, constructor)
 			}
 		}
+	}
+}
+
+func TestMapAddressCachesOnlyLowPages(t *testing.T) {
+	s := NewMemoryBacked(burn.NewSystemBurner(nil, false))
+	s.hashCache = lru.NewCache[string, []byte](storageKeyCacheSize)
+	uncached := s.WithoutCache()
+	cacheSize := func() int { return s.hashCache.Len() }
+	check := func(key common.Hash) {
+		if got, want := s.GetStorageSlot(key), uncached.GetStorageSlot(key); got != want {
+			t.Fatalf("key %v maps to %v, want %v", key, got, want)
+		}
+	}
+	for _, offset := range []uint64{0, 255, 256, 600, 1023} {
+		check(util.UintToHash(offset))
+	}
+	if got := cacheSize(); got != staticPageCount {
+		t.Fatalf("cache holds %d pages, want %d", got, staticPageCount)
+	}
+	for _, key := range []common.Hash{
+		util.UintToHash(1024),
+		util.UintToHash(1 << 40),
+		common.HexToHash("0x0100000000000000000000000000000000000000000000000000000000000000"),
+		crypto.Keccak256Hash([]byte("transaction")),
+	} {
+		check(key)
+	}
+	if got := cacheSize(); got != staticPageCount {
+		t.Fatalf("cache holds %d pages after high pages, want %d", got, staticPageCount)
 	}
 }

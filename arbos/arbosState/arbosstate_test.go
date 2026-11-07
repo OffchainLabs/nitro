@@ -6,6 +6,7 @@ package arbosState
 import (
 	"bytes"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -14,10 +15,12 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/arbos/filteredTransactions"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/util/colors"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func TestStorageOpenFromEmpty(t *testing.T) {
@@ -215,4 +218,42 @@ func BenchmarkOpenArbosStateParallel(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestHashCacheDoesNotGrowWithDynamicKeys(t *testing.T) {
+	_, statedb := NewArbosMemoryBackedArbOSState()
+	burner := burn.NewSystemBurner(nil, false)
+	filtered := filteredTransactions.Open(statedb, burner)
+	blockNumber := uint64(0)
+	exercise := func(iterations int) {
+		for range iterations {
+			state, err := OpenArbosState(statedb, burner)
+			Require(t, err)
+			ticketID, address := testhelpers.RandomHash(), testhelpers.RandomAddress()
+			_, err = state.RetryableState().CreateRetryable(ticketID, 100, address, &address, big.NewInt(1), address, testhelpers.RandomSlice(100))
+			Require(t, err)
+			retryable, err := state.RetryableState().OpenRetryable(ticketID, 0)
+			Require(t, err)
+			_, err = retryable.CalculateTimeout()
+			Require(t, err)
+			Require(t, filtered.Add(ticketID))
+			filtered.IsFilteredFree(testhelpers.RandomHash())
+			_, err = state.AddressTable().Register(address)
+			Require(t, err)
+			_, err = state.ChainOwners().IsMember(testhelpers.RandomAddress())
+			Require(t, err)
+			blockNumber++
+			Require(t, state.Blockhashes().RecordNewL1Block(blockNumber, testhelpers.RandomHash(), state.ArbOSVersion()))
+		}
+	}
+	exercise(300)
+	warm := storage.HashCacheSize()
+	exercise(300)
+	if got := storage.HashCacheSize(); got != warm {
+		Fail(t, "hash cache grew from", warm, "to", got, "entries")
+	}
+	const staticKeyBudget = 128
+	if warm > staticKeyBudget {
+		Fail(t, "hash cache holds", warm, "entries, want at most", staticKeyBudget)
+	}
 }

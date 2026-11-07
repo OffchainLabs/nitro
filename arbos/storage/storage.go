@@ -70,6 +70,8 @@ const storageKeyCacheSize = 1024
 // Fixed subspace ids are at most one byte; dynamic ids (vector indices, addresses, hashes) are eight bytes or longer.
 const maxStaticSubStorageIDLength = 1
 
+const staticPageCount = 4
+
 var storageHashCache = lru.NewCache[string, []byte](storageKeyCacheSize)
 var cacheFullLogged atomic.Bool
 
@@ -125,10 +127,21 @@ func NewMemoryBackedStateDB() vm.StateDB {
 func (s *Storage) mapAddress(key common.Hash) common.Hash {
 	keyBytes := key.Bytes()
 	boundary := common.HashLength - 1
+	var pageHash []byte
+	if s.hashCache != nil && isStaticPage(key) {
+		pageHash = s.cachedKeccak(s.storageKey, keyBytes[:boundary])
+	} else {
+		pageHash = crypto.Keccak256(s.storageKey, keyBytes[:boundary])
+	}
 	mapped := make([]byte, 0, common.HashLength)
-	mapped = append(mapped, s.cachedKeccak(s.storageKey, keyBytes[:boundary])[:boundary]...)
+	mapped = append(mapped, pageHash[:boundary]...)
 	mapped = append(mapped, keyBytes[boundary])
 	return common.BytesToHash(mapped)
+}
+
+func isStaticPage(key common.Hash) bool {
+	const lastPageByte = common.HashLength - 2
+	return [lastPageByte]byte(key[:lastPageByte]) == [lastPageByte]byte{} && key[lastPageByte] < staticPageCount
 }
 
 func WriteCost(value common.Hash) uint64 {
@@ -258,6 +271,10 @@ func (s *Storage) deriveKey(parent *Storage, id []byte) {
 		return
 	}
 	s.storageKey = parent.cachedKeccak(parent.storageKey, id)
+}
+
+func HashCacheSize() int {
+	return storageHashCache.Len()
 }
 
 // Returns shallow copy of Storage that won't use storage key hash cache.
