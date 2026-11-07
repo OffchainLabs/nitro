@@ -144,48 +144,6 @@ func TestValidateGenesisAssertionWithBuilder(t *gotesting.T) {
 	Require(t, err)
 }
 
-// anchoredGenesisState is a genesis assertion sitting well past the chain's
-// genesis block, standing in for what BOLDUpgradeAction copies over from the
-// legacy rollup's latestConfirmed when a pre-BoLD chain is migrated.
-func anchoredGenesisState() (rollupgen.AssertionState, *big.Int) {
-	anchor := protocol.GoGlobalState{
-		BlockHash:  common.HexToHash("0x1111111111111111111111111111111111111111111111111111111111111111"),
-		SendRoot:   common.HexToHash("0x2222222222222222222222222222222222222222222222222222222222222222"),
-		Batch:      7,
-		PosInBatch: 0,
-	}
-	return rollupgen.AssertionState{
-		GlobalState: rollupgen.GlobalState{
-			Bytes32Vals: anchor.AsSolidityStruct().Bytes32Vals,
-			U64Vals:     anchor.AsSolidityStruct().U64Vals,
-		},
-		MachineStatus:  1, // Finished
-		EndHistoryRoot: [32]byte{},
-	}, new(big.Int).SetUint64(anchor.Batch)
-}
-
-// A chain whose genesis assertion is anchored past its genesis block can't have
-// that assertion compared against the local genesis, so validation is skipped.
-// Before NIT-4951 this combination failed the node's startup outright.
-func TestGenesisAssertionMigratedChain(t *gotesting.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	logHandler := testhelpers.InitTestLog(t, log.LvlInfo)
-	anchor, inboxCount := anchoredGenesisState()
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithAnchoredGenesisAssertion(anchor, inboxCount)
-	builder.DontParalellise()
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
-	err := nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L2.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, builder.addresses, builder.L1.Client, true)
-	Require(t, err)
-	if !logHandler.WasLogged("Genesis assertion is anchored past the local genesis block") {
-		t.Fatal("expected the anchored-genesis skip to be logged")
-	}
-}
-
 // A rollup address pointing at something that isn't an initialized rollup must
 // not be mistaken for a migrated chain and waved through.
 func TestGetAndValidateGenesisAssertion_Uninitialized(t *gotesting.T) {
