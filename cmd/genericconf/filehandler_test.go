@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,19 +24,13 @@ func pollLogMessagesFromJSONFile(t *testing.T, path string, expected []string) (
 	t.Helper()
 	var msgs []string
 	var err error
-Retry:
 	for i := 0; i < 30; i++ {
 		time.Sleep(20 * time.Millisecond)
 		msgs, err = readLogMessagesFromJSONFile(t, path)
 		if err != nil {
 			continue
 		}
-		if len(msgs) == len(expected) {
-			for i, m := range msgs {
-				if m != expected[i] { // #nosec G602
-					continue Retry
-				}
-			}
+		if slices.Equal(msgs, expected) {
 			return msgs, nil
 		}
 	}
