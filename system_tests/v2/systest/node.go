@@ -149,7 +149,8 @@ func ExpectsFatal() NodeOption {
 
 // ParentChainOnly makes a follower read only the parent chain. On arb-reth, the follower's blocks
 // are checked only by `WaitForFollowersSync` and, up to the last posted batch, after the scenario.
-// Followers only. Implies WithL1.
+// Followers only. Conflicts with `Sequences`, because a sequencing follower also gets messages
+// through the sequencer coordinator. Implies `WithL1`.
 func ParentChainOnly() NodeOption {
 	return func(s *nodeSpec) { setRole(&s.parentChainOnly, "ParentChainOnly") }
 }

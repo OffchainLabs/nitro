@@ -33,6 +33,7 @@ func TestNodeOptionPanics(t *testing.T) {
 		{"ExpectsFatal on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ExpectsFatal())}, "WithL3Follower takes only Config hooks"},
 		{"StartsLater on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(StartsLater())}, "WithL3Follower takes only Config hooks"},
 		{"ParentChainOnly on the sequencer", []TestOption{WithSequencer(ParentChainOnly())}, "ParentChainOnly is for followers"},
+		{"ParentChainOnly with Sequences", []TestOption{WithL1(), WithFollower(Sequences(), ParentChainOnly())}, "Sequences conflicts with ParentChainOnly"},
 		{"ParentChainOnly on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ParentChainOnly())}, "WithL3Follower takes only Config hooks"},
 	}
 	for _, c := range cases {

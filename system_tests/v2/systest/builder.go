@@ -153,6 +153,9 @@ func (b *builder) validate() {
 		if f.sequences && f.execClientOnly {
 			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
+		if f.sequences && f.parentChainOnly {
+			panic("systest: Sequences conflicts with ParentChainOnly, because a sequencing follower also gets messages through the sequencer coordinator")
+		}
 	}
 	if b.validates() && slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.expectsFatal }) {
 		panic("systest: ExpectsFatal conflicts with Validates and Stakes on any node, because the checks after the scenario need every node running")
