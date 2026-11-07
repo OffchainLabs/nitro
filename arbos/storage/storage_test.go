@@ -4,6 +4,7 @@ package storage
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/crypto"
 
@@ -167,5 +169,51 @@ func TestMapAddressCache(t *testing.T) {
 	wg.Wait()
 	if len(errs) > 0 {
 		t.Fatal(<-errs)
+	}
+}
+
+func TestSubStorageCachesOnlyStaticKeys(t *testing.T) {
+	root := NewMemoryBacked(burn.NewSystemBurner(nil, false))
+	root.hashCache = lru.NewCache[string, []byte](storageKeyCacheSize)
+	ticketID := common.HexToHash("0x2a").Bytes()
+	cases := []struct {
+		name   string
+		parent *Storage
+		id     []byte
+		static bool
+	}{
+		{"one byte id", root, []byte{1}, true},
+		{"empty id", root, nil, true},
+		{"two byte id", root, []byte{1, 2}, false},
+		{"vector index", root, binary.BigEndian.AppendUint64(nil, 5), false},
+		{"ticket id", root, ticketID, false},
+		{"address id", root, common.HexToAddress("0x01").Bytes(), false},
+		{"child of ticket", root.OpenSubStorage(ticketID), []byte{1}, false},
+		{"child of uncached static", root.WithoutCache(), []byte{1}, true},
+	}
+	constructors := map[string]func(*Storage, []byte) *Storage{
+		"OpenCachedSubStorage": (*Storage).OpenCachedSubStorage,
+		"OpenSubStorage":       (*Storage).OpenSubStorage,
+	}
+	for _, c := range cases {
+		wantInCache := c.static && c.parent.hashCache != nil
+		for constructor, open := range constructors {
+			root.hashCache = lru.NewCache[string, []byte](storageKeyCacheSize)
+			child := open(c.parent, c.id)
+			if !bytes.Equal(child.storageKey, crypto.Keccak256(c.parent.storageKey, c.id)) {
+				t.Fatalf("%s via %s: wrong storage key", c.name, constructor)
+			}
+			wantsCache := c.static && constructor == "OpenCachedSubStorage"
+			if usesCache := child.hashCache != nil; usesCache != wantsCache {
+				t.Fatalf("%s via %s: uses hash cache = %v, want %v", c.name, constructor, usesCache, wantsCache)
+			}
+			cachedKey, inCache := root.hashCache.Peek(string(c.parent.storageKey) + string(c.id))
+			if inCache != wantInCache || (inCache && &cachedKey[0] != &child.storageKey[0]) {
+				t.Fatalf("%s via %s: storage key taken from the hash cache = %v, want %v", c.name, constructor, inCache, wantInCache)
+			}
+			if !wantInCache && root.hashCache.Len() != 0 {
+				t.Fatalf("%s via %s: storage key was added to the hash cache", c.name, constructor)
+			}
+		}
 	}
 }

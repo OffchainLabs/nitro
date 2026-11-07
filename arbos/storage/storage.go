@@ -55,6 +55,9 @@ type Storage struct {
 	storageKey []byte
 	burner     burn.Burner
 	hashCache  *lru.Cache[string, []byte]
+	// A static storage's key is fixed by code, not by chain data or calls. Only static storages
+	// may use the hash cache, which is sized for a small fixed set of keys.
+	static bool
 }
 
 const StorageReadCost = params.SloadGasEIP2200
@@ -63,6 +66,9 @@ const StorageWriteZeroCost = params.SstoreResetGasEIP2200
 const StorageCodeHashCost = params.ColdAccountAccessCostEIP2929
 
 const storageKeyCacheSize = 1024
+
+// Fixed subspace ids are at most one byte; dynamic ids (vector indices, addresses, hashes) are eight bytes or longer.
+const maxStaticSubStorageIDLength = 1
 
 var storageHashCache = lru.NewCache[string, []byte](storageKeyCacheSize)
 var cacheFullLogged atomic.Bool
@@ -76,6 +82,7 @@ func KVStorage(statedb vm.StateDB, burner burn.Burner, account common.Address) *
 		storageKey: []byte{},
 		burner:     burner,
 		hashCache:  storageHashCache,
+		static:     true,
 	}
 }
 
@@ -232,22 +239,25 @@ func (s *Storage) Swap(key common.Hash, newValue common.Hash) (common.Hash, erro
 }
 
 func (s *Storage) OpenCachedSubStorage(id []byte) *Storage {
-	return &Storage{
-		account:    s.account,
-		db:         s.db,
-		storageKey: s.cachedKeccak(s.storageKey, id),
-		burner:     s.burner,
-		hashCache:  storageHashCache,
-	}
+	child := &Storage{account: s.account, db: s.db, burner: s.burner, hashCache: storageHashCache}
+	child.deriveKey(s, id)
+	return child
 }
+
 func (s *Storage) OpenSubStorage(id []byte) *Storage {
-	return &Storage{
-		account:    s.account,
-		db:         s.db,
-		storageKey: s.cachedKeccak(s.storageKey, id),
-		burner:     s.burner,
-		hashCache:  nil,
+	child := &Storage{account: s.account, db: s.db, burner: s.burner}
+	child.deriveKey(s, id)
+	return child
+}
+
+func (s *Storage) deriveKey(parent *Storage, id []byte) {
+	s.static = parent.static && len(id) <= maxStaticSubStorageIDLength
+	if !s.static {
+		s.hashCache = nil
+		s.storageKey = crypto.Keccak256(parent.storageKey, id)
+		return
 	}
+	s.storageKey = parent.cachedKeccak(parent.storageKey, id)
 }
 
 // Returns shallow copy of Storage that won't use storage key hash cache.
@@ -259,6 +269,7 @@ func (s *Storage) WithoutCache() *Storage {
 		storageKey: s.storageKey,
 		burner:     s.burner,
 		hashCache:  nil,
+		static:     s.static,
 	}
 }
 
