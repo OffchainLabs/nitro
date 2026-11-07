@@ -4,6 +4,7 @@
 package storage
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
 	"math"
@@ -101,7 +102,8 @@ func (c *hashCache) keccak(data ...[]byte) []byte {
 	if hash, ok := entries[string(key)]; ok {
 		return hash
 	}
-	hash := crypto.Keccak256(data...)
+	// Hashing data directly would make every caller's slices escape, so even a hit would allocate.
+	hash := crypto.Keccak256(bytes.Clone(key))
 	if len(entries) >= c.capacity {
 		return hash
 	}
@@ -180,7 +182,9 @@ func (s *Storage) mapAddress(key common.Hash) common.Hash {
 	if s.hashCache != nil && isStaticPage(key) {
 		pageHash = s.hashCache.keccak(s.storageKey, keyBytes[:boundary])
 	} else {
-		pageHash = crypto.Keccak256(s.storageKey, keyBytes[:boundary])
+		// Hashing a copy keeps key on the stack, so a cache hit does not allocate.
+		page := key
+		pageHash = crypto.Keccak256(s.storageKey, page[:boundary])
 	}
 	mapped := make([]byte, 0, common.HashLength)
 	mapped = append(mapped, pageHash[:boundary]...)

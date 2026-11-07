@@ -317,12 +317,17 @@ func TestHashCacheLongKeys(t *testing.T) {
 }
 
 func TestHashCacheHitDoesNotAllocate(t *testing.T) {
-	s := NewMemoryBacked(burn.NewSystemBurner(nil, false))
-	s.hashCache = newHashCache(storageKeyCacheSize)
-	storageKey := crypto.Keccak256([]byte("subspace"))
-	page := make([]byte, 31)
-	s.cachedKeccak(storageKey, page)
-	if allocs := testing.AllocsPerRun(100, func() { s.cachedKeccak(storageKey, page) }); allocs != 0 {
-		t.Fatalf("cache hit made %v allocations, want 0", allocs)
+	root := NewMemoryBacked(burn.NewSystemBurner(nil, false))
+	root.hashCache = newHashCache(storageKeyCacheSize)
+	id := []byte{1}
+	slot := util.UintToHash(3)
+	for name, lookup := range map[string]func(){
+		"root slot":  func() { root.GetStorageSlot(slot) },
+		"child slot": func() { root.OpenCachedSubStorage(id).GetStorageSlot(slot) },
+	} {
+		lookup()
+		if allocs := testing.AllocsPerRun(100, lookup); allocs != 0 {
+			t.Fatalf("%s: cache hit made %v allocations, want 0", name, allocs)
+		}
 	}
 }
