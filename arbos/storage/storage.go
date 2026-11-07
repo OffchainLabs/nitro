@@ -4,14 +4,15 @@
 package storage
 
 import (
-	"bytes"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/lru"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/tracing"
@@ -54,9 +55,9 @@ type Storage struct {
 	db         vm.StateDB
 	storageKey []byte
 	burner     burn.Burner
-	hashCache  *lru.Cache[string, []byte]
+	hashCache  *hashCache
 	// A static storage's key is fixed by code, not by chain data or calls. Only static storages
-	// may use the hash cache, which is sized for a small fixed set of keys.
+	// may use the hash cache, since every insert copies the whole cache.
 	static bool
 }
 
@@ -67,13 +68,61 @@ const StorageCodeHashCost = params.ColdAccountAccessCostEIP2929
 
 const storageKeyCacheSize = 1024
 
+const stackKeyLength = 96
+
 // Fixed subspace ids are at most one byte; dynamic ids (vector indices, addresses, hashes) are eight bytes or longer.
 const maxStaticSubStorageIDLength = 1
 
 const staticPageCount = 4
 
-var storageHashCache = lru.NewCache[string, []byte](storageKeyCacheSize)
-var cacheFullLogged atomic.Bool
+var storageHashCache = newHashCache(storageKeyCacheSize)
+
+// Readers use the map without the mutex, so a stored map is never modified; an insert stores a
+// modified copy.
+type hashCache struct {
+	entries  atomic.Pointer[map[string][]byte]
+	capacity int
+	mutex    sync.Mutex
+}
+
+func newHashCache(capacity int) *hashCache {
+	cache := &hashCache{capacity: capacity}
+	cache.entries.Store(&map[string][]byte{})
+	return cache
+}
+
+func (c *hashCache) keccak(data ...[]byte) []byte {
+	var buffer [stackKeyLength]byte
+	key := buffer[:0]
+	for _, chunk := range data {
+		key = append(key, chunk...)
+	}
+	entries := *c.entries.Load()
+	if hash, ok := entries[string(key)]; ok {
+		return hash
+	}
+	hash := crypto.Keccak256(data...)
+	if len(entries) >= c.capacity {
+		return hash
+	}
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	current := *c.entries.Load()
+	if existing, ok := current[string(key)]; ok {
+		return existing
+	}
+	if len(current) >= c.capacity {
+		return hash
+	}
+	next := make(map[string][]byte, len(current)+1)
+	maps.Copy(next, current)
+	next[string(key)] = hash
+	c.entries.Store(&next)
+	if len(next) == c.capacity {
+		log.Warn("Storage hash cache is full, new storage keys will not be cached", "capacity", c.capacity, "lastKey", hexutil.Encode(key))
+	}
+	return hash
+}
 
 // KVStorage uses a Geth database to create an evm key-value store for an arbitrary account.
 func KVStorage(statedb vm.StateDB, burner burn.Burner, account common.Address) *Storage {
@@ -129,7 +178,7 @@ func (s *Storage) mapAddress(key common.Hash) common.Hash {
 	boundary := common.HashLength - 1
 	var pageHash []byte
 	if s.hashCache != nil && isStaticPage(key) {
-		pageHash = s.cachedKeccak(s.storageKey, keyBytes[:boundary])
+		pageHash = s.hashCache.keccak(s.storageKey, keyBytes[:boundary])
 	} else {
 		pageHash = crypto.Keccak256(s.storageKey, keyBytes[:boundary])
 	}
@@ -274,7 +323,7 @@ func (s *Storage) deriveKey(parent *Storage, id []byte) {
 }
 
 func HashCacheSize() int {
-	return storageHashCache.Len()
+	return len(*storageHashCache.entries.Load())
 }
 
 // Returns shallow copy of Storage that won't use storage key hash cache.
@@ -390,24 +439,13 @@ func (s *Storage) KeccakHash(data ...[]byte) (common.Hash, error) {
 }
 
 // Returns crypto.Keccak256 result for the given data
-// If available the result is taken from hash cache
-// otherwise crypto.Keccak256 is executed and its result is added to the cache and returned
-// note: the method doesn't burn gas, as it's only intended for generating storage subspace keys and mapping slot addresses
-// note: returned slice is not thread-safe
+// note: the method doesn't burn gas, as it's only intended for generating storage subspace keys
+// note: the returned slice is shared through the cache and must not be modified
 func (s *Storage) cachedKeccak(data ...[]byte) []byte {
 	if s.hashCache == nil {
 		return crypto.Keccak256(data...)
 	}
-	keyString := string(bytes.Join(data, []byte{}))
-	if hash, wasCached := s.hashCache.Get(keyString); wasCached {
-		return hash
-	}
-	hash := crypto.Keccak256(data...)
-	evicted := s.hashCache.Add(keyString, hash)
-	if evicted && cacheFullLogged.CompareAndSwap(false, true) {
-		log.Warn("Hash cache full, we didn't expect that. Some non-static storage keys may fill up the cache.")
-	}
-	return hash
+	return s.hashCache.keccak(data...)
 }
 
 type StorageSlot struct {
