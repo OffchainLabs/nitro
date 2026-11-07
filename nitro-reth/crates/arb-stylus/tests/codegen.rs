@@ -9,7 +9,7 @@
 //!   * `call_indirect` through a function table
 //!   * round-trip serialize/deserialize (cache path correctness)
 //!   * multiple user-declared globals (init order + non-clobbering)
-//!   * activation parity via `nitro_prover`
+//!   * activation parity via `prover`
 //!
 //! If any of these fail, we have a smoking gun for a Stylus divergence
 //! that would otherwise only surface during a multi-million-block sync.
@@ -293,9 +293,9 @@ fn user_globals_initialize_correctly_and_are_not_clobbered_by_meter() {
     assert!(instance.exports.get_global("stylus_stack_left").is_ok());
 }
 
-// ── Test 7: activation parity via nitro_prover ─────────────────────
+// ── Test 7: activation parity via prover ─────────────────────
 //
-// Our `activate_program` delegates to `nitro_prover::machine::Module::activate`,
+// Our `activate_program` delegates to `prover::machine::Module::activate`,
 // so this is a regression detector: if the upstream changes anything about
 // how it computes init_gas / cached_init_gas / footprint / asm_estimate /
 // module_hash for a known-input WASM, this test breaks loudly with a one-line

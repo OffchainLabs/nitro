@@ -120,7 +120,7 @@ func testRunProgramLogs(env *systest.Env) {
 		return trace.Logs
 	}
 	encode := func(topics []common.Hash, data []byte) []byte {
-		args := []byte{byte(len(topics))}
+		args := []byte{byte(len(topics))} // #nosec G115
 		for _, topic := range topics {
 			args = append(args, topic[:]...)
 		}

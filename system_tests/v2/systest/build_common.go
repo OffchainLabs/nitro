@@ -217,9 +217,7 @@ func chainConfigForSpec(spec Spec) *params.ChainConfig {
 // stackConfigForSpec builds the L2 geth stack config for a spec.
 func stackConfigForSpec(t *testing.T, spec Spec) *node.Config {
 	cfg := testhelpers.CreateStackConfigForTest(t.TempDir())
-	if spec.DBEngine.IsSome() {
-		cfg.DBEngine = string(spec.DBEngine.Unwrap())
-	}
+	cfg.DBEngine = string(spec.DBEngine.UnwrapOr(DBEngineInMemory))
 	// When the spec opts in, enable HTTP + WS endpoints on auto-assigned ports
 	// so tests can dial them via L2Handle.HTTPClient / WSClient. overrides can override.
 	if spec.ExposeRPC {

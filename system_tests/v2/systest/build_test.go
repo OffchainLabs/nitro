@@ -23,6 +23,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/yulgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
@@ -78,16 +79,18 @@ func TestNewL2InfoFundsGenesisAccounts(t *testing.T) {
 }
 
 func TestStackConfigForSpec(t *testing.T) {
+	saved := *testflag.DatabaseEngineFlag
+	t.Cleanup(func() { *testflag.DatabaseEngineFlag = saved })
+	*testflag.DatabaseEngineFlag = string(DBEnginePebble)
 	def := stackConfigForSpec(t, Spec{})
 	if def.HTTPHost != "" || def.WSHost != "" {
 		t.Fatalf("hosts must stay unset without ExposeRPC: %q %q", def.HTTPHost, def.WSHost)
 	}
-	engine := DBEnginePebble
-	if def.DBEngine == string(engine) {
-		engine = DBEngineLevelDB
+	if def.DBEngine != string(DBEngineInMemory) {
+		t.Fatalf("unpinned db engine with --test_database_engine=pebble: got %q, want %q", def.DBEngine, DBEngineInMemory)
 	}
-	if got := stackConfigForSpec(t, Spec{DBEngine: containers.Some(engine)}).DBEngine; got != string(engine) {
-		t.Fatalf("pinned db engine: got %q, want %q", got, engine)
+	if got := stackConfigForSpec(t, Spec{DBEngine: containers.Some(DBEngineLevelDB)}).DBEngine; got != string(DBEngineLevelDB) {
+		t.Fatalf("pinned db engine: got %q, want %q", got, DBEngineLevelDB)
 	}
 	rpc := stackConfigForSpec(t, Spec{ExposeRPC: true})
 	if rpc.HTTPHost != "127.0.0.1" || rpc.WSHost != "127.0.0.1" {

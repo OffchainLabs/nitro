@@ -264,7 +264,7 @@ func subscribeHeads(ctx context.Context, client *ethclient.Client) (<-chan struc
 				case signal <- struct{}{}:
 				default:
 				}
-			case <-sub.Err():
+			case <-sub.Err(): //nolint:errcheck // the wait falls back to its backoff
 				return
 			case <-done:
 				return
