@@ -352,12 +352,12 @@ func (e *Env) ChainConfig() *params.ChainConfig {
 	return cloneConfig(e.L2.boot.chainCfg)
 }
 
-// WaitForFollowersSync blocks until every follower catches up to the sequencer, a ParentChainOnly
-// follower only to the last posted batch. Fails the test if there is no follower.
+// WaitForFollowersSync blocks until every follower catches up to the sequencer.
+// Fails the test if there is no follower.
 func (e *Env) WaitForFollowersSync() {
 	e.t.Helper()
 	e.requireFollower()
-	e.Require(e.waitFollowersSynced())
+	e.Require(e.waitFollowersReach(false))
 }
 
 // requireFollower fails the scenario if it has no follower node.
@@ -370,10 +370,15 @@ func (e *Env) requireFollower() {
 	e.NotEmpty(e.L2Followers, msg)
 }
 
-// waitFollowersSynced blocks until every follower executes the sequencer's
-// reachable message count and agrees on the header at that height, mining an
-// L1 block while behind so batches post and heads advance.
+// waitFollowersSynced is the check after the scenario. It waits for a ParentChainOnly follower only
+// up to the last posted batch, because a scenario can leave messages unposted.
 func (e *Env) waitFollowersSynced() error {
+	return e.waitFollowersReach(true)
+}
+
+// waitFollowersReach blocks until every follower executes the sequencer's reachable message count
+// and agrees with it on the header there, mining L1 blocks while one is behind so batches post.
+func (e *Env) waitFollowersReach(parentChainOnlyToPosted bool) error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
@@ -384,7 +389,7 @@ func (e *Env) waitFollowersSynced() error {
 	postedTarget := sync.OnceValues(func() (arbutil.MessageIndex, error) { return e.postedTarget(seqTarget) })
 	for _, f := range e.L2Followers {
 		target := seqTarget
-		if f.parentChainOnly {
+		if f.parentChainOnly && parentChainOnlyToPosted {
 			if target, err = postedTarget(); err != nil {
 				return err
 			}
