@@ -1,6 +1,6 @@
 [package]
 name = "arb-rpc"
-authors.workspace = true
+authors = ["0xBloctopus", "Offchain Labs"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

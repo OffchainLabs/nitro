@@ -19,11 +19,13 @@ func init() {
 	systest.Test(testRunAddressFilterWithFilteredEvents, systest.WithAddressFilter(), withTransferEventRules)
 }
 
+const transferEvent = "Transfer(address,address,uint256)"
+
 // withTransferEventRules filters the ERC-20 and ERC-1155 transfer events by
 // the addresses in their topics.
 var withTransferEventRules = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
 	c.Exec.TransactionFiltering.EventFilter.Rules = []eventfilter.EventRule{
-		transferEventRule("Transfer(address,address,uint256)", 1, 2),
+		transferEventRule(transferEvent, 1, 2),
 		transferEventRule("TransferSingle(address,address,address,uint256,uint256)", 2, 3),
 		transferEventRule("TransferBatch(address,address,address,uint256[],uint256[])", 2, 3),
 	}

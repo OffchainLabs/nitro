@@ -200,7 +200,7 @@ func PublicKeyToBytes(pub PublicKey) []byte {
 	if len(sigBytes) > 255 {
 		panic("validity proof too large to serialize")
 	}
-	return append(append([]byte{byte(len(sigBytes))}, sigBytes...), keyBytes...)
+	return append(append([]byte{byte(len(sigBytes))}, sigBytes...), keyBytes...) // #nosec G115
 }
 
 func PublicKeyFromBytes(in []byte, trustedSource bool) (PublicKey, error) {

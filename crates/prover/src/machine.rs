@@ -1950,8 +1950,7 @@ impl Machine {
         assert_eq!(self.modules.len(), new_state.modules.len());
 
         // Start mutating the machine. We must not return an error past this point.
-        for (module, new_module_state) in self.modules.iter_mut().zip(new_state.modules.into_iter())
-        {
+        for (module, new_module_state) in self.modules.iter_mut().zip(new_state.modules) {
             module.globals = new_module_state.globals.into_owned();
             module.memory = new_module_state.memory.into_owned();
         }

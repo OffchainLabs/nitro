@@ -33,9 +33,9 @@ To sync from a snapshot instead of from genesis, see [Snapshots](https://arbreth
 
 ### Build from Source
 
-**Requirements:** Rust 1.95+, clang, cmake
+**Requirements:** Rust 1.99+, clang, cmake
 
-The build scripts pull C and contract sources from git submodules, so fetch them first or the build fails:
+The build scripts pull C and contract sources from git submodules, so fetch them first or the build fails. Run these from the repository root:
 
 ```bash
 git submodule update --init --recursive
@@ -46,7 +46,7 @@ Run the node:
 
 ```bash
 ./target/release/arb-reth node \
-  --chain=genesis/arbitrum-sepolia.json \
+  --chain=nitro-reth/genesis/arbitrum-sepolia.json \
   --datadir=/path/to/data \
   --http \
   --http.addr=0.0.0.0 \
@@ -92,10 +92,10 @@ All crates integrate with the reth ecosystem through its standard traits and can
 ## Contributing
 
 ```bash
-git clone --recurse-submodules https://github.com/OffchainLabs/arbitrum-reth.git
-cd arbitrum-reth
-cargo check
-cargo test
+git clone --recurse-submodules https://github.com/OffchainLabs/nitro.git
+cd nitro
+cargo check -p 'arb-*' -p 'arbos*' -p 'mel-*'
+cargo test -p 'arb-*' -p 'arbos*' -p 'mel-*'
 ```
 
 Please open an issue before starting work on larger changes.

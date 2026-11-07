@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::B256;
 use arbos::programs::types::{ActivationResult, EvmData, ProgParams};
-use nitro_arbutil::evm::{
+use arbutil::evm::{
     api::{DataReader, EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas, VecReader},
     req::RequestHandler,
     user::{UserOutcome, UserOutcomeKind},

@@ -73,6 +73,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s 
 COPY ./Makefile ./
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY nitro-reth/ nitro-reth/
 COPY brotli brotli
 COPY scripts/build-brotli.sh scripts/
 COPY scripts/remove_reference_types.sh scripts/
@@ -124,7 +125,7 @@ RUN PATH="$PATH:/usr/local/go/bin" NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-wa
 
 # rust-toolchain.toml picks the Rust toolchain. A rust: tag at any other version
 # makes rustup download a second toolchain.
-FROM rust:1.93.0-slim-bookworm AS prover-header-builder
+FROM rust:1.99.1-slim-bookworm AS prover-header-builder
 WORKDIR /workspace
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install
@@ -138,6 +139,7 @@ RUN CBINDGEN_VERSION=$(/versions/scripts/read-version.sh CBINDGEN_VERSION) && \
 COPY Cargo.* ./
 COPY ./Makefile ./
 COPY crates/ crates/
+COPY nitro-reth/ nitro-reth/
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
 COPY brotli brotli
@@ -147,7 +149,7 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-prover-header
 FROM scratch AS prover-header-export
 COPY --from=prover-header-builder /workspace/target/include/ /include/
 
-FROM rust:1.93.0-slim-bookworm AS prover-builder
+FROM rust:1.99.1-slim-bookworm AS prover-builder
 WORKDIR /workspace
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install
@@ -161,6 +163,7 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
 COPY --from=brotli-library-export / target/
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY nitro-reth/ nitro-reth/
 COPY ./Makefile ./
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
@@ -235,7 +238,7 @@ RUN ./download-machine.sh consensus-v51.1 0xc2c02df561d4afaf9a1d6785f70098ec3874
 RUN ./download-machine.sh consensus-v61 0xc10cd7ec6acaf1c441a3f6bd0900ad20f15855ba775a96f1939118cbc629dc97
 
 # Factored out of node-builder so the stripped variant doesn't depend on it.
-FROM golang:1.25-bookworm AS node-builder-base
+FROM golang:1.27.3-bookworm AS node-builder-base
 WORKDIR /workspace
 ARG tag=""
 ARG branch=""
@@ -432,7 +435,7 @@ USER user
 #   Rust: [profile.stripped] in arbitrator/Cargo.toml (strip = symbols)
 # ---------------------------------------------------------------------------
 
-FROM rust:1.93.0-slim-bookworm AS prover-builder-stripped
+FROM rust:1.99.1-slim-bookworm AS prover-builder-stripped
 WORKDIR /workspace
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install
@@ -446,6 +449,7 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
 COPY --from=brotli-library-export / target/
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY nitro-reth/ nitro-reth/
 COPY ./Makefile ./
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/

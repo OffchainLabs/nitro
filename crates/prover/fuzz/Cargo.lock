@@ -114,7 +114,7 @@ dependencies = [
  "num_enum",
  "ruint2",
  "serde",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tiny-keccak",
  "wasmparser 0.245.1",
 ]
@@ -1065,10 +1065,11 @@ dependencies = [
 
 [[package]]
 name = "eyre"
-version = "0.6.8"
+version = "0.6.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c2b6b5a29c02cdc822728b7d7b8ae1bab3e3b05d44522770ddd49722eeac7eb"
+checksum = "c08309dbcc659c5549a24ddb9b27027640641b282ef5768267c7e675558986a3"
 dependencies = [
+ "autocfg",
  "indenter",
  "once_cell",
 ]

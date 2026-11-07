@@ -1,6 +1,6 @@
 [package]
 name = "arbos"
-authors.workspace = true
+authors = ["0xBloctopus", "Offchain Labs"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -35,7 +35,7 @@ serde_json = { workspace = true }
 workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-nitro-brotli = { workspace = true, features = ["link"] }
+brotli = { workspace = true, features = ["link"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-nitro-brotli = { workspace = true }
+brotli = { workspace = true }

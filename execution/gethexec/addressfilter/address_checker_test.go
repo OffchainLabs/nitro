@@ -152,7 +152,7 @@ func TestHashedAddressCheckerHeavy(t *testing.T) {
 				if i%10 == 0 {
 					state.TouchAddress(&filter.FilteredAddressWithReason{Address: filteredAddrs[i%filteredCount], FilterReason: filter.FilterReason{Reason: filter.ReasonFrom, EventRuleMatch: nil}})
 				} else {
-					addr := common.BytesToAddress([]byte{byte(200 + i*tx)})
+					addr := common.BytesToAddress([]byte{byte(200 + i*tx)}) // #nosec G115
 					state.TouchAddress(&filter.FilteredAddressWithReason{Address: addr, FilterReason: filter.FilterReason{Reason: filter.ReasonFrom, EventRuleMatch: nil}})
 				}
 			}
@@ -240,7 +240,7 @@ func TestHashedAddressCheckerSaturatedQueue(t *testing.T) {
 				if tx%2 == 0 && i == touchesPerTx/2 {
 					touch(state, addrFiltered)
 				} else {
-					touch(state, common.BytesToAddress([]byte{0xbe, byte(tx), byte(i)}))
+					touch(state, common.BytesToAddress([]byte{0xbe, byte(tx), byte(i)})) // #nosec G115
 				}
 			}
 			filtered, records, ok := isFilteredWithin(t, state, 10*time.Second)

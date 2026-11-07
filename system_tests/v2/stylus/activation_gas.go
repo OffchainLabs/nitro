@@ -75,7 +75,7 @@ func deployUnactivatedWithDictionary(env *systest.Env, file string, dict arbcomp
 	env.Require(err)
 	compressed, err := arbcompress.Compress(wasm, arbcompress.LEVEL_WELL, dict)
 	env.Require(err)
-	return env.L2.DeployCode("Owner", append(state.NewStylusPrefix(byte(dict)), compressed...))
+	return env.L2.DeployCode("Owner", append(state.NewStylusPrefix(byte(dict)), compressed...)) // #nosec G115
 }
 
 func bindActivationGas(env *systest.Env) (*precompilesgen.ArbOwner, *precompilesgen.ArbWasm) {

@@ -8,14 +8,14 @@
 //! their inputs as arguments and never pull data through it.
 
 use alloy_primitives::{Address, B256};
-use nitro_arbutil::{Bytes20, Bytes32};
+use arbutil::{Bytes20, Bytes32};
 
 #[cfg(target_family = "wasm")]
 mod host;
 
+pub use arbutil::PreimageType;
 #[cfg(target_family = "wasm")]
 pub use host::HostOracle;
-pub use nitro_arbutil::PreimageType;
 
 /// What the arbitrator serves for a parent-chain input the host never set.
 pub const ABSENT_INPUT: B256 = B256::repeat_byte(0xff);

@@ -1,6 +1,6 @@
 [package]
 name = "arb-stylus"
-authors.workspace = true
+authors = ["0xBloctopus", "Offchain Labs"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -14,22 +14,22 @@ arb-primitives = { workspace = true }
 arbos = { workspace = true }
 eyre = { workspace = true }
 lazy_static = { workspace = true }
-nitro-arbutil = { workspace = true }
+arbutil = { workspace = true }
 parking_lot = { workspace = true }
 revm = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-nitro-brotli = { workspace = true, features = ["link"] }
-nitro-prover = { workspace = true, features = ["native"] }
+brotli = { workspace = true, features = ["link"] }
+prover = { workspace = true, features = ["native"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 wasmer-compiler = { workspace = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-nitro-brotli = { workspace = true }
+brotli = { workspace = true }
 
 [build-dependencies]
 cc = { workspace = true }

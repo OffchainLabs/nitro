@@ -1,0 +1,183 @@
+---
+name: nitro-reth-bench
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request:
+    paths:
+      - .github/workflows/nitro-reth-bench.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'pull_request' ||
+    github.event.comment.body == '/bench' || startsWith(github.event.comment.body, '/bench ')) &&
+    format('bench-pr-{0}', github.event.issue.number || github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  SETUP: nitro-reth-bench-synthetic
+  MANIFESTS: >-
+    nitro-reth/bench/corpus/synthetic/thousand-tx-block/short.json
+    nitro-reth/bench/corpus/synthetic/max-calldata/short.json
+    nitro-reth/bench/corpus/synthetic/precompile-fanout/short.json
+    nitro-reth/bench/corpus/synthetic/stylus-deep-call-stack/short.json
+    nitro-reth/bench/corpus/synthetic/stylus-cold-cache/short.json
+    nitro-reth/bench/corpus/synthetic/retryable-timeout-sweep/short.json
+  BUCKET: nitro-reth-bench
+
+jobs:
+  request:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event.issue.pull_request &&
+       (github.event.comment.body == '/bench' || startsWith(github.event.comment.body, '/bench ')) &&
+       contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: read
+    outputs:
+      ref: ${{ steps.pr.outputs.ref }}
+      number: ${{ steps.pr.outputs.number }}
+      fork: ${{ steps.pr.outputs.fork }}
+    steps:
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          pr=$(gh pr view "$NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid,isCrossRepository)
+          echo "ref=$(jq -r .headRefOid <<<"$pr")" >> "$GITHUB_OUTPUT"
+          echo "fork=$(jq -r .isCrossRepository <<<"$pr")" >> "$GITHUB_OUTPUT"
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'issue_comment' && steps.pr.outputs.fork == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/issues/comments/${{ github.event.comment.id }}/reactions" -f content=eyes
+
+  build:
+    needs: request
+    if: needs.request.outputs.fork == 'false'
+    uses: ./.github/workflows/_nitro-reth-build-release.yml
+    with:
+      ref: ${{ needs.request.outputs.ref }}
+      include-bench-driver: true
+      artifact-name: bench-binaries
+    secrets: inherit
+
+  synthetic:
+    needs: [request, build]
+    runs-on: [self-hosted, nitro-reth-bench-synthetic]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.request.outputs.ref }}
+      - name: Remove leftover bench containers
+        run: docker ps -aq --filter name=bench- | xargs -r docker rm -f
+      - uses: actions/download-artifact@v8
+        with:
+          name: bench-binaries
+          path: target/release
+      - run: chmod +x target/release/arb-reth target/release/arbreth-bench
+      - name: Bench
+        env:
+          REF: ${{ needs.request.outputs.ref }}
+        run: |
+          mkdir -p tmp
+          synthetic=""
+          for manifest in $MANIFESTS; do
+            synthetic="$synthetic --synthetic $manifest"
+          done
+          docker run --rm --name "bench-$GITHUB_RUN_ID" \
+            -v "$GITHUB_WORKSPACE:/w" -w /w -e TMPDIR=/w/tmp ubuntu:24.04 \
+            target/release/arbreth-bench bench --commit "$REF" --setup "$SETUP" -k 3 $synthetic \
+              --arbreth-binary target/release/arb-reth --genesis nitro-reth/genesis/arbitrum-sepolia.json \
+              --out record.json --report report.md
+      - name: Compare against the baseline
+        run: |
+          key="baselines/$SETUP/latest.json"
+          if head=$(aws s3api head-object --bucket "$BUCKET" --key "$key" 2>&1); then
+            aws s3 cp "s3://$BUCKET/$key" latest.json
+            docker run --rm --name "bench-$GITHUB_RUN_ID" \
+              -v "$GITHUB_WORKSPACE:/w" -w /w ubuntu:24.04 \
+              target/release/arbreth-bench bench-compare latest.json record.json \
+                --out compare.json --report report.md --labels baseline current
+          elif grep -q 'Not Found' <<<"$head"; then
+            { echo "No baseline for \`$SETUP\` yet; this is the record."; echo; cat report.md; } > full.md
+            mv full.md report.md
+          else
+            echo "$head" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench
+          path: |
+            record.json
+            compare.json
+            report.md
+          if-no-files-found: error
+      - if: always()
+        run: docker rm -f "bench-$GITHUB_RUN_ID" 2>/dev/null || true
+
+  publish:
+    needs: [request, synthetic]
+    if: ${{ !cancelled() && needs.request.outputs.fork == 'false' }}
+    runs-on: ubuntu-latest
+    environment: bench-pr
+    permissions:
+      id-token: write
+      pull-requests: write
+    steps:
+      - if: needs.synthetic.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: bench
+          path: bench
+      - if: needs.synthetic.result == 'success'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::760118096408:role/nitro-reth-bench-gha-pr
+          aws-region: us-west-2
+      - if: needs.synthetic.result == 'success'
+        run: aws s3 cp bench/record.json "s3://$BUCKET/pr/${{ needs.request.outputs.number }}/$SETUP/${{ needs.request.outputs.ref }}.json"
+      - uses: actions/github-script@v9
+        env:
+          PR_NUMBER: ${{ needs.request.outputs.number }}
+          BENCH_RESULT: ${{ needs.synthetic.result }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = `<!-- nitro-reth-bench ${process.env.SETUP} -->`;
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const report = process.env.BENCH_RESULT === 'success'
+              ? fs.readFileSync('bench/report.md', 'utf8')
+              : `Bench did not complete: ${process.env.BENCH_RESULT}.`;
+            const body = `${marker}\n### nitro-reth bench · \`${process.env.SETUP}\`\n\n${report}\n[run](${run})`;
+            const issue_number = Number(process.env.PR_NUMBER);
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number,
+            });
+            const existing = comments.find((c) => c.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number,
+                body,
+              });
+            }

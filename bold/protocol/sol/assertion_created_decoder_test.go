@@ -102,7 +102,7 @@ func newCreatedFixture() createdFixture {
 func stateAt(batch uint64, blockHash common.Hash, status uint8, endHistoryRoot common.Hash) rollupgen.AssertionState {
 	return rollupgen.AssertionState{
 		GlobalState: rollupgen.GlobalState{
-			Bytes32Vals: [2][32]byte{blockHash, {byte(batch)}},
+			Bytes32Vals: [2][32]byte{blockHash, {byte(batch)}}, // #nosec G115
 			U64Vals:     [2]uint64{batch, batch + 1},
 		},
 		MachineStatus:  status,

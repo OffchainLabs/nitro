@@ -13,6 +13,7 @@ use paste::paste;
 use wee_alloc::WeeAlloc;
 
 #[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
 unsafe extern "C" {
     fn wavm_halt_and_set_finished() -> !;
 }

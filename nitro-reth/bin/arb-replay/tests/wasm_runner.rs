@@ -51,16 +51,16 @@ use arb_wavmio::{
     PreimageType, QUERY_SIZE, WavmioOracle,
 };
 use arbos_types::BATCH_POSTER_ADDRESS;
+use arbutil::evm::{
+    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiStatus},
+    user::UserOutcomeKind,
+};
 use caller_env::{
     ExecEnv, GuestPtr, MemAccess,
     arbcrypto::host as arbcrypto,
     brotli::host as brotli,
     wasip1_stub::host as wasi,
     wasmer_traits::{HasMemory, WasmerMem},
-};
-use nitro_arbutil::evm::{
-    api::{EVM_API_METHOD_REQ_OFFSET, EvmApiStatus},
-    user::UserOutcomeKind,
 };
 use stylus_host::{
     ActivationCall, Call, EvmDataCall, NewProgramCall, PrepareCall, SetResponseCall, StylusHost,
@@ -286,7 +286,7 @@ fn build_wasm(features: &[&str]) -> Vec<u8> {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let workspace_root = manifest_dir.ancestors().nth(3).unwrap();
     let features = features.join(",");
     let mut cargo = Command::new(env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cargo.args([
@@ -617,6 +617,20 @@ fn replay_wasm_derives_the_next_block_header() {
             "guest derived a different block: {stdout:?}"
         );
     });
+}
+
+#[test]
+#[ignore = "needs the wasm32-wasip1 target; run by the wasm-replay CI job"]
+fn replay_wasm_reads_a_blob_posted_batch() {
+    fn global_state(stdout: &str) -> &str {
+        stdout
+            .lines()
+            .find(|line| line.starts_with("arb-replay global state: ok"))
+            .expect("guest reported its global state")
+    }
+    let (calldata, _) = run_over(served_chain());
+    let (blobs, _) = run_over(&ChainFixtureBuilder::transfer().posted_as_blobs().build());
+    assert_eq!(global_state(&blobs), global_state(&calldata));
 }
 
 /// Every `programs` import's ABI and the call sequence `CallProgramLoop`
