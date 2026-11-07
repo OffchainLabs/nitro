@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/big"
-	"math/rand"
+	"math/rand/v2"
 	"sync"
 	"testing"
 
@@ -104,7 +104,7 @@ func TestOpenCachedSubStorage(t *testing.T) {
 	s := NewMemoryBacked(burn.NewSystemBurner(nil, false))
 	var subSpaceIDs [][]byte
 	for i := 0; i < 20; i++ {
-		subSpaceIDs = append(subSpaceIDs, []byte{byte(rand.Intn(0xff))}) // #nosec G115
+		subSpaceIDs = append(subSpaceIDs, []byte{rand.N[byte](0xff)})
 	}
 	var expectedKeys [][]byte
 	for _, subSpaceID := range subSpaceIDs {
@@ -140,7 +140,7 @@ func TestMapAddressCache(t *testing.T) {
 	s := NewMemoryBacked(burn.NewSystemBurner(nil, false))
 	var keys []common.Hash
 	for i := 0; i < 20; i++ {
-		keys = append(keys, common.BytesToHash([]byte{byte(rand.Intn(0xff))})) // #nosec G115
+		keys = append(keys, common.BytesToHash([]byte{rand.N[byte](0xff)}))
 	}
 	var expectedMapped []common.Hash
 	for _, key := range keys {

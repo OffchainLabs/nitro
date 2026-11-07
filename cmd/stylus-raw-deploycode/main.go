@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/big"
 	"os"
-	"strconv"
 
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -31,12 +30,15 @@ func main() {
 
 	dict := arbcompress.EmptyDictionary
 	if len(os.Args) == 3 {
-		d, err := strconv.Atoi(os.Args[2])
-		if err != nil || (d != 0 && d != 1) {
-			fmt.Fprintf(os.Stderr, "Invalid dictionary: %v\n", err)
+		switch os.Args[2] {
+		case "0":
+			dict = arbcompress.EmptyDictionary
+		case "1":
+			dict = arbcompress.StylusProgramDictionary
+		default:
+			fmt.Fprintf(os.Stderr, "Invalid dictionary %q: must be 0 (empty) or 1 (stylus program)\n", os.Args[2])
 			os.Exit(1)
 		}
-		dict = arbcompress.Dictionary(d) // #nosec G115
 	}
 
 	code, err := arbcompress.Compress(wasmBytes, arbcompress.LEVEL_WELL, dict)
