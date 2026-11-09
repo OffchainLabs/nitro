@@ -26,8 +26,10 @@ import (
 	"github.com/offchainlabs/nitro/timeboost"
 )
 
+var allOps = []publishOp{publishTransaction(), publishTransactionSync(), publishExpressLaneTransaction(), publishAuctionResolutionTransaction()}
+
 func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
-	for _, op := range []publishOp{publishTransaction(), publishTransactionSync(), publishExpressLaneTransaction(), publishAuctionResolutionTransaction()} {
+	for _, op := range allOps {
 		for _, tc := range []struct {
 			name          string
 			brokenHandler http.Handler
@@ -84,28 +86,22 @@ func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
 	}
 }
 
-func TestTxForwarder_PublishTransaction_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
-	assertReturnsTargetRejectionWithoutFailover(t, publishTransaction())
+func TestTxForwarder_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
+	for _, op := range allOps {
+		assertReturnsTargetRejectionWithoutFailover(t, op)
+	}
 }
 
-func TestTxForwarder_PublishTransaction_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
-	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishTransaction())
+func TestTxForwarder_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
+	for _, op := range allOps {
+		assertDoesNotLeakTargetWhenAllTargetsFail(t, op)
+	}
 }
 
-func TestTxForwarder_PublishTransaction_ReturnsErrorWhenContextEnds(t *testing.T) {
-	assertReturnsErrorWhenContextEnds(t, publishTransaction())
-}
-
-func TestTxForwarder_PublishTransactionSync_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
-	assertReturnsTargetRejectionWithoutFailover(t, publishTransactionSync())
-}
-
-func TestTxForwarder_PublishTransactionSync_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
-	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishTransactionSync())
-}
-
-func TestTxForwarder_PublishTransactionSync_ReturnsErrorWhenContextEnds(t *testing.T) {
-	assertReturnsErrorWhenContextEnds(t, publishTransactionSync())
+func TestTxForwarder_ReturnsErrorWhenContextEnds(t *testing.T) {
+	for _, op := range allOps {
+		assertReturnsErrorWhenContextEnds(t, op)
+	}
 }
 
 func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *testing.T) {
@@ -126,30 +122,6 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *test
 			t.Fatalf("expected the target's code 4 error with data %s, got %v", txHash, err)
 		}
 	})
-}
-
-func TestTxForwarder_PublishExpressLaneTransaction_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
-	assertReturnsTargetRejectionWithoutFailover(t, publishExpressLaneTransaction())
-}
-
-func TestTxForwarder_PublishExpressLaneTransaction_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
-	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishExpressLaneTransaction())
-}
-
-func TestTxForwarder_PublishExpressLaneTransaction_ReturnsErrorWhenContextEnds(t *testing.T) {
-	assertReturnsErrorWhenContextEnds(t, publishExpressLaneTransaction())
-}
-
-func TestTxForwarder_PublishAuctionResolutionTransaction_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
-	assertReturnsTargetRejectionWithoutFailover(t, publishAuctionResolutionTransaction())
-}
-
-func TestTxForwarder_PublishAuctionResolutionTransaction_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
-	assertDoesNotLeakTargetWhenAllTargetsFail(t, publishAuctionResolutionTransaction())
-}
-
-func TestTxForwarder_PublishAuctionResolutionTransaction_ReturnsErrorWhenContextEnds(t *testing.T) {
-	assertReturnsErrorWhenContextEnds(t, publishAuctionResolutionTransaction())
 }
 
 func TestTerminalError(t *testing.T) {
