@@ -25,7 +25,7 @@ struct ProgramConfig {
     stylus: StylusConfig,
 }
 
-fn env_and_memory<'a>(
+fn memory_and_env<'a>(
     ctx: &'a mut FunctionEnvMut<'_, HostEnv>,
 ) -> (WasmerMem<'a>, &'a mut HostEnv) {
     let (data, store) = ctx.data_and_store_mut();
@@ -71,22 +71,22 @@ pub fn create_evm_data_v3(
     reentrant: u32,
     storage_cache_limit: u32,
 ) -> u64 {
-    let (mem, _) = env_and_memory(&mut ctx);
+    let (memory, _) = memory_and_env(&mut ctx);
     let evm_data = EvmData {
         arbos_version,
-        block_basefee: mem.read_bytes32(block_basefee_ptr),
+        block_basefee: memory.read_bytes32(block_basefee_ptr),
         cached: cached != 0,
         chainid,
-        block_coinbase: mem.read_bytes20(block_coinbase_ptr),
+        block_coinbase: memory.read_bytes20(block_coinbase_ptr),
         block_gas_limit,
         block_number,
         block_timestamp,
-        contract_address: mem.read_bytes20(contract_address_ptr),
-        module_hash: mem.read_bytes32(module_hash_ptr),
-        msg_sender: mem.read_bytes20(msg_sender_ptr),
-        msg_value: mem.read_bytes32(msg_value_ptr),
-        tx_gas_price: mem.read_bytes32(tx_gas_price_ptr),
-        tx_origin: mem.read_bytes20(tx_origin_ptr),
+        contract_address: memory.read_bytes20(contract_address_ptr),
+        module_hash: memory.read_bytes32(module_hash_ptr),
+        msg_sender: memory.read_bytes20(msg_sender_ptr),
+        msg_value: memory.read_bytes32(msg_value_ptr),
+        tx_gas_price: memory.read_bytes32(tx_gas_price_ptr),
+        tx_origin: memory.read_bytes20(tx_origin_ptr),
         reentrant,
         return_data_len: 0,
         storage_cache_limit,
@@ -107,9 +107,9 @@ pub fn new_program(
     evm_data_handle: u64,
     gas: u64,
 ) -> Result<u32, Escape> {
-    let (mem, env) = env_and_memory(&mut ctx);
-    let module_hash = mem.read_bytes32(module_hash_ptr);
-    let calldata = mem.read_slice(calldata_ptr, calldata_size as usize);
+    let (memory, env) = memory_and_env(&mut ctx);
+    let module_hash = memory.read_bytes32(module_hash_ptr);
+    let calldata = memory.read_slice(calldata_ptr, calldata_size as usize);
     // SAFETY: both handles were minted by this module (`create_stylus_config` and
     // `create_evm_data_v3`), and replay.wasm hands each back exactly once.
     let config = unsafe { *Box::from_raw(config_handle as *mut ProgramConfig) };

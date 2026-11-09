@@ -15,7 +15,7 @@ pub struct HostEnv {
     memory: Option<Memory>,
     pub go_state: GoRuntimeState,
     input: Lazy<ValidationInput>,
-    /// Suspends replay's coroutine back to the event loop. Unused until the stylus-launching
+    /// Suspends replay's coroutine back to the event loop. Unused until the program-driving
     /// hostios arrive: nothing yields yet.
     #[allow(dead_code)]
     yielder: Yielder<(), RunLastProgram>,
@@ -49,7 +49,6 @@ impl HostEnv {
         self.programs.len() as u32
     }
 
-    /// Retires the last-launched program.
     pub fn pop_program(&mut self) {
         self.programs
             .pop()
