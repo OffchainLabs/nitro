@@ -345,10 +345,6 @@ revm-interpreter = { version = "43.0.2" }
 revm-context = { version = "43.0.3" }
 revm-bytecode = { version = "43.0.0" }
 
-# Arb-alloy
-arb-alloy-consensus = { version = "0.1.2" }
-arb-alloy-predeploys = { version = "0.1.2" }
-
 [workspace.lints.rust]
 unused_must_use = "deny"
 

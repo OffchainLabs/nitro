@@ -19,12 +19,12 @@ use std::sync::Arc;
 
 use alloy_consensus::{Block, BlockBody, Header};
 use alloy_primitives::{Address, B64, B256, Bytes, Signature, U256, address, b256};
-use arb_alloy_consensus::tx::ArbInternalTx;
 use arb_evm::config::ArbEvmConfig;
 use arb_primitives::{
     ArbTransactionSigned,
     arbos_versions::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE_ARBITRUM},
     signed_tx::ArbTypedTransaction,
+    tx_types::ArbInternalTx,
 };
 use arb_storage::{ARBOS_STATE_ADDRESS, set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::ArbosHarness;

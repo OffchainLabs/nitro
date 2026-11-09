@@ -9,7 +9,6 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, keccak256};
-use arb_alloy_consensus::tx::ArbRetryTx;
 use arb_evm::{
     ArbBlockExecutor, ArbEvm, ArbReceiptBuilder, TryCommitTransaction, config::ArbEvmConfig,
 };
@@ -17,7 +16,7 @@ use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, deploy_contract,
     fund_account, nonce_of, recover, sign_legacy,
 };
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction, tx_types::ArbRetryTx};
 use arb_test_utils::{ArbosHarness, EmptyDb};
 use arbos::retryables::{RETRYABLE_LIFETIME_SECONDS, retryable_escrow_address};
 use reth_chainspec::ChainSpec;

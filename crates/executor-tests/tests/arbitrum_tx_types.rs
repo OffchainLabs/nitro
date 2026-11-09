@@ -9,14 +9,15 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address};
-use arb_alloy_consensus::tx::{
-    ArbContractTx, ArbDepositTx, ArbInternalTx, ArbSubmitRetryableTx, ArbUnsignedTx,
-};
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, balance_of, fund_account, nonce_of,
 };
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned,
+    signed_tx::ArbTypedTransaction,
+    tx_types::{ArbContractTx, ArbDepositTx, ArbInternalTx, ArbSubmitRetryableTx, ArbUnsignedTx},
+};
 use arb_test_utils::ArbosHarness;
 use arbos::internal_tx::encode_start_block;
 use reth_chainspec::ChainSpec;

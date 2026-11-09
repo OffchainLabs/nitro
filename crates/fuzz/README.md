@@ -20,7 +20,7 @@ The differential targets additionally require a runnable `arbreth` binary on `$P
 |---|---|---|
 | `parse_l2_transactions` | decode | L1->L2 message parser (all message kinds) |
 | `decode_arb_receipt` | decode | EIP-2718 ArbReceipt decode |
-| `decode_arb_tx_envelope` | decode | ArbTxEnvelope (all tx variants) decode |
+| `decode_arb_tx_envelope` | decode | EIP-2718 ArbTransactionSigned decode (all tx variants) |
 | `decode_internal_tx` | decode | startBlock internal-tx ABI decode |
 | `diff_precompile` | differential | precompile invocations (0x64..=0x74) across ArbOS versions |
 | `diff_tx` | differential | single arbitrary user tx vs reference |

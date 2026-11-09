@@ -12,8 +12,6 @@ alloy-consensus = { workspace = true, features = ["std"] }
 alloy-eips = { workspace = true, features = ["std"] }
 alloy-primitives = { workspace = true, features = ["std", "rlp", "serde"] }
 alloy-rlp = { workspace = true, features = ["derive"] }
-arb-alloy-consensus = { workspace = true }
-arb-alloy-predeploys = { workspace = true }
 bytes = { workspace = true }
 reth-primitives-traits = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }

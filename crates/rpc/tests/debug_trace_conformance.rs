@@ -23,10 +23,12 @@
 
 use alloy_consensus::{Transaction, TxLegacy};
 use alloy_primitives::{B256, Bytes, Signature, TxKind, U256, address};
-use arb_alloy_consensus::tx::{
-    ArbContractTx, ArbDepositTx, ArbInternalTx, ArbRetryTx, ArbSubmitRetryableTx, ArbUnsignedTx,
+use arb_primitives::{
+    ArbTransactionSigned, ArbTypedTransaction,
+    tx_types::{
+        ArbContractTx, ArbDepositTx, ArbInternalTx, ArbRetryTx, ArbSubmitRetryableTx, ArbUnsignedTx,
+    },
 };
-use arb_primitives::{ArbTransactionSigned, ArbTypedTransaction};
 
 fn zero_sig() -> Signature {
     Signature::new(U256::ZERO, U256::ZERO, false)
