@@ -274,14 +274,11 @@ fn blockhash_opcode_returns_zero_for_out_of_range() {
 
 /// Records L1 block `number` in the ArbOS ring buffer, leaving the counter at `number + 1`.
 fn record_l1_block(s: &mut ExecutorScaffold, number: u64, hash: B256) {
-    let state_ptr = s.harness.state_ptr();
     let arbos_version = s.harness.arbos_version();
     let arb_state = s.harness.arbos_state();
-    // SAFETY: the harness owns the state for the whole test and nothing else touches it here.
-    let backend = unsafe { &mut *state_ptr };
     arb_state
         .blockhashes
-        .record_new_l1_block(backend, number, hash, arbos_version)
+        .record_new_l1_block(s.harness.state(), number, hash, arbos_version)
         .expect("record L1 block");
 }
 

@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use core::{cell::RefCell, fmt::Debug};
+use core::fmt::Debug;
 
 use alloy_evm::{
     Database, Evm, EvmEnv, EvmFactory, env::BlockEnvironment, eth::EthEvmContext,
@@ -13,9 +13,9 @@ use arb_stylus::config::StylusConfig;
 #[cfg(not(target_family = "wasm"))]
 use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
 use arb_stylus::{StylusEvmApi, StylusFrame};
-use arbos::{blockhash::l1_block_hash, programs::types::EvmData};
+use arbos::{blockhash::l1_block_hash, header::database_slot_reader, programs::types::EvmData};
 use revm::{
-    Database as _, ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
+    ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
     context::{
         ContextSetters, Evm as RevmEvm, FrameStack,
         result::{EVMError, ExecutionResult, InvalidTransaction},
@@ -103,16 +103,7 @@ fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ContextTr + ?Sized>(
     }
 
     let requested_u64: u64 = requested.try_into().unwrap_or(u64::MAX);
-    let read = {
-        let database = RefCell::new(ctx.host.db_mut());
-        let reader = |address: Address, slot: B256| {
-            database
-                .borrow_mut()
-                .storage(address, U256::from_be_bytes(slot.0))
-                .map(Some)
-        };
-        l1_block_hash(&reader, requested_u64)
-    };
+    let read = l1_block_hash(&database_slot_reader(ctx.host.db_mut()), requested_u64);
     let hash = match read {
         Ok(Some(hash)) => hash,
         // In the window by `block_env.number` but not by the stored counter: the two

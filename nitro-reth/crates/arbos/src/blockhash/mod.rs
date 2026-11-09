@@ -2,7 +2,9 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 mod error;
 
-use alloy_primitives::{B256, keccak256};
+use std::{array::from_fn, sync::LazyLock};
+
+use alloy_primitives::{B256, U256, keccak256};
 use arb_storage::{
     ARBOS_STATE_ADDRESS, Storage, StorageBackedUint64, StorageBackend, SystemStateBackend,
     layout::{BLOCKHASHES_SUBSPACE, subspace_slot},
@@ -20,20 +22,25 @@ const RING_SIZE: u64 = 256;
 
 /// The ring-buffer offset holding L1 block `number`'s hash, if the buffer still holds
 /// it. `l1_block_number` is the stored counter: one past the last recorded L1 block.
-pub fn ring_offset(l1_block_number: u64, number: u64) -> Option<u64> {
+fn ring_offset(l1_block_number: u64, number: u64) -> Option<u64> {
     let in_window = number < l1_block_number && number.saturating_add(RING_SIZE) >= l1_block_number;
     in_window.then_some(1 + number % RING_SIZE)
 }
 
+fn ring_slot(offset: u64) -> U256 {
+    static SLOTS: LazyLock<[U256; 1 + RING_SIZE as usize]> =
+        LazyLock::new(|| from_fn(|offset| subspace_slot(BLOCKHASHES_SUBSPACE, offset as u64)));
+    SLOTS[offset as usize]
+}
+
 pub fn l1_block_hash<R: SlotReader>(reader: &R, number: u64) -> Result<Option<B256>, R::Error> {
-    let counter_slot = subspace_slot(BLOCKHASHES_SUBSPACE, L1_BLOCK_NUMBER_OFFSET);
+    let counter_slot = ring_slot(L1_BLOCK_NUMBER_OFFSET);
     let l1_block_number =
         read_storage_u64_be(reader, ARBOS_STATE_ADDRESS, counter_slot)?.unwrap_or(0);
     let Some(offset) = ring_offset(l1_block_number, number) else {
         return Ok(None);
     };
-    let hash_slot = subspace_slot(BLOCKHASHES_SUBSPACE, offset);
-    let hash = read_storage_hash(reader, ARBOS_STATE_ADDRESS, hash_slot)?;
+    let hash = read_storage_hash(reader, ARBOS_STATE_ADDRESS, ring_slot(offset))?;
     Ok(Some(hash.unwrap_or(B256::ZERO)))
 }
 

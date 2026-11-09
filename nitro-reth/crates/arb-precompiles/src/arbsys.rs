@@ -164,10 +164,9 @@ fn handle_arb_block_number(
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("arbBlockHash: L2 block {requested} hash unavailable (current {current}): {source}")]
+#[error("arbBlockHash: reading L2 block {requested} hash: {source}")]
 struct MissingL2BlockHash {
     requested: u64,
-    current: u64,
     source: ErasedError,
 }
 
@@ -206,21 +205,16 @@ fn handle_arb_block_hash(
     // read from the database on demand.
     let hash = match ctx.block.cached_l2_block_hash(requested) {
         Some(hash) => hash,
-        None => {
-            let hash = input
-                .internals
-                .db_mut()
-                .block_hash(requested)
-                .map_err(|err| {
-                    ArbPrecompileError::fatal(MissingL2BlockHash {
-                        requested,
-                        current,
-                        source: err,
-                    })
-                })?;
-            ctx.block.cache_l2_block_hash(requested, hash);
-            hash
-        }
+        None => input
+            .internals
+            .db_mut()
+            .block_hash(requested)
+            .map_err(|err| {
+                ArbPrecompileError::fatal(MissingL2BlockHash {
+                    requested,
+                    source: err,
+                })
+            })?,
     };
 
     charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(32));
