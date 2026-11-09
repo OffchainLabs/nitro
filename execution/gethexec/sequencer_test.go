@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/arbitrum_types"
@@ -999,19 +1000,6 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	if res := awaitResult(t, secondResult, "resubmission"); res != nil {
 		t.Errorf("resubmission = %v, want nil", res)
 	}
-
-	// A sync submission whose own timeout elapses, with the submitter still waiting, gets the
-	// EIP-7966 answer instead of the bare deadline, and frees the nonce the same way.
-	timedOutResult := make(chan error, 1)
-	go func() { timedOutResult <- publishForReceipt(seq, context.Background(), tx, 50*time.Millisecond) }()
-	assertSyncTimeout(t, awaitResult(t, timedOutResult, "timed out submission"), tx)
-	if n := seq.pendingTxs.len(); n != 0 {
-		t.Errorf("pendingTxs.len() = %d, want 0 after the timed out submission returned", n)
-	}
-	expired := <-seq.txQueue
-	if !errors.Is(expired.ctx.Err(), context.Canceled) {
-		t.Errorf("the expired queue item ctx err = %v, want context.Canceled", expired.ctx.Err())
-	}
 }
 
 func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
@@ -1054,8 +1042,8 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		}
 	}
 
-	// The queue timeout answers a drained item with the bare deadline. A sync submitter gets the
-	// EIP-7966 answer for it; a plain one keeps the bare error, as eth_sendRawTransaction does.
+	// The queue timeout answers a drained item with the bare deadline, for sync and plain
+	// submitters alike, as eth_sendRawTransaction does: the queue dropped the tx.
 	syncResult := make(chan error, 1)
 	go func() { syncResult <- publishForReceipt(seq, ctx, tx, 10*time.Second) }()
 	plainResult := make(chan error, 1)
@@ -1065,9 +1053,104 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		item := <-seq.txQueue
 		item.returnResult(context.DeadlineExceeded)
 	}
-	assertSyncTimeout(t, awaitResult(t, syncResult, "sync submission"), tx)
-	if res := awaitResult(t, plainResult, "plain submission"); res != context.DeadlineExceeded { //nolint:errorlint // the bare deadline, not one wrapped in a coded answer
-		t.Errorf("plain submission = %v, want the bare context.DeadlineExceeded", res)
+	for _, submission := range []struct {
+		label  string
+		result chan error
+	}{{"sync submission", syncResult}, {"plain submission", plainResult}} {
+		if res := awaitResult(t, submission.result, submission.label); res != context.DeadlineExceeded { //nolint:errorlint // the bare deadline, not one wrapped in a coded answer
+			t.Errorf("%s = %v, want the bare context.DeadlineExceeded", submission.label, res)
+		}
+	}
+}
+
+// A sync submission's queued item keeps its own queue timeout, whichever wait ends first. A
+// submitter whose own wait ends first gets the EIP-7966 code 4 answer while the item stays
+// queued. One still waiting when the queue drops the item gets the bare deadline, as a plain
+// submitter does.
+func TestPublishTransactionSync_QueuedItemKeepsItsQueueTimeout(t *testing.T) {
+	config := DefaultSequencerConfig
+	queueTimeout := config.QueueTimeout + config.Timeboost.ExpressLaneAdvantage
+	for _, tc := range []struct {
+		name       string
+		wait       time.Duration // the submitter's own timeout
+		answeredAt time.Duration
+		assertErr  func(t *testing.T, err error, tx *types.Transaction)
+	}{
+		{
+			name:       "submitter's wait ends first",
+			wait:       5 * time.Second,
+			answeredAt: 5 * time.Second,
+			assertErr:  assertSyncTimeout,
+		},
+		{
+			name:       "queue timeout ends first",
+			wait:       2 * config.QueueTimeout,
+			answeredAt: queueTimeout,
+			assertErr: func(t *testing.T, err error, _ *types.Transaction) {
+				t.Helper()
+				if err != context.DeadlineExceeded { //nolint:errorlint // the bare deadline, not one wrapped in a coded answer
+					t.Fatalf("expected the bare context.DeadlineExceeded, got %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				engine := newTestRecorderEngine(t, 0)
+				configFetcher := func() *SequencerConfig { return &config }
+				seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key, err := crypto.GenerateKey()
+				if err != nil {
+					t.Fatal(err)
+				}
+				tx := types.MustSignNewTx(key, types.LatestSigner(engine.bc.Config()), &types.DynamicFeeTx{
+					ChainID:   engine.bc.Config().ChainID,
+					Nonce:     0,
+					GasTipCap: big.NewInt(10),
+					GasFeeCap: big.NewInt(100),
+					Gas:       21000,
+				})
+
+				type answer struct {
+					err error
+					at  time.Duration
+				}
+				start := time.Now()
+				answers := make(chan answer, 1)
+				go func() {
+					err := publishForReceipt(seq, context.Background(), tx, tc.wait)
+					answers <- answer{err, time.Since(start)}
+				}()
+				synctest.Wait() // the submission is queued and waits for its answer
+				var item txQueueItem
+				select {
+				case item = <-seq.txQueue:
+				default:
+					t.Fatal("the submission was not queued")
+				}
+
+				time.Sleep(queueTimeout - time.Nanosecond)
+				synctest.Wait()
+				if err := item.ctx.Err(); err != nil {
+					t.Fatalf("the queued item's ctx ended before its queue timeout %v: %v", queueTimeout, err)
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				if err := item.ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("at its queue timeout %v the queued item's ctx err = %v, want context.DeadlineExceeded", queueTimeout, err)
+				}
+				item.returnResult(item.ctx.Err()) // as the queue drain answers an expired item
+
+				got := <-answers
+				tc.assertErr(t, got.err, tx)
+				if got.at != tc.answeredAt {
+					t.Errorf("the submitter was answered after %v, want %v", got.at, tc.answeredAt)
+				}
+			})
+		})
 	}
 }
 

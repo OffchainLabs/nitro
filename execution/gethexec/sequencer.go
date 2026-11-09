@@ -722,11 +722,12 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// PublishTransaction forwards while this sequencer is on standby. The queued tx lives as long
-// as this call: returning withdraws it, so a tx answered at execution is dropped if its block
-// is retried. A zero params.Timeout leaves the queue timeout and the abort deadline. A sync
-// submitter whose wait ends on a deadline, its own or the queue's, gets the EIP-7966 code 4
-// error carrying the tx hash.
+// PublishTransaction forwards while this sequencer is on standby. Returning withdraws the queued
+// tx, so a tx answered at execution is dropped if its block is retried. The one exception is a
+// sync submitter whose own params.Timeout ends: it gets the EIP-7966 code 4 error carrying the
+// tx hash, and the tx stays queued until its queue timeout. A tx the queue drops at its timeout
+// gets the bare deadline, for every submitter. A zero params.Timeout leaves the queue timeout and
+// the abort deadline.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -746,15 +747,21 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		if err != nil {
 			return nil, err
 		}
-		// Keep this defer above the cancelFunc defer. The item ctx must be canceled before the
+		// Keep this defer above the withdraw defer. The item ctx must be canceled before the
 		// nonce is released, or a new submission can be admitted while the drain still sees
-		// the old copy as live.
+		// the old copy as live. An item kept queued past a sync submitter's own timeout breaks
+		// this: its nonce is released while it is still live.
 		defer release()
 	}
 
 	queueTimeout := config.QueueTimeout
 	queueCtx, cancelFunc := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout+config.Timeboost.ExpressLaneAdvantage) // Include timeboost delay in ctx timeout
-	defer cancelFunc()
+	withdraw := true
+	defer func() {
+		if withdraw {
+			cancelFunc()
+		}
+	}()
 
 	resultChan := make(chan submissionResult, 2)
 	err := s.publishTransactionToQueue(queueCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
@@ -776,10 +783,6 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 			return nil, sequencerInternalError
 		}
 		if res.Err != nil || !params.WaitMode.ReturnsReceipt() {
-			if params.WaitMode.ReturnsReceipt() && errors.Is(res.Err, context.DeadlineExceeded) && parentCtx.Err() == nil {
-				// The queue timeout ran out before params.Timeout: the same answer as the submitter's own deadline.
-				return nil, txSyncTimeoutError{timeout: time.Since(now).Round(time.Millisecond), hash: tx.Hash()}
-			}
 			return nil, res.Err
 		}
 		if res.Receipt == nil {
@@ -792,6 +795,8 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 			// The submitter hung up.
 			return nil, waitCtx.Err()
 		}
+		// Only the wait ends: the tx stays queued, as the code 4 answer tells the submitter.
+		withdraw = false
 		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
 	case <-abortCtx.Done():
 		// We use abortCtx here and not queueCtx, because the QueueTimeout only applies to the background queue.
