@@ -65,7 +65,7 @@ func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
 				}),
 			},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/%s", op.rpcMethod, tc.name), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
@@ -88,29 +88,64 @@ func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
 
 func TestTxForwarder_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
 	for _, op := range allOps {
-		const rejection = "target rejection message"
-		synctest.Test(t, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			network := newPipeNetwork(t)
+		t.Run(op.rpcMethod, func(t *testing.T) {
+			const rejection = "target rejection message"
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				network := newPipeNetwork(t)
 
-			rejecting := rejectingTarget(network, rejection)
-			healthyTargetRecord := newCallRecord(t)
-			healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
+				rejecting := rejectingTarget(network, rejection)
+				healthyTargetRecord := newCallRecord(t)
+				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
 
-			forwarder := newTestForwarder(t, ctx).WithTargets(rejecting, healthyTarget).WithTransport(network.transport).Build()
+				forwarder := newTestForwarder(t, ctx).WithTargets(rejecting, healthyTarget).WithTransport(network.transport).Build()
 
-			require.EqualError(t, op.publish(ctx, forwarder), rejection)
-			assert.Empty(t, healthyTargetRecord.calls(),
-				"rejected submission was offered to a further target",
-			)
+				require.EqualError(t, op.publish(ctx, forwarder), rejection)
+				assert.Empty(t, healthyTargetRecord.calls(),
+					"rejected submission was offered to a further target",
+				)
+			})
 		})
 	}
 }
 
 func TestTxForwarder_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
 	for _, op := range allOps {
-		assertDoesNotLeakTargetWhenAllTargetsFail(t, op)
+		const secret = "deadbeefsecretkey"
+		for _, tc := range []struct {
+			name            string
+			unusableHandler http.Handler
+		}{
+			{
+				name:            "connection refused",
+				unusableHandler: refuse,
+			},
+			{
+				name:            "response is not json",
+				unusableHandler: respondWith(t, http.StatusOK, static("<html>502 Bad Gateway</html>")),
+			},
+		} {
+			t.Run(fmt.Sprintf("%s/%s", op.rpcMethod, tc.name), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					network := newPipeNetwork(t)
+
+					urls := []string{network.startTarget(tc.unusableHandler), network.startTarget(tc.unusableHandler)}
+					var targets []string
+					for _, url := range urls {
+						targets = append(targets, url+"/v3/"+secret)
+					}
+
+					forwarder := newTestForwarder(t, ctx).WithTargets(targets...).WithTransport(network.transport).Build()
+
+					// matches exact message i.e. nothing could have been leaked
+					require.EqualError(t, op.publish(ctx, forwarder),
+						"failed to publish transaction to any of the forwarding targets")
+				})
+			})
+		}
 	}
 }
 
@@ -257,58 +292,6 @@ func expiredContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	t.Cleanup(cancel)
 	return ctx
-}
-
-// Once every target has failed, an error is returned without any URL details
-func assertDoesNotLeakTargetWhenAllTargetsFail(t *testing.T, op publishOp) {
-	t.Helper()
-	const secret = "deadbeefsecretkey"
-	for _, tc := range []struct {
-		name            string
-		unusableHandler http.Handler
-	}{
-		{
-			name:            "connection refused",
-			unusableHandler: refuse,
-		},
-		{
-			name:            "response is not json",
-			unusableHandler: respondWith(t, http.StatusOK, static("<html>502 Bad Gateway</html>")),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				network := newPipeNetwork(t)
-
-				urls := []string{network.startTarget(tc.unusableHandler), network.startTarget(tc.unusableHandler)}
-				var targets []string
-				for _, url := range urls {
-					targets = append(targets, url+"/v3/"+secret)
-				}
-
-				forwarder := newTestForwarder(t, ctx).WithTargets(targets...).WithTransport(network.transport).Build()
-
-				err := op.publish(ctx, forwarder)
-				if err == nil {
-					t.Fatal("expected an error")
-				}
-				for _, url := range urls {
-					if addr := strings.TrimPrefix(url, "http://"); strings.Contains(err.Error(), addr) {
-						t.Fatalf("forwarding target reached the submitter: %v", err)
-					}
-				}
-				if strings.Contains(err.Error(), secret) {
-					t.Fatalf("forwarding target credentials reached the submitter: %v", err)
-				}
-				const expected = "failed to publish transaction to any of the forwarding targets"
-				if err.Error() != expected {
-					t.Fatalf("expected %q, got %q", expected, err.Error())
-				}
-			})
-		})
-	}
 }
 
 // Once the forwarder's context is done, the submission is over: the reason is reported to the
