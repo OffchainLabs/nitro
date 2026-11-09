@@ -99,6 +99,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: cfg.Rollup,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
+			trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
 		},
 		unstarted:       fp.spec.startsLater,
 		parentChainOnly: fp.spec.parentChainOnly,

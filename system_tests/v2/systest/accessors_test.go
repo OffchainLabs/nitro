@@ -77,8 +77,13 @@ func TestEnvValidatorKind(t *testing.T) {
 
 func TestL2HandleConfig(t *testing.T) {
 	e := envWithBoot(t)
-	got := e.L2.Config()
 	boot := e.L2.boot
+	boot.trieNoAsyncFlush = true
+	boot.noHistoryIndexDelay = true
+	got := e.L2.Config()
+	if !got.TrieNoAsyncFlush || !got.NoHistoryIndexDelay {
+		t.Errorf("Config dropped the blockchain flags: TrieNoAsyncFlush=%v NoHistoryIndexDelay=%v", got.TrieNoAsyncFlush, got.NoHistoryIndexDelay)
+	}
 	for name, pair := range map[string][2]any{
 		"arbnode.Config":  {*boot.nodeCfg, *got.Node},
 		"gethexec.Config": {*boot.execCfg, *got.Exec},
