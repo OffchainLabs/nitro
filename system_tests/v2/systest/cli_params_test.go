@@ -94,6 +94,7 @@ func TestNodesColumn(t *testing.T) {
 		{"two stakers", []TestOption{WithFollower(Stakes()), WithFollower(Stakes())}, scheduleParams{}, "l1 seq follower(stakes) follower(stakes)"},
 		{"external follower", []TestOption{WithL1()}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external)"},
 		{"external exec-client-only follower", []TestOption{WithL1(), WithFollower(ExecutionClientOnly())}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external,exec-client-only)"},
+		{"external parent-chain-only follower", []TestOption{WithFollower(ParentChainOnly())}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external,parent-chain-only)"},
 		{"L3", []TestOption{WithL1(), WithL3(), WithL3Follower()}, scheduleParams{}, "l1 seq l3 l3-follower"},
 	}
 	for _, c := range cases {

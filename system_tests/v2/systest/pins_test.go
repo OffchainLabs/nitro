@@ -24,7 +24,7 @@ func configuredWithRoles(t *testing.T, spec Spec, follower *followerParams) (*No
 	t.Helper()
 	if follower == nil {
 		c, _ := newSequencerConfig(t, spec, overrides{}, arbnode.ConfigDefaultL1Test(), nil, placeholderValnodeURL)
-		return c, sequencerPins(spec, nodeSpec{})
+		return c, sequencerPins(spec, overrides{})
 	}
 	c, _ := newFollowerConfig(t, spec, *follower, nil, "", placeholderValnodeURL)
 	return c, followerPins(spec, *follower)
@@ -38,6 +38,8 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 	filtered := &followerParams{name: "follower", spec: nodeSpec{addressFilter: true}}
 	staking := &followerParams{name: "follower2", spec: nodeSpec{validates: true, stakes: true}}
 	external := &followerParams{name: "follower", external: true}
+	parentChainOnly := &followerParams{name: "follower", spec: nodeSpec{parentChainOnly: true}}
+	externalParentChainOnly := &followerParams{name: "follower", external: true, spec: nodeSpec{parentChainOnly: true}}
 	reth := Spec{FollowerExec: "arb-reth"}
 	type hook = func(*NodeConfig)
 	cases := []struct {
@@ -168,6 +170,16 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 			wantErr: "systest: follower: a hook cleared Node.Feed.Input.URL",
 		},
 		{
+			name: "parent-chain-only follower's own hook setting a feed", follower: parentChainOnly,
+			own:     func(c *NodeConfig) { c.Node.Feed.Input.URL = []string{"ws://relay"} },
+			wantErr: "which ParentChainOnly() pins",
+		},
+		{
+			name: "shared hook setting an external parent-chain-only follower's feed", spec: reth, follower: externalParentChainOnly,
+			shared:  func(c *NodeConfig) { c.Node.Feed.Input.URL = []string{"ws://relay"} },
+			wantErr: "a WithNodeConfig hook changed Node.Feed.Input.URL, which ParentChainOnly() pins",
+		},
+		{
 			name: "shared hook changing an external follower's Exec", spec: reth, follower: external,
 			shared: func(c *NodeConfig) { c.Exec.RPC.RPCGasCap = 1 },
 		},
@@ -187,7 +199,9 @@ func TestHookChangingAPinFailsTheBuild(t *testing.T) {
 				fp := *tc.follower
 				fp.spec.config = own
 				c, _ := newFollowerConfig(t, tc.spec, fp, nil, "", "")
-				c.Node.Feed.Input.URL = []string{"ws://sequencer"}
+				if !fp.spec.parentChainOnly {
+					c.Node.Feed.Input.URL = []string{"ws://sequencer"}
+				}
 				err = applyExternalFollowerHooks(c, env, tc.spec, overrides{NodeConfig: shared}, fp)
 			} else {
 				c, pins := configuredWithRoles(t, tc.spec, tc.follower)
@@ -238,5 +252,19 @@ func TestApplyHooksLetsAHookAssertionEndTheBuild(t *testing.T) {
 	})
 	if len(errs) != 1 || !strings.Contains(errs[0], "the hook's assertion") {
 		t.Fatalf("failures = %q, want only the hook's assertion", errs)
+	}
+}
+
+func TestParentChainOnlyFollowerLeavesTheSequencerFeedUnpinned(t *testing.T) {
+	spec := Spec{FollowerExec: "arb-reth", parentChain: true}
+	o := overrides{Followers: []nodeSpec{{parentChainOnly: true}}}
+	c, _ := newSequencerConfig(t, spec, o, arbnode.ConfigDefaultL1Test(), nil, placeholderValnodeURL)
+	if c.Node.Feed.Output.Enable {
+		t.Fatal("the sequencer serves a feed that its parent-chain-only follower doesn't read")
+	}
+	for _, p := range sequencerPins(spec, o) {
+		if p.field == "Node.Feed.Output.Enable" {
+			t.Fatal("Node.Feed.Output.Enable is pinned, though the follower doesn't read the feed")
+		}
 	}
 }
