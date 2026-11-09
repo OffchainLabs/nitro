@@ -77,12 +77,6 @@ use crate::{
 #[error("block gas limit reached")]
 pub struct BlockGasLimitReached;
 
-/// True if the error is the executor's block-gas-limit rejection.
-pub fn is_block_gas_limit_reached(err: &BlockExecutionError) -> bool {
-    err.as_internal()
-        .is_some_and(|internal| internal.is_other::<BlockGasLimitReached>())
-}
-
 /// Commits a transaction, returning the failure instead of deferring it.
 ///
 /// [`BlockExecutor::commit_transaction`] is infallible, so [`ArbBlockExecutor`]
@@ -3483,7 +3477,7 @@ fn process_parent_block_hash<DB: Database>(
 
 /// Go's `isUserTx`: everything the sequencing hooks hand over except the internal tx.
 /// Retries never come from the hooks, only from the block's redeem queue.
-fn is_user_tx_type(arb_tx_type: Option<ArbTxType>) -> bool {
+pub(crate) fn is_user_tx_type(arb_tx_type: Option<ArbTxType>) -> bool {
     !matches!(
         arb_tx_type,
         Some(ArbTxType::ArbitrumInternalTx) | Some(ArbTxType::ArbitrumRetryTx)
