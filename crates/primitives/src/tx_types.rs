@@ -64,7 +64,7 @@ impl ArbUnsignedTx {
 
 impl Encodable for ArbUnsignedTx {
     fn length(&self) -> usize {
-        list_length(self.payload_length()) + 1
+        list_length(self.payload_length())
     }
 
     fn encode(&self, out: &mut dyn BufMut) {
@@ -124,7 +124,7 @@ impl ArbContractTx {
 
 impl Encodable for ArbContractTx {
     fn length(&self) -> usize {
-        list_length(self.payload_length()) + 1
+        list_length(self.payload_length())
     }
 
     fn encode(&self, out: &mut dyn BufMut) {
@@ -192,7 +192,7 @@ impl ArbRetryTx {
 
 impl Encodable for ArbRetryTx {
     fn length(&self) -> usize {
-        list_length(self.payload_length()) + 1
+        list_length(self.payload_length())
     }
 
     fn encode(&self, out: &mut dyn BufMut) {
@@ -270,7 +270,7 @@ impl ArbSubmitRetryableTx {
 
 impl Encodable for ArbSubmitRetryableTx {
     fn length(&self) -> usize {
-        list_length(self.payload_length()) + 1
+        list_length(self.payload_length())
     }
 
     fn encode(&self, out: &mut dyn BufMut) {
@@ -379,6 +379,7 @@ mod tests {
 
     fn check_roundtrip<T: Encodable + Decodable + PartialEq + Debug>(transaction: &T) {
         let encoded = alloy_rlp::encode(transaction);
+        assert_eq!(transaction.length(), encoded.len());
         assert_eq!(
             &T::decode(&mut encoded.as_slice()).expect("decode"),
             transaction
