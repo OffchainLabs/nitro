@@ -334,8 +334,8 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 				network := newPipeNetwork(t)
 
 				first := tc.firstTarget(network, cancel, op)
-				healthy := newCallRecord(t)
-				healthyTarget := network.startTarget(healthy.answering(op.respond))
+				healthyTargetRecord := newCallRecord(t)
+				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
 
 				forwarder := newTestForwarder(t, ctx).WithTargets(first, healthyTarget).WithTimeout(tc.timeout).WithTransport(network.transport).Build()
 				if tc.cancelBeforePublish {
@@ -358,7 +358,7 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 				if strings.Contains(err.Error(), first) {
 					t.Fatalf("forwarding target reached the submitter: %v", err)
 				}
-				if got := healthy.calls(); len(got) != 0 {
+				if got := healthyTargetRecord.calls(); len(got) != 0 {
 					t.Fatalf("submission was offered to a further target: %v", got)
 				}
 			})
