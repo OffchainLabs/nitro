@@ -57,9 +57,6 @@ type Storage struct {
 	storageKey []byte
 	burner     burn.Burner
 	hashCache  *hashCache
-	// A static storage's key is fixed by code, not by chain data or calls. Only static storages
-	// may use the hash cache, since every insert copies the whole cache.
-	static bool
 }
 
 const StorageReadCost = params.SloadGasEIP2200
@@ -70,11 +67,6 @@ const StorageCodeHashCost = params.ColdAccountAccessCostEIP2929
 const storageKeyCacheSize = 1024
 
 const stackKeyLength = 96
-
-// Fixed subspace ids are at most one byte; dynamic ids (vector indices, addresses, hashes) are eight bytes or longer.
-const maxStaticSubStorageIDLength = 1
-
-const staticPageCount = 4
 
 var storageHashCache = newHashCache(storageKeyCacheSize)
 
@@ -135,7 +127,6 @@ func KVStorage(statedb vm.StateDB, burner burn.Burner, account common.Address) *
 		storageKey: []byte{},
 		burner:     burner,
 		hashCache:  storageHashCache,
-		static:     true,
 	}
 }
 
@@ -146,7 +137,7 @@ func NewGeth(statedb vm.StateDB, burner burn.Burner) *Storage {
 
 // FilteredTransactionsStorage creates an evm key-value store backed by the dedicated filtered tx state account.
 func FilteredTransactionsStorage(statedb vm.StateDB, burner burn.Burner) *Storage {
-	return KVStorage(statedb, burner, types.FilteredTransactionsStateAddress)
+	return KVStorage(statedb, burner, types.FilteredTransactionsStateAddress).WithoutCache()
 }
 
 // NewMemoryBacked uses Geth's memory-backed database to create an evm key-value store.
@@ -179,7 +170,7 @@ func (s *Storage) mapAddress(key common.Hash) common.Hash {
 	keyBytes := key.Bytes()
 	boundary := common.HashLength - 1
 	var pageHash []byte
-	if s.hashCache != nil && isStaticPage(key) {
+	if s.hashCache != nil {
 		pageHash = s.hashCache.keccak(s.storageKey, keyBytes[:boundary])
 	} else {
 		// Hashing a copy keeps key on the stack, so a cache hit does not allocate.
@@ -190,11 +181,6 @@ func (s *Storage) mapAddress(key common.Hash) common.Hash {
 	mapped = append(mapped, pageHash[:boundary]...)
 	mapped = append(mapped, keyBytes[boundary])
 	return common.BytesToHash(mapped)
-}
-
-func isStaticPage(key common.Hash) bool {
-	const lastPageByte = common.HashLength - 2
-	return [lastPageByte]byte(key[:lastPageByte]) == [lastPageByte]byte{} && key[lastPageByte] < staticPageCount
 }
 
 func WriteCost(value common.Hash) uint64 {
@@ -305,25 +291,23 @@ func (s *Storage) Swap(key common.Hash, newValue common.Hash) (common.Hash, erro
 }
 
 func (s *Storage) OpenCachedSubStorage(id []byte) *Storage {
-	child := &Storage{account: s.account, db: s.db, burner: s.burner, hashCache: storageHashCache}
-	child.deriveKey(s, id)
-	return child
+	return &Storage{
+		account:    s.account,
+		db:         s.db,
+		storageKey: s.cachedKeccak(s.storageKey, id),
+		burner:     s.burner,
+		hashCache:  storageHashCache,
+	}
 }
 
 func (s *Storage) OpenSubStorage(id []byte) *Storage {
-	child := &Storage{account: s.account, db: s.db, burner: s.burner}
-	child.deriveKey(s, id)
-	return child
-}
-
-func (s *Storage) deriveKey(parent *Storage, id []byte) {
-	s.static = parent.static && len(id) <= maxStaticSubStorageIDLength
-	if !s.static {
-		s.hashCache = nil
-		s.storageKey = crypto.Keccak256(parent.storageKey, id)
-		return
+	return &Storage{
+		account:    s.account,
+		db:         s.db,
+		storageKey: s.cachedKeccak(s.storageKey, id),
+		burner:     s.burner,
+		hashCache:  nil,
 	}
-	s.storageKey = parent.cachedKeccak(parent.storageKey, id)
 }
 
 func HashCacheSize() int {
@@ -339,7 +323,6 @@ func (s *Storage) WithoutCache() *Storage {
 		storageKey: s.storageKey,
 		burner:     s.burner,
 		hashCache:  nil,
-		static:     s.static,
 	}
 }
 

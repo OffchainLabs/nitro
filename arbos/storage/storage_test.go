@@ -4,7 +4,6 @@ package storage
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -226,82 +225,6 @@ func TestHashCacheConcurrentFill(t *testing.T) {
 	}
 	if got := len(*cache.entries.Load()); got != 16 {
 		t.Fatalf("cache holds %d entries, want 16", got)
-	}
-}
-
-func TestSubStorageCachesOnlyStaticKeys(t *testing.T) {
-	root := NewMemoryBacked(burn.NewSystemBurner(nil, false))
-	root.hashCache = newHashCache(storageKeyCacheSize)
-	ticketID := common.HexToHash("0x2a").Bytes()
-	cases := []struct {
-		name   string
-		parent *Storage
-		id     []byte
-		static bool
-	}{
-		{"one byte id", root, []byte{1}, true},
-		{"empty id", root, nil, true},
-		{"two byte id", root, []byte{1, 2}, false},
-		{"vector index", root, binary.BigEndian.AppendUint64(nil, 5), false},
-		{"ticket id", root, ticketID, false},
-		{"address id", root, common.HexToAddress("0x01").Bytes(), false},
-		{"child of ticket", root.OpenSubStorage(ticketID), []byte{1}, false},
-		{"child of uncached static", root.WithoutCache(), []byte{1}, true},
-	}
-	constructors := map[string]func(*Storage, []byte) *Storage{
-		"OpenCachedSubStorage": (*Storage).OpenCachedSubStorage,
-		"OpenSubStorage":       (*Storage).OpenSubStorage,
-	}
-	for _, c := range cases {
-		wantInCache := c.static && c.parent.hashCache != nil
-		for constructor, open := range constructors {
-			root.hashCache = newHashCache(storageKeyCacheSize)
-			child := open(c.parent, c.id)
-			if !bytes.Equal(child.storageKey, crypto.Keccak256(c.parent.storageKey, c.id)) {
-				t.Fatalf("%s via %s: wrong storage key", c.name, constructor)
-			}
-			wantsCache := c.static && constructor == "OpenCachedSubStorage"
-			if usesCache := child.hashCache != nil; usesCache != wantsCache {
-				t.Fatalf("%s via %s: uses hash cache = %v, want %v", c.name, constructor, usesCache, wantsCache)
-			}
-			entries := *root.hashCache.entries.Load()
-			cachedKey, inCache := entries[string(c.parent.storageKey)+string(c.id)]
-			if inCache != wantInCache || (inCache && &cachedKey[0] != &child.storageKey[0]) {
-				t.Fatalf("%s via %s: storage key taken from the hash cache = %v, want %v", c.name, constructor, inCache, wantInCache)
-			}
-			if !wantInCache && len(entries) != 0 {
-				t.Fatalf("%s via %s: storage key was added to the hash cache", c.name, constructor)
-			}
-		}
-	}
-}
-
-func TestMapAddressCachesOnlyLowPages(t *testing.T) {
-	s := NewMemoryBacked(burn.NewSystemBurner(nil, false))
-	s.hashCache = newHashCache(storageKeyCacheSize)
-	uncached := s.WithoutCache()
-	cacheSize := func() int { return len(*s.hashCache.entries.Load()) }
-	check := func(key common.Hash) {
-		if got, want := s.GetStorageSlot(key), uncached.GetStorageSlot(key); got != want {
-			t.Fatalf("key %v maps to %v, want %v", key, got, want)
-		}
-	}
-	for _, offset := range []uint64{0, 255, 256, 600, 1023} {
-		check(util.UintToHash(offset))
-	}
-	if got := cacheSize(); got != staticPageCount {
-		t.Fatalf("cache holds %d pages, want %d", got, staticPageCount)
-	}
-	for _, key := range []common.Hash{
-		util.UintToHash(1024),
-		util.UintToHash(1 << 40),
-		common.HexToHash("0x0100000000000000000000000000000000000000000000000000000000000000"),
-		crypto.Keccak256Hash([]byte("transaction")),
-	} {
-		check(key)
-	}
-	if got := cacheSize(); got != staticPageCount {
-		t.Fatalf("cache holds %d pages after high pages, want %d", got, staticPageCount)
 	}
 }
 
