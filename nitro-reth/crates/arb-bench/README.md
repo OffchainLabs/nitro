@@ -48,11 +48,34 @@ arbreth-bench bench --commit $(git rev-parse HEAD) --setup local \
 
 Runs every `--synthetic` manifest (file or directory, repeatable) `-k` times,
 each on a fresh `arb-reth`, and writes `record.json`: commit, setup, date, and
-per manifest the workload digest, the node command line and every sample with
+per stage its inputs, the node command line and every sample with
 median/min/max per metric. `--report report.md` renders it as markdown.
 `<datadir>/genesis.json` in the command line is `--genesis` plus the workload's
-accounts and contracts. Metrics come from `nitro-reth/bench/metrics/synthetic.json`.
+accounts and contracts. Metrics come from `nitro-reth/bench/metrics/<stage>.json`.
 A node crash fails the command and writes nothing.
+
+### Bench: historical replay
+
+```bash
+arbreth-bench bench --commit $(git rev-parse HEAD) --setup nitro-reth-bench-replay \
+  --historical-replay robinhood-mainnet --from 8000000 --count 100000 \
+  --end-hash 0xf552daa0e02ad75fe09723e27f524d2cc1c6aa6e50c5f4757bda25f61549bbf8 \
+  --datadir /mnt/nvme2/rh/reth --arbreth-binary target/release/arb-reth
+```
+
+Starts `arb-reth` on a datadir at block `--from` with
+`nitro-reth/genesis/<chain>.json` as its chain and waits until a consensus node, started separately, has fed
+it to `from + count`. That block's hash must equal `--end-hash`, otherwise no
+record is written. The consensus node needs the datadir's `jwt.hex`, which
+the first run writes, `--node.execution-rpc-client.url=http://127.0.0.1:38551`,
+`--node.transaction-streamer.sync-till-block=<from + count>` and, offline,
+`--node.dangerous.no-l1-listener=true`; it may start before `arb-reth` and
+keeps feeding across repetitions. Each repetition first unwinds the datadir
+to `--from` with `arb-reth stage unwind`, so the datadir stays at
+`from + count` after a run. Metrics come from
+`nitro-reth/bench/metrics/historical_replay.json`. SIGINT or SIGTERM stops `arb-reth`
+cleanly first; after a SIGKILL the MDBX database needs `mdbx_chk -w` before
+the next run.
 
 ### Compare two bench records
 

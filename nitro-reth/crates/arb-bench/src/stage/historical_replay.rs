@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eyre::{bail, ensure, eyre};
+use eyre::{WrapErr, bail, ensure, eyre};
 use tracing::info;
 
 use crate::{
@@ -29,7 +29,7 @@ use crate::{
     },
 };
 
-pub const METRIC_DEFINITIONS: &str = "bench/metrics/historical_replay.json";
+pub const METRIC_DEFINITIONS: &str = "nitro-reth/bench/metrics/historical_replay.json";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -55,7 +55,7 @@ impl HistoricalReplayStage {
         };
         let mut subprocess = SubprocessConfig::new(
             config.arbreth_binary.clone(),
-            PathBuf::from(format!("genesis/{}.json", self.chain)),
+            PathBuf::from(format!("nitro-reth/genesis/{}.json", self.chain)),
             self.datadir.clone(),
         );
         subprocess.metrics_port = Some(METRICS_PORT);
@@ -153,7 +153,8 @@ impl HistoricalReplayStage {
             .arg("--datadir")
             .arg(&self.datadir)
             .args(["to-block", &self.from.to_string()])
-            .status()?;
+            .status()
+            .wrap_err_with(|| format!("run {}", subprocess.binary.display()))?;
         ensure!(status.success(), "arb-reth stage unwind: {status}");
         Ok(())
     }

@@ -22,11 +22,13 @@ use arb_bench::{
         abba::{AbbaConfig, AbbaResult, run_abba},
         bench::BenchConfig,
         in_process::InProcessRunner,
-        subprocess::{SubprocessConfig, SubprocessRunner},
+        subprocess::{SubprocessConfig, SubprocessRunner, install_interrupt_handler},
     },
-    stage::{StageDefinitions, synthetic::SyntheticStage},
+    stage::{
+        StageDefinitions, historical_replay::HistoricalReplayStage, synthetic::SyntheticStage,
+    },
 };
-use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use eyre::{bail, eyre};
 use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -167,8 +169,10 @@ struct BenchCommand {
     #[arg(long)]
     setup: String,
     /// Synthetic manifest file or directory; repeatable.
-    #[arg(long = "synthetic", required = true)]
+    #[arg(long = "synthetic", required_unless_present = "HistoricalReplayArgs")]
     synthetic: Vec<PathBuf>,
+    #[command(flatten)]
+    historical_replay: Option<HistoricalReplayArgs>,
     #[arg(short = 'k', long, default_value_t = NonZeroUsize::MIN)]
     repetitions: NonZeroUsize,
     #[arg(long, default_value = "target/release/arb-reth")]
@@ -179,6 +183,24 @@ struct BenchCommand {
     out: PathBuf,
     #[arg(long)]
     report: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct HistoricalReplayArgs {
+    /// Chain to replay from a snapshot datadir; a consensus node must already be feeding it.
+    #[arg(long = "historical-replay", required = false, requires_all = ["from", "count", "end_hash", "datadir"])]
+    chain: String,
+    /// Block to unwind the datadir to.
+    #[arg(long, required = false, requires = "chain")]
+    from: u64,
+    /// Blocks to replay; the consensus node's sync-till-block must be `from + count`.
+    #[arg(long, required = false, requires = "chain")]
+    count: u64,
+    /// Hash of block `from + count` on the chain.
+    #[arg(long, required = false, requires = "chain")]
+    end_hash: String,
+    #[arg(long, required = false, requires = "chain")]
+    datadir: PathBuf,
 }
 
 #[derive(Parser, Debug)]
@@ -465,7 +487,7 @@ fn profile_cmd(cmd: ProfileCommand) -> eyre::Result<()> {
 
 fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     let manifests = expand_manifests(&cmd.synthetic)?;
-    if manifests.is_empty() {
+    if manifests.is_empty() && !cmd.synthetic.is_empty() {
         bail!("no manifests found");
     }
     // Build every workload before the first node run so a bad manifest fails fast.
@@ -484,9 +506,26 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
         arbreth_binary: cmd.arbreth_binary,
         work_dir: work_dir.path().to_path_buf(),
     };
-    let mut runs = Vec::with_capacity(stages.len());
+    let mut runs = Vec::new();
     for stage in &stages {
         info!(manifest = stage.workload.manifest_name, "bench");
+        runs.push(stage.run(&config)?);
+    }
+    if let Some(args) = cmd.historical_replay {
+        install_interrupt_handler();
+        let stage = HistoricalReplayStage {
+            chain: args.chain,
+            from: args.from,
+            count: args.count,
+            end_hash: args.end_hash,
+            datadir: args.datadir,
+        };
+        info!(
+            chain = stage.chain,
+            from = stage.from,
+            count = stage.count,
+            "bench"
+        );
         runs.push(stage.run(&config)?);
     }
     let record = BenchRecord::new(cmd.commit, cmd.setup, runs);
@@ -588,6 +627,22 @@ mod tests {
         assert!(Cli::try_parse_from(base).is_err());
         let with_stage = base.into_iter().chain(["--synthetic", "bench/corpus"]);
         assert!(Cli::try_parse_from(with_stage).is_ok());
+        let partial = base.into_iter().chain([
+            "--historical-replay",
+            "robinhood-mainnet",
+            "--from",
+            "8000000",
+        ]);
+        assert!(Cli::try_parse_from(partial.clone()).is_err());
+        let complete = partial.chain([
+            "--count",
+            "100000",
+            "--end-hash",
+            "0xf5",
+            "--datadir",
+            "/mnt/nvme2/rh/reth",
+        ]);
+        assert!(Cli::try_parse_from(complete).is_ok());
     }
 
     #[test]
