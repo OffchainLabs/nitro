@@ -22,8 +22,6 @@ var (
 	pendingTxsReplacedCounter           = metrics.NewRegisteredCounter("arb/sequencer/pending/replaced/counter", nil)
 )
 
-const countUnchanged int64 = -1
-
 // Only the RPC path takes the mutex; the block-building thread must never wait on it.
 // Every RPC submission serializes on it, so the critical section must stay limited to map
 // operations, fee comparisons, and atomic metric updates.
@@ -50,65 +48,65 @@ func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strateg
 	key := addressAndNonce{sender, tx.Nonce()}
 	// The first Hash call encodes and hashes the whole tx, so it must run before taking the lock.
 	hash := tx.Hash()
-	release, count, err := f.admitEntry(key, tx, hash, strategy)
-	if count != countUnchanged {
+	release, count, countChanged, err := f.admitEntry(key, tx, hash, strategy)
+	if countChanged {
 		// The histogram sample takes its own mutex, so it must stay outside f.mutex.
 		pendingTxsCountHistogram.Update(count)
 	}
 	return release, err
 }
 
-func (f *pendingTxs) admitEntry(key addressAndNonce, tx *types.Transaction, hash common.Hash, strategy orderingStrategy) (func(), int64, error) {
+func (f *pendingTxs) admitEntry(key addressAndNonce, tx *types.Transaction, hash common.Hash, strategy orderingStrategy) (release func(), count int64, countChanged bool, err error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	entry, exists := f.entries[key]
 	if !exists {
 		f.entries[key] = &pendingEntry{latest: tx, holders: 1}
-		count := int64(len(f.entries))
+		count = int64(len(f.entries))
 		pendingTxsCountGauge.Update(count)
-		return func() { f.release(key) }, count, nil
+		return func() { f.release(key) }, count, true, nil
 	}
 	if entry.latest.Hash() == hash {
 		pendingTxsAlreadyKnownCounter.Inc(1)
-		return nil, countUnchanged, txpool.ErrAlreadyKnown
+		return nil, 0, false, txpool.ErrAlreadyKnown
 	}
 	if strategy != orderingStrategyPGA {
 		pendingTxsNoncePendingCounter.Inc(1)
 		// Outside PGA no fee bump can replace a pending tx, so the "underpriced" error text is not literal.
-		return nil, countUnchanged, txpool.ErrReplaceUnderpriced
+		return nil, 0, false, txpool.ErrReplaceUnderpriced
 	}
 	if !isFeeBumped(entry.latest, tx, f.priceBump) {
 		pendingTxsReplaceUnderpricedCounter.Inc(1)
-		return nil, countUnchanged, txpool.ErrReplaceUnderpriced
+		return nil, 0, false, txpool.ErrReplaceUnderpriced
 	}
 	// The replaced tx stays queued, so its holder must keep the entry alive until it returns.
 	pendingTxsReplacedCounter.Inc(1)
 	entry.latest = tx
 	entry.holders++
-	return func() { f.release(key) }, countUnchanged, nil
+	return func() { f.release(key) }, 0, false, nil
 }
 
 func (f *pendingTxs) release(key addressAndNonce) {
-	if count := f.releaseEntry(key); count != countUnchanged {
+	if count, countChanged := f.releaseEntry(key); countChanged {
 		pendingTxsCountHistogram.Update(count)
 	}
 }
 
-func (f *pendingTxs) releaseEntry(key addressAndNonce) int64 {
+func (f *pendingTxs) releaseEntry(key addressAndNonce) (count int64, countChanged bool) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	entry, exists := f.entries[key]
 	if !exists {
-		return countUnchanged
+		return 0, false
 	}
 	entry.holders--
 	if entry.holders > 0 {
-		return countUnchanged
+		return 0, false
 	}
 	delete(f.entries, key)
-	count := int64(len(f.entries))
+	count = int64(len(f.entries))
 	pendingTxsCountGauge.Update(count)
-	return count
+	return count, true
 }
 
 func (f *pendingTxs) len() int {
