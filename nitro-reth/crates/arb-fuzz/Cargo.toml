@@ -1,6 +1,6 @@
 [package]
 name = "arb-fuzz"
-authors.workspace = true
+authors = ["0xBloctopus", "Offchain Labs"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -20,7 +20,7 @@ arb-primitives = { workspace = true }
 arb-test-harness = { workspace = true }
 arbitrary = { workspace = true, features = ["derive"] }
 arbos = { workspace = true }
-hex = { workspace = true }
+hex = { workspace = true, default-features = true }
 libfuzzer-sys = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

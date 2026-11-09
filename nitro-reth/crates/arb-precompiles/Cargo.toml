@@ -1,6 +1,6 @@
 [package]
 name = "arb-precompiles"
-authors.workspace = true
+authors = ["0xBloctopus", "Offchain Labs"]
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -23,7 +23,7 @@ arb-storage = { workspace = true }
 arb-storage-errors = { workspace = true }
 arb-stylus = { workspace = true }
 arbos = { workspace = true }
-nitro-arbutil = { workspace = true }
+arbutil = { workspace = true }
 revm = { workspace = true }
 thiserror = { workspace = true }
 

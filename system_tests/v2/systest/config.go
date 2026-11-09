@@ -152,6 +152,9 @@ type NodeConfig struct {
 	// Rollup is the rollup contracts this node reads, the deployed ones by default
 	// and nil without a parent chain.
 	Rollup *chaininfo.RollupAddresses
+
+	TrieNoAsyncFlush    bool
+	NoHistoryIndexDelay bool
 }
 
 func cloneRollup(addrs *chaininfo.RollupAddresses) *chaininfo.RollupAddresses {

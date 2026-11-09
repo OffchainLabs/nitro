@@ -23,10 +23,10 @@ node.
 
 Only the pure-ArbOS-state fixtures (~24 fixtures, no external process).
 Everything that needs to drive an arbreth node is feature-gated and
-shows up as `ignored` in the test output. From the workspace root:
+shows up as `ignored` in the test output. From the repository root:
 
 ```
-cargo test --workspace
+cargo test -p 'arb-*' -p 'arbos*' -p 'mel-*'
 ```
 
 prints a non-zero `ignored` count for the binary-driven tests so they
@@ -34,8 +34,8 @@ are visible (no silent skip).
 
 ## Running the full suite (binary-driven fixtures)
 
-Build the release binary and run with `--features spec-binary` plus
-`ARB_SPEC_BINARY`:
+From the repository root, build the release binary and run with
+`--features spec-binary` plus `ARB_SPEC_BINARY`:
 
 ```
 cargo build --release -p arb-reth --bin arb-reth

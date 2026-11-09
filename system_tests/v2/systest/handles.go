@@ -318,7 +318,8 @@ type L2Handle struct {
 	// stop is nil while the node isn't running.
 	stop func()
 	// unstarted is true for a StartsLater follower until its Start.
-	unstarted bool
+	unstarted       bool
+	parentChainOnly bool
 
 	parentOfL3 bool
 }
@@ -411,11 +412,15 @@ func (h *L2Handle) FeedURL() string {
 func (h *L2Handle) Config() NodeConfig {
 	src := h.externalCfg
 	if h.boot != nil {
-		src = &NodeConfig{Node: h.boot.nodeCfg, Exec: h.boot.execCfg, Stack: h.boot.stackCfg, Rollup: h.boot.addresses}
+		src = &NodeConfig{Node: h.boot.nodeCfg, Exec: h.boot.execCfg, Stack: h.boot.stackCfg, Rollup: h.boot.addresses,
+			TrieNoAsyncFlush: h.boot.trieNoAsyncFlush, NoHistoryIndexDelay: h.boot.noHistoryIndexDelay}
 	}
 	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
 	stack := *src.Stack
-	c := NodeConfig{Node: cloneConfig(src.Node), Stack: &stack, Rollup: cloneRollup(src.Rollup)}
+	c := NodeConfig{
+		Node: cloneConfig(src.Node), Stack: &stack, Rollup: cloneRollup(src.Rollup),
+		TrieNoAsyncFlush: src.TrieNoAsyncFlush, NoHistoryIndexDelay: src.NoHistoryIndexDelay,
+	}
 	if src.Exec != nil {
 		c.Exec = cloneConfig(src.Exec)
 	}

@@ -35,8 +35,6 @@ pub struct TxProcessor {
     pub compute_hold_gas: u64,
     /// Whether this tx was submitted through the delayed inbox.
     pub delayed_inbox: bool,
-    /// The top-level tx type byte, set in StartTxHook.
-    pub top_tx_type: Option<u8>,
     /// The current retryable ticket being redeemed (if any).
     pub current_retryable: Option<B256>,
     /// The refund-to address for retryable redeems.
@@ -56,7 +54,6 @@ impl Default for TxProcessor {
             poster_gas: 0,
             compute_hold_gas: 0,
             delayed_inbox: false,
-            top_tx_type: None,
             current_retryable: None,
             current_refund_to: None,
             scheduled_txs: Vec::new(),
@@ -225,11 +222,6 @@ impl TxProcessor {
     // Start Tx Hook helpers
     // -----------------------------------------------------------------
 
-    /// Set the top-level transaction type for this tx.
-    pub fn set_tx_type(&mut self, tx_type: u8) {
-        self.top_tx_type = Some(tx_type);
-    }
-
     /// Set up state for processing a retry transaction.
     ///
     /// The caller should:
@@ -240,57 +232,6 @@ impl TxProcessor {
     pub fn prepare_retry_tx(&mut self, ticket_id: B256, refund_to: Address) {
         self.current_retryable = Some(ticket_id);
         self.current_refund_to = Some(refund_to);
-    }
-
-    // -----------------------------------------------------------------
-    // Gas Charging Hook
-    // -----------------------------------------------------------------
-
-    /// Compute poster gas and held compute gas.
-    ///
-    /// Charges poster data cost from the remaining gas and holds excess
-    /// compute gas to enforce per-block/per-tx limits. After calling,
-    /// `poster_gas`, `poster_fee`, and `compute_hold_gas` are set.
-    pub fn gas_charging_hook(
-        &mut self,
-        gas_remaining: &mut u64,
-        intrinsic_gas: u64,
-        params: &GasChargingParams,
-    ) -> Result<(), GasChargingError> {
-        let mut gas_needed = 0u64;
-
-        if !params.base_fee.is_zero() && !params.skip_l1_charging {
-            self.poster_gas = compute_poster_gas(
-                params.poster_cost,
-                params.base_fee,
-                params.is_gas_estimation,
-                params.min_base_fee,
-            );
-            self.poster_fee = params.base_fee.saturating_mul(U256::from(self.poster_gas));
-            gas_needed = self.poster_gas;
-        }
-
-        if *gas_remaining < gas_needed {
-            return Err(GasChargingError::IntrinsicGasTooLow);
-        }
-        *gas_remaining -= gas_needed;
-
-        // Hold excess compute gas to enforce per-block/per-tx limits.
-        if !params.is_eth_call {
-            let max = if params.arbos_version < arb_ver::ARBOS_VERSION_50 {
-                params.per_block_gas_limit
-            } else {
-                // ArbOS 50+ uses per-tx limit, reduced by already-charged intrinsic gas.
-                params.per_tx_gas_limit.saturating_sub(intrinsic_gas)
-            };
-
-            if *gas_remaining > max {
-                self.compute_hold_gas = *gas_remaining - max;
-                *gas_remaining = max;
-            }
-        }
-
-        Ok(())
     }
 
     // -----------------------------------------------------------------
@@ -467,36 +408,6 @@ impl TxProcessor {
 // =====================================================================
 // Parameter and result types
 // =====================================================================
-
-/// Parameters for the gas charging hook.
-#[derive(Debug, Clone)]
-pub struct GasChargingParams {
-    /// The current block base fee.
-    pub base_fee: U256,
-    /// The computed poster data cost for this tx.
-    pub poster_cost: U256,
-    /// Whether this is gas estimation (eth_estimateGas).
-    pub is_gas_estimation: bool,
-    /// Whether this is an eth_call (non-mutating).
-    pub is_eth_call: bool,
-    /// Whether to skip L1 charging.
-    pub skip_l1_charging: bool,
-    /// The minimum L2 base fee.
-    pub min_base_fee: U256,
-    /// The per-block gas limit from L2 pricing.
-    pub per_block_gas_limit: u64,
-    /// The per-tx gas limit from L2 pricing (ArbOS v50+).
-    pub per_tx_gas_limit: u64,
-    /// Current ArbOS version.
-    pub arbos_version: u64,
-}
-
-/// Error from gas charging.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum GasChargingError {
-    #[error("intrinsic gas too low")]
-    IntrinsicGasTooLow,
-}
 
 /// Parameters for end-tx fee distribution (normal transactions).
 #[derive(Debug, Clone)]

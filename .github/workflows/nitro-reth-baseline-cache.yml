@@ -14,6 +14,8 @@ on:
       - contracts-local/src/precompiles
       - cmd/chaininfo/arbitrum_chain_info.json
       - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
       - rust-toolchain.toml
       - scripts/build-brotli.sh
       - .github/actions/nitro-reth-setup/**

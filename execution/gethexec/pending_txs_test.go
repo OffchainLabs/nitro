@@ -166,3 +166,28 @@ func TestIsFeeBumped(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkPendingTxsAdmitResubmitLargeTx(b *testing.B) {
+	set := newPendingTxs(DefaultPGAConfig.MinPriorityFeePercentBumpToReplace)
+	data := make([]byte, 36*1024)
+	makeLargeTx := func() *types.Transaction {
+		return types.NewTx(&types.DynamicFeeTx{
+			Nonce:     0,
+			GasTipCap: big.NewInt(1),
+			GasFeeCap: big.NewInt(100),
+			Gas:       21000,
+			Data:      data,
+		})
+	}
+	if _, err := set.admit(testPendingSender, makeLargeTx(), orderingStrategyFIFO); err != nil {
+		b.Fatalf("admit(first) = %v, want nil", err)
+	}
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if _, err := set.admit(testPendingSender, makeLargeTx(), orderingStrategyFIFO); !errors.Is(err, txpool.ErrAlreadyKnown) {
+				b.Errorf("admit(resubmit) = %v, want ErrAlreadyKnown", err)
+			}
+		}
+	})
+}

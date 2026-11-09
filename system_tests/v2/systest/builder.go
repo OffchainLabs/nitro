@@ -157,6 +157,9 @@ func (b *builder) validate() {
 		if f.sequences && f.execClientOnly {
 			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
+		if f.sequences && f.parentChainOnly {
+			panic("systest: Sequences conflicts with ParentChainOnly, because a sequencing follower also gets messages through the sequencer coordinator")
+		}
 	}
 	if b.validates() && slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.expectsFatal }) {
 		panic("systest: ExpectsFatal conflicts with Validates and Stakes on any node, because the checks after the scenario need every node running")
@@ -174,7 +177,7 @@ func (b *builder) validate() {
 		panic("systest: WithL3RollupConfigOverride requires WithL3")
 	}
 	for _, f := range b.l3Followers {
-		if f.usesValnode() || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes || f.expectsFatal {
+		if f.usesValnode() || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes || f.expectsFatal || f.parentChainOnly {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -183,8 +186,8 @@ func (b *builder) validate() {
 // hasParentChain reports whether the test asked for a parent chain, or for anything that
 // needs one.
 func (b *builder) hasParentChain() bool {
-	return b.l1 || b.usesValnode() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
-		b.moduleRoot != "" || b.da.IsSome() || len(b.dims[axisDA]) > 0
+	return b.l1 || b.usesValnode() || b.injectsParentChainFaults() || anyParentChainOnly(b.followers) ||
+		len(b.rollupConfigOverrides) > 0 || b.moduleRoot != "" || b.da.IsSome() || len(b.dims[axisDA]) > 0
 }
 
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.

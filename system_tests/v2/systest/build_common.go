@@ -98,7 +98,8 @@ func buildSequencer(r *buildRun) {
 	boot := &nodeBoot{
 		t: t, ctx: ctx,
 		nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: r.chainConfig, arbOSInit: spec.arbOSInit,
-		initData: r.l2Info.ArbInitData,
+		initData:         r.l2Info.ArbInitData,
+		trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
 	}
 	if r.l1 == nil {
 		boot.wasmRoot = moduleRootFor(t, spec)
@@ -157,6 +158,9 @@ type nodeBoot struct {
 	faults *ParentChainFaultInjector
 	// fatals is nil unless the node declared `ExpectsFatal`.
 	fatals *expectedFatals
+
+	trieNoAsyncFlush    bool
+	noHistoryIndexDelay bool
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
@@ -178,8 +182,9 @@ func bootNode(h *L2Handle) {
 	// watcher suppress shutdown's context errors as it does at teardown.
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
+	cacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&b.execCfg.Caching, b.trieNoAsyncFlush, b.noHistoryIndexDelay)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, cacheConfig, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -271,7 +276,7 @@ func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Conf
 	if o.Sequencer.stakes {
 		enableStaker(c, spec, "l2", 0)
 	}
-	if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
+	if externalFollowerReadsFeed(spec, o.Followers) || (!spec.parentChain && len(o.Followers) > 0) {
 		// The external follower verifies block hashes against this feed, and
 		// a follower without a parent chain has no other source.
 		c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
@@ -289,7 +294,7 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "validation requested but no wasm machines found")
 	}
 	c, addressFilter := newSequencerConfig(t, spec, o, base, rollup, valnodeURL)
-	if err := applyHooks(c, e, "l2", sequencerPins(spec, o.Sequencer), o.NodeConfig, o.Sequencer.config); err != nil {
+	if err := applyHooks(c, e, "l2", sequencerPins(spec, o), o.NodeConfig, o.Sequencer.config); err != nil {
 		t.Fatal(err)
 	}
 	if o.coordinator != nil {
@@ -325,6 +330,7 @@ func createBlockChain(
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
+	cacheConfig *core.BlockChainConfig,
 	initMsg *arbostypes.ParsedInitMessage,
 	arbOSInit *params.ArbOSInit,
 	initData *statetransfer.ArbosInitializationInfo,
@@ -362,9 +368,8 @@ func createBlockChain(
 	}
 
 	initReader := statetransfer.NewMemoryInitDataReader(initData)
-	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execCfg.Caching, false, false)
 	blockchain, err := gethexec.WriteOrTestBlockChain(
-		executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
+		executionDB, cacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
 		&gethexec.ConfigDefault.TxIndexer, 0)
 	if err != nil {
 		t.Fatalf("WriteOrTestBlockChain: %v", err)

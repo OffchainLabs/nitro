@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 #[cfg(not(target_family = "wasm"))]
-pub use nitro_prover::programs::config::CompileConfig;
+pub use prover::programs::config::CompileConfig;
 
 use super::Gas;
 use crate::Ink;

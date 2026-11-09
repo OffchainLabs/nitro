@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -357,7 +358,7 @@ func (e *Env) WaitForFollowersSync() {
 	e.t.Helper()
 	e.True(len(e.L2Followers)+len(e.L3Followers) > 0,
 		"WaitForFollowersSync called on a scenario without followers; register one with systest.WithFollower() or systest.WithL3Follower()")
-	e.Require(e.waitFollowersSynced())
+	e.Require(e.waitFollowersReach(false))
 }
 
 // requireFollower fails the scenario if it has no follower node.
@@ -370,32 +371,45 @@ func (e *Env) requireFollower() {
 	e.NotEmpty(e.L2Followers, msg)
 }
 
-// waitFollowersSynced blocks until every follower executes its sequencer's
-// reachable message count and agrees on the header at that height.
+// waitFollowersSynced is the check after the scenario. It waits for a ParentChainOnly follower only
+// up to the last posted batch, because a scenario can leave messages unposted.
 func (e *Env) waitFollowersSynced() error {
+	return e.waitFollowersReach(true)
+}
+
+// waitFollowersReach blocks until every follower executes its sequencer's reachable message count
+// and agrees with it on the header there, mining parent-chain blocks while behind so batches post.
+func (e *Env) waitFollowersReach(parentChainOnlyToPosted bool) error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
 	// Syncing an L3 follower sends L2 transactions, so the L2 followers sync last.
-	if err := e.waitSynced(e.L3, e.L3Followers); err != nil {
+	if err := e.waitSynced(e.L3, e.L3Followers, parentChainOnlyToPosted); err != nil {
 		return err
 	}
-	return e.waitSynced(e.L2, e.L2Followers)
+	return e.waitSynced(e.L2, e.L2Followers, parentChainOnlyToPosted)
 }
 
-func (e *Env) waitSynced(seq *L2Handle, followers []*L2Handle) error {
+func (e *Env) waitSynced(seq *L2Handle, followers []*L2Handle, parentChainOnlyToPosted bool) error {
 	if len(followers) == 0 {
 		return nil
 	}
-	target, err := seq.consensus.TxStreamer.GetMessageCount()
+	seqTarget, err := seq.consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return err
 	}
-	target, err = reachableTarget(seq, target)
+	seqTarget, err = reachableTarget(seq, seqTarget)
 	if err != nil {
 		return err
 	}
+	postedTarget := sync.OnceValues(func() (arbutil.MessageIndex, error) { return e.postedTarget(seqTarget) })
 	for _, f := range followers {
+		target := seqTarget
+		if f.parentChainOnly && parentChainOnlyToPosted {
+			if target, err = postedTarget(); err != nil {
+				return err
+			}
+		}
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
 		heads, unsubscribeHeads := f.subscribeHeads(e.Ctx)
@@ -490,6 +504,24 @@ func (e *Env) checkHeaderAtTarget(seq, f *L2Handle, target arbutil.MessageIndex)
 		return fmt.Errorf("%s: block %v hash %v, sequencer has %v", f.name, blockNum, followerHeader.Hash(), seqHeader.Hash())
 	}
 	return nil
+}
+
+// postedTarget is the message count of the parent chain's last batch, once the sequencer reads it,
+// capped at `seqTarget` so a batch posted after the sequencer's count was read can't raise it.
+func (e *Env) postedTarget(seqTarget arbutil.MessageIndex) (arbutil.MessageIndex, error) {
+	count, err := e.L1.SequencerInbox().BatchCount(&bind.CallOpts{Context: e.Ctx})
+	if err != nil || count.Sign() == 0 {
+		return 0, err
+	}
+	batches := count.Uint64()
+	if err := e.L2.waitForBatchCount(batches); err != nil {
+		return 0, err
+	}
+	posted, err := e.L2.consensus.InboxTracker.GetBatchMessageCount(batches - 1)
+	if err != nil {
+		return 0, err
+	}
+	return min(seqTarget, posted), nil
 }
 
 // reachableTarget drops trailing batch-posting reports, which the poster leaves

@@ -15,7 +15,7 @@ pub mod programs;
 pub mod request_handler;
 pub mod trace;
 
-pub use nitro_arbutil::pricing;
+pub use arbutil::pricing;
 
 // The wasmer-backed execution engine only exists natively. On wasm targets the
 // crate exposes the target-independent surface above plus stubs for the
@@ -41,15 +41,15 @@ pub use config::{CompileConfig, compile_config};
 pub use error::{MaybeEscape, StylusError};
 pub use evm_api_impl::{StylusEvmApi, StylusFrame};
 
-/// `arbutil`'s [`EvmApi`](nitro_arbutil::evm::api::EvmApi) instantiated with
+/// `arbutil`'s [`EvmApi`](arbutil::evm::api::EvmApi) instantiated with
 /// in-process, vec-backed return data — the only reader nitro-reth needs.
 /// Exists so bounds can say `E: EvmApi` without repeating the reader type.
-pub trait EvmApi: nitro_arbutil::evm::api::EvmApi<nitro_arbutil::evm::api::VecReader> {}
-impl<T: nitro_arbutil::evm::api::EvmApi<nitro_arbutil::evm::api::VecReader>> EvmApi for T {}
+pub trait EvmApi: arbutil::evm::api::EvmApi<arbutil::evm::api::VecReader> {}
+impl<T: arbutil::evm::api::EvmApi<arbutil::evm::api::VecReader>> EvmApi for T {}
+pub use arbutil::evm::api::{Gas, Ink};
 pub use meter::{MachineMeter, MeteredMachine, STYLUS_ENTRY_POINT};
 #[cfg(not(target_family = "wasm"))]
 pub use native::{NativeInstance, compile_module};
-pub use nitro_arbutil::evm::api::{Gas, Ink};
 #[cfg(not(target_family = "wasm"))]
 pub use run::RunProgram;
 #[cfg(not(target_family = "wasm"))]
@@ -152,13 +152,13 @@ pub fn decompress_wasm(bytecode: &[u8]) -> Result<Vec<u8>, StylusError> {
     let compressed = &bytecode[4..];
 
     let dict = match dict_byte {
-        0 => nitro_brotli::Dictionary::Empty,
-        1 => nitro_brotli::Dictionary::StylusProgram,
+        0 => brotli::Dictionary::Empty,
+        1 => brotli::Dictionary::StylusProgram,
         _ => return Err(StylusError::InvalidProgram("unsupported dictionary type")),
     };
 
-    nitro_brotli::decompress(compressed, dict)
-        .map_err(|e| StylusError::Decompression(format!("{e:?}")))
+    brotli::decompress(compressed, dict)
+        .map_err(|err| StylusError::Decompression(format!("{err:?}")))
 }
 
 /// Compress raw WASM into classic Stylus contract bytecode.
@@ -169,7 +169,7 @@ pub fn decompress_wasm(bytecode: &[u8]) -> Result<Vec<u8>, StylusError> {
 /// the discriminant is rejected because byte 3 is read as the dictionary type
 /// and the remainder is brotli-decompressed.
 pub fn compress_classic_program_code(wasm: &[u8]) -> Result<Vec<u8>, StylusError> {
-    let compressed = nitro_brotli::compress(wasm, 11, 22, nitro_brotli::Dictionary::Empty)
+    let compressed = brotli::compress(wasm, 11, 22, brotli::Dictionary::Empty)
         .map_err(|e| StylusError::Decompression(format!("{e:?}")))?;
     let mut out = Vec::with_capacity(4 + compressed.len());
     out.extend_from_slice(&STYLUS_DISCRIMINANT);
@@ -250,8 +250,8 @@ pub fn get_wasm_from_root(
         return Err(StylusError::InvalidProgram("fragment count cannot be zero"));
     }
     let dict = match parsed.dictionary {
-        0 => nitro_brotli::Dictionary::Empty,
-        1 => nitro_brotli::Dictionary::StylusProgram,
+        0 => brotli::Dictionary::Empty,
+        1 => brotli::Dictionary::StylusProgram,
         _ => return Err(StylusError::InvalidProgram("unsupported dictionary type")),
     };
     let mut compressed = Vec::new();
@@ -264,7 +264,7 @@ pub fn get_wasm_from_root(
         }
         compressed.extend_from_slice(&fragment[3..]);
     }
-    let wasm = nitro_brotli::decompress(&compressed, dict)
+    let wasm = brotli::decompress(&compressed, dict)
         .map_err(|e| StylusError::Decompression(format!("{e:?}")))?;
     if wasm.len() != parsed.decompressed_length as usize {
         return Err(StylusError::InvalidProgram(
@@ -302,8 +302,8 @@ pub fn activate_program(
     debug: bool,
     gas: &mut u64,
 ) -> Result<arbos::programs::types::ActivationResult, StylusError> {
-    let codehash_bytes32 = nitro_arbutil::Bytes32(*codehash);
-    let (module, stylus_data) = nitro_prover::machine::Module::activate(
+    let codehash_bytes32 = arbutil::Bytes32(*codehash);
+    let (module, stylus_data) = prover::machine::Module::activate(
         wasm,
         &codehash_bytes32,
         stylus_version,
@@ -364,8 +364,7 @@ mod stylus_root_tests {
     fn root_reconstructs_wasm_across_fragments() {
         let payload =
             b"\x00asm\x01\x00\x00\x00 stylus wasm body bytes for the fragment round trip".to_vec();
-        let compressed =
-            nitro_brotli::compress(&payload, 0, 22, nitro_brotli::Dictionary::Empty).unwrap();
+        let compressed = brotli::compress(&payload, 0, 22, brotli::Dictionary::Empty).unwrap();
         let mid = compressed.len() / 2;
         let frag0 = make_fragment(&compressed[..mid]);
         let frag1 = make_fragment(&compressed[mid..]);
@@ -387,8 +386,7 @@ mod stylus_root_tests {
     fn decompressed_length_mismatch_rejected_even_unenforced() {
         let payload =
             b"\x00asm\x01\x00\x00\x00 stylus wasm body bytes for the fragment round trip".to_vec();
-        let compressed =
-            nitro_brotli::compress(&payload, 0, 22, nitro_brotli::Dictionary::Empty).unwrap();
+        let compressed = brotli::compress(&payload, 0, 22, brotli::Dictionary::Empty).unwrap();
         let frag = make_fragment(&compressed);
         let a = Address::repeat_byte(0x11);
         // Declare a length one byte longer than the fragments actually decompress to.

@@ -63,13 +63,12 @@ Data persists in the volumes (`arbitrum-reth-data`, `nitro-data`) and survives r
 ### Build
 
 ```bash
-git clone https://github.com/0xBloctopus/arbitrum-reth.git
-cd arbitrum-reth
-git submodule update --init --recursive
+git clone --recurse-submodules https://github.com/OffchainLabs/nitro.git
+cd nitro
 cargo build --release -p arb-reth
 ```
 
-The submodule step fetches the brotli and Nitro interface dependencies; the build fails without it. The binary lands at `./target/release/arb-reth`.
+Cloning with `--recurse-submodules` fetches the brotli and Nitro interface dependencies, and the build fails without them. The binary lands at `./target/release/arb-reth`.
 
 ### Run
 
@@ -83,7 +82,7 @@ Start the node:
 
 ```bash
 ./target/release/arb-reth node \
-  --chain=genesis/arbitrum-sepolia.json \
+  --chain=nitro-reth/genesis/arbitrum-sepolia.json \
   --datadir=/path/to/data \
   --http \
   --http.addr=0.0.0.0 \

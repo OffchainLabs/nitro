@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 use alloy_primitives::{Address, Bytes, TxKind, U256};
 use arb_executor_tests::helpers::{ONE_ETH, ONE_GWEI, derive_address, sign_1559, sign_legacy};
 use arb_primitives::TX_MIN_GAS;
-use rand::{RngCore, SeedableRng, rngs::StdRng};
-use rand_chacha::ChaCha20Rng;
+use rand::{
+    Rng, SeedableRng,
+    rngs::{ChaCha20Rng, StdRng},
+};
 use serde::Deserialize;
 
 use crate::runner::{BlockInput, DeployedContract, Workload};

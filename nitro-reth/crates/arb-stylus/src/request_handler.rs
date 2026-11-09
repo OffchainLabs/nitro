@@ -1,7 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::Address;
-use nitro_arbutil::{
+use arbutil::{
     Bytes20, Bytes32,
     evm::{
         api::{CreateResponse, EvmApi, EvmApiMethod, EvmApiStatus, Gas, VecReader},
@@ -152,7 +152,7 @@ impl StylusEvmApi {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{Address, B256, U256, hex};
-    use nitro_arbutil::{
+    use arbutil::{
         Bytes20, Bytes32,
         evm::{
             api::{CreateResponse, DataReader, EvmApi, EvmApiMethod, Gas, VecReader},
