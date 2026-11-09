@@ -70,19 +70,6 @@ impl<D: Database> Blockhashes<'_, D> {
         Ok(self.l1_block_number.get(backend)?)
     }
 
-    pub fn block_hash<B: SystemStateBackend>(
-        &self,
-        backend: &mut B,
-        number: u64,
-    ) -> Result<Option<B256>, BlockhashesError> {
-        let current_number = self.l1_block_number.get(backend)?;
-        let Some(offset) = ring_offset(current_number, number) else {
-            return Ok(None);
-        };
-        let hash = self.backing_storage.get_by_uint64(offset)?;
-        Ok(Some(hash))
-    }
-
     pub fn record_new_l1_block<B: StorageBackend>(
         &self,
         backend: &mut B,
