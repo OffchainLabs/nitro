@@ -1,6 +1,6 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use core::fmt::Debug;
+use core::{cell::RefCell, fmt::Debug};
 
 use alloy_evm::{
     Database, Evm, EvmEnv, EvmFactory, env::BlockEnvironment, eth::EthEvmContext,
@@ -13,15 +13,15 @@ use arb_stylus::config::StylusConfig;
 #[cfg(not(target_family = "wasm"))]
 use arb_stylus::{Gas as StylusGas, meter::MeteredMachine, run::RunProgram};
 use arb_stylus::{StylusEvmApi, StylusFrame};
-use arbos::programs::types::EvmData;
+use arbos::{blockhash::l1_block_hash, programs::types::EvmData};
 use revm::{
-    ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
+    Database as _, ExecuteEvm, InspectEvm, Inspector, SystemCallEvm,
     context::{
         ContextSetters, Evm as RevmEvm, FrameStack,
         result::{EVMError, ExecutionResult, InvalidTransaction},
     },
     context_interface::{
-        ContextTr, JournalTr,
+        ContextError, ContextTr, JournalTr,
         result::{HaltReason, ResultAndState},
     },
     handler::{
@@ -73,13 +73,12 @@ fn arb_number<WIRE: InterpreterTypes, H: Host + ?Sized>(
     Ok(())
 }
 
-/// Arbitrum BLOCKHASH: uses L1 block number for range check.
+/// Arbitrum BLOCKHASH: the hash of the last L2 block produced while L1 stood at the
+/// requested height, read from the ArbOS ring buffer.
 ///
-/// Standard BLOCKHASH compares the requested block number against block_env.number,
-/// which is the L2 block number. Since Arbitrum's NUMBER opcode returns the L1
-/// block number, BLOCKHASH must also use L1 block numbers for the range check.
-/// Otherwise requests for L1 block hashes would always be out of range.
-fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ?Sized>(
+/// `block_env.number` holds the L1 block number, so the window check is in L1 terms,
+/// like NUMBER. The hash is read on demand.
+fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ContextTr + ?Sized>(
     ctx: InstructionContext<'_, H, WIRE>,
 ) -> InstructionExecResult {
     let Some(requested) = ctx.interpreter.stack.pop() else {
@@ -104,10 +103,26 @@ fn arb_blockhash<WIRE: InterpreterTypes, H: Host + ?Sized>(
     }
 
     let requested_u64: u64 = requested.try_into().unwrap_or(u64::MAX);
-    let hash = ctx
-        .host
-        .block_hash(requested_u64)
-        .ok_or(InstructionResult::FatalExternalError)?;
+    let read = {
+        let database = RefCell::new(ctx.host.db_mut());
+        let reader = |address: Address, slot: B256| {
+            database
+                .borrow_mut()
+                .storage(address, U256::from_be_bytes(slot.0))
+                .map(Some)
+        };
+        l1_block_hash(&reader, requested_u64)
+    };
+    let hash = match read {
+        Ok(Some(hash)) => hash,
+        // In the window by `block_env.number` but not by the stored counter: the two
+        // disagree only when L1 ran backwards.
+        Ok(None) => return Err(InstructionResult::InvalidOperandOOG),
+        Err(err) => {
+            *ctx.host.error() = Err(ContextError::Db(err));
+            return Err(InstructionResult::FatalExternalError);
+        }
+    };
     if !ctx.interpreter.stack.push(U256::from_be_bytes(hash.0)) {
         return Err(InstructionResult::StackOverflow);
     }
@@ -180,7 +195,9 @@ fn arb_selfdestruct<WIRE: InterpreterTypes, H: Host + ?Sized>(
     Err(InstructionResult::SelfDestruct)
 }
 
-fn install_arb_instructions<H: Host>(instructions: &mut EthInstructions<EthInterpreter, H>) {
+fn install_arb_instructions<H: Host + ContextTr>(
+    instructions: &mut EthInstructions<EthInterpreter, H>,
+) {
     instructions.insert_instruction(
         BLOBBASEFEE_OPCODE,
         Instruction::new(arb_blob_basefee),

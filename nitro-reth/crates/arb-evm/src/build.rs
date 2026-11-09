@@ -1370,15 +1370,6 @@ where
                         state_ref,
                         &arb_state,
                     );
-
-                    if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
-                        let lower = l1_block_number.saturating_sub(256);
-                        for n in lower..l1_block_number {
-                            if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
-                                state_ref.block_hashes.insert(n, hash);
-                            }
-                        }
-                    }
                 }
             }
 
@@ -2365,15 +2356,6 @@ where
                 .per_block_gas_limit(state_ref)
                 .unwrap_or(0),
         );
-
-        if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
-            let lower = l1_block_number.saturating_sub(256);
-            for n in lower..l1_block_number {
-                if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
-                    state_ref.block_hashes.insert(n, hash);
-                }
-            }
-        }
 
         {
             let parent_hash = self.arb_ctx.parent_hash;
