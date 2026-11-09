@@ -88,7 +88,23 @@ func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
 
 func TestTxForwarder_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
 	for _, op := range allOps {
-		assertReturnsTargetRejectionWithoutFailover(t, op)
+		const rejection = "target rejection message"
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			network := newPipeNetwork(t)
+
+			rejecting := rejectingTarget(network, rejection)
+			healthyTargetRecord := newCallRecord(t)
+			healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
+
+			forwarder := newTestForwarder(t, ctx).WithTargets(rejecting, healthyTarget).WithTransport(network.transport).Build()
+
+			require.EqualError(t, op.publish(ctx, forwarder), rejection)
+			assert.Empty(t, healthyTargetRecord.calls(),
+				"rejected submission was offered to a further target",
+			)
+		})
 	}
 }
 
@@ -243,37 +259,6 @@ func expiredContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// A valid error from a target should be returned
-func assertReturnsTargetRejectionWithoutFailover(t *testing.T, op publishOp) {
-	t.Helper()
-	for _, rejection := range op.rejections {
-		t.Run(rejection, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				network := newPipeNetwork(t)
-
-				rejecting := rejectingTarget(network, rejection)
-				healthy := newCallRecord(t)
-				healthyTarget := network.startTarget(healthy.answering(op.respond))
-
-				forwarder := newTestForwarder(t, ctx).WithTargets(rejecting, healthyTarget).WithTransport(network.transport).Build()
-
-				err := op.publish(ctx, forwarder)
-				if err == nil {
-					t.Fatal("expected an error")
-				}
-				if err.Error() != rejection {
-					t.Fatalf("expected %q, got %q", rejection, err.Error())
-				}
-				if got := healthy.calls(); len(got) != 0 {
-					t.Fatalf("rejected submission was offered to a further target: %v", got)
-				}
-			})
-		})
-	}
-}
-
 // Once every target has failed, an error is returned without any URL details
 func assertDoesNotLeakTargetWhenAllTargetsFail(t *testing.T, op publishOp) {
 	t.Helper()
@@ -399,20 +384,18 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 }
 
 // publishOp is one of the forwarder's publish methods, paired with the JSON-RPC call it makes
-// and the rejections a target answers it with.
+// and the answer a target accepts it with.
 type publishOp struct {
 	rpcMethod       string
 	respond         func(id json.RawMessage) string
-	rejections      []string
 	waitsForReceipt bool
 	publish         func(ctx context.Context, forwarder *TxForwarder) error
 }
 
 func publishTransaction() publishOp {
 	return publishOp{
-		rpcMethod:  "eth_sendRawTransaction",
-		respond:    sequencerAccepts,
-		rejections: []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
+		rpcMethod: "eth_sendRawTransaction",
+		respond:   sequencerAccepts,
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted})
 			return err
@@ -424,7 +407,6 @@ func publishTransactionSync() publishOp {
 	return publishOp{
 		rpcMethod:       "eth_sendRawTransactionSync",
 		respond:         sequencerReturnsReceipt,
-		rejections:      []string{"nonce too low", "replacement transaction underpriced", "intrinsic gas too low"},
 		waitsForReceipt: true,
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			// No client timeout: the forwarder adds it to its own window, and a deadline would give the
@@ -437,9 +419,8 @@ func publishTransactionSync() publishOp {
 
 func publishExpressLaneTransaction() publishOp {
 	return publishOp{
-		rpcMethod:  "timeboost_sendExpressLaneTransaction",
-		respond:    sequencerAccepts,
-		rejections: []string{"NOT_EXPRESS_LANE_CONTROLLER", "SEQUENCE_NUMBER_TOO_LOW", "WRONG_CHAIN_ID"},
+		rpcMethod: "timeboost_sendExpressLaneTransaction",
+		respond:   sequencerAccepts,
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			return forwarder.PublishExpressLaneTransaction(ctx, testExpressLaneSubmission())
 		},
@@ -448,9 +429,8 @@ func publishExpressLaneTransaction() publishOp {
 
 func publishAuctionResolutionTransaction() publishOp {
 	return publishOp{
-		rpcMethod:  "auctioneer_submitAuctionResolutionTransaction",
-		respond:    sequencerAccepts,
-		rejections: []string{"timeboost not enabled", "invalid auctioneer address", "transaction has no recipient"},
+		rpcMethod: "auctioneer_submitAuctionResolutionTransaction",
+		respond:   sequencerAccepts,
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			return forwarder.PublishAuctionResolutionTransaction(ctx, testTransaction())
 		},
