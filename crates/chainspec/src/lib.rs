@@ -71,6 +71,9 @@ pub mod arbos_version {
     pub const ARBOS_VERSION_STYLUS_CONTRACT_LIMIT: u64 = ARBOS_VERSION_60;
     pub const ARBOS_VERSION_TRANSACTION_FILTERING: u64 = ARBOS_VERSION_60;
     pub const ARBOS_VERSION_61: u64 = 61;
+    /// ArbOS version 70 changes L1 batch pricing for the Glamsterdam fork.
+    pub const ARBOS_VERSION_70: u64 = 70;
+    pub const ARBOS_VERSION_AMSTERDAM: u64 = ARBOS_VERSION_70;
 }
 
 /// Trait for Arbitrum chain specifications.

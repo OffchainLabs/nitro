@@ -5,7 +5,9 @@
 //! Initializes ArbOS system state from a Nitro initialization message.
 
 use ::arbos::{
-    arbos_state::{ArbosState, GENESIS_BLOCK_NUM_OFFSET},
+    arbos_state::{
+        ArbosState, ArbosStateError, GENESIS_BLOCK_NUM_OFFSET, MAX_ARBOS_VERSION_SUPPORTED,
+    },
     burn::SystemBurner,
     l1_pricing, l2_pricing,
     types::ParsedInitMessage,
@@ -21,7 +23,7 @@ use arb_storage::{
     set_account_code, set_account_nonce,
 };
 use revm::{Database, database::State};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::error::GenesisError;
 
@@ -80,6 +82,13 @@ pub fn initialize_arbos_state<D: Database>(
     chain_owner: Address,
     arbos_init: ArbOSInit,
 ) -> Result<(), GenesisError> {
+    // The upgrade steps go up to ArbOS 70, but a state above the supported version can't be opened.
+    if target_arbos_version > MAX_ARBOS_VERSION_SUPPORTED {
+        return Err(GenesisError::Upgrade {
+            target: target_arbos_version,
+            source: ArbosStateError::UnsupportedVersion(target_arbos_version),
+        });
+    }
     let mut backing = Storage::new(state, B256::ZERO);
     if backing.get_uint64_by_uint64(0).unwrap_or(0) != 0 {
         return Err(GenesisError::AlreadyInitialized);
@@ -369,7 +378,14 @@ pub fn apply_cached_init<D: Database>(
         && let Ok(target_version) = target.parse::<u64>()
     {
         let current = arb_state.arbos_version();
-        if target_version > current {
+        if target_version > MAX_ARBOS_VERSION_SUPPORTED {
+            warn!(
+                target: "block_producer",
+                target_version,
+                max = MAX_ARBOS_VERSION_SUPPORTED,
+                "ARB_INITIAL_ARBOS_VERSION exceeds the supported ArbOS version, ignoring it"
+            );
+        } else if target_version > current {
             match arb_state.upgrade_arbos_version(&mut *state_ref, target_version, true) {
                 Err(e) => {
                     info!(target: "block_producer", err = ?e, target_version, "ArbOS upgrade via env var failed");
@@ -425,5 +441,38 @@ mod tests {
                 .expect("read genesis block number"),
             genesis_block_number
         );
+    }
+
+    #[test]
+    fn initialize_rejects_unsupported_arbos_version() {
+        let mut state = StateBuilder::new()
+            .with_database(EmptyDB::default())
+            .with_bundle_update()
+            .build();
+        let target = MAX_ARBOS_VERSION_SUPPORTED + 1;
+        let result = initialize_arbos_state(
+            &mut state,
+            &ParsedInitMessage {
+                chain_id: U256::from(42_161),
+                initial_l1_base_fee: U256::ZERO,
+                serialized_chain_config: Vec::new(),
+            },
+            42_161,
+            0,
+            target,
+            DEFAULT_CHAIN_OWNER,
+            ArbOSInit::default(),
+        );
+
+        let Err(GenesisError::Upgrade {
+            target: rejected,
+            source: ArbosStateError::UnsupportedVersion(version),
+        }) = result
+        else {
+            panic!("expected an unsupported version error, got {result:?}");
+        };
+        assert_eq!(rejected, target);
+        assert_eq!(version, target);
+        assert!(!is_arbos_initialized(&mut state));
     }
 }

@@ -6,7 +6,7 @@ use alloy_primitives::{Address, Bytes, U256, address, keccak256};
 use arb_storage_errors::{DatabaseError, DatabaseErrorInfo, StorageError};
 use revm::Database;
 
-fn db_read_error<E: core::fmt::Display>(err: E) -> StorageError {
+pub(crate) fn db_read_error<E: core::fmt::Display>(err: E) -> StorageError {
     DatabaseError::Read(DatabaseErrorInfo::new(err.to_string())).into()
 }
 

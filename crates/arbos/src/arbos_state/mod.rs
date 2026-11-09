@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 pub use arb_chainspec::arbos_version::MAX_ARBOS_VERSION_SUPPORTED;
 use arb_primitives::arbos_versions::{
-    HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE_ARBITRUM, PRECOMPILE_MIN_ARBOS_VERSIONS,
+    DETERMINISTIC_FACTORY_ADDRESS, DETERMINISTIC_FACTORY_CODE, HISTORY_STORAGE_ADDRESS,
+    HISTORY_STORAGE_CODE_ARBITRUM, PRECOMPILE_MIN_ARBOS_VERSIONS,
 };
 // Root-level field offsets and subspace IDs are defined once in the storage
 // layout module; re-export the offsets that callers reference by name.
@@ -25,10 +26,12 @@ pub use arb_storage::layout::{
     UPGRADE_VERSION_OFFSET, VERSION_OFFSET,
 };
 use arb_storage::{
-    ARBOS_STATE_ADDRESS, Detached, FILTERED_TX_STATE_ADDRESS, Storage, StorageBackedAddress,
-    StorageBackedBigUint, StorageBackedBytes, StorageBackedUint64, StorageBackend,
-    SystemStateBackend, get_account_balance, set_account_code, set_account_nonce, storage_key_map,
+    ARBOS_STATE_ADDRESS, AccountBackend, Detached, FILTERED_TX_STATE_ADDRESS, Storage,
+    StorageBackedAddress, StorageBackedBigUint, StorageBackedBytes, StorageBackedUint64,
+    StorageBackend, SystemStateBackend, get_account_balance, set_account_code, set_account_nonce,
+    storage_key_map,
 };
+use arbos_types::GLAMSTERDAM_BATCH_POSTING_GAS_INCREASE;
 pub use error::ArbosStateError;
 use revm::Database;
 
@@ -39,7 +42,10 @@ use crate::{
     burn::Burner,
     features::{self, Features},
     filtered_transactions::FilteredTransactionsState,
-    l1_pricing::{self, L1PricingState},
+    l1_pricing::{
+        self, INITIAL_PER_BATCH_GAS_COST_V70, L1PricingState, TX_COST_FLOOR_PER_TOKEN_EIP7623,
+        TX_COST_FLOOR_PER_TOKEN_EIP7976,
+    },
     l2_pricing::{self, L2PricingState},
     merkle_accumulator::{self, MerkleAccumulator},
     programs::Programs,
@@ -404,7 +410,7 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
     }
 
     /// Checks and performs a scheduled ArbOS version upgrade if due.
-    pub fn upgrade_arbos_version_if_necessary<C: StorageBackend>(
+    pub fn upgrade_arbos_version_if_necessary<C: StorageBackend + AccountBackend>(
         &mut self,
         backend: &mut C,
         current_timestamp: u64,
@@ -441,7 +447,7 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
     }
 
     /// Performs version upgrade steps from current version up to `upgrade_to`.
-    pub fn upgrade_arbos_version<C: StorageBackend>(
+    pub fn upgrade_arbos_version<C: StorageBackend + AccountBackend>(
         &mut self,
         backend: &mut C,
         upgrade_to: u64,
@@ -561,6 +567,37 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
                     )?;
                 }
                 61 => {}
+                // Left to Orbit chains for custom upgrades.
+                62..=69 => {}
+                70 => {
+                    if !backend.has_code(DETERMINISTIC_FACTORY_ADDRESS)? {
+                        backend.set_nonce(DETERMINISTIC_FACTORY_ADDRESS, 1)?;
+                        backend
+                            .set_code(DETERMINISTIC_FACTORY_ADDRESS, DETERMINISTIC_FACTORY_CODE)?;
+                    }
+                    if first_time {
+                        self.l1_pricing_state
+                            .set_per_batch_gas_cost(backend, INITIAL_PER_BATCH_GAS_COST_V70)?;
+                    } else {
+                        // Chains raised this before the fork to cover the storage costs that the
+                        // batch cost now includes, so keeping it would charge them twice.
+                        let increase = GLAMSTERDAM_BATCH_POSTING_GAS_INCREASE as i64;
+                        let per_batch_gas_cost =
+                            self.l1_pricing_state.per_batch_gas_cost(backend)?;
+                        self.l1_pricing_state.set_per_batch_gas_cost(
+                            backend,
+                            per_batch_gas_cost.saturating_sub(increase).max(0),
+                        )?;
+                    }
+                    let gas_floor_per_token =
+                        self.l1_pricing_state.parent_gas_floor_per_token(backend)?;
+                    if gas_floor_per_token == TX_COST_FLOOR_PER_TOKEN_EIP7623 {
+                        self.l1_pricing_state.set_parent_gas_floor_per_token(
+                            backend,
+                            TX_COST_FLOOR_PER_TOKEN_EIP7976,
+                        )?;
+                    }
+                }
                 _ => {
                     tracing::error!(version = next, "unsupported ArbOS version");
                     return Err(ArbosStateError::UnsupportedRunningVersion(next));
@@ -725,4 +762,102 @@ fn open_detached<B: Burner>(
         backing_storage,
         burner,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_primitives::keccak256;
+    use arb_chainspec::arbos_version::ARBOS_VERSION_70;
+    use revm::{
+        database::{CacheDB, EmptyDB, State},
+        state::{AccountInfo, Bytecode},
+    };
+
+    use super::*;
+    use crate::burn::SystemBurner;
+
+    fn bootstrap_at<D: Database>(
+        state: &mut State<D>,
+        version: u64,
+    ) -> Result<ArbosState<'_, D, SystemBurner>, ArbosStateError> {
+        initialize::bootstrap(
+            state,
+            412_346,
+            Address::ZERO,
+            Address::ZERO,
+            U256::ZERO,
+            version,
+            SystemBurner::new(None, false),
+        )
+    }
+
+    fn factory<D: Database>(state: &mut State<D>) -> AccountInfo {
+        state
+            .basic(DETERMINISTIC_FACTORY_ADDRESS)
+            .expect("read factory")
+            .expect("factory account exists")
+    }
+
+    #[test]
+    fn new_chain_at_arbos_70() {
+        let mut state = State::builder().with_bundle_update().build();
+        {
+            let arbos_state = bootstrap_at(&mut state, ARBOS_VERSION_70).expect("bootstrap");
+            let mut backend = arbos_state.backing_storage.clone();
+            assert_eq!(arbos_state.arbos_version(), ARBOS_VERSION_70);
+            assert_eq!(
+                arbos_state
+                    .l1_pricing_state
+                    .per_batch_gas_cost(&mut backend)
+                    .expect("per batch gas cost"),
+                304_160
+            );
+            assert_eq!(
+                arbos_state
+                    .l1_pricing_state
+                    .parent_gas_floor_per_token(&mut backend)
+                    .expect("parent gas floor per token"),
+                0
+            );
+        }
+
+        let factory = factory(&mut state);
+        assert_eq!(factory.code_hash, keccak256(&DETERMINISTIC_FACTORY_CODE));
+        assert_eq!(factory.nonce, 1);
+    }
+
+    #[test]
+    fn arbos_70_keeps_a_factory_already_in_the_database() {
+        let existing = Bytes::from_static(&[0x60, 0x00, 0x60, 0x00, 0xf3]);
+        let mut database = CacheDB::new(EmptyDB::default());
+        database.insert_account_info(
+            DETERMINISTIC_FACTORY_ADDRESS,
+            AccountInfo {
+                balance: U256::from(5),
+                nonce: 7,
+                code_hash: keccak256(&existing),
+                code: Some(Bytecode::new_raw(existing.clone())),
+                ..Default::default()
+            },
+        );
+        let mut state = State::builder()
+            .with_database(database)
+            .with_bundle_update()
+            .build();
+        bootstrap_at(&mut state, ARBOS_VERSION_70).expect("bootstrap");
+
+        let factory = factory(&mut state);
+        assert_eq!(factory.code_hash, keccak256(&existing));
+        assert_eq!(factory.nonce, 7);
+        assert_eq!(factory.balance, U256::from(5));
+    }
+
+    #[test]
+    fn upgrade_past_arbos_70_fails() {
+        let mut state = State::builder().with_bundle_update().build();
+        let result = bootstrap_at(&mut state, ARBOS_VERSION_70 + 1);
+        assert!(
+            matches!(result, Err(ArbosStateError::UnsupportedRunningVersion(version)) if version == ARBOS_VERSION_70 + 1)
+        );
+    }
 }
