@@ -116,7 +116,7 @@ func NewForwarder(targets []string, config *ForwarderConfig) *TxForwarder {
 	}
 }
 
-func (f *TxForwarder) forwardAsWithTimeout(timeout time.Duration, attempt func(context.Context, *ethclient.Client, *rpc.Client) (arbitrum_types.JsonReceipt, error)) (arbitrum_types.JsonReceipt, error) {
+func (f *TxForwarder) forwardWithTimeout(timeout time.Duration, attempt func(context.Context, *ethclient.Client, *rpc.Client) (arbitrum_types.JsonReceipt, error)) (arbitrum_types.JsonReceipt, error) {
 	if !f.enabled.Load() {
 		return nil, ErrNoSequencer
 	}
@@ -138,8 +138,8 @@ func (f *TxForwarder) forwardAsWithTimeout(timeout time.Duration, attempt func(c
 	return nil, errors.New("failed to publish transaction to any of the forwarding targets")
 }
 
-func (f *TxForwarder) forwardAs(attempt func(context.Context, *ethclient.Client, *rpc.Client) (arbitrum_types.JsonReceipt, error)) (arbitrum_types.JsonReceipt, error) {
-	return f.forwardAsWithTimeout(f.timeout, attempt)
+func (f *TxForwarder) forward(attempt func(context.Context, *ethclient.Client, *rpc.Client) (arbitrum_types.JsonReceipt, error)) (arbitrum_types.JsonReceipt, error) {
+	return f.forwardWithTimeout(f.timeout, attempt)
 }
 
 // PublishTransaction ignores the caller's context: once the target has the tx it may sequence it.
@@ -155,7 +155,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 		}
 		// The target's own code 4 answer is relayed as is. When this window ends first, nothing
 		// shows the target took the tx, so the deadline is returned as for a plain submission.
-		return f.forwardAsWithTimeout(timeout, func(
+		return f.forwardWithTimeout(timeout, func(
 			ctx context.Context,
 			ethClient *ethclient.Client,
 			rpcClient *rpc.Client,
@@ -179,7 +179,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 
 	case arbitrum_types.NoReceiptAtBlockPersisted:
 		if params.Conditional != nil {
-			return f.forwardAs(func(
+			return f.forward(func(
 				ctx context.Context,
 				ethClient *ethclient.Client,
 				rpcClient *rpc.Client,
@@ -187,7 +187,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 				return nil, arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, params.Conditional)
 			})
 		} else {
-			return f.forwardAs(func(
+			return f.forward(func(
 				ctx context.Context,
 				ethClient *ethclient.Client,
 				rpcClient *rpc.Client,
@@ -212,7 +212,7 @@ func (f *TxForwarder) PublishExpressLaneTransaction(inctx context.Context, msg *
 	if !f.enabled.Load() {
 		return ErrNoSequencer
 	}
-	_, err := f.forwardAs(func(
+	_, err := f.forward(func(
 		ctx context.Context,
 		ethClient *ethclient.Client,
 		rpcClient *rpc.Client,
@@ -230,7 +230,7 @@ func (f *TxForwarder) PublishAuctionResolutionTransaction(inctx context.Context,
 	if !f.enabled.Load() {
 		return ErrNoSequencer
 	}
-	_, err := f.forwardAs(func(
+	_, err := f.forward(func(
 		ctx context.Context,
 		ethClient *ethclient.Client,
 		rpcClient *rpc.Client,
