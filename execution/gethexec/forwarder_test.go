@@ -26,7 +26,63 @@ import (
 	"github.com/offchainlabs/nitro/timeboost"
 )
 
-var allOps = []publishOp{publishTransaction(), publishTransactionSync(), publishExpressLaneTransaction(), publishAuctionResolutionTransaction()}
+func sequencerAccepts(id json.RawMessage) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":"0x%064x"}`, id, 1)
+}
+
+func sequencerReturnsReceipt(id json.RawMessage) string {
+	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"status":"0x1"}}`, id)
+}
+
+func testTransaction() *types.Transaction {
+	return types.NewTx(&types.DynamicFeeTx{Nonce: 0, Gas: 21000})
+}
+
+func testExpressLaneSubmission() *timeboost.ExpressLaneSubmission {
+	return &timeboost.ExpressLaneSubmission{
+		ChainId:        big.NewInt(412346),
+		Round:          1,
+		Transaction:    testTransaction(),
+		SequenceNumber: 1,
+		Signature:      make([]byte, 65),
+	}
+}
+
+var allOps = []struct {
+	rpcMethod       string
+	successResponse func(id json.RawMessage) string
+	publish         func(ctx context.Context, forwarder *TxForwarder) error
+}{
+	{
+		rpcMethod:       "eth_sendRawTransaction",
+		successResponse: sequencerAccepts,
+		publish: func(ctx context.Context, forwarder *TxForwarder) error {
+			_, err := forwarder.PublishTransaction(ctx, testTransaction(),
+				arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted})
+			return err
+		},
+	}, {
+		rpcMethod:       "eth_sendRawTransactionSync",
+		successResponse: sequencerReturnsReceipt,
+		publish: func(ctx context.Context, forwarder *TxForwarder) error {
+			_, err := forwarder.PublishTransaction(ctx, testTransaction(),
+				arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
+			return err
+		},
+	}, {
+		rpcMethod:       "timeboost_sendExpressLaneTransaction",
+		successResponse: sequencerAccepts,
+		publish: func(ctx context.Context, forwarder *TxForwarder) error {
+			return forwarder.PublishExpressLaneTransaction(ctx, testExpressLaneSubmission())
+		},
+	}, {
+		rpcMethod:       "auctioneer_submitAuctionResolutionTransaction",
+		successResponse: sequencerAccepts,
+		publish: func(ctx context.Context, forwarder *TxForwarder) error {
+			return forwarder.PublishAuctionResolutionTransaction(ctx, testTransaction())
+		},
+	},
+}
 
 func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
 	for _, op := range allOps {
@@ -73,7 +129,7 @@ func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
 
 					brokenTarget := network.startTarget(tc.brokenHandler)
 					healthyTargetRecord := newCallRecord(t)
-					healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
+					healthyTarget := network.startTarget(healthyTargetRecord.answering(op.successResponse))
 					forwarder := newTestForwarder(t, ctx).WithTargets(brokenTarget, healthyTarget).WithTransport(network.transport).Build()
 
 					require.NoError(t, op.publish(ctx, forwarder), "expected the submission to reach the healthy target")
@@ -97,7 +153,7 @@ func TestTxForwarder_ReturnsTargetRejectionWithoutFailover(t *testing.T) {
 
 				rejecting := rejectingTarget(network, rejection)
 				healthyTargetRecord := newCallRecord(t)
-				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
+				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.successResponse))
 
 				forwarder := newTestForwarder(t, ctx).WithTargets(rejecting, healthyTarget).WithTransport(network.transport).Build()
 
@@ -168,7 +224,7 @@ func TestTxForwarder_StopsWhenShutDownMidRequest(t *testing.T) {
 				heldTargetRecord := newCallRecord(t)
 				heldTarget := network.startTarget(heldTargetRecord.heldUntilAborted())
 				healthyTargetRecord := newCallRecord(t)
-				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
+				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.successResponse))
 				forwarder := newTestForwarder(t, ctx).WithTargets(heldTarget, healthyTarget).WithTransport(network.transport).Build()
 
 				result := make(chan error, 1)
@@ -201,7 +257,7 @@ func TestTxForwarder_StopsAtDeadline(t *testing.T) {
 				heldTargetRecord := newCallRecord(t)
 				heldTarget := network.startTarget(heldTargetRecord.heldUntilAborted())
 				healthyTargetRecord := newCallRecord(t)
-				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
+				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.successResponse))
 				forwarder := newTestForwarder(t, ctx).WithTargets(heldTarget, healthyTarget).WithTimeout(5 * time.Second).WithTransport(network.transport).Build()
 
 				err := op.publish(ctx, forwarder)
@@ -225,7 +281,7 @@ func TestTxForwarder_WaitsForSlowTarget(t *testing.T) {
 				network := newPipeNetwork(t)
 
 				slowTargetRecord := newCallRecord(t)
-				slowTarget := network.startTarget(slowTargetRecord.answeringAfter(5*time.Second-1*time.Millisecond, op.respond))
+				slowTarget := network.startTarget(slowTargetRecord.answeringAfter(5*time.Second-1*time.Millisecond, op.successResponse))
 				forwarder := newTestForwarder(t, ctx).WithTargets(slowTarget).WithTimeout(5 * time.Second).WithTransport(network.transport).Build()
 
 				require.NoError(t, op.publish(ctx, forwarder), "the slow answer was not waited for")
@@ -246,7 +302,7 @@ func TestTxForwarder_IgnoresSubmitterHangUp(t *testing.T) {
 				network := newPipeNetwork(t)
 
 				targetRecord := newCallRecord(t)
-				target := network.startTarget(targetRecord.answering(op.respond))
+				target := network.startTarget(targetRecord.answering(op.successResponse))
 				forwarder := newTestForwarder(t, ctx).WithTargets(target).WithTransport(network.transport).Build()
 
 				submitterCtx, hangUp := context.WithCancel(context.Background())
@@ -271,7 +327,8 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *test
 		}))
 		forwarder := newTestForwarder(t, ctx).WithTargets(target).WithTransport(network.transport).Build()
 
-		err := publishTransactionSync().publish(ctx, forwarder)
+		_, err := forwarder.PublishTransaction(ctx, testTransaction(),
+			arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
 		var rpcErr rpc.Error
 		var dataErr rpc.DataError
 		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {
@@ -408,72 +465,6 @@ func assertNoLeak(t *testing.T, err error, forbidden ...string) {
 		if strings.Contains(err.Error(), s) {
 			t.Fatalf("%q reached the submitter in: %v", s, err)
 		}
-	}
-}
-
-// publishOp is one of the forwarder's publish methods, paired with the JSON-RPC call it makes
-// and the answer a target accepts it with.
-type publishOp struct {
-	rpcMethod string
-	respond   func(id json.RawMessage) string
-	publish   func(ctx context.Context, forwarder *TxForwarder) error
-}
-
-func publishTransaction() publishOp {
-	return publishOp{
-		rpcMethod: "eth_sendRawTransaction",
-		respond:   sequencerAccepts,
-		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted})
-			return err
-		},
-	}
-}
-
-func publishTransactionSync() publishOp {
-	return publishOp{
-		rpcMethod: "eth_sendRawTransactionSync",
-		respond:   sequencerReturnsReceipt,
-		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			// No client timeout: the forwarder adds it to its own window, and a deadline would give the
-			// cases that expect an answer a second way to end.
-			_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
-			return err
-		},
-	}
-}
-
-func publishExpressLaneTransaction() publishOp {
-	return publishOp{
-		rpcMethod: "timeboost_sendExpressLaneTransaction",
-		respond:   sequencerAccepts,
-		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			return forwarder.PublishExpressLaneTransaction(ctx, testExpressLaneSubmission())
-		},
-	}
-}
-
-func publishAuctionResolutionTransaction() publishOp {
-	return publishOp{
-		rpcMethod: "auctioneer_submitAuctionResolutionTransaction",
-		respond:   sequencerAccepts,
-		publish: func(ctx context.Context, forwarder *TxForwarder) error {
-			return forwarder.PublishAuctionResolutionTransaction(ctx, testTransaction())
-		},
-	}
-}
-
-func testTransaction() *types.Transaction {
-	return types.NewTx(&types.DynamicFeeTx{Nonce: 0, Gas: 21000})
-}
-
-func testExpressLaneSubmission() *timeboost.ExpressLaneSubmission {
-	return &timeboost.ExpressLaneSubmission{
-		ChainId:        big.NewInt(412346),
-		Round:          1,
-		Transaction:    testTransaction(),
-		SequenceNumber: 1,
-		Signature:      make([]byte, 65),
 	}
 }
 
@@ -745,16 +736,6 @@ func decodeRequest(t *testing.T, r *http.Request) jsonRPCRequest {
 		t.Errorf("target received an undecodable request: %v", err)
 	}
 	return request
-}
-
-// The replies a sequencer gives, each echoing the request id so the rpc client can match it.
-
-func sequencerAccepts(id json.RawMessage) string {
-	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":"0x%064x"}`, id, 1)
-}
-
-func sequencerReturnsReceipt(id json.RawMessage) string {
-	return fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"status":"0x1"}}`, id)
 }
 
 // sequencerRejects carries err's message and, as the rpc server does, its code when it has one
