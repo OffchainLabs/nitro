@@ -9,7 +9,6 @@
 #![allow(clippy::too_many_arguments)]
 
 use arbutil::{evm::EvmData, heapify};
-use bytes::Bytes;
 use caller_env::{
     GuestPtr, MemAccess,
     wasmer_traits::{HasMemory, WasmerMem},
@@ -116,17 +115,14 @@ pub fn new_program(
     let evm_data = unsafe { *Box::from_raw(evm_data_handle as *mut EvmData) };
 
     let wasmu = env
-        .validation_input()
-        .module_asms
-        .get(&*module_hash)
-        .ok_or_else(|| eyre!("no compiled artifact for module {module_hash} in the input"))?
-        .clone();
+        .module_asm(&module_hash)
+        .ok_or_else(|| eyre!("no compiled artifact for module {module_hash} in the input"))?;
 
     // SAFETY: the artifact comes from the validation input, the same trusted source the
     // block's messages and preimages do.
     let program = unsafe {
         StylusCoroutine::new(
-            Bytes::from(wasmu),
+            wasmu,
             calldata,
             config.compile,
             config.stylus,

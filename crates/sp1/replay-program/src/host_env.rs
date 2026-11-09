@@ -1,5 +1,8 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
 use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory, wavmio::HasInput};
 use once_cell::unsync::Lazy;
 use rand::Rng;
@@ -20,6 +23,9 @@ pub struct HostEnv {
     #[allow(dead_code)]
     yielder: Yielder<(), RunLastProgram>,
     programs: Vec<StylusCoroutine>,
+    /// Compiled program artifacts, moved here out of `input` on first launch: a program called
+    /// more than once in a block then shares one buffer instead of copying it per call.
+    module_asms: BTreeMap<[u8; 32], Bytes>,
 }
 
 fn read_input() -> ValidationInput {
@@ -39,7 +45,16 @@ impl HostEnv {
             input: Lazy::new(read_input),
             yielder: Yielder::new(yielder),
             programs: Vec::new(),
+            module_asms: BTreeMap::new(),
         }
+    }
+
+    /// The compiled artifact for `module_hash`, as a buffer every launch of that program shares.
+    pub fn module_asm(&mut self, module_hash: &[u8; 32]) -> Option<Bytes> {
+        if let Some(asm) = self.input.module_asms.remove(module_hash) {
+            self.module_asms.insert(*module_hash, Bytes::from(asm));
+        }
+        self.module_asms.get(module_hash).cloned()
     }
 
     /// Registers a launched program and returns its module id; ids count from 1, as wavm's
