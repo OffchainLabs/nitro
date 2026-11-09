@@ -161,6 +161,30 @@ func TestTxForwarder_ReturnsErrorWhenContextEnds(t *testing.T) {
 	}
 }
 
+// The submitter's context is ignored on purpose: once a target has the tx it may sequence it, so a
+// submitter hanging up must not abort the forward.
+func TestTxForwarder_IgnoresSubmitterHangUp(t *testing.T) {
+	for _, op := range allOps {
+		t.Run(op.rpcMethod, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				network := newPipeNetwork(t)
+
+				targetRecord := newCallRecord(t)
+				target := network.startTarget(targetRecord.answering(op.respond))
+				forwarder := newTestForwarder(t, ctx).WithTargets(target).WithTransport(network.transport).Build()
+
+				submitterCtx, hangUp := context.WithCancel(context.Background())
+				hangUp()
+
+				require.NoError(t, op.publish(submitterCtx, forwarder), "the forward should have ignored the submitter's context and forward anyway")
+				assert.Equal(t, []string{op.rpcMethod}, targetRecord.calls(), "the target did not receive the submission")
+			})
+		})
+	}
+}
+
 func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
