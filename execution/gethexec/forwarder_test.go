@@ -26,11 +26,7 @@ import (
 	"github.com/offchainlabs/nitro/timeboost"
 )
 
-var (
-	syncOp   = publishTransactionSync()
-	plainOps = []publishOp{publishTransaction(), publishExpressLaneTransaction(), publishAuctionResolutionTransaction()}
-	allOps   = []publishOp{publishTransaction(), syncOp, publishExpressLaneTransaction(), publishAuctionResolutionTransaction()}
-)
+var allOps = []publishOp{publishTransaction(), publishTransactionSync(), publishExpressLaneTransaction(), publishAuctionResolutionTransaction()}
 
 func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
 	for _, op := range allOps {
@@ -191,10 +187,11 @@ func TestTxForwarder_StopsWhenShutDownMidRequest(t *testing.T) {
 	}
 }
 
-// The forwarder's own deadline ends the submission the same way, with the bare deadline for a
-// plain submitter. The clock runs on the bubble, so a 5 s window costs nothing.
+// The forwarder's own deadline ends the submission the same way, with the bare deadline. A sync
+// submitter gets no EIP-7966 code 4 for it: nothing shows the target took the tx. The clock runs
+// on the bubble, so a 5 s window costs nothing.
 func TestTxForwarder_StopsAtDeadline(t *testing.T) {
-	for _, op := range plainOps {
+	for _, op := range allOps {
 		t.Run(op.rpcMethod, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
@@ -216,23 +213,6 @@ func TestTxForwarder_StopsAtDeadline(t *testing.T) {
 			})
 		})
 	}
-}
-
-// A sync submitter gets the EIP-7966 code 4 answer for the forwarder's deadline instead: the
-// target may have sequenced the tx, and the hash lets the submitter keep polling.
-func TestTxForwarder_PublishTransactionSync_AnswersDeadlineWithCode4(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		network := newPipeNetwork(t)
-
-		heldTarget := network.startTarget(newCallRecord(t).heldUntilAborted())
-		forwarder := newTestForwarder(t, ctx).WithTargets(heldTarget).WithTimeout(5 * time.Second).WithTransport(network.transport).Build()
-
-		err := syncOp.publish(ctx, forwarder)
-		assertSyncTimeout(t, err, testTransaction())
-		assertNoLeak(t, err, heldTarget)
-	})
 }
 
 // A target that answers late but inside the window is waited for, not abandoned.
@@ -279,6 +259,7 @@ func TestTxForwarder_IgnoresSubmitterHangUp(t *testing.T) {
 	}
 }
 
+// The target's own EIP-7966 code 4 answer reaches the submitter with its code and tx hash intact.
 func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -290,7 +271,7 @@ func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *test
 		}))
 		forwarder := newTestForwarder(t, ctx).WithTargets(target).WithTransport(network.transport).Build()
 
-		_, err := forwarder.PublishTransaction(ctx, testTransaction(), arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
+		err := publishTransactionSync().publish(ctx, forwarder)
 		var rpcErr rpc.Error
 		var dataErr rpc.DataError
 		if !errors.As(err, &rpcErr) || rpcErr.ErrorCode() != 4 || !errors.As(err, &dataErr) || dataErr.ErrorData() != txHash {

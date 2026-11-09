@@ -153,7 +153,9 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 		if params.Timeout != 0 {
 			timeout += params.Timeout
 		}
-		receipt, err := f.forwardAsWithTimeout(timeout, func(
+		// The target's own code 4 answer is relayed as is. When this window ends first, nothing
+		// shows the target took the tx, so the deadline is returned as for a plain submission.
+		return f.forwardAsWithTimeout(timeout, func(
 			ctx context.Context,
 			ethClient *ethclient.Client,
 			rpcClient *rpc.Client,
@@ -174,12 +176,6 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 				return extractReceipt(reply), nil
 			}
 		})
-		if errors.Is(err, context.DeadlineExceeded) {
-			// The target held the request past its own window, so it may have sequenced the tx.
-			// Its own code 4 answer is relayed as is before this point.
-			return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
-		}
-		return receipt, err
 
 	case arbitrum_types.NoReceiptAtBlockPersisted:
 		if params.Conditional != nil {
