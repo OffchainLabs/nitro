@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use alloy_primitives::B256;
-pub use arb_evm::block_producer::{BlockProducerError, ProducedBlock};
+pub use arb_evm::block_production::{BlockProducerError, ProducedBlock};
 use arbos::types::MessageWithMetadata;
 
 /// Trait for producing blocks from L1 messages.

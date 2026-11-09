@@ -101,7 +101,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
 			trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
 		},
-		unstarted: fp.spec.startsLater,
+		unstarted:       fp.spec.startsLater,
+		parentChainOnly: fp.spec.parentChainOnly,
 	}
 	if fp.spec.parentChainFaults {
 		h.boot.injectParentChainFaults()
@@ -189,6 +190,21 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool, 
 	}
 }
 
+// applyExternalFollowerHooks expects the caller to set any feed first, so a `Config` hook can
+// replace the feed URL.
+func applyExternalFollowerHooks(cfg *NodeConfig, env *Env, spec Spec, o overrides, fp followerParams) error {
+	if err := applyHooks(cfg, env, fp.name, parentChainOnlyPins(fp.spec), o.NodeConfig, nil); err != nil {
+		return err
+	}
+	if err := applyHooks(cfg, env, fp.name, externalFollowerPins(spec, fp), nil, fp.spec.config); err != nil {
+		return err
+	}
+	if externalFollowerReadsFeed(spec, o.Followers) && len(cfg.Node.Feed.Input.URL) == 0 {
+		return fmt.Errorf("systest: %s: a hook cleared Node.Feed.Input.URL. The external follower checks block hashes against a feed, so keep a feed URL or register the test with WithoutExternalFollower()", fp.name)
+	}
+	return nil
+}
+
 // buildExternalFollowerNode attaches the shared external exec client as the
 // follower: consensus runs in-process and drives it over the execution RPC.
 func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams, rollup *chaininfo.RollupAddresses, feedURL string) *L2Handle {
@@ -221,15 +237,17 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 
 	chainConfig := chainConfigFor(t, spec, overrides)
 	cfg, _ := newFollowerConfig(t, spec, fp, rollup, feedURL, "")
-	if err := applyHooks(cfg, env, fp.name, nil, overrides.NodeConfig, nil); err != nil {
+	if externalFollowerReadsFeed(spec, overrides.Followers) {
+		// The sequencer's feed carries its block hash per message; the follower's
+		// consensus verifies each digest against it and fatals on mismatch.
+		cfg.Node.Feed.Input = broadcastclient.DefaultTestConfig
+		cfg.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
+	}
+	if err := applyExternalFollowerHooks(cfg, env, spec, overrides, fp); err != nil {
 		t.Fatal(err)
 	}
 	applyRPCFlag(cfg.Exec, cfg.Node, cfg.Stack)
 	cfg.Node.ExecutionRPCClient.URL = reth.httpURL
-	// The sequencer's feed carries its block hash per message; the follower's
-	// consensus verifies each digest against it and fatals on mismatch.
-	cfg.Node.Feed.Input = broadcastclient.DefaultTestConfig
-	cfg.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
 	nodeConfig, stackCfg := cfg.Node, cfg.Stack
 
 	stack, err := node.New(stackCfg)
@@ -247,7 +265,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 	consensusNode := newConsensusNode(t, ctx, fp.name, stack, nil, consensusDB, nodeConfig, chainConfig,
 		l1Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
-		parentChain, false)
+		parentChain, fp.spec.execClientOnly)
 	if l1Client == nil {
 		// Consensus doesn't ingest feed messages until it holds message 0. An L1 follower reads
 		// that message from its inbox, so a follower with no L1 is given it here.
@@ -257,10 +275,11 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
-		stack:       stack,
-		consensus:   consensusNode,
-		externalCfg: &NodeConfig{Node: nodeConfig, Stack: stackCfg, Rollup: cfg.Rollup},
+		ChainHandle:     ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
+		stack:           stack,
+		consensus:       consensusNode,
+		externalCfg:     &NodeConfig{Node: nodeConfig, Stack: stackCfg, Rollup: cfg.Rollup},
+		parentChainOnly: fp.spec.parentChainOnly,
 	}
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, nil, consensusNode)
 	if err != nil {

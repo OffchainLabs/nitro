@@ -241,13 +241,12 @@ func TestCategoryEnabled(t *testing.T) {
 }
 
 func TestResolvedSchemePrecedence(t *testing.T) {
-	p := scheduleParams{StateScheme: containers.Some(StateSchemeHash), DefaultStateScheme: containers.Some(StateSchemePath)}
-	if got := p.resolvedScheme(); got.UnwrapOr("") != StateSchemeHash {
-		t.Fatalf("resolvedScheme = %q, want explicit pin %q over env default", got.UnwrapOr(""), StateSchemeHash)
+	p := scheduleParams{StateScheme: containers.Some(StateSchemePath)}
+	if got := p.resolvedScheme(); got != StateSchemePath {
+		t.Fatalf("resolvedScheme = %q, want pin %q over the hash default", got, StateSchemePath)
 	}
-	p = scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}
-	if got := p.resolvedScheme(); got.UnwrapOr("") != StateSchemePath {
-		t.Fatalf("resolvedScheme = %q, want env default %q", got.UnwrapOr(""), StateSchemePath)
+	if got := (scheduleParams{}).resolvedScheme(); got != StateSchemeHash {
+		t.Fatalf("resolvedScheme = %q, want default %q", got, StateSchemeHash)
 	}
 }
 

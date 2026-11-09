@@ -9,7 +9,7 @@ version.workspace = true
 
 [dependencies]
 alloy-primitives = { workspace = true }
-nitro-arbutil = { workspace = true }
+arbutil = { workspace = true }
 thiserror = { workspace = true }
 
 [lints]

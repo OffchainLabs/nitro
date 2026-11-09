@@ -123,18 +123,23 @@ func (f *configFetcher[T]) Started() bool         { return true }
 // repopulated. CAUTION: any new config field that isn't reconstructed by
 // Validate() will be silently zeroed across the clone boundary.
 func cloneConfig[T any](cfg *T) *T {
+	out := gobCopy(cfg)
+	if v, ok := any(out).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			panic(fmt.Sprintf("cloneConfig: Validate %T: %v", *out, err))
+		}
+	}
+	return out
+}
+
+func gobCopy[T any](cfg *T) *T {
 	var buf bytes.Buffer
 	if err := gob.NewEncoder(&buf).Encode(cfg); err != nil {
-		panic(fmt.Sprintf("cloneConfig: gob encode %T: %v", *cfg, err))
+		panic(fmt.Sprintf("gobCopy: gob encode %T: %v", *cfg, err))
 	}
 	var out T
 	if err := gob.NewDecoder(&buf).Decode(&out); err != nil {
-		panic(fmt.Sprintf("cloneConfig: gob decode %T: %v", out, err))
-	}
-	if v, ok := any(&out).(interface{ Validate() error }); ok {
-		if err := v.Validate(); err != nil {
-			panic(fmt.Sprintf("cloneConfig: Validate %T: %v", out, err))
-		}
+		panic(fmt.Sprintf("gobCopy: gob decode %T: %v", out, err))
 	}
 	return &out
 }

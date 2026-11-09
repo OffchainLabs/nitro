@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/util/containers"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 )
 
 func TestPinMatrixConflictPanics(t *testing.T) {
@@ -278,15 +279,18 @@ func TestOverridesPropagateThroughExpansion(t *testing.T) {
 	}
 }
 
-func TestMergeParamsFillsEnvDefaultScheme(t *testing.T) {
+func TestMergeParamsDefaultsSchemeToHash(t *testing.T) {
+	saved := *testflag.StateSchemeFlag
+	t.Cleanup(func() { *testflag.StateSchemeFlag = saved })
+	*testflag.StateSchemeFlag = string(StateSchemePath)
 	b := newBuilder()
 	b.name = "E"
-	out := expandMatrix(b, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)})
+	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 1 {
 		t.Fatalf("got %d cells, want 1", len(out))
 	}
-	if out[0].Spec.StateScheme.UnwrapOr("") != StateSchemePath {
-		t.Fatalf("Spec.StateScheme = %q, want env default path", out[0].Spec.StateScheme.UnwrapOr(""))
+	if out[0].Spec.StateScheme.UnwrapOr("") != StateSchemeHash {
+		t.Fatalf("Spec.StateScheme = %q, want default hash", out[0].Spec.StateScheme.UnwrapOr(""))
 	}
 }
 

@@ -41,7 +41,7 @@ func testDelayedMessage(seqNum uint64) *arbostypes.L1IncomingMessage {
 			RequestId:   &requestId,
 			L1BaseFee:   big.NewInt(0x4444),
 		},
-		L2msg: []byte{byte(seqNum), 0xde, 0xad, 0xbe, 0xef},
+		L2msg: []byte{byte(seqNum), 0xde, 0xad, 0xbe, 0xef}, // #nosec G115
 	}
 }
 

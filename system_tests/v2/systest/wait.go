@@ -264,7 +264,7 @@ func subscribeHeads(ctx context.Context, client *ethclient.Client) (<-chan struc
 				case signal <- struct{}{}:
 				default:
 				}
-			case <-sub.Err():
+			case <-sub.Err(): //nolint:errcheck // the wait falls back to its backoff
 				return
 			case <-done:
 				return
@@ -296,7 +296,7 @@ func (h *L2Handle) parentChain() *ChainHandle {
 // drivesParent reports whether this node's waits mine parent-chain blocks,
 // because a follower with no feed reads only what the on-demand parent holds.
 func (h *L2Handle) drivesParent() bool {
-	return h.boot != nil && !h.boot.execCfg.Sequencer.Enable && len(h.boot.nodeCfg.Feed.Input.URL) == 0
+	return h.parentChainOnly || h.boot != nil && !h.boot.execCfg.Sequencer.Enable && len(h.boot.nodeCfg.Feed.Input.URL) == 0
 }
 
 func (h *L2Handle) parentDrive() func(ctx context.Context) error {
@@ -321,11 +321,17 @@ func (h *L2Handle) advanceParent(ctx context.Context) error {
 func (h *L2Handle) WaitForBatchCount(n uint64) {
 	h.e.t.Helper()
 	h.e.requireL1()
+	h.e.Require(h.waitForBatchCount(n))
+}
+
+func (h *L2Handle) waitForBatchCount(n uint64) error {
 	source := h.consensus.GetParentChainDataSource()
-	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
+	if source == nil {
+		return fmt.Errorf("%s reads no parent chain batches", h.name)
+	}
 	signals, unsubscribe := h.subscribeInbox((*arbnode.InboxTracker).SubscribeBatchCount)
 	defer unsubscribe()
-	h.e.Require(h.e.await(waitSpec{
+	return h.e.await(waitSpec{
 		node:    h.name,
 		desc:    fmt.Sprintf("batch count at least %d", n),
 		signals: signals,
@@ -344,7 +350,7 @@ func (h *L2Handle) WaitForBatchCount(n uint64) {
 			return true, fmt.Sprint(count), nil
 		},
 		drive: h.parentDrive(),
-	}))
+	})
 }
 
 // WaitForBatchContaining blocks until this node has read the batch holding

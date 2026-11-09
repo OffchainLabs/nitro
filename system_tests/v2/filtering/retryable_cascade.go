@@ -6,6 +6,7 @@ package filtering
 import (
 	"math/big"
 
+	"github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -24,20 +25,23 @@ func init() {
 		name string
 		cascade
 	}{
-		{"AutoRedeemFilteredDepth1", cascade{autoRedeem, 1, false}},
-		{"AutoRedeemCascadeDepth2", cascade{autoRedeem, 2, false}},
-		{"AutoRedeemCascadeDepth3", cascade{autoRedeem, 3, false}},
-		{"AutoRedeemCascadeDepth4", cascade{autoRedeem, 4, false}},
-		{"L2ManualRedeemCascadeDepth2", cascade{l2ManualRedeem, 2, false}},
-		{"L2ManualRedeemCascadeDepth3", cascade{l2ManualRedeem, 3, false}},
-		{"L1DelayedManualRedeemCascadeDepth2", cascade{l1DelayedManualRedeem, 2, false}},
-		{"L1DelayedManualRedeemCascadeDepth3", cascade{l1DelayedManualRedeem, 3, false}},
-		{"AutoRedeemCascadeDepth2_EventFilter", cascade{autoRedeem, 2, true}},
-		{"AutoRedeemCascadeDepth3_EventFilter", cascade{autoRedeem, 3, true}},
+		{"AutoRedeemFilteredDepth1", cascade{path: autoRedeem, depth: 1, report: true}},
+		{"AutoRedeemCascadeDepth2", cascade{path: autoRedeem, depth: 2}},
+		{"AutoRedeemCascadeDepth3", cascade{path: autoRedeem, depth: 3}},
+		{"AutoRedeemCascadeDepth4", cascade{path: autoRedeem, depth: 4}},
+		{"L2ManualRedeemCascadeDepth2", cascade{path: l2ManualRedeem, depth: 2}},
+		{"L2ManualRedeemCascadeDepth3", cascade{path: l2ManualRedeem, depth: 3}},
+		{"L1DelayedManualRedeemCascadeDepth2", cascade{path: l1DelayedManualRedeem, depth: 2}},
+		{"L1DelayedManualRedeemCascadeDepth3", cascade{path: l1DelayedManualRedeem, depth: 3}},
+		{"AutoRedeemCascadeDepth2_EventFilter", cascade{path: autoRedeem, depth: 2, eventFilter: true}},
+		{"AutoRedeemCascadeDepth3_EventFilter", cascade{path: autoRedeem, depth: 3, eventFilter: true}},
 	} {
 		opts := []systest.TestOption{withFilteredDelayedSequencing}
 		if c.eventFilter {
 			opts = append(opts, withTransferRule)
+		}
+		if c.report {
+			opts = append(opts, withFilteringReport)
 		}
 		systest.TestCase(testRunRetryableFiltering, c.name, c.cascade, opts...)
 	}
@@ -71,6 +75,8 @@ type cascade struct {
 	// eventFilter makes the last retryable emit a Transfer naming the filtered
 	// address instead of calling it.
 	eventFilter bool
+	// report is whether the case checks the filtering report of an auto-redeemed A.
+	report bool
 }
 
 // testRunRetryableFiltering checks that redeeming A reverts the whole chain as a
@@ -118,6 +124,11 @@ func testRunRetryableFiltering(c cascade) systest.Scenario {
 			}
 			ticketA := submitRetryable(env, "Faucet", to, common.Big0, beneficiary, beneficiary, data, gas)
 			env.L1.WaitForDelayBlocks()
+			if c.report {
+				report := nextReport(env, filteringReport.Get(env).endpoint)
+				checkDelayedReport(env, report, ticketA)
+				requireDirectFilteredAddress(env, report, filtered, filter.ReasonCallTarget)
+			}
 			verifyCascadingRedeemFiltered(env, ticketA, recipient)
 			tickets = append(tickets, ticketA)
 		case l2ManualRedeem:

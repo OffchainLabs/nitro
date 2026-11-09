@@ -180,7 +180,7 @@ func Start(t testing.TB, ctx context.Context, p Params) *L1 {
 	})
 	genesisPath := writeGenesis(t, devGenesis, dataDir)
 	initArgs := []string{"init", "--datadir", dataDir, genesisPath}
-	if initOutput, err := exec.Command(gethBinary, initArgs...).CombinedOutput(); err != nil {
+	if initOutput, err := exec.Command(gethBinary, initArgs...).CombinedOutput(); err != nil { // #nosec G702
 		t.Fatalf("Could not initialize external geth genesis: %v\n%s", err, initOutput)
 	}
 
@@ -209,7 +209,7 @@ func Start(t testing.TB, ctx context.Context, p Params) *L1 {
 		"--ipcpath", ipcPath,
 		"--verbosity", "4",
 	}
-	cmd := exec.Command(gethBinary, runArgs...)
+	cmd := exec.Command(gethBinary, runArgs...) // #nosec G702
 	cmd.Stdout = &gethLog
 	cmd.Stderr = &gethLog
 	require.NoError(t, cmd.Start(), "starting external geth")
@@ -340,7 +340,7 @@ func freeAddr() (*net.TCPAddr, error) {
 // both the genesis file and the pin staleness check derive from.
 func dumpDevGenesis(t testing.TB, gethBinary string) map[string]interface{} {
 	t.Helper()
-	devGenesis, err := exec.Command(gethBinary, "--dev", "dumpgenesis").Output()
+	devGenesis, err := exec.Command(gethBinary, "--dev", "dumpgenesis").Output() // #nosec G702
 	require.NoError(t, err, "could not dump the developer genesis")
 	var genesis map[string]interface{}
 	require.NoError(t, json.Unmarshal(devGenesis, &genesis), "decoding the developer genesis")

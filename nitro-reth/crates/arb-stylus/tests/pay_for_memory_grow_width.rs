@@ -23,7 +23,7 @@ use arb_stylus::{
     native::NativeInstance,
     pages::PageTracker,
 };
-use nitro_arbutil::{
+use arbutil::{
     Bytes20, Bytes32,
     evm::{
         api::{CreateResponse, EvmApi, VecReader},

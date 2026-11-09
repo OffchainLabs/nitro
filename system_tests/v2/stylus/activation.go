@@ -120,16 +120,16 @@ func programActivateTwice(archs []string) systest.Scenario {
 		mockAddress, _ := deployProgramTest(env)
 
 		// A revert after the activation undoes it.
-		args := argsForMulticall(vm.CALL, types.ArbWasmAddress, nil, pack(activateProgram(keccakA)))
-		args = multicallAppend(args, vm.CALL, types.ArbDebugAddress, pack(legacyError()))
+		args := systest.ArgsForMulticall(vm.CALL, types.ArbWasmAddress, nil, pack(activateProgram(keccakA)))
+		args = systest.MulticallAppend(args, vm.CALL, types.ArbDebugAddress, pack(legacyError()))
 		tx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, oneEth, args)
 		env.L2.Reverts(tx, env.L2.TrySend(tx))
 		requireCall(env, keccakA, keccakArgs, "ProgramNotActivated")
 		requireWasmStore(env, archs, 1)
 
 		// Activating A activates B, which has the same codehash.
-		args = argsForMulticall(vm.CALL, types.ArbWasmAddress, oneEth, pack(activateProgram(keccakA)))
-		args = multicallAppend(args, vm.CALL, mockAddress, pack(callKeccak(keccakB, keccakArgs)))
+		args = systest.ArgsForMulticall(vm.CALL, types.ArbWasmAddress, oneEth, pack(activateProgram(keccakA)))
+		args = systest.MulticallAppend(args, vm.CALL, mockAddress, pack(callKeccak(keccakB, keccakArgs)))
 		tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, oneEth, args)
 		env.L2.Send(tx)
 		requireWasmStore(env, archs, 2)

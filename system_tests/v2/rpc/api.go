@@ -53,7 +53,7 @@ func init() {
 		}))
 	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70))
 	systest.Test(testRunEthSyncing,
-		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) {
+		systest.WithL1(), systest.WithoutExternalFollower(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			cfg.Exec.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
 		})))
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())

@@ -35,7 +35,7 @@ func (s *simpleHeaderProvider) listenToHeaders(ctx context.Context) {
 		select {
 		case header := <-ch:
 			s.broadcast(ctx, header)
-		case <-sub.Err():
+		case <-sub.Err(): //nolint:errcheck
 		case <-ctx.Done():
 			return
 		}

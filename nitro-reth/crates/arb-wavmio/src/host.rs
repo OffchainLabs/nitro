@@ -11,7 +11,7 @@
 use std::sync::Once;
 
 use alloy_primitives::{Address, B256};
-use nitro_arbutil::PreimageType;
+use arbutil::PreimageType;
 
 use crate::{
     IDX_INBOX_POSITION, IDX_LAST_BLOCKHASH, IDX_POSITION_WITHIN_MESSAGE, IDX_SEND_ROOT,

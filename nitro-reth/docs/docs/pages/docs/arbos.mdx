@@ -77,7 +77,7 @@ Each block follows this sequence:
 
 1. **StartBlock** internal transaction - updates L1 pricing, reaps expired retryable tickets, caches L1 block hashes, computes per-block gas limit
 2. **Batch posting report** (if present) - records L1 batch costs for the pricing model
-3. **User transactions** - each goes through `start_tx` (gas charging, poster fee) → EVM execution → `end_tx` (fee distribution, refunds)
+3. **User transactions** - each goes through gas charging (poster fee, compute gas hold) → EVM execution → fee distribution and refunds
 4. **Header derivation** - `mix_hash`, `extra_data` (send root), and gas fields are computed from final state
 
 ## Custom EVM Behavior

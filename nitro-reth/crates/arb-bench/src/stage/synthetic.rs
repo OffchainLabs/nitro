@@ -16,7 +16,7 @@ use crate::{
     },
 };
 
-const METRIC_DEFINITIONS: &str = "bench/metrics/synthetic.json";
+pub const METRIC_DEFINITIONS: &str = "nitro-reth/bench/metrics/synthetic.json";
 
 pub struct SyntheticStage {
     pub workload: Workload,

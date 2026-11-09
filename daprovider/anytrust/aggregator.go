@@ -310,7 +310,7 @@ func (a *Aggregator) String() string {
 		if !first {
 			b.WriteString(",")
 		}
-		b.WriteString(fmt.Sprintf("signersMask(aggregator):%d,", d.signersMask))
+		fmt.Fprintf(&b, "signersMask(aggregator):%d,", d.signersMask)
 		b.WriteString(d.service.String())
 	}
 	b.WriteString("}")

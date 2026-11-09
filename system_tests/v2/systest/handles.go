@@ -92,6 +92,14 @@ func (c *ChainHandle) CodeAt(addr common.Address, blockNumber *big.Int) []byte {
 	return code
 }
 
+// RequireStorageAt requires slot `key` of `contract` to hold `want` at the latest block.
+func (c *ChainHandle) RequireStorageAt(contract common.Address, key, want common.Hash) {
+	c.e.t.Helper()
+	got, err := c.Client.StorageAt(c.e.Ctx, contract, key, nil)
+	c.e.Require(err, "%s StorageAt %v", c.name, contract)
+	c.e.Equal(want, common.BytesToHash(got), "%s slot %v of %v", c.name, key, contract)
+}
+
 func (c *ChainHandle) CallContract(msg ethereum.CallMsg, blockNumber *big.Int) []byte {
 	c.e.t.Helper()
 	ret, err := c.Client.CallContract(c.e.Ctx, msg, blockNumber)
@@ -310,7 +318,8 @@ type L2Handle struct {
 	// stop is nil while the node isn't running.
 	stop func()
 	// unstarted is true for a StartsLater follower until its Start.
-	unstarted bool
+	unstarted       bool
+	parentChainOnly bool
 
 	parentOfL3 bool
 }
