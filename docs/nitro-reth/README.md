@@ -103,7 +103,7 @@ Please open an issue before starting work on larger changes.
 
 ## License
 
-Licensed under the same [Business Source License 1.1](../../LICENSE.md) as Arbitrum Nitro. See [NOTICE](../../NOTICE) for third-party attributions.
+Licensed under the same [Business Source License 1.1](../../LICENSE.md) as Arbitrum Nitro.
 
 ## Acknowledgements
 
