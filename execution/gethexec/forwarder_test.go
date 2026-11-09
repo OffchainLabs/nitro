@@ -26,7 +26,11 @@ import (
 	"github.com/offchainlabs/nitro/timeboost"
 )
 
-var allOps = []publishOp{publishTransaction(), publishTransactionSync(), publishExpressLaneTransaction(), publishAuctionResolutionTransaction()}
+var (
+	syncOp   = publishTransactionSync()
+	plainOps = []publishOp{publishTransaction(), publishExpressLaneTransaction(), publishAuctionResolutionTransaction()}
+	allOps   = []publishOp{publishTransaction(), syncOp, publishExpressLaneTransaction(), publishAuctionResolutionTransaction()}
+)
 
 func TestTxForwarder_FailsOverToNextTarget(t *testing.T) {
 	for _, op := range allOps {
@@ -155,9 +159,99 @@ func TestTxForwarder_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
 	}
 }
 
-func TestTxForwarder_ReturnsErrorWhenContextEnds(t *testing.T) {
+// A shutdown while a target holds the request ends the submission with the cancel reason: the
+// in-flight request is aborted and no further target is tried, since none could be awaited.
+func TestTxForwarder_StopsWhenShutDownMidRequest(t *testing.T) {
 	for _, op := range allOps {
-		assertReturnsErrorWhenContextEnds(t, op)
+		t.Run(op.rpcMethod, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, shutdown := context.WithCancel(context.Background())
+				defer shutdown()
+				network := newPipeNetwork(t)
+
+				heldTargetRecord := newCallRecord(t)
+				heldTarget := network.startTarget(heldTargetRecord.heldUntilAborted())
+				healthyTargetRecord := newCallRecord(t)
+				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
+				forwarder := newTestForwarder(t, ctx).WithTargets(heldTarget, healthyTarget).WithTransport(network.transport).Build()
+
+				result := make(chan error, 1)
+				go func() { result <- op.publish(ctx, forwarder) }()
+				synctest.Wait() // everything is blocked: the first target holds the request
+				shutdown()
+
+				err := <-result
+				require.Equal(t, context.Canceled, err, "the submission did not end with the bare cancel reason")
+				assertNoLeak(t, err, heldTarget)
+				synctest.Wait() // the abort has reached the held handler
+				assert.Equal(t, 1, heldTargetRecord.aborts(), "the shutdown did not reach the in-flight request")
+				assert.Empty(t, healthyTargetRecord.calls(), "the submission was offered to a further target")
+			})
+		})
+	}
+}
+
+// The forwarder's own deadline ends the submission the same way, with the bare deadline for a
+// plain submitter. The clock runs on the bubble, so a 5 s window costs nothing.
+func TestTxForwarder_StopsAtDeadline(t *testing.T) {
+	for _, op := range plainOps {
+		t.Run(op.rpcMethod, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				network := newPipeNetwork(t)
+
+				heldTargetRecord := newCallRecord(t)
+				heldTarget := network.startTarget(heldTargetRecord.heldUntilAborted())
+				healthyTargetRecord := newCallRecord(t)
+				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
+				forwarder := newTestForwarder(t, ctx).WithTargets(heldTarget, healthyTarget).WithTimeout(5 * time.Second).WithTransport(network.transport).Build()
+
+				err := op.publish(ctx, forwarder)
+				require.Equal(t, context.DeadlineExceeded, err, "the submission did not end with the bare deadline")
+				assertNoLeak(t, err, heldTarget)
+				synctest.Wait() // the abort has reached the held handler
+				assert.Equal(t, 1, heldTargetRecord.aborts(), "the deadline did not abort the in-flight request")
+				assert.Empty(t, healthyTargetRecord.calls(), "the submission was offered to a further target")
+			})
+		})
+	}
+}
+
+// A sync submitter gets the EIP-7966 code 4 answer for the forwarder's deadline instead: the
+// target may have sequenced the tx, and the hash lets the submitter keep polling.
+func TestTxForwarder_PublishTransactionSync_AnswersDeadlineWithCode4(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		network := newPipeNetwork(t)
+
+		heldTarget := network.startTarget(newCallRecord(t).heldUntilAborted())
+		forwarder := newTestForwarder(t, ctx).WithTargets(heldTarget).WithTimeout(5 * time.Second).WithTransport(network.transport).Build()
+
+		err := syncOp.publish(ctx, forwarder)
+		assertSyncTimeout(t, err, testTransaction())
+		assertNoLeak(t, err, heldTarget)
+	})
+}
+
+// A target that answers late but inside the window is waited for, not abandoned.
+func TestTxForwarder_WaitsForSlowTarget(t *testing.T) {
+	for _, op := range allOps {
+		t.Run(op.rpcMethod, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				network := newPipeNetwork(t)
+
+				slowTargetRecord := newCallRecord(t)
+				slowTarget := network.startTarget(slowTargetRecord.answeringAfter(5*time.Second-1*time.Millisecond, op.respond))
+				forwarder := newTestForwarder(t, ctx).WithTargets(slowTarget).WithTimeout(5 * time.Second).WithTransport(network.transport).Build()
+
+				require.NoError(t, op.publish(ctx, forwarder), "the slow answer was not waited for")
+				assert.Equal(t, []string{op.rpcMethod}, slowTargetRecord.calls(), "the target did not receive the submission")
+			})
+		})
 	}
 }
 
@@ -322,76 +416,6 @@ func expiredContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// Once the forwarder's context is done, the submission is over: the reason is reported to the
-// submitter instead of being retried against targets that cannot answer either.
-func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
-	t.Helper()
-	for _, tc := range []struct {
-		name                string
-		timeout             time.Duration
-		firstTarget         targetStarter
-		cancelBeforePublish bool
-		wantErr             error
-		timedOut            bool
-	}{
-		{
-			name:                "cancelled before the submission",
-			firstTarget:         acceptingTarget,
-			cancelBeforePublish: true,
-			wantErr:             context.Canceled,
-		},
-		{
-			name:        "cancelled while the first target holds the request",
-			firstTarget: cancellingTarget,
-			wantErr:     context.Canceled,
-		},
-		{
-			// The only case with a deadline: the target never answers, so the deadline is the only
-			// way out and the case cannot race.
-			name:        "timeout elapses while the first target holds the request",
-			timeout:     200 * time.Millisecond,
-			firstTarget: stallingTarget,
-			wantErr:     context.DeadlineExceeded,
-			timedOut:    true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				network := newPipeNetwork(t)
-
-				first := tc.firstTarget(network, cancel, op)
-				healthyTargetRecord := newCallRecord(t)
-				healthyTarget := network.startTarget(healthyTargetRecord.answering(op.respond))
-
-				forwarder := newTestForwarder(t, ctx).WithTargets(first, healthyTarget).WithTimeout(tc.timeout).WithTransport(network.transport).Build()
-				if tc.cancelBeforePublish {
-					cancel()
-				}
-
-				err := op.publish(ctx, forwarder)
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("expected %v, got %v", tc.wantErr, err)
-				}
-				if tc.timedOut {
-					// The target may have sequenced the tx: a sync submitter gets the EIP-7966 answer
-					// with the hash, a plain one the bare deadline.
-					if op.waitsForReceipt {
-						assertSyncTimeout(t, err, testTransaction())
-					} else if err != context.DeadlineExceeded { //nolint:errorlint // the bare deadline, not one wrapped in a coded answer
-						t.Fatalf("expected the bare context.DeadlineExceeded, got %v", err)
-					}
-				}
-				assertNoLeak(t, err, first)
-				if got := healthyTargetRecord.calls(); len(got) != 0 {
-					t.Fatalf("submission was offered to a further target: %v", got)
-				}
-			})
-		})
-	}
-}
-
 // assertNoLeak fails when any of forbidden appears in err's text, the way the RPC server would
 // send it: a submitter must never learn a target's address or the credentials in its URL.
 func assertNoLeak(t *testing.T, err error, forbidden ...string) {
@@ -409,10 +433,9 @@ func assertNoLeak(t *testing.T, err error, forbidden ...string) {
 // publishOp is one of the forwarder's publish methods, paired with the JSON-RPC call it makes
 // and the answer a target accepts it with.
 type publishOp struct {
-	rpcMethod       string
-	respond         func(id json.RawMessage) string
-	waitsForReceipt bool
-	publish         func(ctx context.Context, forwarder *TxForwarder) error
+	rpcMethod string
+	respond   func(id json.RawMessage) string
+	publish   func(ctx context.Context, forwarder *TxForwarder) error
 }
 
 func publishTransaction() publishOp {
@@ -428,9 +451,8 @@ func publishTransaction() publishOp {
 
 func publishTransactionSync() publishOp {
 	return publishOp{
-		rpcMethod:       "eth_sendRawTransactionSync",
-		respond:         sequencerReturnsReceipt,
-		waitsForReceipt: true,
+		rpcMethod: "eth_sendRawTransactionSync",
+		respond:   sequencerReturnsReceipt,
 		publish: func(ctx context.Context, forwarder *TxForwarder) error {
 			// No client timeout: the forwarder adds it to its own window, and a deadline would give the
 			// cases that expect an answer a second way to end.
@@ -588,18 +610,6 @@ type pipeAddr string
 func (a pipeAddr) Network() string { return "pipe" }
 func (a pipeAddr) String() string  { return string(a) }
 
-// targetStarter starts the first target of a case. It gets the forwarder's cancel and the op under
-// test, and each kind of target uses what it needs.
-type targetStarter func(network *pipeNetwork, cancel context.CancelFunc, op publishOp) string
-
-// acceptingTarget starts a target that accepts every request with op's canned answer.
-func acceptingTarget(network *pipeNetwork, _ context.CancelFunc, op publishOp) string {
-	network.t.Helper()
-	return network.startTarget(respondWith(network.t, http.StatusOK, func(r *http.Request) string {
-		return op.respond(decodeRequest(network.t, r).ID)
-	}))
-}
-
 // rejectingTarget starts a target that answers every request with a rejection carrying message,
 // the way a sequencer refuses a bad tx.
 func rejectingTarget(network *pipeNetwork, message string) string {
@@ -607,37 +617,6 @@ func rejectingTarget(network *pipeNetwork, message string) string {
 	return network.startTarget(respondWith(network.t, http.StatusOK, func(r *http.Request) string {
 		return sequencerRejects(decodeRequest(network.t, r).ID, errors.New(message))
 	}))
-}
-
-// stallingTarget starts a target that accepts requests but never answers them.
-func stallingTarget(network *pipeNetwork, _ context.CancelFunc, _ publishOp) string {
-	network.t.Helper()
-	return holdingTarget(network, func() {})
-}
-
-// cancellingTarget starts a target that, instead of answering, cancels the context the forwarder
-// was initialized with, the way a shutdown does mid-request.
-func cancellingTarget(network *pipeNetwork, cancel context.CancelFunc, _ publishOp) string {
-	network.t.Helper()
-	return holdingTarget(network, cancel)
-}
-
-// holdingTarget starts a target that runs onRequest and then holds the request open until the
-// client gives up.
-func holdingTarget(network *pipeNetwork, onRequest func()) string {
-	network.t.Helper()
-	shutdown := make(chan struct{})
-	target := network.startTarget(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		onRequest()
-		select {
-		case <-r.Context().Done():
-		case <-shutdown:
-		}
-	}))
-	// Registered after the server's close, so it runs first and releases the handler before the
-	// server is closed; teardown cannot hang on it.
-	network.t.Cleanup(func() { close(shutdown) })
-	return target
 }
 
 // forwarderBuilder assembles a TxForwarder for a test. The With methods set what a case needs and
@@ -688,13 +667,15 @@ func (b *forwarderBuilder) Build() *TxForwarder {
 	return forwarder
 }
 
-// callRecord remembers the JSON-RPC methods a target was asked, so a test can check whether the
-// target was reached. The target is started with the handler answering returns.
+// callRecord remembers the JSON-RPC methods a target was asked, and how many held requests the
+// client gave up on, so a test can check whether the target was reached and whether a
+// cancellation reached it. The target is started with one of the handlers below.
 type callRecord struct {
 	t *testing.T
 
 	mutex   sync.Mutex
 	methods []string
+	aborted int
 }
 
 func newCallRecord(t *testing.T) *callRecord {
@@ -702,15 +683,38 @@ func newCallRecord(t *testing.T) *callRecord {
 	return &callRecord{t: t}
 }
 
+func (r *callRecord) record(method string) {
+	r.mutex.Lock()
+	r.methods = append(r.methods, method)
+	r.mutex.Unlock()
+}
+
 // answering returns a handler that records each request's method and answers with the reply
 // answer builds for the request's id.
 func (r *callRecord) answering(answer func(id json.RawMessage) string) http.Handler {
+	return r.answeringAfter(0, answer)
+}
+
+// answeringAfter is answering for a slow target: it waits delay on the clock before replying.
+func (r *callRecord) answeringAfter(delay time.Duration, answer func(id json.RawMessage) string) http.Handler {
 	return respondWith(r.t, http.StatusOK, func(req *http.Request) string {
 		request := decodeRequest(r.t, req)
-		r.mutex.Lock()
-		r.methods = append(r.methods, request.Method)
-		r.mutex.Unlock()
+		r.record(request.Method)
+		time.Sleep(delay)
 		return answer(request.ID)
+	})
+}
+
+// heldUntilAborted returns a handler that records each request's method, holds the request until
+// the client gives up, and records that abort. It returns on its own at teardown, since closing
+// the server ends the request's context.
+func (r *callRecord) heldUntilAborted() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.record(decodeRequest(r.t, req).Method)
+		<-req.Context().Done()
+		r.mutex.Lock()
+		r.aborted++
+		r.mutex.Unlock()
 	})
 }
 
@@ -719,6 +723,13 @@ func (r *callRecord) calls() []string {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	return append([]string(nil), r.methods...)
+}
+
+// aborts returns how many held requests the client gave up on.
+func (r *callRecord) aborts() int {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	return r.aborted
 }
 
 // respondWith returns a handler that answers every request with status and the body respond
