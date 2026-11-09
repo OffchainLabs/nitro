@@ -195,7 +195,7 @@ impl<E, F: Fn(Address, B256) -> Result<Option<U256>, E>> SlotReader for F {
 }
 
 /// Read a u64 from storage at a given slot (big-endian in last 8 bytes).
-fn read_storage_u64_be<R: SlotReader>(
+pub(crate) fn read_storage_u64_be<R: SlotReader>(
     reader: &R,
     address: Address,
     slot: U256,
@@ -210,7 +210,7 @@ fn read_storage_u64_be<R: SlotReader>(
 }
 
 /// Read a B256 hash from storage at a given slot.
-fn read_storage_hash<R: SlotReader>(
+pub(crate) fn read_storage_hash<R: SlotReader>(
     reader: &R,
     address: Address,
     slot: U256,
