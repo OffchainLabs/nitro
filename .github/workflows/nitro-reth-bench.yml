@@ -38,8 +38,7 @@ jobs:
        contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     permissions:
-      issues: write
-      pull-requests: read
+      pull-requests: write
     outputs:
       ref: ${{ steps.pr.outputs.ref }}
       number: ${{ steps.pr.outputs.number }}
