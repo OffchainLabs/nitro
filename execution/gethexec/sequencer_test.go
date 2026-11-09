@@ -1000,6 +1000,19 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	if res := awaitResult(t, secondResult, "resubmission"); res != nil {
 		t.Errorf("resubmission = %v, want nil", res)
 	}
+
+	// A sync submission whose own timeout elapses, with the submitter still waiting, gets the
+	// EIP-7966 answer instead of the bare deadline, and frees the nonce the same way.
+	timedOutResult := make(chan error, 1)
+	go func() { timedOutResult <- publishForReceipt(seq, context.Background(), tx, 50*time.Millisecond) }()
+	assertSyncTimeout(t, awaitResult(t, timedOutResult, "timed out submission"), tx)
+	if n := seq.pendingTxs.len(); n != 0 {
+		t.Errorf("pendingTxs.len() = %d, want 0 after the timed out submission returned", n)
+	}
+	expired := <-seq.txQueue
+	if !errors.Is(expired.ctx.Err(), context.Canceled) {
+		t.Errorf("the expired queue item ctx err = %v, want context.Canceled", expired.ctx.Err())
+	}
 }
 
 func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
@@ -1063,11 +1076,9 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 	}
 }
 
-// A sync submission's queued item keeps its own queue timeout, whichever wait ends first. A
-// submitter whose own wait ends first gets the EIP-7966 code 4 answer while the item stays
-// queued. One still waiting when the queue drops the item gets the bare deadline, as a plain
-// submitter does.
-func TestPublishTransactionSync_QueuedItemKeepsItsQueueTimeout(t *testing.T) {
+// A sync submitter whose own wait ends first gets the EIP-7966 code 4 answer. One still waiting
+// when the queue drops the tx gets the bare deadline, as a plain submitter does: the tx is gone.
+func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 	config := DefaultSequencerConfig
 	queueTimeout := config.QueueTimeout + config.Timeboost.ExpressLaneAdvantage
 	for _, tc := range []struct {
@@ -1132,17 +1143,11 @@ func TestPublishTransactionSync_QueuedItemKeepsItsQueueTimeout(t *testing.T) {
 					t.Fatal("the submission was not queued")
 				}
 
-				time.Sleep(queueTimeout - time.Nanosecond)
+				time.Sleep(queueTimeout)
 				synctest.Wait()
-				if err := item.ctx.Err(); err != nil {
-					t.Fatalf("the queued item's ctx ended before its queue timeout %v: %v", queueTimeout, err)
-				}
-				time.Sleep(time.Nanosecond)
-				synctest.Wait()
-				if err := item.ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("at its queue timeout %v the queued item's ctx err = %v, want context.DeadlineExceeded", queueTimeout, err)
-				}
-				item.returnResult(item.ctx.Err()) // as the queue drain answers an expired item
+				// As the queue drain answers an item it finds done. Nobody reads the answer once the
+				// submitter's own wait has ended.
+				item.returnResult(item.ctx.Err())
 
 				got := <-answers
 				tc.assertErr(t, got.err, tx)
