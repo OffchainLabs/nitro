@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     sync::atomic::Ordering,
     thread,
@@ -19,10 +19,7 @@ use serde_json::{Value, from_value, json};
 use tracing::info;
 
 use crate::{
-    metrics::{
-        definitions::MetricDefinitions,
-        node_reported::{self, Series},
-    },
+    metrics::node_reported::{self, Series},
     record::{BenchStage, StageRun},
     runner::{
         bench::{BenchConfig, Repetition, run_bench},
@@ -32,8 +29,6 @@ use crate::{
         },
     },
 };
-
-pub const METRIC_DEFINITIONS: &str = "nitro-reth/bench/metrics/historical_replay.json";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -50,13 +45,13 @@ pub struct HistoricalReplayStage {
 
 impl HistoricalReplayStage {
     pub fn run(&self, config: &BenchConfig) -> eyre::Result<StageRun> {
-        let definitions = MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS))?;
         let target = self.from + self.count;
         let stage = BenchStage::HistoricalReplay {
             chain: self.chain.clone(),
             from: self.from,
             count: self.count,
         };
+        let definitions = stage.metric_definitions()?;
         let mut subprocess = SubprocessConfig::new(
             config.arbreth_binary.clone(),
             PathBuf::from(format!("nitro-reth/genesis/{}.json", self.chain)),

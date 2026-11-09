@@ -25,9 +25,7 @@ use arb_bench::{
         in_process::InProcessRunner,
         subprocess::{SubprocessConfig, SubprocessRunner, install_interrupt_handler},
     },
-    stage::{
-        StageDefinitions, historical_replay::HistoricalReplayStage, synthetic::SyntheticStage,
-    },
+    stage::{historical_replay::HistoricalReplayStage, synthetic::SyntheticStage},
 };
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use eyre::{bail, eyre};
@@ -533,7 +531,7 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let Some(report) = cmd.report {
-        fs::write(&report, render_record(&record, &StageDefinitions::load()?))?;
+        fs::write(&report, render_record(&record)?)?;
         println!("{}", report.display());
     }
     Ok(())
@@ -542,20 +540,12 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
 fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
     let first = BenchRecord::read(&cmd.first)?;
     let second = BenchRecord::read(&cmd.second)?;
-    let definitions = cmd
-        .report
-        .as_ref()
-        .map(|_| StageDefinitions::load())
-        .transpose()?;
     let comparison = BenchComparison::new(&first, &second)?;
     write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
-    if let (Some(report), Some(definitions)) = (cmd.report, definitions) {
+    if let Some(report) = cmd.report {
         let labels = [cmd.labels[0].as_str(), cmd.labels[1].as_str()];
-        fs::write(
-            &report,
-            render_comparison(&comparison, &definitions, labels),
-        )?;
+        fs::write(&report, render_comparison(&comparison, labels)?)?;
         println!("{}", report.display());
     }
     Ok(())

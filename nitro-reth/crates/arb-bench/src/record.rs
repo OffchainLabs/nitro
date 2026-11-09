@@ -8,7 +8,9 @@ use chrono::{SecondsFormat, Utc};
 use eyre::ensure;
 use serde::{Deserialize, Serialize};
 
-use crate::{report::json::read_json, runner::bench::BenchResult};
+use crate::{
+    metrics::definitions::MetricDefinitions, report::json::read_json, runner::bench::BenchResult,
+};
 
 pub const RECORD_VERSION: u32 = 1;
 
@@ -50,6 +52,16 @@ pub enum BenchStage {
 }
 
 impl BenchStage {
+    pub fn metric_definitions(&self) -> eyre::Result<MetricDefinitions> {
+        let json = match self {
+            Self::Synthetic { .. } => include_str!("../../../bench/metrics/synthetic.json"),
+            Self::HistoricalReplay { .. } => {
+                include_str!("../../../bench/metrics/historical_replay.json")
+            }
+        };
+        Ok(serde_json::from_str(json)?)
+    }
+
     pub fn name(&self) -> String {
         match self {
             Self::Synthetic { corpus, .. } => corpus.clone(),
@@ -127,6 +139,24 @@ mod tests {
             record.runs[1].stage.name(),
             "robinhood-mainnet 8000001..8100000"
         );
+    }
+
+    #[test]
+    fn every_stage_has_metric_definitions() {
+        let stages = [
+            BenchStage::Synthetic {
+                corpus: String::new(),
+                digest: String::new(),
+            },
+            BenchStage::HistoricalReplay {
+                chain: String::new(),
+                from: 0,
+                count: 0,
+            },
+        ];
+        for stage in stages {
+            assert!(!stage.metric_definitions().unwrap().metrics.is_empty());
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::path::Path;
 use arb_bench::{
     capture::synthetic::generate,
     corpus::manifest::Manifest,
-    metrics::{RunResult, definitions::MetricDefinitions},
+    metrics::RunResult,
     report::{
         self,
         compare::Verdict,
@@ -33,15 +33,6 @@ fn manifests_in_repo_are_well_formed() {
     for (path, m) in entries {
         m.validate()
             .unwrap_or_else(|e| panic!("manifest {} invalid: {e}", path.display()));
-    }
-}
-
-#[test]
-fn metric_definitions_in_repo_are_well_formed() {
-    for stage in ["synthetic", "historical_replay"] {
-        let path = format!("../../bench/metrics/{stage}.json");
-        let definitions = MetricDefinitions::from_path(Path::new(&path)).expect("parse");
-        assert!(!definitions.metrics.is_empty());
     }
 }
 
