@@ -5,7 +5,10 @@ use std::{cell::RefCell, path::Path};
 use alloy_primitives::{B256, U256};
 use arb_test_utils::ArbosHarness;
 use arbos::{
-    address_set::open_address_set, address_table::open_address_table, blockhash::open_blockhashes,
+    address_set::open_address_set,
+    address_table::open_address_table,
+    blockhash::{l1_block_hash, open_blockhashes},
+    header::database_slot_reader,
     merkle_accumulator::open_merkle_accumulator,
 };
 
@@ -452,6 +455,10 @@ fn check_assertions(
     if let Some(s) = &a.blockhash {
         let root = harness.root_storage();
         let bh = open_blockhashes(root.open_sub_storage(&[BLOCKHASH_SUBSPACE]));
+        let block_hash = move |number: u64| {
+            l1_block_hash(&database_slot_reader(unsafe { &mut *state_ptr }), number)
+                .map_err(map_err)
+        };
         if let Some(v) = s.l1_block_number {
             ensure_eq(
                 "blockhash.l1_block_number",
@@ -461,29 +468,21 @@ fn check_assertions(
             )?;
         }
         if let Some(num) = s.has_hash_for
-            && bh
-                .block_hash(unsafe { &mut *state_ptr }, num)
-                .map_err(map_err)?
-                .is_none()
+            && block_hash(num)?.is_none()
         {
             return Err(SpecError::Assertion(format!(
                 "blockhash.has_hash_for {num}: missing"
             )));
         }
         if let Some(num) = s.no_hash_for
-            && bh
-                .block_hash(unsafe { &mut *state_ptr }, num)
-                .map_err(map_err)?
-                .is_some()
+            && block_hash(num)?.is_some()
         {
             return Err(SpecError::Assertion(format!(
                 "blockhash.no_hash_for {num}: present"
             )));
         }
         if let Some(check) = &s.hash_for_block_equals {
-            let actual = bh
-                .block_hash(unsafe { &mut *state_ptr }, check.block_number)
-                .map_err(map_err)?;
+            let actual = block_hash(check.block_number)?;
             ensure_eq(
                 "blockhash.hash_for_block_equals",
                 actual,
