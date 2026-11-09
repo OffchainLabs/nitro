@@ -39,16 +39,16 @@ func TestRestartHookChangingAPinFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, pins := configuredWithRoles(t, Spec{}, staking)
-			h := &L2Handle{
-				ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{}), name: staking.name},
-				boot:        &nodeBoot{nodeCfg: c.Node, execCfg: c.Exec, stackCfg: c.Stack, pins: pins},
-			}
+			h := &L2Handle{ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{}), name: staking.name}, boot: &nodeBoot{pins: pins}}
+			h.boot.setConfig(c)
 			err := h.applyRestartChanges([]func(*NodeConfig, *Env){tc.change})
 			switch {
 			case tc.wantErr == "" && err != nil:
 				t.Fatalf("want no error, got %v", err)
 			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
 				t.Fatalf("applyRestartChanges = %v, want an error containing %q", err, tc.wantErr)
+			case tc.wantErr != "" && !h.boot.nodeCfg.Staker.Enable:
+				t.Fatal("the node kept a config that the pin check rejected")
 			case tc.wantErr == "" && h.boot.nodeCfg.BlockValidator.Dangerous.Revalidation.StartBatch != 1:
 				t.Fatal("the restarted node would run without the hook's replacement config")
 			}

@@ -96,15 +96,16 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
-			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: cfg.Rollup,
+			chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
+			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
-			trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay, pins: pins,
+			pins: pins,
 		},
 		unstarted:       fp.spec.startsLater,
 		parentChainOnly: fp.spec.parentChainOnly,
 	}
+	h.boot.setConfig(cfg)
 	if fp.spec.parentChainFaults {
 		h.boot.injectParentChainFaults()
 	}

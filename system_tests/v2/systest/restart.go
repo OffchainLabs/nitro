@@ -29,16 +29,16 @@ func (h *L2Handle) Restart(changes ...func(*NodeConfig, *Env)) {
 }
 
 func (h *L2Handle) applyRestartChanges(changes []func(*NodeConfig, *Env)) error {
-	b := h.boot
-	c := &NodeConfig{Node: b.nodeCfg, Exec: b.execCfg, Stack: b.stackCfg, Rollup: b.addresses,
-		TrieNoAsyncFlush: b.trieNoAsyncFlush, NoHistoryIndexDelay: b.noHistoryIndexDelay}
-	check := pinCheck(c, h.name, b.pins)
+	c := h.boot.config()
+	check := pinCheck(c, h.name, h.boot.pins)
 	for _, f := range changes {
 		f(c, h.e)
 	}
-	b.nodeCfg, b.execCfg, b.stackCfg, b.addresses = c.Node, c.Exec, c.Stack, c.Rollup
-	b.trieNoAsyncFlush, b.noHistoryIndexDelay = c.TrieNoAsyncFlush, c.NoHistoryIndexDelay
-	return check("a Restart hook")
+	if err := check("a Restart hook"); err != nil {
+		return err
+	}
+	h.boot.setConfig(c)
+	return nil
 }
 
 // Start boots a StartsLater follower. Call it once, from the scenario goroutine only.

@@ -38,11 +38,11 @@ func buildL3(r *buildRun) {
 		ChainHandle: ChainHandle{Info: l3Info, e: env, name: "l3"},
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig,
-			initData: l3Info.ArbInitData, initMsg: initMsg, l1Client: env.L2.Client, addresses: cfg.Rollup,
+			chainCfg: chainConfig, initData: l3Info.ArbInitData, initMsg: initMsg, l1Client: env.L2.Client,
 			posterTxOpts: seqTxOpts, dataSigner: dataSigner, wasmRoot: wasmModuleRoot,
 		},
 	}
+	h.boot.setConfig(cfg)
 	bootNode(h)
 	env.L3 = h
 	r.onStop(h.stopNode)
