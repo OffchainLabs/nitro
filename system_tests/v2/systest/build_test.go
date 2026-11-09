@@ -23,6 +23,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/yulgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
@@ -78,16 +79,18 @@ func TestNewL2InfoFundsGenesisAccounts(t *testing.T) {
 }
 
 func TestStackConfigForSpec(t *testing.T) {
+	saved := *testflag.DatabaseEngineFlag
+	t.Cleanup(func() { *testflag.DatabaseEngineFlag = saved })
+	*testflag.DatabaseEngineFlag = string(DBEnginePebble)
 	def := stackConfigForSpec(t, Spec{})
 	if def.HTTPHost != "" || def.WSHost != "" {
 		t.Fatalf("hosts must stay unset without ExposeRPC: %q %q", def.HTTPHost, def.WSHost)
 	}
-	engine := DBEnginePebble
-	if def.DBEngine == string(engine) {
-		engine = DBEngineLevelDB
+	if def.DBEngine != string(DBEngineInMemory) {
+		t.Fatalf("unpinned db engine with --test_database_engine=pebble: got %q, want %q", def.DBEngine, DBEngineInMemory)
 	}
-	if got := stackConfigForSpec(t, Spec{DBEngine: containers.Some(engine)}).DBEngine; got != string(engine) {
-		t.Fatalf("pinned db engine: got %q, want %q", got, engine)
+	if got := stackConfigForSpec(t, Spec{DBEngine: containers.Some(DBEngineLevelDB)}).DBEngine; got != string(DBEngineLevelDB) {
+		t.Fatalf("pinned db engine: got %q, want %q", got, DBEngineLevelDB)
 	}
 	rpc := stackConfigForSpec(t, Spec{ExposeRPC: true})
 	if rpc.HTTPHost != "127.0.0.1" || rpc.WSHost != "127.0.0.1" {
@@ -133,7 +136,7 @@ func TestFatalWatcherCancelsEnv(t *testing.T) {
 			e := newEnv(tb, context.Background(), Spec{})
 			fatalCh := make(chan error, 1)
 			fatalCh <- tc.err
-			startFatalWatcher(ctx, e, fatalCh)()
+			startFatalWatcher(ctx, fatalCh, e.reportFatal)()
 			if canceled := e.Ctx.Err() != nil; canceled != tc.wantReport {
 				t.Fatalf("env.Ctx canceled = %v, want %v", canceled, tc.wantReport)
 			}
@@ -154,7 +157,7 @@ func TestFatalWatcherSilentAfterAbandon(t *testing.T) {
 	e.abandon()
 	fatalCh := make(chan error, 1)
 	fatalCh <- errors.New("boom")
-	startFatalWatcher(context.Background(), e, fatalCh)()
+	startFatalWatcher(context.Background(), fatalCh, e.reportFatal)()
 	if tb.errCount() != 0 {
 		t.Fatalf("a fatal after abandon reached t: %v", tb.errors)
 	}

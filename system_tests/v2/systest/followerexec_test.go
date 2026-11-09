@@ -31,13 +31,14 @@ func TestFollowerExecEligibility(t *testing.T) {
 		setup      func(*builder)
 		wantReason string
 	}{
-		{"L2-only", func(b *builder) {}, "L2-only scenarios assume no parent chain"},
+		{"L2-only", func(b *builder) {}, ""},
 		{"with L1", func(b *builder) { WithL1()(b) }, ""},
 		{"multi-node", func(b *builder) { WithL1()(b); WithFollower()(b) }, ""},
-		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, "configured or extra followers run in-process"},
-		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, "configured or extra followers run in-process"},
-		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, "L2-only scenarios assume no parent chain"},
-		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, "configured or extra followers run in-process"},
+		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, "a follower role arb-reth can't serve runs in-process"},
+		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, "a follower role arb-reth can't serve runs in-process"},
+		{"follower expecting a fatal", func(b *builder) { WithL1()(b); WithFollower(ExpectsFatal())(b) }, "a follower role arb-reth can't serve runs in-process"},
+		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, ""},
+		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, "a follower role arb-reth can't serve runs in-process"},
 		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, ""},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, ""},
 		{"arbos floor", func(b *builder) { WithL1()(b); MinArbOS(params.ArbosVersion_40)(b) }, ""},
@@ -53,11 +54,11 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"configured follower", func(b *builder) {
 			WithL1()(b)
 			WithFollower(Config(func(*NodeConfig, *Env) {}))(b)
-		}, "configured or extra followers run in-process"},
-		{"sequencing follower", func(b *builder) { WithL1()(b); WithFollower(Sequences())(b) }, "configured or extra followers run in-process"},
-		{"execution-client-only follower", func(b *builder) { WithL1()(b); WithFollower(ExecutionClientOnly())(b) }, "configured or extra followers run in-process"},
-		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, "configured or extra followers run in-process"},
-		{"two followers", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower()(b) }, "configured or extra followers run in-process"},
+		}, ""},
+		{"sequencing follower", func(b *builder) { WithL1()(b); WithFollower(Sequences())(b) }, "a follower role arb-reth can't serve runs in-process"},
+		{"execution-client-only follower", func(b *builder) { WithL1()(b); WithFollower(ExecutionClientOnly())(b) }, ""},
+		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, "a follower role arb-reth can't serve runs in-process"},
+		{"two followers", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower()(b) }, "extra followers run in-process"},
 		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, "the scenario needs an in-process follower"},
 		{"without external follower", func(b *builder) { WithL1()(b); WithFollower()(b); WithoutExternalFollower()(b) }, "the scenario needs an in-process follower"},
 		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, ""},
@@ -85,13 +86,17 @@ func TestApplyFollowerExec(t *testing.T) {
 		}
 	})
 	t.Run("upgrades eligible topologies", func(t *testing.T) {
-		for name, setup := range map[string]func(*builder){
-			"L1L2":      func(b *builder) { WithL1()(b) },
-			"MultiNode": func(b *builder) { WithL1()(b); WithFollower()(b) },
+		for name, c := range map[string]struct {
+			setup      func(*builder)
+			wantWeight weight
+		}{
+			"L2Only":    {func(b *builder) {}, weightMedium},
+			"L1L2":      {func(b *builder) { WithL1()(b) }, weightHeavy},
+			"MultiNode": {func(b *builder) { WithL1()(b); WithFollower()(b) }, weightHeavy},
 		} {
 			t.Run(name, func(t *testing.T) {
 				b := newBuilder()
-				setup(b)
+				c.setup(b)
 				applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
 				if got := b.freeze("").FollowerExec; got != "arb-reth" {
 					t.Fatalf("Spec.FollowerExec = %q, want arb-reth", got)
@@ -101,6 +106,9 @@ func TestApplyFollowerExec(t *testing.T) {
 				}
 				if checks := b.harnessChecks(); len(checks) != 1 {
 					t.Fatalf("harnessChecks = %d, want 1 (waitFollowersSynced)", len(checks))
+				}
+				if got := b.weight(); got != c.wantWeight {
+					t.Fatalf("weight = %d, want %d", got, c.wantWeight)
 				}
 			})
 		}

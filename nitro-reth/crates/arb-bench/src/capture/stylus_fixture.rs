@@ -27,7 +27,7 @@ pub fn stylus_runtime_code_for(module: StylusModule) -> eyre::Result<Vec<u8>> {
     let wasm = wat::parse_bytes(module.wat().as_bytes())?.into_owned();
     // Same C encoder and parameters as real Stylus activation, so the
     // fixture bytes are faithful to on-chain runtime code.
-    let compressed = nitro_brotli::compress(&wasm, 11, 22, nitro_brotli::Dictionary::Empty)
+    let compressed = brotli::compress(&wasm, 11, 22, brotli::Dictionary::Empty)
         .map_err(|status| eyre::eyre!("brotli compression failed: {status:?}"))?;
     let mut code = Vec::with_capacity(STYLUS_DISCRIMINANT.len() + 1 + compressed.len());
     code.extend_from_slice(&STYLUS_DISCRIMINANT);

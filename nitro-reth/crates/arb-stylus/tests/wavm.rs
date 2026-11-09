@@ -23,7 +23,7 @@
 pub unsafe extern "C" fn __rust_probestack() {}
 
 use arb_stylus::{cache::new_store, config::compile_config};
-use nitro_prover::programs::{config::SigMap, meter::pricing_v1};
+use prover::programs::{config::SigMap, meter::pricing_v1};
 use wasmer::{Function, Imports, Instance, Module, RuntimeError, Store, Value, imports};
 use wasmer_compiler::wasmparser::Operator;
 

@@ -4,6 +4,7 @@ use hex_literal::hex;
 use num_bigint::BigUint;
 use sha2::{Digest, Sha512};
 
+#[link(wasm_import_module = "env")]
 extern "C" {
     pub fn wavm_read_keccak_256_preimage(ptr: *mut u8, offset: usize) -> usize;
     pub fn wavm_read_sha2_256_preimage(ptr: *mut u8, offset: usize) -> usize;

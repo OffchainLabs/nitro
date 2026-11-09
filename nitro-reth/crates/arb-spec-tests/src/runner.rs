@@ -124,8 +124,8 @@ pub fn run_execution_dir(dir: &Path) {
     if rpc_url.is_none() && !has_binary {
         panic!(
             "execution fixtures under {} need {RPC_URL_ENV} (static node) or {BINARY_ENV} \
-             (per-fixture genesis) set. Build the release binary with `cargo build --release \
-             -p arb-reth --bin arb-reth` and re-run with \
+             (per-fixture genesis) set. From the repository root, build the release binary with `cargo build \
+             --release -p arb-reth --bin arb-reth` and re-run with \
              `ARB_SPEC_BINARY=$PWD/target/release/arb-reth cargo test -p arb-spec-tests \
              --features spec-binary`. See crates/arb-spec-tests/README.md for details.",
             dir.display()

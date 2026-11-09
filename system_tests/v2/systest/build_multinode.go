@@ -6,7 +6,6 @@ package systest
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -18,47 +17,14 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/arbnode/parent"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution_consensus"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	testenv "github.com/offchainlabs/nitro/util/testhelpers/env"
 )
-
-// buildMultiNodeStack builds a sequencer stack plus its followers.
-func buildMultiNodeStack(t *testing.T, ctx context.Context, env *Env, overrides overrides) func() {
-	t.Helper()
-	spec := env.Spec
-
-	buildSequencer := buildL2Node
-	if spec.parentChain {
-		buildSequencer = buildL1L2Node
-	}
-	seqCleanup := buildSequencer(t, ctx, env, overrides)
-	var parentInfo *arbtest.BlockchainTestInfo
-	var rollup *chaininfo.RollupAddresses
-	if env.L1 != nil {
-		parentInfo, rollup = env.L1.Info, env.L1.rollup
-	}
-	cleanup := func() {
-		for _, f := range slices.Backward(env.L2Followers) {
-			f.stopNode()
-		}
-		seqCleanup()
-	}
-	// Tear down what was built if a later follower's build fails (Goexit).
-	rb := rollbackGuard{e: env}
-	rb.stage(cleanup)
-	defer rb.run()
-
-	for _, fp := range followersFor(overrides) {
-		fp.external = spec.FollowerExec != ""
-		env.L2Followers = append(env.L2Followers, buildFollowerNode(t, ctx, spec, overrides, env, parentInfo, env.L2, rollup, fp))
-	}
-
-	rb.commit()
-	return cleanup
-}
 
 // followerParams is one follower to build. A staking follower posts from
 // stakerAccount(stakerIndex), which a Safe fast-confirmer has to own.
@@ -100,24 +66,24 @@ func followerName(prefix string, i int) string {
 func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, parentInfo *arbtest.BlockchainTestInfo, seq *L2Handle, rollup *chaininfo.RollupAddresses, fp followerParams) *L2Handle {
 	t.Helper()
 
+	var feedURL string
+	if parentInfo == nil {
+		feedURL = seq.FeedURL()
+	}
 	if fp.external {
-		return buildExternalFollowerNode(t, ctx, spec, overrides, env)
+		return buildExternalFollowerNode(t, ctx, spec, overrides, env, fp, rollup, feedURL)
 	}
 
 	var valnodeURL string
 	if fp.spec.usesValnode() {
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "follower validation requires wasm machines")
 	}
-	var feedURL string
-	if parentInfo == nil {
-		feedURL = seq.FeedURL()
-	}
 	cfg, addressFilter := newFollowerConfig(t, spec, fp, rollup, feedURL, valnodeURL)
 	if err := applyHooks(cfg, env, fp.name, followerPins(spec, fp), overrides.NodeConfig, fp.spec.config); err != nil {
 		t.Fatal(err)
 	}
 	if fp.spec.sequences && overrides.coordinator != nil {
-		overrides.coordinator.join(env, cfg.Node, fp.name)
+		overrides.coordinator.join(env, cfg, fp.name)
 	}
 	var validatorTxOpts *bind.TransactOpts
 	if fp.spec.stakes {
@@ -138,6 +104,9 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 	}
 	if fp.spec.parentChainFaults {
 		h.boot.injectParentChainFaults()
+	}
+	if fp.spec.expectsFatal {
+		h.boot.fatals = newExpectedFatals()
 	}
 	if !h.unstarted {
 		bootNode(h)
@@ -219,9 +188,24 @@ func tuneBoldStakerForSimulatedL1(nodeConfig *arbnode.Config, fastConfirm bool, 
 	}
 }
 
+// applyExternalFollowerHooks expects the caller to set the feed first, so a `Config` hook can
+// replace the feed URL.
+func applyExternalFollowerHooks(cfg *NodeConfig, env *Env, spec Spec, o overrides, fp followerParams) error {
+	if err := applyHooks(cfg, env, fp.name, nil, o.NodeConfig, nil); err != nil {
+		return err
+	}
+	if err := applyHooks(cfg, env, fp.name, externalFollowerPins(spec, fp), nil, fp.spec.config); err != nil {
+		return err
+	}
+	if len(cfg.Node.Feed.Input.URL) == 0 {
+		return fmt.Errorf("systest: %s: a hook cleared Node.Feed.Input.URL. The external follower checks block hashes against a feed, so keep a feed URL or register the test with WithoutExternalFollower()", fp.name)
+	}
+	return nil
+}
+
 // buildExternalFollowerNode attaches the shared external exec client as the
 // follower: consensus runs in-process and drives it over the execution RPC.
-func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env) *L2Handle {
+func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides overrides, env *Env, fp followerParams, rollup *chaininfo.RollupAddresses, feedURL string) *L2Handle {
 	t.Helper()
 
 	// Message 0 is the init message; consensus digests from message 1, so the
@@ -250,34 +234,47 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 	}
 
 	chainConfig := chainConfigFor(t, spec, overrides)
-	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1NonSequencerTest(), env.L1.rollup)
-	if err := applyHooks(cfg, env, "follower", nil, overrides.NodeConfig, nil); err != nil {
-		t.Fatal(err)
-	}
-	applyRPCFlag(cfg.Exec, cfg.Node, cfg.Stack)
-	cfg.Node.ExecutionRPCClient.URL = reth.httpURL
+	cfg, _ := newFollowerConfig(t, spec, fp, rollup, feedURL, "")
 	// The sequencer's feed carries its block hash per message; the follower's
 	// consensus verifies each digest against it and fatals on mismatch.
 	cfg.Node.Feed.Input = broadcastclient.DefaultTestConfig
 	cfg.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
+	if err := applyExternalFollowerHooks(cfg, env, spec, overrides, fp); err != nil {
+		t.Fatal(err)
+	}
+	applyRPCFlag(cfg.Exec, cfg.Node, cfg.Stack)
+	cfg.Node.ExecutionRPCClient.URL = reth.httpURL
 	nodeConfig, stackCfg := cfg.Node, cfg.Stack
 
 	stack, err := node.New(stackCfg)
 	if err != nil {
 		t.Fatalf("node.New: %v", err)
 	}
-	rb.stage(func() { closeStack("follower", stack); release() })
+	rb.stage(func() { closeStack(fp.name, stack); release() })
 	consensusDB := openStackDB(t, stack, stackCfg.DBEngine == testenv.MemoryDB, "arbitrumdata", true)
 
 	fatalCh := make(chan error, 10)
-	consensusNode := newConsensusNode(t, ctx, "follower", stack, nil, consensusDB, nodeConfig, chainConfig,
-		env.L1.Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
-		newParentChain(t, ctx, env.L1.Client, nodeConfig), false)
+	l1Client := env.L2.boot.l1Client
+	var parentChain *parent.ParentChain
+	if l1Client != nil {
+		parentChain = newParentChain(t, ctx, l1Client, nodeConfig)
+	}
+	consensusNode := newConsensusNode(t, ctx, fp.name, stack, nil, consensusDB, nodeConfig, chainConfig,
+		l1Client, cfg.Rollup, nil, nil, nil, fatalCh, env.L2.boot.blobReader, env.L2.boot.wasmRoot,
+		parentChain, fp.spec.execClientOnly)
+	if l1Client == nil {
+		// Consensus doesn't ingest feed messages until it holds message 0. An L1 follower reads
+		// that message from its inbox, so a follower with no L1 is given it here.
+		if err := consensusNode.TxStreamer.AddMessages(ctx, 0, false, []arbostypes.MessageWithMetadata{*initMsg}, nil); err != nil {
+			t.Fatalf("systest: follower init message: %v", err)
+		}
+	}
 
 	h := &L2Handle{
-		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: "follower"},
+		ChainHandle: ChainHandle{Info: env.L2.Info, e: env, name: fp.name},
 		stack:       stack,
 		consensus:   consensusNode,
+		externalCfg: &NodeConfig{Node: nodeConfig, Stack: stackCfg, Rollup: cfg.Rollup},
 	}
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, nil, consensusNode)
 	if err != nil {
@@ -287,7 +284,7 @@ func buildExternalFollowerNode(t *testing.T, ctx context.Context, spec Spec, ove
 		}
 		t.Fatalf("follower InitAndStart: %v", err)
 	}
-	stopWatcher := startFatalWatcher(ctx, env, fatalCh)
+	stopWatcher := startFatalWatcher(ctx, fatalCh, env.reportFatal)
 	rb.stage(func() { cleanup(); stopWatcher(); release() })
 
 	client, err := reth.dialClient(ctx)

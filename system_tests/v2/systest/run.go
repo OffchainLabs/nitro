@@ -117,7 +117,7 @@ func RunPackage(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("IDE entry point: covered by TestRunner on CI")
 	}
-	sp := scheduleParams{AllCategories: true, DefaultStateScheme: envDefaultScheme()}
+	sp := scheduleParams{AllCategories: true}
 	runPackage(t, callerPackage(), schedule(sp), runOne)
 }
 

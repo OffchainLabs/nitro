@@ -88,10 +88,12 @@ func TestNodesColumn(t *testing.T) {
 		{"follower roles", []TestOption{WithL1(), WithFollower(Sequences()), WithFollower(ExecutionClientOnly())}, scheduleParams{}, "l1 seq follower(sequences) follower(exec-client-only)"},
 		{"validating on request", []TestOption{WithSequencer(ValidatesOnRequest()), WithFollower(ValidatesOnRequest())}, scheduleParams{}, "l1 seq(validates-on-request) follower(validates-on-request)"},
 		{"late follower", []TestOption{WithL1(), WithFollower(StartsLater())}, scheduleParams{}, "l1 seq follower(starts-later)"},
+		{"follower expecting a fatal", []TestOption{WithL1(), WithFollower(ExpectsFatal())}, scheduleParams{}, "l1 seq follower(expects-fatal)"},
 		{"staking", []TestOption{WithFollower(Stakes())}, scheduleParams{}, "l1 seq follower(stakes)"},
 		{"staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower()}, scheduleParams{}, "l1 seq(stakes) follower"},
 		{"two stakers", []TestOption{WithFollower(Stakes()), WithFollower(Stakes())}, scheduleParams{}, "l1 seq follower(stakes) follower(stakes)"},
 		{"external follower", []TestOption{WithL1()}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external)"},
+		{"external exec-client-only follower", []TestOption{WithL1(), WithFollower(ExecutionClientOnly())}, scheduleParams{FollowerExec: "arb-reth"}, "l1 seq follower(external,exec-client-only)"},
 		{"L3", []TestOption{WithL1(), WithL3(), WithL3Follower()}, scheduleParams{}, "l1 seq l3 l3-follower"},
 	}
 	for _, c := range cases {

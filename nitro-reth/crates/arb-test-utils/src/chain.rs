@@ -5,16 +5,24 @@
 //! [`ArbosHarness`] bootstraps ArbOS, the bundle that falls out becomes a trie,
 //! and every node of that trie is filed under its own hash.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use alloy_consensus::Header;
+use alloy_eips::eip4844::VERSIONED_HASH_VERSION_KZG;
 use alloy_primitives::{Address, B64, B256, Bytes, U256, address, b256, keccak256};
 use arb_chain_state::{
-    Preimages,
+    Preimages, record_preimage,
     test_utils::{AccountFixture, StateFixture, accounts_from_bundle, record_header_preimage},
 };
 use arb_chainspec::arbos_version::ARBOS_VERSION_30;
-use arb_inbox::test_utils::{delayed_message_batch, l2_message_batch};
+use arb_da::encode_blobs;
+use arb_inbox::{
+    BLOB_HASHES_HEADER_BYTE,
+    test_utils::{delayed_message_batch, l2_message_batch},
+};
 use arb_stylus::compress_classic_program_code;
 use arb_wavmio::{PreimageType, WavmioOracle};
 use arbos::header::compute_arbos_mixhash;
@@ -177,6 +185,7 @@ impl ChainFixture {
         deployed: impl IntoIterator<Item = AccountFixture>,
         block: FixtureBlock,
         sequencer_batch: Vec<u8>,
+        blobs: Vec<(B256, Vec<u8>)>,
         delayed: BTreeMap<u64, Vec<u8>>,
         chain_config: Vec<u8>,
     ) -> Self {
@@ -208,6 +217,9 @@ impl ChainFixture {
 
         let mut preimages = Preimages::default();
         state.record_all(&mut preimages);
+        for (hash, blob) in blobs {
+            record_preimage(&mut preimages, PreimageType::EthVersionedHash, hash, blob);
+        }
 
         let parent = Header {
             number: PARENT_NUMBER,
@@ -246,6 +258,7 @@ impl ChainFixture {
             inbox_position: BATCH_POSITION,
             position_within_message: 0,
             send_root: None,
+            preimage_requests: Arc::default(),
         }
     }
 }
@@ -254,6 +267,7 @@ impl ChainFixture {
 pub struct ChainFixtureBuilder {
     block: FixtureBlock,
     sequencer_batch: Vec<u8>,
+    blobs: Vec<(B256, Vec<u8>)>,
     delayed: BTreeMap<u64, Vec<u8>>,
     accounts: Vec<(Address, U256)>,
     deployed: Vec<AccountFixture>,
@@ -283,6 +297,7 @@ impl ChainFixtureBuilder {
         Self {
             block: FixtureBlock::Transfer(transfer),
             sequencer_batch,
+            blobs: Vec::new(),
             delayed: BTreeMap::new(),
             accounts: Vec::new(),
             deployed: Vec::new(),
@@ -374,6 +389,7 @@ impl ChainFixtureBuilder {
         Self {
             block,
             sequencer_batch,
+            blobs: Vec::new(),
             delayed: BTreeMap::from([(PARENT_DELAYED_MESSAGES_READ, delayed_message)]),
             accounts: Vec::new(),
             deployed: Vec::new(),
@@ -403,6 +419,7 @@ impl ChainFixtureBuilder {
         Self {
             block: FixtureBlock::Stylus { sender },
             sequencer_batch,
+            blobs: Vec::new(),
             delayed: BTreeMap::new(),
             accounts: Vec::new(),
             deployed,
@@ -421,12 +438,39 @@ impl ChainFixtureBuilder {
         self
     }
 
+    pub fn posted_as_blobs(mut self) -> Self {
+        let payload = self.sequencer_batch.split_off(40);
+        self.sequencer_batch.push(BLOB_HASHES_HEADER_BYTE);
+        for blob in encode_blobs(&payload) {
+            let mut hash = keccak256(&blob);
+            hash[0] = VERSIONED_HASH_VERSION_KZG;
+            self.sequencer_batch.extend_from_slice(hash.as_slice());
+            self.blobs.push((hash, blob));
+        }
+        // A posting report hashes the batch as posted, so it must describe
+        // the blob-form batch.
+        if let FixtureBlock::Report(_) = self.block {
+            let report = batch_posting_report(
+                BATCH_POSTER_ADDRESS,
+                BATCH_POSITION,
+                &self.sequencer_batch,
+                PARENT_TIMESTAMP,
+                PARENT_L1_BASE_FEE,
+            );
+            self.delayed
+                .insert(PARENT_DELAYED_MESSAGES_READ, report.message.serialize());
+            self.block = FixtureBlock::Report(report);
+        }
+        self
+    }
+
     pub fn build(self) -> ChainFixture {
         ChainFixture::assemble(
             self.accounts,
             self.deployed,
             self.block,
             self.sequencer_batch,
+            self.blobs,
             self.delayed,
             self.chain_config,
         )
@@ -443,11 +487,16 @@ pub struct FixtureOracle {
     inbox_position: u64,
     position_within_message: u64,
     send_root: Option<B256>,
+    preimage_requests: Arc<Mutex<Vec<(PreimageType, B256)>>>,
 }
 
 impl FixtureOracle {
     pub fn send_root(&self) -> Option<B256> {
         self.send_root
+    }
+
+    pub fn preimage_requests(&self) -> Vec<(PreimageType, B256)> {
+        self.preimage_requests.lock().unwrap().clone()
     }
 }
 
@@ -503,6 +552,7 @@ impl WavmioOracle for FixtureOracle {
     }
 
     fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
+        self.preimage_requests.lock().unwrap().push((ty, hash));
         self.preimages
             .get(&ty)
             .and_then(|bucket| bucket.get(&hash))

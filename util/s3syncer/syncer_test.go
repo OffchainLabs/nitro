@@ -99,7 +99,7 @@ func TestConfigValidate(t *testing.T) {
 		{
 			name: "valid config with credentials",
 			config: Config{
-				Config: s3client.Config{
+				Config: s3client.Config{ // #nosec G101
 					Region:    "us-east-1",
 					AccessKey: "AKIAIOSFODNN7EXAMPLE",
 					SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",

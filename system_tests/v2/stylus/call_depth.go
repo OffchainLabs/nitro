@@ -34,9 +34,9 @@ func testRunStylusCallDepthLimit(env *systest.Env) {
 
 	// The top-level entry is depth 1, and each wrap around the leaf adds a frame.
 	argsAtDepth := func(depth int) []byte {
-		args := multicallEmptyArgs()
+		args := systest.MulticallEmptyArgs()
 		for range depth - 1 {
-			args = argsForMulticall(vm.CALL, multicall, nil, args)
+			args = systest.ArgsForMulticall(vm.CALL, multicall, nil, args)
 		}
 		return args
 	}

@@ -20,9 +20,6 @@ jobs:
     name: arb-spec-tests
     runs-on: ocl-16cpu-64ram
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/nitro-reth-setup
@@ -36,15 +33,15 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact-name }}
-          path: nitro-reth/target/release
+          path: target/release
       - name: Make arb-reth executable
         run: chmod +x target/release/arb-reth
       - name: Run spec tests
         env:
-          ARB_SPEC_BINARY: ${{ github.workspace }}/nitro-reth/target/release/arb-reth
+          ARB_SPEC_BINARY: ${{ github.workspace }}/target/release/arb-reth
           ARB_SPEC_REQUIRE_BINARY: "1"
         run: cargo nextest run -p arb-spec-tests --features spec-binary --profile ci
       - name: Run node binary tests
         env:
-          ARB_SPEC_BINARY: ${{ github.workspace }}/nitro-reth/target/release/arb-reth
-        run: cargo nextest run -p arb-node --features binary-tests --test shutdown_persists_buffered_blocks --test canon_notifications --profile ci
+          ARB_SPEC_BINARY: ${{ github.workspace }}/target/release/arb-reth
+        run: cargo nextest run -p arb-node --features binary-tests --test shutdown_persists_buffered_blocks --test canon_notifications --test reexecute_verifies_produced_blocks --profile ci

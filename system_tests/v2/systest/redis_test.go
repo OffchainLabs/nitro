@@ -13,7 +13,7 @@ import (
 )
 
 func TestWithRedisDB(t *testing.T) {
-	for in, want := range map[string]string{
+	for in, want := range map[string]string{ // #nosec G101
 		"redis://localhost:6379/0":                "redis://localhost:6379/7",
 		"redis://localhost:6379":                  "redis://localhost:6379/7",
 		"redis://:pw@localhost:6379/0?protocol=3": "redis://:pw@localhost:6379/7?protocol=3",

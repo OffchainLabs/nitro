@@ -53,13 +53,13 @@ func init() {
 		}))
 	systest.Test(testRunEthConfig, systest.MatrixArbOS(params.ArbosVersion_59, params.ArbosVersion_70))
 	systest.Test(testRunEthSyncing,
-		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) {
+		systest.WithL1(), systest.WithoutExternalFollower(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			cfg.Exec.SyncMonitor.MsgLag = arbnode.TestSyncMonitorConfig.MsgLag
 		})))
 	systest.Test(testRunLogSubscription, systest.WithPrestateTracerChecks())
 	// Exclusive, because every cell in the process would listen on ipcPath.
 	systest.Test(testRunIpcRpc, systest.WithExclusive(),
-		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath }))
+		systest.WithSequencer(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Stack.IPCPath = ipcPath })))
 	systest.Test(testRunGetL1ConfirmationsForL2, systest.WithL1())
 	systest.Test(testRunParentChainEthConfigPolling, systest.WithL1())
 	systest.Test(testRunTimeboostedFieldInReceiptsObject,
@@ -98,7 +98,7 @@ func testRunEthConfig(env *systest.Env) {
 	arbosVersion := env.InitialArbOSVersion()
 	forkIds := map[uint64]string{
 		params.ArbosVersion_59: "0x01be853f",
-		params.ArbosVersion_70: "0xba6d4b76",
+		params.ArbosVersion_70: "0xbfd35825",
 	}
 	forkId, ok := forkIds[arbosVersion]
 	env.True(ok, "no expected fork id for ArbOS %d", arbosVersion)

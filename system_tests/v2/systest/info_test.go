@@ -24,7 +24,7 @@ const infoCtxCanceled = "info child: env.Ctx canceled"
 
 func runInfoChild(t *testing.T, test, mode string) string {
 	t.Helper()
-	// #nosec G204 -- re-runs this test binary on one of its own tests.
+	// #nosec G204 G702 -- re-runs this test binary on one of its own tests.
 	cmd := exec.Command(os.Args[0], "-test.run=^"+test+"$", "-test.v")
 	cmd.Env = append(os.Environ(), infoChildEnv+"="+mode)
 	out, err := cmd.CombinedOutput()
