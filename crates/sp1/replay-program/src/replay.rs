@@ -94,6 +94,10 @@ fn build_imports(
             "activate_v2" => func!(activation::activate_v2::<HostEnv>),
             "program_requires_prepare" => func!(programs::program_requires_prepare),
             "program_prepare" => func!(programs::program_prepare),
+            "create_stylus_config" => func!(programs::create_stylus_config),
+            "create_evm_data_v3" => func!(programs::create_evm_data_v3),
+            "new_program" => func!(programs::new_program),
+            "pop" => func!(programs::pop),
         },
         "hooks" => {
             "beforeFirstIO" => func!(dump_elf),
