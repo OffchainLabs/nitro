@@ -511,8 +511,16 @@ func (b *builder) followerExecEligible() string {
 // needsInProcessExec reports whether the node has a role that only the in-process geth client
 // serves. It starts from `customized`, so a role added later runs in-process by default.
 func (s nodeSpec) needsInProcessExec() bool {
-	s.config, s.execClientOnly = nil, false
+	s.config, s.execClientOnly, s.parentChainOnly = nil, false, false
 	return s.customized()
+}
+
+func externalFollowerReadsFeed(spec Spec, followers []nodeSpec) bool {
+	return spec.FollowerExec != "" && !anyParentChainOnly(followers)
+}
+
+func anyParentChainOnly(followers []nodeSpec) bool {
+	return slices.ContainsFunc(followers, func(f nodeSpec) bool { return f.parentChainOnly })
 }
 
 // applyFollowerExec attaches an external exec follower to an eligible builder;

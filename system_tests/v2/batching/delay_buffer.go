@@ -23,9 +23,7 @@ const (
 func delayBufferOptions(threshold uint64) []systest.TestOption {
 	return []systest.TestOption{
 		systest.WithL1(),
-		systest.WithFollower(),
-		// The follower must see a tx only once its batch posts, and an external one reads the feed.
-		systest.WithoutExternalFollower(),
+		systest.WithFollower(systest.ParentChainOnly()),
 		systest.WithRollupConfigOverride(func(c *rollupgen.Config) { c.BufferConfig.Threshold = threshold }),
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) {
 			c.Node.BatchPoster.MaxDelay = time.Hour // set high max-delay so we can test the delay buffer
