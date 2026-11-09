@@ -19,7 +19,8 @@ type pin struct {
 	get   func(*NodeConfig) any
 }
 
-func sequencerPins(spec Spec, ns nodeSpec) []pin {
+func sequencerPins(spec Spec, o overrides) []pin {
+	ns := o.Sequencer
 	pins := []pin{{
 		field: "Exec.Sequencer.Enable", role: "env.L2, which always sequences",
 		fix: "Use a follower for a node that doesn't sequence.",
@@ -27,7 +28,7 @@ func sequencerPins(spec Spec, ns nodeSpec) []pin {
 	}, stakerPin(ns.stakes)}
 	pins = append(pins, validationPins(spec, spec.Validate, spec.Validate || spec.validatesOnRequest)...)
 	pins = append(pins, addressFilterPins(ns)...)
-	if spec.FollowerExec != "" {
+	if externalFollowerReadsFeed(spec, o.Followers) {
 		pins = append(pins, pin{
 			field: "Node.Feed.Output.Enable", role: "-systest.follower-exec",
 			fix: "The external follower checks block hashes against this feed. Register the test with WithoutExternalFollower() to run it without one.",
@@ -68,7 +69,19 @@ func followerPins(spec Spec, fp followerParams) []pin {
 		get: func(c *NodeConfig) any { return c.Node.BatchPoster.Enable },
 	}, stakerPin(fp.spec.stakes)}
 	pins = append(pins, addressFilterPins(fp.spec)...)
+	pins = append(pins, parentChainOnlyPins(fp.spec)...)
 	return append(pins, validationPins(spec, fp.spec.validates, fp.spec.usesValnode())...)
+}
+
+func parentChainOnlyPins(ns nodeSpec) []pin {
+	if !ns.parentChainOnly {
+		return nil
+	}
+	return []pin{{
+		field: "Node.Feed.Input.URL", role: "ParentChainOnly()",
+		fix: "Declare the follower without ParentChainOnly() to have it read a feed.",
+		get: func(c *NodeConfig) any { return slices.Clone(c.Node.Feed.Input.URL) },
+	}}
 }
 
 func externalFollowerPins(spec Spec, fp followerParams) []pin {

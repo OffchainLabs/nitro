@@ -267,7 +267,7 @@ func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Conf
 	if o.Sequencer.stakes {
 		enableStaker(c, spec, "l2", 0)
 	}
-	if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
+	if externalFollowerReadsFeed(spec, o.Followers) || (!spec.parentChain && len(o.Followers) > 0) {
 		// The external follower verifies block hashes against this feed, and
 		// a follower without a parent chain has no other source.
 		c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
@@ -285,7 +285,7 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "validation requested but no wasm machines found")
 	}
 	c, addressFilter := newSequencerConfig(t, spec, o, base, rollup, valnodeURL)
-	if err := applyHooks(c, e, "l2", sequencerPins(spec, o.Sequencer), o.NodeConfig, o.Sequencer.config); err != nil {
+	if err := applyHooks(c, e, "l2", sequencerPins(spec, o), o.NodeConfig, o.Sequencer.config); err != nil {
 		t.Fatal(err)
 	}
 	if o.coordinator != nil {

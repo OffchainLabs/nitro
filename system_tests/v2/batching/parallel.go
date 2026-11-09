@@ -15,12 +15,10 @@ import (
 
 var parallelPosterRedis = systest.NewRedis()
 
-// parallelPosterOptions leaves posting to the scenario's own batch posters, whose batches an
-// in-process follower reads from L1.
+// parallelPosterOptions leaves posting to the scenario's own batch posters.
 func parallelPosterOptions(opts ...systest.TestOption) []systest.TestOption {
 	return append([]systest.TestOption{
-		systest.WithL1(), systest.WithFollower(),
-		systest.WithoutExternalFollower(),
+		systest.WithL1(), systest.WithFollower(systest.ParentChainOnly()),
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }),
 		systest.WithPreBuild(externalSigner),
 	}, opts...)
