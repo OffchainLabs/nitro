@@ -376,7 +376,7 @@ fn singlepass_output_budget(limit: usize) -> CompilationProgressCallback {
     CompilationProgressCallback::new(|_| Ok(())).with_reserve_size_callback(
         move |amount| {
             remaining
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
                     remaining.checked_sub(amount)
                 })
                 .map_err(|_| {

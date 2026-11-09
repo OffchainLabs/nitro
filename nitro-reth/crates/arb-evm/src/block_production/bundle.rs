@@ -55,7 +55,7 @@ where
 
 /// Remove unchanged storage slots from the bundle.
 pub fn filter_unchanged_storage(bundle: &mut BundleState) {
-    for (_addr, account) in bundle.state.iter_mut() {
+    for account in bundle.state.values_mut() {
         account
             .storage
             .retain(|_key, slot| slot.present_value != slot.previous_or_original_value);

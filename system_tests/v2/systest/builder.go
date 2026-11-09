@@ -265,8 +265,8 @@ func (b *builder) optOutReason(sp scheduleParams) string {
 	if raceEnabled && b.skipOnRace {
 		return "skipped under -race"
 	}
-	if scheme := b.resolvedStateScheme(sp); scheme.IsSome() && slices.Contains(b.skipStateSchemes, scheme.Unwrap()) {
-		return fmt.Sprintf("incompatible with state scheme %q", scheme.Unwrap())
+	if scheme := b.resolvedStateScheme(sp); slices.Contains(b.skipStateSchemes, scheme) {
+		return fmt.Sprintf("incompatible with state scheme %q", scheme)
 	}
 	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
 		return "quarantined as flaky; runs with -systest.flaky"
@@ -306,12 +306,9 @@ func (b *builder) conflictReason(sp scheduleParams) string {
 }
 
 // resolvedStateScheme is the scheme this test will actually run under:
-// test pin (or matrix cell) → params pin → env default.
-func (b *builder) resolvedStateScheme(sp scheduleParams) containers.Option[StateScheme] {
-	if b.stateScheme.IsSome() {
-		return b.stateScheme
-	}
-	return sp.resolvedScheme()
+// test pin (or matrix cell) → params pin → hash.
+func (b *builder) resolvedStateScheme(sp scheduleParams) StateScheme {
+	return b.stateScheme.UnwrapOr(sp.resolvedScheme())
 }
 
 func defaultArbOSVersion() uint64 {
@@ -353,7 +350,7 @@ var raceEnabled = func() bool {
 	return false
 }()
 
-// mergeParams fills unpinned axes from params/env defaults. Matrix axes are handled in expansion.
+// mergeParams fills unpinned axes from params and defaults. Matrix axes are handled in expansion.
 func (b *builder) mergeParams(sp scheduleParams) {
 	if b.arbOS.IsNone() {
 		b.arbOS = sp.ArbOS
@@ -362,7 +359,7 @@ func (b *builder) mergeParams(sp scheduleParams) {
 		b.arbOS = containers.Some(b.maxArbOS)
 	}
 	if b.stateScheme.IsNone() {
-		b.stateScheme = sp.resolvedScheme()
+		b.stateScheme = containers.Some(sp.resolvedScheme())
 	}
 	if b.dbEngine.IsNone() {
 		b.dbEngine = sp.DBEngine

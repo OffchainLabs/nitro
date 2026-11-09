@@ -17,9 +17,6 @@ jobs:
     name: miri aliasing
     runs-on: ocl-4cpu-16ram
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/nitro-reth-setup

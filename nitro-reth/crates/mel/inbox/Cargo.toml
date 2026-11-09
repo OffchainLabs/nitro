@@ -18,7 +18,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 mel-chain-storage = { workspace = true, features = ["test-utils"] }
-nitro-brotli = { workspace = true, features = ["cc_brotli"] }
+brotli = { workspace = true, features = ["cc_brotli"] }
 
 [lints]
 workspace = true

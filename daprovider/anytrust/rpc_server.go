@@ -108,7 +108,7 @@ func StartRPCServerOnListener(ctx context.Context, listener net.Listener, rpcSer
 	go func() {
 		<-ctx.Done()
 		dataStreamReceiver.StopAndWait()
-		_ = srv.Shutdown(context.Background())
+		_ = srv.Shutdown(context.WithoutCancel(ctx))
 	}()
 	return srv, nil
 }

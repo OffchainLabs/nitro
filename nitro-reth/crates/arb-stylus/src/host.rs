@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_CHARGING_FIXES;
-use nitro_arbutil::{
+use arbutil::{
     Bytes20, Bytes32,
     evm::{
         self as evm_gas,

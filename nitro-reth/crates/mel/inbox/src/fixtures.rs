@@ -27,8 +27,7 @@ pub fn l2_batch(l2: &[u8], after_delayed: u64) -> Vec<u8> {
     let segment = [&[0u8][..], l2].concat();
     assert!(segment.len() <= 55, "a short RLP string");
     let raw = [&[0x80 + segment.len() as u8][..], &segment].concat();
-    let compressed =
-        nitro_brotli::compress(&raw, 9, 22, nitro_brotli::Dictionary::Empty).expect("compress");
+    let compressed = brotli::compress(&raw, 9, 22, brotli::Dictionary::Empty).expect("compress");
     let mut data: Vec<u8> = [0, u64::MAX, 0, u64::MAX, after_delayed]
         .into_iter()
         .flat_map(u64::to_be_bytes)

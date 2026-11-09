@@ -6,6 +6,8 @@ authoritatively in CI.
 
 ## Quick start
 
+Run these from the repository root.
+
 ### Local microbenches (~30s)
 
 ```bash
@@ -30,17 +32,17 @@ laptop noise.
 
 ```bash
 cargo run -p arb-bench --release --bin arbreth-bench -- run \
-  bench/corpus/synthetic/precompile-fanout/short.json
+  nitro-reth/bench/corpus/synthetic/precompile-fanout/short.json
 ```
 
-Writes `bench/baselines/local/synthetic__precompile-fanout__short.json`
+Writes `nitro-reth/bench/baselines/local/synthetic__precompile-fanout__short.json`
 (per-block + summary metrics) and matching CSVs.
 
 ### Bench: K fresh nodes, node-reported metrics
 
 ```bash
 arbreth-bench bench --commit $(git rev-parse HEAD) --setup local \
-  --synthetic bench/corpus/synthetic/thousand-tx-block/short.json \
+  --synthetic nitro-reth/bench/corpus/synthetic/thousand-tx-block/short.json \
   -k 3 --arbreth-binary target/release/arb-reth
 ```
 
@@ -49,8 +51,8 @@ each on a fresh `arb-reth`, and writes `record.json`: commit, setup, date, and
 per manifest the workload digest, the node command line and every sample with
 median/min/max per metric. `--report report.md` renders it as markdown.
 `<datadir>/genesis.json` in the command line is `--genesis` plus the workload's
-accounts and contracts. Metrics come from `bench/metrics/synthetic.json`. A
-node crash fails the command and writes nothing.
+accounts and contracts. Metrics come from `nitro-reth/bench/metrics/synthetic.json`.
+A node crash fails the command and writes nothing.
 
 ### Compare two bench records
 
@@ -66,12 +68,12 @@ stage run twice in one record fails the command.
 
 `--report` renders it as markdown: per stage, each median with its noise floor
 and the delta, the sides named by `--labels` (`a b` by default). Thresholds
-come from `bench/metrics/<stage>.json`.
+come from `nitro-reth/bench/metrics/<stage>.json`.
 
 ### Promote a bench record
 
 ```bash
-scripts/promote.sh s3://nitro-reth-bench/master/<commit>.json \
+nitro-reth/crates/arb-bench/scripts/promote.sh s3://nitro-reth-bench/master/<commit>.json \
   s3://nitro-reth-bench/baselines/<setup>/
 ```
 
@@ -87,8 +89,8 @@ itself is not; promoting an older baseline again reverts. Runs on a bench box:
 
 ```bash
 arbreth-bench compare \
-  --baseline bench/baselines/main/2026-04-24-abc123.json \
-  --feature  bench/baselines/local/synthetic__precompile-fanout__short.json
+  --baseline nitro-reth/bench/baselines/main/2026-04-24-abc123.json \
+  --feature  nitro-reth/bench/baselines/local/synthetic__precompile-fanout__short.json
 ```
 
 ### Capture from Sepolia

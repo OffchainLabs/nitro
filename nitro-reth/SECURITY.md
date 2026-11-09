@@ -27,17 +27,19 @@ Older release branches are not maintained.
 The following automated checks run in CI on every pull request and on
 pushes to the supported branches:
 
-- `cargo audit`: scans `Cargo.lock` against the RustSec advisory database.
-  The ignore list lives in `.cargo/audit.toml` and is mirrored in
-  `deny.toml`; every ignored advisory is transitive via reth, wasmer, or
+- `cargo audit`, run from the repository root: scans the `Cargo.lock` that
+  Nitro and nitro-reth share against the RustSec advisory database.
+  The ignore list lives in the root `.cargo/audit.toml` and is mirrored in
+  the root `deny.toml`; every ignored advisory is transitive via reth, wasmer, or
   revm's `ark-*` dependencies and cannot be patched at this layer.
-- `cargo deny check`: enforces licence and supply-chain policy
-  (allowed licences, banned sources, advisory database).
+- `cargo deny check bans licenses sources`, run from the repository root with
+  the root `deny.toml`, excluding root crates nitro-reth does not use: enforces licence
+  and supply-chain policy (allowed licences, banned crates and sources).
 - `cargo +nightly miri test -p arb-storage --lib` and
   `cargo +nightly miri test -p arb-context`: validate aliasing safety
   on the lifetime-bound `Storage<'a, D>` foundation and the per-block
   `ArbPrecompileCtx`.
-- `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS="-D warnings"`:
+- `cargo doc -p 'arb-*' -p 'arbos*' -p 'mel-*' --no-deps` with `RUSTDOCFLAGS="-D warnings"`:
   rejects broken intra-doc links and missing public-API docs.
 - Regression gates (see `.github/workflows/lint.yml`) reject reintroduction
   of the following patterns in the precompile and EVM glue layers:
@@ -50,7 +52,7 @@ pushes to the supported branches:
   reintroduces any of these will see the corresponding `lint.yml` job fail
   with file:line.
 
-All `unsafe` blocks in the workspace carry focused `SAFETY:` comments
+All `unsafe` blocks in the nitro-reth crates carry focused `SAFETY:` comments
 explaining the runtime invariant the block relies on.
 
 ## Known Structural Compromises

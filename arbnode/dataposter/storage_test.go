@@ -99,7 +99,7 @@ func valueOf(t *testing.T, i int) *storage.QueuedTransaction {
 			// #nosec G115
 			uint64(i),
 			big.NewInt(int64(i)),
-			[]byte{byte(i)}),
+			[]byte{byte(i)}), // #nosec G115
 		Meta: meta,
 		DeprecatedData: types.DynamicFeeTx{
 			ChainID: big.NewInt(int64(i)),
@@ -110,7 +110,7 @@ func valueOf(t *testing.T, i int) *storage.QueuedTransaction {
 			// #nosec G115
 			Gas:        uint64(i),
 			Value:      big.NewInt(int64(i)),
-			Data:       []byte{byte(i % 8)},
+			Data:       []byte{byte(i % 8)}, // #nosec G115
 			AccessList: types.AccessList{},
 			V:          big.NewInt(int64(i)),
 			R:          big.NewInt(int64(i)),

@@ -89,20 +89,20 @@ func TestShouldSkip(t *testing.T) {
 			wantReason: `db engine "leveldb" conflicts with db engine pin "pebble"`,
 		},
 		{
-			name: "env default scheme not a conflict",
+			name: "hash default not a conflict",
 			setup: func(b *builder) {
 				b.stateScheme = containers.Some(StateSchemePath)
 			},
-			sp:         scheduleParams{DefaultStateScheme: containers.Some(StateSchemeHash)},
+			sp:         scheduleParams{},
 			wantReason: "",
 		},
 		{
-			name: "SkipOnStateSchemes matches env default",
+			name: "SkipOnStateSchemes matches hash default",
 			setup: func(b *builder) {
-				b.skipStateSchemes = []StateScheme{StateSchemePath}
+				b.skipStateSchemes = []StateScheme{StateSchemeHash}
 			},
-			sp:           scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)},
-			wantReason:   `incompatible with state scheme "path"`,
+			sp:           scheduleParams{},
+			wantReason:   `incompatible with state scheme "hash"`,
 			wantOptedOut: true,
 		},
 		{
@@ -158,7 +158,7 @@ func TestShouldSkip(t *testing.T) {
 				b.arbOS = containers.Some(params.ArbosVersion_20)
 				b.minArbOS = params.ArbosVersion_30
 			},
-			sp:           scheduleParams{DefaultStateScheme: containers.Some(StateSchemeHash)},
+			sp:           scheduleParams{},
 			wantReason:   "requires ArbOS>=30, got 20",
 			wantOptedOut: true,
 		},
