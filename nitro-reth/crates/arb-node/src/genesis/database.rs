@@ -12,7 +12,7 @@ use eyre::{WrapErr, ensure, eyre};
 use reth_db::{
     Database,
     mdbx::DatabaseArguments,
-    open_db, open_db_read_only, tables,
+    open_db, tables,
     transaction::{DbTx, DbTxMut},
 };
 use reth_node_core::dirs::{ChainPath, DataDirPath};
@@ -85,7 +85,7 @@ fn database_is_initialized(
     {
         return Ok(false);
     }
-    let database = open_db_read_only(&db_path, database_args)?;
+    let database = open_db(&db_path, database_args)?;
     let transaction = database.tx()?;
     Ok(transaction
         .get::<tables::StageCheckpoints>(StageId::Headers.to_string())?
@@ -124,7 +124,7 @@ pub(super) fn resolve_chain_spec_from_database(
         return Ok(None);
     }
 
-    let database = open_db_read_only(&db_path, database_args.clone())?;
+    let database = open_db(&db_path, database_args.clone())?;
     if database
         .tx()?
         .get::<tables::StageCheckpoints>(StageId::Headers.to_string())?
