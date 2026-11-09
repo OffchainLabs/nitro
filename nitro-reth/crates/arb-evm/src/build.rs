@@ -67,8 +67,7 @@ use crate::{
     boxed_executor::ArbBoxedExecutor,
     context::ArbBlockExecutionCtx,
     evm::{ArbEvmFactoryStaged, reset_stylus_pages},
-    executor::DefaultArbOsHooks,
-    hooks::{ArbOsHooks, EndTxContext},
+    hooks::ArbOsHooks,
     state_overlay::StateOverlay,
 };
 
@@ -390,7 +389,7 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
     /// Inner Ethereum block executor.
     pub inner: EthBlockExecutor<'a, Evm, Spec, R>,
     /// ArbOS hooks for per-transaction processing.
-    pub arb_hooks: Option<DefaultArbOsHooks>,
+    pub arb_hooks: Option<ArbOsHooks>,
     /// Arbitrum-specific block context.
     pub arb_ctx: ArbBlockExecutionCtx,
     /// Per-block precompile context handle (per-tx scratch writes).
@@ -429,12 +428,6 @@ pub struct ArbBlockExecutor<'a, Evm, Spec, R: ReceiptBuilder> {
 }
 
 impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
-    /// Set the ArbOS hooks for this block execution.
-    pub fn with_hooks(mut self, hooks: DefaultArbOsHooks) -> Self {
-        self.arb_hooks = Some(hooks);
-        self
-    }
-
     /// Set the Arbitrum execution context.
     pub fn with_arb_ctx(mut self, ctx: ArbBlockExecutionCtx) -> Self {
         self.arb_ctx = ctx;
@@ -481,7 +474,7 @@ impl<'a, Evm, Spec, R: ReceiptBuilder> ArbBlockExecutor<'a, Evm, Spec, R> {
 fn load_state_params<D: Database>(
     arb_ctx: &mut ArbBlockExecutionCtx,
     precompile_ctx: &mut Arc<ArbPrecompileCtx>,
-    arb_hooks: &mut Option<DefaultArbOsHooks>,
+    arb_hooks: &mut Option<ArbOsHooks>,
     state: &mut State<D>,
     arb_state: &ArbosState<D, impl Burner>,
 ) {
@@ -544,7 +537,7 @@ fn load_state_params<D: Database>(
 
     let collect_tips_enabled = arb_state.collect_tips(state).unwrap_or(false);
 
-    let hooks = DefaultArbOsHooks::new(
+    let hooks = ArbOsHooks::new(
         arb_ctx.coinbase,
         arbos_version,
         arb_ctx.network_fee_account,
@@ -552,8 +545,6 @@ fn load_state_params<D: Database>(
         arb_ctx.min_base_fee,
         per_block_gas_limit,
         per_tx_gas_limit,
-        false,
-        arb_ctx.l1_base_fee,
         calldata_pricing_increase_enabled,
         collect_tips_enabled,
     );
@@ -1183,7 +1174,7 @@ where
         let calldata_floor_gas = if self
             .arb_hooks
             .as_ref()
-            .map(|h| h.is_calldata_pricing_increase_enabled())
+            .map(|h| h.calldata_pricing_increase_enabled)
             .unwrap_or(false)
         {
             tx_floor_data_gas(recovered.tx())
@@ -1763,9 +1754,7 @@ where
         // per-block (< v50) or per-tx (>= v50) gas limit. Applies to ALL
         // non-endTxNow txs (including retry txs with poster_gas=0), as the
         // GasChargingHook runs for every tx that enters the EVM.
-        if let Some(hooks) = self.arb_hooks.as_mut()
-            && !hooks.is_eth_call
-        {
+        if let Some(hooks) = self.arb_hooks.as_mut() {
             let spec = spec_id_by_arbos_version(self.arb_ctx.arbos_version);
             let intrinsic_gas =
                 calculate_initial_tx_gas_for_tx(&tx_env, spec, None).initial_total_gas();
@@ -2936,19 +2925,12 @@ where
                 // Normal tx fee distribution: standard EOA-signed txs, plus
                 // UnsignedTx/ContractTx (L1->L2 messages that pass through normal
                 // EVM gas charging). Poster cost is zero for the latter two.
-                let gas_left = pending.tx_gas_limit.saturating_sub(gas_used_total);
-
                 let fee_dist = self.arb_hooks.as_ref().map(|hooks| {
-                    hooks.compute_end_tx_fees(&EndTxContext {
-                        sender: pending.sender,
-                        gas_left,
-                        gas_used: gas_used_total,
-                        gas_price: self.arb_ctx.basefee,
-                        base_fee: self.arb_ctx.basefee,
-                        tx_type: pending.arb_tx_type.unwrap_or(ArbTxType::ArbitrumLegacyTx),
-                        success,
-                        refund_to: pending.sender,
-                    })
+                    hooks.compute_end_tx_fees(
+                        gas_used_total,
+                        self.arb_ctx.basefee,
+                        self.arb_ctx.basefee,
+                    )
                 });
 
                 if let Some(ref dist) = fee_dist {

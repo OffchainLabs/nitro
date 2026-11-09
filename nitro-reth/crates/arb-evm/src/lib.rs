@@ -14,7 +14,6 @@ pub mod build;
 pub mod config;
 pub mod context;
 pub mod evm;
-pub mod executor;
 pub mod hooks;
 pub mod receipt;
 pub mod state_overlay;
@@ -32,7 +31,6 @@ pub use context::{
     InconsistentWasmTargets, RecentWasms,
 };
 pub use evm::{ArbEvm, ArbEvmFactory};
-pub use executor::DefaultArbOsHooks;
-pub use hooks::{ArbOsHooks, NoopArbOsHooks};
+pub use hooks::ArbOsHooks;
 pub use receipt::ArbReceiptBuilder;
 pub use transaction::ArbTransaction;
