@@ -4,7 +4,6 @@
 package addressfilter
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,23 +49,25 @@ func TestGenerateAddressHashesFixtureScript(t *testing.T) {
 				t.Fatalf("generator failed: %v\n%s", err, b)
 			}
 
-			var payload struct {
-				Salt          string   `json:"salt"`
-				HashingScheme string   `json:"hashing_scheme"`
-				Hashes        []string `json:"hashes"`
-			}
-			data, err := os.ReadFile(out)
+			f, err := os.Open(out)
 			require.NoError(t, err)
-			require.NoError(t, json.Unmarshal(data, &payload))
-			if payload.HashingScheme != string(scheme) {
-				t.Fatalf("hashing_scheme: got %q want %q", payload.HashingScheme, scheme)
+			defer f.Close()
+			info, err := f.Stat()
+			require.NoError(t, err)
+			store := NewHashStore(100)
+			set := make(map[common.Hash]struct{})
+			var meta *ListMeta
+			fill := func(addHash func(common.Hash)) (*ListMeta, error) {
+				var err error
+				meta, err = parseHashListStream(f, func(h common.Hash) {
+					set[h] = struct{}{}
+					addHash(h)
+				})
+				return meta, err
 			}
-
-			hashes := make([]common.Hash, len(payload.Hashes))
-			set := make(map[common.Hash]struct{}, len(payload.Hashes))
-			for i, h := range payload.Hashes {
-				hashes[i] = common.HexToHash(h)
-				set[hashes[i]] = struct{}{}
+			require.NoError(t, store.Store("test", estimateHashCount(info.Size(), minBytesPerHashEntry), fill))
+			if meta.Scheme != scheme {
+				t.Fatalf("hashing_scheme: got %q want %q", meta.Scheme, scheme)
 			}
 
 			// Each address's production-computed hash must appear in the generated file.
@@ -86,9 +87,8 @@ func TestGenerateAddressHashesFixtureScript(t *testing.T) {
 				}
 			}
 
-			// The generated file loads and filters via the production HashStore.
-			store := NewHashStore(100)
-			storeHashes(t, store, uuid.New(), salt, scheme, hashes, "test")
+			// Lookups hash with the file's declared salt, so under either sha256 scheme
+			// it must match the salt the entries use.
 			for _, a := range addrs {
 				if restricted, _ := store.IsRestricted(a); !restricted {
 					t.Fatalf("addr %s should be restricted under %s", a.Hex(), scheme)
