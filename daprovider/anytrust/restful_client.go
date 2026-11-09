@@ -45,12 +45,12 @@ func NewRestfulClientFromURL(url string) (*RestfulClient, error) {
 }
 
 func (c *RestfulClient) GetByHash(ctx context.Context, hash common.Hash) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", c.url+getByHashRequestPath+EncodeStorageServiceKey(hash), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", c.url+getByHashRequestPath+EncodeStorageServiceKey(hash), nil) // #nosec G704 -- the base URL is a configured REST endpoint
 	if err != nil {
 		return nil, err
 	}
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := http.DefaultClient.Do(req) // #nosec G704
 	if err != nil {
 		return nil, err
 	}

@@ -29,7 +29,7 @@ use arb_stylus::{
     meter::{MachineMeter, MeteredMachine, STYLUS_INK_LEFT, STYLUS_INK_STATUS, STYLUS_STACK_LEFT},
     native::NativeInstance,
 };
-use nitro_arbutil::{
+use arbutil::{
     Bytes20, Bytes32,
     evm::{
         api::{CreateResponse, EvmApi, VecReader},

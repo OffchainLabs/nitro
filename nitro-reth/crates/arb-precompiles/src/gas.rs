@@ -10,7 +10,7 @@
 //! ArbOS's own flat storage prices are not here — they live in
 //! `arb_storage::gas` and are already `u64`.
 
-use nitro_arbutil::evm as evm_gas;
+use arbutil::evm as evm_gas;
 
 /// `params.CopyGas`, per 32-byte word.
 pub const COPY_WORD_GAS: u64 = evm_gas::COPY_WORD_GAS.0;

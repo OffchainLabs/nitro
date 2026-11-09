@@ -12,7 +12,7 @@ rust-version = "1.93"
 
 [dependencies]
 arbutil = { workspace = true, optional = true }
-brotli = { workspace = true, optional = true }
+brotli = { workspace = true, default-features = true, optional = true }
 rkyv = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

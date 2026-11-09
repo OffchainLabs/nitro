@@ -10,7 +10,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-alloy-rpc-types-engine = { workspace = true }
+alloy-rpc-types-engine = { workspace = true, default-features = true, features = ["jwt-aws-lc-rs"] }
 anyhow = { workspace = true }
 arbutil = { workspace = true }
 axum = { workspace = true }

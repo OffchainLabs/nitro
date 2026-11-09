@@ -22,7 +22,6 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util/redisutil"
-	"github.com/offchainlabs/nitro/util/testhelpers/env"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/inputs"
 	"github.com/offchainlabs/nitro/validator/server_api"
@@ -210,7 +209,6 @@ func startValnode(ctx context.Context, conf *valnode.Config, opts ...server_arb.
 	stackConf.WSModules = []string{server_api.Namespace}
 	stackConf.P2P.NoDiscovery = true
 	stackConf.P2P.ListenAddr = ""
-	stackConf.DBEngine = env.GetTestDatabaseEngine()
 	valnode.EnsureValidationExposedViaAuthRPC(&stackConf)
 
 	stack, err := node.New(&stackConf)

@@ -14,7 +14,7 @@ use arb_stylus::{
     MeteredMachine, NativeInstance, RunProgram, StylusConfig, StylusError, compile_config,
 };
 use arbos::programs::types::{EvmData, UserOutcome};
-use nitro_arbutil::{
+use arbutil::{
     Bytes32,
     evm::{
         api::{EVM_API_METHOD_REQ_OFFSET, EvmApiMethod, Gas, Ink, VecReader},
@@ -22,7 +22,7 @@ use nitro_arbutil::{
     },
     format::DebugBytes,
 };
-use nitro_prover::programs::StylusData;
+use prover::programs::StylusData;
 use wasmer::Exports;
 
 use super::*;
@@ -291,7 +291,7 @@ pub(super) fn activate(
     debug: bool,
     gas: &mut u64,
 ) -> eyre::Result<([u8; 32], StylusData)> {
-    let (module, data) = nitro_prover::machine::Module::activate(
+    let (module, data) = prover::machine::Module::activate(
         wasm,
         &Bytes32(codehash),
         stylus_version,

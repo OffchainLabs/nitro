@@ -275,7 +275,7 @@ func (info *TracingInfo) CaptureEVMTraceForHostio(name string, args, outs []byte
 		data := args[dataOffset:]
 		offset := []byte(nil)
 		size := lenToBytes(data)
-		opcode := vm.LOG0 + vm.OpCode(numTopics)
+		opcode := vm.LOG0 + vm.OpCode(numTopics) // #nosec G115 -- the host rejects more than 4 topics before tracing emit_log
 		stack := [][]byte{offset, size}
 		for i := 0; i < numTopics; i++ {
 			topic := args[4+32*i : 4+32*(i+1)]

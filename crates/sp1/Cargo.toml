@@ -13,7 +13,7 @@ resolver = "2"
 authors = ["Offchain Labs"]
 edition = "2024"
 homepage = "https://arbitrum.io"
-license = "BSL"
+license = "BUSL-1.1"
 publish = false
 repository = "https://github.com/OffchainLabs/nitro.git"
 # SP1 builds these crates with its Rust 1.93 toolchain.

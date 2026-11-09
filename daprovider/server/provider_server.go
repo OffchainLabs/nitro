@@ -169,7 +169,7 @@ func NewServerWithDAPProvider(ctx context.Context, config *ServerConfig, reader 
 		if dataStreamReceiver != nil {
 			dataStreamReceiver.StopAndWait()
 		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()

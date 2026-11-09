@@ -119,32 +119,12 @@ allow = ["NCSA"]
 crate = "libfuzzer-sys"
 
 [[licenses.clarify]]
-crate = "arbutil"
-expression = "BUSL-1.1"
-license-files = []
-
-[[licenses.clarify]]
-crate = "brotli"
-expression = "BUSL-1.1"
-license-files = []
-
-[[licenses.clarify]]
-crate = "prover"
-expression = "BUSL-1.1"
-license-files = []
-
-[[licenses.clarify]]
-crate = "validation"
-expression = "BUSL-1.1"
-license-files = []
-
-[[licenses.clarify]]
-crate = "forward"
-expression = "BUSL-1.1"
-license-files = []
-
-[[licenses.clarify]]
 crate = "wasmer-compiler-singlepass"
+expression = "BUSL-1.1"
+license-files = []
+
+[[licenses.clarify]]
+crate = "wasmer-compiler-llvm"
 expression = "BUSL-1.1"
 license-files = []
 
@@ -153,7 +133,7 @@ multiple-versions = "warn"
 wildcards = "allow"
 
 # Pure-Rust brotli might diverge from Go's C decoder/encoder — a consensus hazard
-# (NIT-5405); use nitro-brotli.
+# (NIT-5405). Use the brotli crate in crates/brotli instead.
 [[bans.deny]]
 name = "brotli"
 version = "8"
