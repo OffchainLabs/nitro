@@ -807,8 +807,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	@touch $@
 
 .make/test-rust: $(DEP_PREDICATE) wasm-ci-build $(ORDER_ONLY_PREDICATE) .make
-	cargo test --release
-	cargo test --workspace --exclude arb-jit --exclude arb-prover
+	cargo test --workspace --release
 	@touch $@
 
 # Stale packages must not survive a regenerate.
