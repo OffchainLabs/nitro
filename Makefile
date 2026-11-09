@@ -339,7 +339,7 @@ fmt-rust:
 	cargo +nightly fmt -- --check
 	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
 
-.PHONY: lint-rust ## Check formatting and run clippy on the nitro-reth crates.
+.PHONY: lint-rust ## Check formatting and run clippy on the whole workspace.
 lint-rust: fmt-rust
 	cargo clippy --workspace --all-targets -- -D warnings
 	@printf $(done)
