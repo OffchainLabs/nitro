@@ -1997,6 +1997,11 @@ func (s *Sequencer) QuiescentForTesting() bool {
 		!s.forwardingPass.Load()
 }
 
+// L1BlockNumberForTesting returns the parent-chain block number the next block is built on.
+func (s *Sequencer) L1BlockNumberForTesting() uint64 {
+	return s.l1BlockNumber.Load()
+}
+
 // PendingRegularTxCountForTesting returns how many regular txs wait in the incoming, retry, and
 // auction resolution queues. Parked nonce failures don't count.
 func (s *Sequencer) PendingRegularTxCountForTesting() int {
