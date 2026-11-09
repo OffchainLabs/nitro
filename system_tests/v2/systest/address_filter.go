@@ -74,7 +74,7 @@ func (h *L2Handle) SetFilteredAddresses(addrs ...common.Address) {
 	_, err = h.addressFilter.PutObject(addressFilterBucket, addressFilterObjectKey, map[string]string{},
 		bytes.NewReader(body), int64(len(body)), &gofakes3.PutConditions{})
 	e.Require(err)
-	service := h.execNode.AddressFilterService
+	service := h.gethExec().AddressFilterService
 	e.Require(service.TriggerSyncForTest(nil, e.Ctx))
 	e.Equal(len(addrs), service.GetHashStore(nil, 0).Size(), "filter list did not reach the node")
 }

@@ -27,9 +27,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
         with:
@@ -41,11 +38,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.feature-artifact }}
-          path: nitro-reth/target/release-feature
+          path: target/release-feature
       - uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.baseline-artifact }}
-          path: nitro-reth/target/release-baseline
+          path: target/release-baseline
       - name: Make binaries executable
         run: |
           chmod +x target/release-feature/arbreth-bench \
@@ -60,7 +57,7 @@ jobs:
             --bootstrap-iters 10000 \
             --baseline-bin "$PWD/target/release-baseline/arb-reth" \
             --feature-bin "$PWD/target/release-feature/arb-reth" \
-            --genesis "$PWD/genesis/arbitrum-sepolia.json" \
+            --genesis "$PWD/nitro-reth/genesis/arbitrum-sepolia.json" \
             --out target/bench/abba \
             --markdown-out target/bench/abba/summary.md
       - name: Surface regression verdict as a warning
@@ -74,7 +71,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: abba-results
-          path: nitro-reth/target/bench/abba
+          path: target/bench/abba
           retention-days: 30
       - name: Comment ABBA summary on PR
         if: github.event_name == 'pull_request' && always()
@@ -83,7 +80,7 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const path = 'nitro-reth/target/bench/abba/summary.md';
+            const path = 'target/bench/abba/summary.md';
             if (!fs.existsSync(path)) {
               core.warning('no abba summary file');
               return;

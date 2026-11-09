@@ -10,7 +10,7 @@ use arb_wavmio::{
     IDX_INBOX_POSITION, IDX_LAST_BLOCKHASH, IDX_POSITION_WITHIN_MESSAGE, IDX_SEND_ROOT,
     PreimageType, WavmioOracle,
 };
-use nitro_validation::{ValidationInput, ValidationRequest, local_target};
+use validation::{ValidationInput, ValidationRequest, local_target};
 
 #[derive(Debug, Clone)]
 struct RecordedOracle(ValidationInput);

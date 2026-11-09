@@ -3,13 +3,13 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 DOCS_DIR="$SCRIPT_DIR/.."
 
 echo "Building rustdoc..."
 cd "$ROOT_DIR"
 RUSTDOCFLAGS="--enable-index-page -Zunstable-options -A rustdoc::broken-intra-doc-links" \
-  cargo +nightly doc --workspace --no-deps
+  cargo +nightly doc -p 'arb-*' -p 'arbos*' -p 'mel-*' --no-deps
 
 echo "Injecting rustdoc into Vocs dist..."
 DIST_DIR="$DOCS_DIR/docs/dist"

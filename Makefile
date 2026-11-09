@@ -55,18 +55,25 @@ endif
 # runs lint through `make lint`; see .github/actions/lint-go). GOTOOLCHAIN
 # makes every go invocation under make use exactly this toolchain — the
 # `toolchain` directive in go.mod only upgrades older installs, never
-# downgrades newer ones. Bump these two and go.mod's toolchain together.
-go_toolchain := go1.25.12
+# downgrades newer ones. go.mod's go line stands in for the toolchain line,
+# which cmd/go drops when the two are equal.
+# Docker's Rust stages copy the Makefile without go.mod.
+ifneq ($(wildcard go.mod),)
+go_toolchain := $(shell awk '/^go /{g="go"$$2} /^toolchain /{t=$$2} END{print (t ? t : g)}' go.mod)
+ifeq ($(go_toolchain),)
+$(error Cannot read the Go version from go.mod)
+endif
 export GOTOOLCHAIN := $(go_toolchain)
-GOLANGCI_LINT_VERSION := v2.5.0
+endif
+GOLANGCI_LINT_VERSION := v2.15.0
 golangci_lint := target/bin/golangci-lint
 # The external geth builds with the repo's Go, as on CI's runners, rather than
 # whatever Go is installed, unless geth's go.mod requires a newer one.
 upstream_geth_toolchain ?= $(go_toolchain)+auto
-# External L1 fork presets, read from l1-forks.json — the single source
-# also feeding CI's fork matrix, the nightly pin-freshness check, and the
-# system-test harness. The file is an ordered list; its first entry is the
-# default preset. Each entry's geth pin is looked up by name in the
+# External L1 fork presets, read from l1-forks.json — also read by the
+# system-test harness and checked by CI, whose workflows name the presets they
+# run. The file is an ordered list; its first entry is the local default
+# preset. Each entry's geth pin is looked up by name in the
 # $(output_root)/bin/l1-%/geth pattern rule below. Amsterdam is the fork under
 # development and the preset CI runs; osaka stays for the parent-chain tests
 # that skip once the parent chain reaches Amsterdam.
@@ -247,6 +254,10 @@ push: lint test-go .make/fmt
 	@printf "%bdone building %s%b\n" $(color_pink) $$(expr $$(echo $? | wc -w) - 1) $(color_reset)
 	@printf "%bready for push!%b\n" $(color_pink) $(color_reset)
 
+.PHONY: pr-rust ## Check formatting, then run clippy and the Rust tests.
+pr-rust: lint-rust test-rust
+	@printf $(done)
+
 ##@ Build
 
 .PHONY: all ## Build primary artifacts and generated proofs.
@@ -321,6 +332,16 @@ fmt: format
 
 .PHONY: lint ## Run linters.
 lint: .make/lint
+	@printf $(done)
+
+.PHONY: fmt-rust ## Check Rust formatting.
+fmt-rust:
+	cargo +nightly fmt -- --check
+	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
+
+.PHONY: lint-rust ## Check formatting and run clippy on the nitro-reth crates.
+lint-rust: fmt-rust
+	cargo clippy -p 'arb-*' -p 'arbos*' -p 'mel-*' --all-targets -- -D warnings
 	@printf $(done)
 
 .PHONY: lint-fix ## Run linters and apply automatic fixes.
@@ -521,8 +542,8 @@ FORCE:
 
 $(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard nitro-reth/bin/arb-replay/Cargo.toml nitro-reth/bin/arb-replay/src/*.rs nitro-reth/crates/arb-wavmio/src/*.rs nitro-reth/bin/arb-replay-abi/src/*.rs)
 	mkdir -p `dirname $@`
-	cd nitro-reth && cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
-	cd nitro-reth && cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm ../$@
+	cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
+	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
@@ -777,8 +798,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 
 .make/fmt: $(DEP_PREDICATE) build-node-deps .make/yarndeps .make/golangci-lint-$(GOLANGCI_LINT_VERSION) $(ORDER_ONLY_PREDICATE) .make
 	$(golangci_lint) fmt
-	cargo +nightly fmt -- --check
-	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
+	$(MAKE) fmt-rust
 	forge fmt --root contracts-local
 	@touch $@
 
@@ -788,6 +808,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 
 .make/test-rust: $(DEP_PREDICATE) wasm-ci-build $(ORDER_ONLY_PREDICATE) .make
 	cargo test --release
+	cargo test -p 'arb-*' -p 'arbos*' -p 'mel-*'
 	@touch $@
 
 # Stale packages must not survive a regenerate.

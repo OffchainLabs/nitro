@@ -38,7 +38,8 @@ func init() {
 		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.Caching.Archive = true }))
 	// Exclusive, because every live tracer in the process records into liveTraced.
 	systest.Test(testRunLiveTracingInNode, systest.WithoutChainOwner(), systest.WithExclusive(),
-		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName })))
+		systest.WithL1(), systest.WithoutExternalFollower(),
+		systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName })))
 	systest.Test(testRunDebugAPI)
 	systest.Test(testRunPrestateTracingSimple)
 	systest.Test(testRunArbTxTypesTracingPrestateTracerAndCallTracer, systest.WithL1())

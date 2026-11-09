@@ -25,7 +25,7 @@ import (
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
-// applyDA pins m on b and registers m's backend. The backend's chain-config mutator and pre-build
+// applyDA pins m on b and registers m's backend. The backend's chain-config mutator and node config
 // reach every L2 node and no L3 node.
 func applyDA(b *builder, m DAMode) {
 	b.da = containers.Some(m)
@@ -35,17 +35,17 @@ func applyDA(b *builder, m DAMode) {
 			c.ArbitrumChainParams.DataAvailabilityCommittee = true
 		})
 		WithPreBuild(anyTrustCommittee)(b)
+		WithNodeConfig(func(c *NodeConfig, env *Env) { anyTrustCommittee.Get(env).configure(c.Node) })(b)
 	case DAReferenceDA:
 		WithPreBuild(referenceDAProvider)(b)
+		WithNodeConfig(configureReferenceDA)(b)
 	}
 }
 
 // anyTrustCommittee is WithDA(DAAnyTrust)'s backend. A node whose batch poster is on also stores
 // batches through it.
 var anyTrustCommittee = NewPreBuild(func(s *PreBuildEnv) *anyTrustServer {
-	server := startAnyTrustServer(s.T, s.Ctx, s.L1)
-	s.NodeConfig(server.configure)
-	return server
+	return startAnyTrustServer(s.T, s.Ctx, s.L1)
 })
 
 // anyTrustServer is a one-member AnyTrust committee whose keyset the sequencer inbox accepts.

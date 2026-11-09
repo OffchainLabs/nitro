@@ -1,5 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use core::cell::RefCell;
+
 use alloy_consensus::{
     EMPTY_OMMER_ROOT_HASH, Header, TxReceipt,
     proofs::{calculate_receipt_root, calculate_transaction_root},
@@ -14,7 +16,7 @@ use arb_storage::{
         root_slot, subspace_slot,
     },
 };
-use revm::database::BundleState;
+use revm::{Database, database::BundleState};
 
 use crate::{
     blockhash::L1_BLOCK_NUMBER_OFFSET,
@@ -194,8 +196,22 @@ impl<E, F: Fn(Address, B256) -> Result<Option<U256>, E>> SlotReader for F {
     }
 }
 
+/// A [`SlotReader`] over a revm database. `read_slot` takes `&self` while
+/// `Database::storage` takes `&mut self`, hence the cell.
+pub fn database_slot_reader<D: Database>(
+    database: &mut D,
+) -> impl SlotReader<Error = D::Error> + '_ {
+    let database = RefCell::new(database);
+    move |address: Address, slot: B256| {
+        database
+            .borrow_mut()
+            .storage(address, U256::from_be_bytes(slot.0))
+            .map(Some)
+    }
+}
+
 /// Read a u64 from storage at a given slot (big-endian in last 8 bytes).
-fn read_storage_u64_be<R: SlotReader>(
+pub(crate) fn read_storage_u64_be<R: SlotReader>(
     reader: &R,
     address: Address,
     slot: U256,
@@ -210,7 +226,7 @@ fn read_storage_u64_be<R: SlotReader>(
 }
 
 /// Read a B256 hash from storage at a given slot.
-fn read_storage_hash<R: SlotReader>(
+pub(crate) fn read_storage_hash<R: SlotReader>(
     reader: &R,
     address: Address,
     slot: U256,

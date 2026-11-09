@@ -75,8 +75,8 @@ func TestCanonicalVersionPrereleaseOrdering(t *testing.T) {
 		if _, err := ParseCanonicalVersion(value); err != nil {
 			t.Fatalf("ParseCanonicalVersion(%q) error = %v", value, err)
 		}
-		if i > 0 && semver.Compare(ordered[i-1], value) >= 0 {
-			t.Errorf("semver.Compare(%q, %q) = %d, want less than zero", ordered[i-1], value, semver.Compare(ordered[i-1], value))
+		if i > 0 && semver.Compare(ordered[i-1], value) >= 0 { // #nosec G602
+			t.Errorf("semver.Compare(%q, %q) = %d, want less than zero", ordered[i-1], value, semver.Compare(ordered[i-1], value)) // #nosec G602
 		}
 	}
 }

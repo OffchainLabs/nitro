@@ -5,8 +5,12 @@ use std::path::Path;
 use arb_bench::{
     capture::synthetic::generate,
     corpus::manifest::Manifest,
-    metrics::definitions::MetricDefinitions,
-    report::{self, compare::Verdict},
+    metrics::{RunResult, definitions::MetricDefinitions},
+    report::{
+        self,
+        compare::Verdict,
+        json::{read_json, write_json},
+    },
     runner::{
         BenchRunner, RunnerConfig,
         abba::{AbbaConfig, run_abba},
@@ -62,10 +66,10 @@ fn run_synthetic_workload_end_to_end() {
     let json_path = dir.path().join("r.json");
     let csv_path = dir.path().join("r.csv");
     let win_path = dir.path().join("r-windows.csv");
-    report::json::write_run_result(&result, &json_path).unwrap();
+    write_json(&result, &json_path).unwrap();
     report::csv::write_run_blocks_csv(&result, &csv_path).unwrap();
     report::csv::write_run_windows_csv(&result, &win_path).unwrap();
-    let read_back = report::json::read_run_result(&json_path).unwrap();
+    let read_back: RunResult = read_json(&json_path).unwrap();
     assert_eq!(read_back.summary.total_gas, result.summary.total_gas);
 }
 
@@ -101,7 +105,7 @@ fn abba_full_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let json_path = dir.path().join("a.json");
     let csv_path = dir.path().join("a.csv");
-    report::json::write_abba_result(&result, &json_path).unwrap();
+    write_json(&result, &json_path).unwrap();
     report::csv::write_abba_deltas_csv(&result, &csv_path).unwrap();
     let md = arb_bench::report::markdown::render_abba(&result);
     assert!(md.contains("Verdict"));

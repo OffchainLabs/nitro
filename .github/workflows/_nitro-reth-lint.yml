@@ -15,9 +15,6 @@ jobs:
     name: rustfmt
     runs-on: ocl-4cpu-16ram
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       # Any cargo invocation (fmt included) loads the manifests of the whole
@@ -28,17 +25,14 @@ jobs:
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
           toolchain: nightly
           components: rustfmt
-      # Plain fmt (not --all): --all would also format the path-based deps,
-      # i.e. crates/{prover,arbutil,brotli} and the vendored wasmer.
+      # Plain fmt formats every workspace member, root crates included, and `--all`
+      # would also format the vendored wasmer.
       - run: cargo +nightly fmt --check
 
   clippy:
     name: clippy
     runs-on: ocl-16cpu-64ram
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/nitro-reth-setup
@@ -46,15 +40,12 @@ jobs:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
           components: clippy
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p 'arb-*' -p 'arbos*' -p 'mel-*' --all-targets -- -D warnings
 
   wasm-check:
     name: Check wasm-buildability
     runs-on: ocl-4cpu-16ram
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/nitro-reth-setup
@@ -84,16 +75,13 @@ jobs:
     timeout-minutes: 45
     env:
       RUSTDOCFLAGS: "-D warnings"
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/nitro-reth-setup
         with:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
-      - run: cargo doc --workspace --no-deps
+      - run: cargo doc -p 'arb-*' -p 'arbos*' -p 'mel-*' --no-deps
 
   guardrails:
     name: guardrails

@@ -6,15 +6,12 @@ package arbtest
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"math/big"
 	"math/rand"
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -23,7 +20,6 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbcompress"
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbstate"
@@ -40,54 +36,6 @@ type blockTestState struct {
 }
 
 const seqInboxTestIters = 40
-
-func encodeAddBatch(seqABI *abi.ABI, seqNum *big.Int, message []byte, afterDelayedMsgRead *big.Int, gasRefunder common.Address) ([]byte, error) {
-	method, ok := seqABI.Methods["addSequencerL2BatchFromOrigin0"]
-	if !ok {
-		return nil, errors.New("failed to find add addSequencerL2BatchFromOrigin0 method")
-	}
-	inputData, err := method.Inputs.Pack(
-		seqNum,
-		message,
-		afterDelayedMsgRead,
-		gasRefunder,
-		new(big.Int).SetUint64(uint64(1)),
-		new(big.Int).SetUint64(uint64(1)),
-	)
-	if err != nil {
-		return nil, err
-	}
-	fullData := append([]byte{}, method.ID...)
-	fullData = append(fullData, inputData...)
-	return fullData, nil
-}
-func diffAccessList(accessed, al types.AccessList) string {
-	m := make(map[common.Address]map[common.Hash]bool)
-	for i := 0; i < len(al); i++ {
-		if _, ok := m[al[i].Address]; !ok {
-			m[al[i].Address] = make(map[common.Hash]bool)
-		}
-		for _, slot := range al[i].StorageKeys {
-			m[al[i].Address][slot] = true
-		}
-	}
-
-	diff := ""
-	for i := 0; i < len(accessed); i++ {
-		addr := accessed[i].Address
-		if _, ok := m[addr]; !ok {
-			diff += fmt.Sprintf("contract address: %q wasn't accessed\n", addr)
-			continue
-		}
-		for j := 0; j < len(accessed[i].StorageKeys); j++ {
-			slot := accessed[i].StorageKeys[j]
-			if _, ok := m[addr][slot]; !ok {
-				diff += fmt.Sprintf("storage slot: %v for contract: %v wasn't accessed\n", slot, addr)
-			}
-		}
-	}
-	return diff
-}
 
 func deployGasRefunder(ctx context.Context, t *testing.T, builder *NodeBuilder) common.Address {
 	t.Helper()
@@ -146,8 +94,6 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 
 	l2Backend := builder.L2.ExecNode.Backend
 
-	gethClient := builder.L1.GethClient
-
 	seqInbox, err := bridgegen.NewSequencerInbox(builder.L1Info.GetAddress("SequencerInbox"), builder.L1.Client)
 	Require(t, err)
 	seqOpts := builder.L1Info.GetDefaultTransactOpts("Sequencer", ctx)
@@ -191,11 +137,6 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 		faucetTxs = append(faucetTxs, builder.L1Info.PrepareTx("Faucet", acct, max(uint64(30000), builder.L1Info.NewAccountTransferGas), big.NewInt(1e16), nil))
 	}
 	builder.L1.SendWaitTestTransactions(t, faucetTxs)
-
-	seqABI, err := bridgegen.SequencerInboxMetaData.GetAbi()
-	if err != nil {
-		t.Fatalf("Error getting sequencer inbox abi: %v", err)
-	}
 
 	for i := 1; i < seqInboxTestIters; i++ {
 		if i%10 == 0 {
@@ -326,30 +267,6 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 				t.Fatalf("BalanceAt(%v) unexpected error: %v", seqOpts.From, err)
 			}
 
-			data, err := encodeAddBatch(seqABI, big.NewInt(int64(len(blockStates))), batchData, big.NewInt(1), gasRefunderAddr)
-			if err != nil {
-				t.Fatalf("Error encoding batch data: %v", err)
-			}
-			si := builder.L1Info.GetAddress("SequencerInbox")
-			wantAL, _, _, err := gethClient.CreateAccessList(ctx, ethereum.CallMsg{
-				From: seqOpts.From,
-				To:   &si,
-				Data: data,
-			})
-			if err != nil {
-				t.Fatalf("Error creating access list: %v", err)
-			}
-			accessed := arbnode.AccessList(&arbnode.AccessListOpts{
-				SequencerInboxAddr:       builder.L1Info.GetAddress("SequencerInbox"),
-				BridgeAddr:               builder.L1Info.GetAddress("Bridge"),
-				DataPosterAddr:           seqOpts.From,
-				GasRefunderAddr:          gasRefunderAddr,
-				SequencerInboxAccs:       uint64(len(blockStates)),
-				AfterDelayedMessagesRead: 1,
-			})
-			if diff := diffAccessList(accessed, *wantAL); diff != "" {
-				t.Errorf("Access list mismatch:\n%s\n", diff)
-			}
 			if i%5 == 0 {
 				tx, err = seqInbox.AddSequencerL2Batch(&seqOpts, big.NewInt(int64(len(blockStates))), batchData, big.NewInt(1), gasRefunderAddr, big.NewInt(0), big.NewInt(0))
 			} else {

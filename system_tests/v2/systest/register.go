@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 
 	"github.com/offchainlabs/nitro/util/containers"
-	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 // defaultCategory is the implicit category of tests without WithCategory.
@@ -46,21 +45,14 @@ type scheduleParams struct {
 	MatrixValidators []ValidatorKind
 
 	AllCategories bool
-	// DefaultStateScheme is the ambient scheme used
-	// when neither the test nor StateScheme pins one; resolved by the params producer.
-	DefaultStateScheme containers.Option[StateScheme]
 	// FollowerExec is the external exec client binary eligible tests run their
 	// follower on. Empty = in-process geth followers only.
 	FollowerExec string
 	Quarantine   quarantineMode
 }
 
-// resolvedScheme returns the explicit StateScheme pin, else the ambient default.
-func (p scheduleParams) resolvedScheme() containers.Option[StateScheme] {
-	if p.StateScheme.IsSome() {
-		return p.StateScheme
-	}
-	return p.DefaultStateScheme
+func (p scheduleParams) resolvedScheme() StateScheme {
+	return p.StateScheme.UnwrapOr(StateSchemeHash)
 }
 
 // categoryEnabled reports whether a test's category should run: only listed
@@ -72,23 +64,13 @@ func (p scheduleParams) categoryEnabled(cat string) bool {
 	return p.Categories[cat]
 }
 
-// envDefaultScheme is the ambient state scheme when params pin none.
-func envDefaultScheme() containers.Option[StateScheme] {
-	if s := env.GetTestStateScheme(); s != "" {
-		return containers.Some(StateScheme(s))
-	}
-	return containers.None[StateScheme]()
-}
-
 // Test registers scenario, named after its function with the testRun prefix removed, or by Named.
 // Call it from an init function in a suite package. A name containing "Flaky" quarantines the test:
 // TestRunner skips it by default, and runs only quarantined tests when -systest.flaky is set. Test
 // panics on conflicting options, a duplicate name, a closure or method value without Named, or a
-// call after Run or RunPackage has scheduled. The returned scenario is a holdover for callers that
-// still collect scenarios in slices.
-func Test(scenario Scenario, opts ...TestOption) Scenario {
+// call after Run or RunPackage has scheduled.
+func Test(scenario Scenario, opts ...TestOption) {
 	register(callerPackage(), scenario, opts)
-	return scenario
 }
 
 // TestCase registers newScenario(params) as one test, named as Test would name newScenario with
@@ -219,7 +201,7 @@ type scheduledTest struct {
 	Spec       Spec
 	Scenario   Scenario
 	Setups     []func(*Env)
-	Checks     []Hook
+	Checks     []checkFunc
 	SkipReason string
 	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, or Flaky name skips this run,
 	// even when SkipReason names a conflict.

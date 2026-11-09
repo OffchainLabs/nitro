@@ -8,11 +8,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -92,20 +89,20 @@ func TestShouldSkip(t *testing.T) {
 			wantReason: `db engine "leveldb" conflicts with db engine pin "pebble"`,
 		},
 		{
-			name: "env default scheme not a conflict",
+			name: "hash default not a conflict",
 			setup: func(b *builder) {
 				b.stateScheme = containers.Some(StateSchemePath)
 			},
-			sp:         scheduleParams{DefaultStateScheme: containers.Some(StateSchemeHash)},
+			sp:         scheduleParams{},
 			wantReason: "",
 		},
 		{
-			name: "SkipOnStateSchemes matches env default",
+			name: "SkipOnStateSchemes matches hash default",
 			setup: func(b *builder) {
-				b.skipStateSchemes = []StateScheme{StateSchemePath}
+				b.skipStateSchemes = []StateScheme{StateSchemeHash}
 			},
-			sp:           scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)},
-			wantReason:   `incompatible with state scheme "path"`,
+			sp:           scheduleParams{},
+			wantReason:   `incompatible with state scheme "hash"`,
 			wantOptedOut: true,
 		},
 		{
@@ -161,7 +158,7 @@ func TestShouldSkip(t *testing.T) {
 				b.arbOS = containers.Some(params.ArbosVersion_20)
 				b.minArbOS = params.ArbosVersion_30
 			},
-			sp:           scheduleParams{DefaultStateScheme: containers.Some(StateSchemeHash)},
+			sp:           scheduleParams{},
 			wantReason:   "requires ArbOS>=30, got 20",
 			wantOptedOut: true,
 		},
@@ -231,13 +228,11 @@ func TestUnpinnedRunMovesIntoArbOSRange(t *testing.T) {
 
 func TestOverridesRegisterOnBuilder(t *testing.T) {
 	b := newBuilder()
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
-	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
-	WithStackConfigOverride(func(*node.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
 	WithRollupConfigOverride(func(*rollupgen.Config) {})(b)
-	if got := len(b.nodeConfig); got != 3 {
-		t.Errorf("nodeConfig: got %d, want 3", got)
+	if got := len(b.nodeConfig); got != 1 {
+		t.Errorf("nodeConfig: got %d, want 1", got)
 	}
 	if got := len(b.chainConfigOverrides); got != 1 {
 		t.Errorf("chainConfigOverrides: got %d, want 1", got)
@@ -293,14 +288,11 @@ func TestFreezeCarriesNameAndCategory(t *testing.T) {
 }
 
 func TestCloneIsIndependent(t *testing.T) {
-	hookA := func(*Env) error { return nil }
 	hookB := func(*Env) error { return errClone }
 	b := newBuilder()
-	WithPostHook(hookA)(b)
+	WithCheck(func(*Env) {})(b)
 	SkipOnStateSchemes(StateSchemeHash)(b)
-	WithNodeConfigOverride(func(*arbnode.Config) {})(b)
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
-	WithStackConfigOverride(func(*node.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	WithInitDataOverride(func(*statetransfer.ArbosInitializationInfo) {})(b)
 	WithChainConfigOverride(func(*params.ChainConfig) {})(b)
 	MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30)(b)

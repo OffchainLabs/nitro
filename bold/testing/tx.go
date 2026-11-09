@@ -91,7 +91,7 @@ func waitMinedWithSubscription(ctx context.Context, be bind.DeployBackend, subsc
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-sub.Err():
+		case <-sub.Err(): //nolint:errcheck
 			// Subscription failed; fall back to polling.
 			_, err = bind.WaitMined(ctx, be, tx)
 			return err

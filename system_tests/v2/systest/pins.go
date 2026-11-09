@@ -6,6 +6,7 @@ package systest
 import (
 	"fmt"
 	"reflect"
+	"runtime/debug"
 	"slices"
 )
 
@@ -18,7 +19,8 @@ type pin struct {
 	get   func(*NodeConfig) any
 }
 
-func sequencerPins(spec Spec, ns nodeSpec) []pin {
+func sequencerPins(spec Spec, o overrides) []pin {
+	ns := o.Sequencer
 	pins := []pin{{
 		field: "Exec.Sequencer.Enable", role: "env.L2, which always sequences",
 		fix: "Use a follower for a node that doesn't sequence.",
@@ -26,7 +28,7 @@ func sequencerPins(spec Spec, ns nodeSpec) []pin {
 	}, stakerPin(ns.stakes)}
 	pins = append(pins, validationPins(spec, spec.Validate, spec.Validate || spec.validatesOnRequest)...)
 	pins = append(pins, addressFilterPins(ns)...)
-	if spec.FollowerExec != "" {
+	if externalFollowerReadsFeed(spec, o.Followers) {
 		pins = append(pins, pin{
 			field: "Node.Feed.Output.Enable", role: "-systest.follower-exec",
 			fix: "The external follower checks block hashes against this feed. Register the test with WithoutExternalFollower() to run it without one.",
@@ -67,7 +69,29 @@ func followerPins(spec Spec, fp followerParams) []pin {
 		get: func(c *NodeConfig) any { return c.Node.BatchPoster.Enable },
 	}, stakerPin(fp.spec.stakes)}
 	pins = append(pins, addressFilterPins(fp.spec)...)
+	pins = append(pins, parentChainOnlyPins(fp.spec)...)
 	return append(pins, validationPins(spec, fp.spec.validates, fp.spec.usesValnode())...)
+}
+
+func parentChainOnlyPins(ns nodeSpec) []pin {
+	if !ns.parentChainOnly {
+		return nil
+	}
+	return []pin{{
+		field: "Node.Feed.Input.URL", role: "ParentChainOnly()",
+		fix: "Declare the follower without ParentChainOnly() to have it read a feed.",
+		get: func(c *NodeConfig) any { return slices.Clone(c.Node.Feed.Input.URL) },
+	}}
+}
+
+func externalFollowerPins(spec Spec, fp followerParams) []pin {
+	return append(followerPins(spec, fp), pin{
+		field: "Exec", role: "-systest.follower-exec",
+		fix: "arb-reth reads no Exec setting. Register the test with WithoutExternalFollower() to run its follower on the in-process geth client.",
+		// `cloneConfig` isn't used because it would panic in `Validate` on an `Exec` that a hook
+		// left invalid.
+		get: func(c *NodeConfig) any { return gobCopy(c.Exec) },
+	})
 }
 
 func stakerPin(stakes bool) pin {
@@ -127,21 +151,34 @@ func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []fu
 			if reflect.DeepEqual(got, want[i]) {
 				continue
 			}
-			if reflect.TypeOf(got).Kind() == reflect.Slice {
+			if kind := reflect.TypeOf(got).Kind(); kind == reflect.Slice || kind == reflect.Pointer {
 				return fmt.Errorf("systest: %s: %s changed %s, which %s pins. %s", node, scope, p.field, p.role, p.fix)
 			}
 			return fmt.Errorf("systest: %s: %s set %s to %v, which %s pins to %v. %s", node, scope, p.field, got, p.role, want[i], p.fix)
 		}
 		return nil
 	}
-	for _, f := range shared {
-		f(c, e)
+	// A hook that reads a node that isn't built yet panics with a nil dereference or an
+	// index out of range. Neither references the node, so the recovered error does.
+	run := func(scope string, hooks []func(*NodeConfig, *Env)) (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("systest: %s: %s panicked: %v. If the hook read a node that isn't built yet, that's the cause. %s\n%s", node, scope, p, hookScope, debug.Stack())
+			}
+		}()
+		for _, f := range hooks {
+			f(c, e)
+		}
+		return nil
+	}
+	if err := run("a WithNodeConfig hook", shared); err != nil {
+		return err
 	}
 	if err := check("a WithNodeConfig hook"); err != nil {
 		return err
 	}
-	for _, f := range own {
-		f(c, e)
+	if err := run("its own Config hook", own); err != nil {
+		return err
 	}
 	return check("its own Config hook")
 }

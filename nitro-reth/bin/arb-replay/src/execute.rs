@@ -5,30 +5,21 @@
 use core::{convert::Infallible, fmt::Debug};
 
 use alloy_consensus::Header;
-use alloy_evm::{
-    EvmFactory,
-    block::{BlockExecutor, BlockExecutorFactory},
-};
 use alloy_primitives::{Address, B256};
 use arb_chain_state::{BlockStateDb, PreimageResolver};
 use arb_evm::{
-    block_producer::{execute_and_commit_tx, take_block_bundle},
-    build::block_execution_ctx,
+    block_production::{BlockHooks, BlockInput, BlockProducerError, ExecutedBody, produce_block},
     config::ArbEvmConfig,
 };
 use arb_primitives::{ArbReceipt, signed_tx::ArbTransactionSigned};
 use arb_state_root::{post_state, state_root};
 use arbos::{
     header::{BlockDerivation, ExecutionOutcome, SlotReader, finalize_block},
-    internal_tx::{build_batch_posting_report_tx, start_block_tx},
-    parse_l2::{
-        ParsedL2Message, ParsedTransaction, parse_incoming_transactions, parsed_tx_to_signed,
-    },
+    parse_l2::{ParsedL2Message, parse_incoming_transactions},
     types::MessageWithMetadata,
 };
-use reth_evm::ConfigureEvm;
 use reth_primitives_traits::SealedHeader;
-use revm::database::{BundleState, State, StateBuilder};
+use revm::database::{BundleState, StateBuilder};
 
 use crate::chain_spec::ReplayChainSpec;
 
@@ -39,6 +30,19 @@ pub struct ExecutedBlock {
     pub receipts: Vec<ArbReceipt>,
     pub bundle: BundleState,
     pub send_root: B256,
+}
+
+/// The prover's stdout is replay's only log, so a dropped transaction is printed there.
+struct ReplayHooks;
+
+impl BlockHooks for ReplayHooks {
+    fn transaction_dropped(
+        &mut self,
+        _transaction: &ArbTransactionSigned,
+        err: &BlockProducerError,
+    ) {
+        println!("arb-replay dropped a transaction: {err}");
+    }
 }
 
 /// A [`SlotReader`] over `db`, for the readers in `arbos::header`.
@@ -54,11 +58,6 @@ pub fn slot_reader<R: PreimageResolver>(
 }
 
 /// Runs the block the parent and the message imply, and finalizes its header.
-///
-/// The numbered steps are the block-production sequence; the node runs the same one,
-/// reaching each step through its own infrastructure. Where the two agree outright the
-/// step is a single call into `arbos`/`arb-evm` (NIT-5621); what is still spelled out
-/// here is what genuinely differs.
 pub fn execute_block<R: PreimageResolver + Debug>(
     db: BlockStateDb<R>,
     parent_header: &Header,
@@ -67,108 +66,48 @@ pub fn execute_block<R: PreimageResolver + Debug>(
     message: &MessageWithMetadata,
     chain_spec: &ReplayChainSpec,
 ) -> ExecutedBlock {
-    // Step 1: The EVM config, built from the chain spec as the node builds it.
     let evm_config = ArbEvmConfig::with_allow_debug_precompiles(
         chain_spec.spec.clone(),
         chain_spec.arbitrum.allow_debug_precompiles,
     );
-    let chain_id = chain_spec.spec.chain.id();
-
-    // Step 2: The EVM environment.
-    let evm_env = evm_config
-        .evm_env(&provisional)
-        .expect("ArbEvmConfig::evm_env is infallible for a well-formed header");
-
-    // Step 3: The state the block executes over. The node layers this over a
-    // provider; replay's reads bottom out in the preimage oracle.
-    let mut state: State<BlockStateDb<R>> = StateBuilder::new()
+    let mut state = StateBuilder::new()
         .with_database(db)
         .with_bundle_update()
         .build();
 
-    // Step 4: The transactions. The node is handed them already parsed. A fault
-    // the canonical chain tolerates yields an empty block; one the node refuses
-    // to build cannot be replayed either.
+    // A fault the canonical chain tolerates yields an empty block; one the node
+    // refuses to build cannot be replayed either.
     let parsed = match parse_incoming_transactions(&message.message) {
         ParsedL2Message::Transactions(parsed) => parsed,
         ParsedL2Message::EmptyBlock(_) => vec![],
         ParsedL2Message::NoBlock(reason) => panic!("cannot process block: {reason}"),
     };
 
-    // Step 5: The execution context.
-    let execution_context = block_execution_ctx(
-        provisional.parent_hash,
-        &parent_header.extra_data,
-        message.delayed_messages_read,
-        // StartBlock, then the message's own.
-        parsed.len() + 1,
-    );
+    let ExecutedBody {
+        transactions,
+        receipts,
+        gas_used,
+        bundle,
+    } = produce_block(
+        &evm_config,
+        &mut state,
+        BlockInput {
+            message,
+            parsed: &parsed,
+            parent_hash: provisional.parent_hash,
+            parent_extra_data: &parent_header.extra_data,
+            derived,
+            provisional: &provisional,
+            l2_block_hashes: &[],
+        },
+        &mut ReplayHooks,
+    )
+    .expect("the host must serve everything the block the node built reads");
 
-    // Step 6: The executor, and the Arbitrum-specific context the node sets by hand.
-    let evm = evm_config
-        .block_executor_factory()
-        .evm_factory()
-        .create_evm(&mut state, evm_env);
-    let mut executor =
-        evm_config
-            .block_executor_factory()
-            .create_arb_executor(evm, execution_context, chain_id);
-    executor.arb_ctx.l2_block_number = derived.number;
-    executor.arb_ctx.l1_block_number = derived.l1_block_number;
-
-    executor
-        .apply_pre_execution_changes()
-        .expect("pre-execution changes");
-
-    // Step 7: The StartBlock internal transaction, always first.
-    let mut transactions = Vec::with_capacity(parsed.len() + 1);
-    let start_block = start_block_tx(chain_id, &message.message.header, derived);
-    execute_and_commit_tx(&mut executor, &start_block, "StartBlock").expect("StartBlock");
-    transactions.push(start_block);
-
-    // Step 8: The dispatch loop. The node parallelizes sender recovery; replay has
-    // one thread, so this is the serial form.
-    for parsed_tx in &parsed {
-        let signed = match parsed_tx {
-            // Already in the block: Step 7 built it rather than reading it back.
-            ParsedTransaction::InternalStartBlock { .. } => continue,
-            // The one kind that is assembled rather than converted, because its gas
-            // fields come from the batch it names, not from the message alone.
-            ParsedTransaction::BatchPostingReport(report) => build_batch_posting_report_tx(
-                chain_id,
-                derived.arbos_version,
-                report,
-                &message.message,
-            )
-            .expect("the report must carry the gas data its block was priced with"),
-            other => parsed_tx_to_signed(other, chain_id)
-                .unwrap_or_else(|| panic!("{other:?} is built by the producer, not converted")),
-        };
-        execute_and_commit_tx(&mut executor, &signed, "message transaction")
-            .expect("the message's transactions must execute");
-        transactions.push(signed);
-    }
-
-    assert!(
-        executor.redeem_queue.is_empty(),
-        "this block schedules retry transactions, which replay does not drain"
-    );
-
-    let zombie_accounts = executor.zombie_accounts();
-    let finalise_deleted = executor.finalise_deleted().clone();
-
-    let (_, execution_result) = executor.finish().expect("finish");
-    let gas_used = execution_result.gas_used;
-    let receipts = execution_result.receipts;
-
-    let bundle = take_block_bundle(&mut state, &finalise_deleted, &zombie_accounts)
-        .expect("the bundle the block produced must finalize");
-
-    let post_state = post_state(&bundle);
     let post_state_root = state_root(
         state.database.resolver(),
         parent_header.state_root,
-        &post_state,
+        &post_state(&bundle),
     )
     .expect("the host must serve the trie nodes the new root needs");
 
@@ -235,6 +174,11 @@ mod tests {
     /// The fixture whose block is one submit-retryable.
     fn execute_retryable_block() -> (ChainFixture, ExecutedBlock) {
         execute_fixture(ChainFixtureBuilder::retryable().build())
+    }
+
+    /// The fixture whose block is a submit-retryable that pays for its own redeem.
+    fn execute_auto_redeem_block() -> (ChainFixture, ExecutedBlock) {
+        execute_fixture(ChainFixtureBuilder::retryable_auto_redeem().build())
     }
 
     /// The same sequence the guest runs over `chain`.
@@ -460,6 +404,66 @@ mod tests {
             balance(&executed, ticket.from),
             Some(ticket.deposit - ticket.call_value - submission_fee),
             "the sender keeps the deposit less what the ticket escrowed and cost"
+        );
+    }
+
+    #[test]
+    fn the_auto_redeem_block_holds_the_retry_behind_the_submit() {
+        let (_, executed) = execute_auto_redeem_block();
+
+        assert_eq!(
+            executed.transactions.len(),
+            3,
+            "StartBlock, the submit, then the retry it scheduled"
+        );
+        assert_all_succeeded(&executed);
+
+        // Not just "three transactions": the third must be the retry, naming the
+        // ticket rather than merely being some tx the block picked up.
+        let ArbTypedTransaction::Retry(retry) = executed.transactions[2].inner() else {
+            panic!(
+                "expected a retry, got {:?}",
+                executed.transactions[2].inner()
+            );
+        };
+        assert_eq!(
+            retry.ticket_id,
+            *executed.transactions[1].tx_hash(),
+            "the retry must redeem the ticket the submit before it created"
+        );
+    }
+
+    #[test]
+    fn the_retry_pays_the_recipient_out_of_escrow() {
+        let (chain, executed) = execute_auto_redeem_block();
+        let ticket = &chain.block.retryable().ticket;
+
+        let escrow = retryable_escrow_address(*executed.transactions[1].tx_hash());
+        assert_eq!(
+            balance(&executed, escrow),
+            None,
+            "the escrow must be emptied by the redeem"
+        );
+        assert_eq!(
+            balance(&executed, ticket.retry_to),
+            Some(ticket.call_value),
+            "the recipient must hold what the ticket escrowed for it"
+        );
+    }
+
+    #[test]
+    fn a_transaction_the_chain_rejected_is_dropped_rather_than_fatal() {
+        let (_, executed) = execute_fixture(ChainFixtureBuilder::rejected_transfer().build());
+
+        assert_eq!(
+            executed.transactions.len(),
+            1,
+            "StartBlock alone: the transfer was dropped, not run"
+        );
+        assert_eq!(
+            balance(&executed, RECIPIENT),
+            None,
+            "a dropped transfer must move nothing"
         );
     }
 

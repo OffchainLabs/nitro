@@ -3,7 +3,7 @@
 
 use alloy_primitives::{Address, B256, Log, U256};
 use arb_chainspec::arbos_version::ARBOS_VERSION_STYLUS_LAST_CODE_CACHE_FIX;
-use nitro_arbutil::{
+use arbutil::{
     Bytes20, Bytes32,
     evm::{
         COLD_ACCOUNT_GAS, COLD_SLOAD_GAS, KECCAK_WORD_GAS, WARM_SLOAD_GAS,

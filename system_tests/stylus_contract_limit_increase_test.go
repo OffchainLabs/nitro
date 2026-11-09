@@ -234,7 +234,7 @@ func constructRootContract(
 	t.Helper()
 	// prefix 3 bytes + dict 1 byte + length 4 bytes + len(address) * 20 bytes
 	contract := make([]byte, 0, 3+1+4+len(addresses)*common.AddressLength)
-	contract = append(contract, state.NewStylusRootPrefix(byte(dictionaryType))...)
+	contract = append(contract, state.NewStylusRootPrefix(byte(dictionaryType))...) // #nosec G115
 	var sizeBuf [4]byte
 	binary.BigEndian.PutUint32(sizeBuf[:], dictionaryTypeUncompressedWasmSize)
 	contract = append(contract, sizeBuf[:]...)

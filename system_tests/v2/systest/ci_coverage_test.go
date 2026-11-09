@@ -19,28 +19,26 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/ethereum/go-ethereum/params"
-
-	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/ethereum/go-ethereum/params/forks"
 )
 
 type ciJob struct {
 	name   string
 	params scheduleParams
 	race   bool
+	// l1Fork is the NITRO_TEST_L1_FORK the job schedules under. Empty means the first preset in
+	// l1-forks.json.
+	l1Fork string
 }
 
-func newCIJob(name string, systestArgs []string, scheme StateScheme, race bool) (ciJob, error) {
+func newCIJob(name string, systestArgs []string, race bool) (ciJob, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	f := registerFlags(fs)
 	if err := fs.Parse(systestArgs); err != nil {
 		return ciJob{}, fmt.Errorf("%s: --systest-args: %w", name, err)
 	}
-	if !scheme.Valid() {
-		return ciJob{}, fmt.Errorf("%s: invalid --test_state_scheme %q", name, scheme)
-	}
-	p, err := f.params(containers.Some(scheme))
+	p, err := f.params()
 	if err != nil {
 		return ciJob{}, fmt.Errorf("%s: %w", name, err)
 	}
@@ -118,6 +116,46 @@ func ciJobs(dir string) ([]ciJob, error) {
 	return jobs, nil
 }
 
+// ciL1Forks returns the l1-fork matrix of the go-tests job in dir's ci.yml. Every TestRunner job
+// is taken to run under each of these forks.
+func ciL1Forks(dir string) ([]string, error) {
+	p := filepath.Join(dir, "ci.yml")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var wf workflow
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	values, _ := wf.Jobs["go-tests"].Strategy.Matrix["l1-fork"].([]any)
+	if len(values) == 0 {
+		return nil, fmt.Errorf("%s: go-tests job has no l1-fork matrix list", p)
+	}
+	l1Forks := make([]string, 0, len(values))
+	for _, v := range values {
+		s, ok := v.(string)
+		if !ok || s == "" {
+			return nil, fmt.Errorf("%s: go-tests l1-fork matrix entry %v is not a fork name", p, v)
+		}
+		l1Forks = append(l1Forks, s)
+	}
+	return l1Forks, nil
+}
+
+// withL1Forks returns one copy of each job per fork, named after the fork.
+func withL1Forks(jobs []ciJob, l1Forks []string) []ciJob {
+	out := make([]ciJob, 0, len(jobs)*len(l1Forks))
+	for _, fork := range l1Forks {
+		for _, j := range jobs {
+			j.name = fmt.Sprintf("%s (l1-fork=%s)", j.name, fork)
+			j.l1Fork = fork
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
 // stepJob reads a gotestsum.sh step. ok is false for a step that never runs TestRunner.
 func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok bool, err error) {
 	run = githubExpr.ReplaceAllString(run, "GITHUB_EXPR")
@@ -143,7 +181,7 @@ func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok boo
 		}
 	}
 	var systestArgs []string
-	scheme, race, runPattern := StateSchemeHash, false, ""
+	race, runPattern := false, ""
 	for i := 1; i < len(args); i++ {
 		a := args[i]
 		value := func() (string, error) {
@@ -163,9 +201,6 @@ func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok boo
 		case "--systest-args":
 			v, err = value()
 			systestArgs = strings.Fields(v)
-		case "--test_state_scheme":
-			v, err = value()
-			scheme = StateScheme(v)
 		case "--run":
 			runPattern, err = value()
 		default:
@@ -185,7 +220,7 @@ func stepJob(name, cond, run string, enabled map[string]bool) (job ciJob, ok boo
 			return ciJob{}, false, nil
 		}
 	}
-	job, err = newCIJob(name, systestArgs, scheme, race)
+	job, err = newCIJob(name, systestArgs, race)
 	return job, err == nil, err
 }
 
@@ -228,10 +263,21 @@ func shellFields(s string) ([]string, error) {
 // error.
 func scheduleJob(job ciJob) (items []scheduledTest, err error) {
 	savedFrozen, savedRace := registry.frozen.Load(), raceEnabled
+	savedFork, hadFork := os.LookupEnv("NITRO_TEST_L1_FORK")
 	raceEnabled = job.race
+	// shouldSkip reads the fork from the environment. Set even when empty, so a fork exported
+	// locally can't change the result.
+	if err := os.Setenv("NITRO_TEST_L1_FORK", job.l1Fork); err != nil {
+		return nil, err
+	}
 	defer func() {
 		registry.frozen.Store(savedFrozen)
 		raceEnabled = savedRace
+		if hadFork {
+			_ = os.Setenv("NITRO_TEST_L1_FORK", savedFork)
+		} else {
+			_ = os.Unsetenv("NITRO_TEST_L1_FORK")
+		}
 		if r := recover(); r != nil {
 			err = fmt.Errorf("schedule panicked: %v", r)
 		}
@@ -280,7 +326,7 @@ func ciCoverageFindings(jobs []ciJob) []string {
 				if it.Spec.FollowerExec != "" {
 					covered[follower] = true
 				} else if askFollower {
-					missed[follower] = append(missed[follower], job.name+": "+b.followerExecEligible(job.params))
+					missed[follower] = append(missed[follower], job.name+": "+b.followerExecEligible())
 				}
 				continue
 			}
@@ -324,8 +370,6 @@ func joinReasons(reasons []string) string {
 // exported for suites_test.go, which imports every suite package and so registers every scenario.
 func CheckCICoverage(t *testing.T, dir string) {
 	t.Helper()
-	// CI runs only the default L1 preset (see _l1-forks.yml), never one exported locally.
-	t.Setenv("NITRO_TEST_L1_FORK", "")
 	jobs, err := ciJobs(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -333,12 +377,16 @@ func CheckCICoverage(t *testing.T, dir string) {
 	if len(jobs) == 0 {
 		t.Fatalf("no workflow under %s runs TestRunner", dir)
 	}
-	for _, f := range ciCoverageFindings(jobs) {
+	l1Forks, err := ciL1Forks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range ciCoverageFindings(withL1Forks(jobs, l1Forks)) {
 		t.Error(f)
 	}
 }
 
-func TestCIJobsReadsEnabledTestRunnerSteps(t *testing.T) {
+func TestCIJobsReadsEnabledRunnerSteps(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "_go-tests.yml"), `
 jobs:
@@ -356,7 +404,7 @@ jobs:
       - name: race
         if: inputs.run-systest
         run: >-
-          gotestsum.sh --tags systest --race --test_state_scheme path
+          gotestsum.sh --tags systest --race
       - name: reth
         if: inputs.run-systest
         run: >-
@@ -403,11 +451,39 @@ jobs:
 	if !slices.Equal(jobs[0].params.MatrixStates, []StateScheme{StateSchemeHash, StateSchemePath}) {
 		t.Errorf("main matrix %v", jobs[0].params.MatrixStates)
 	}
-	if !jobs[1].race || jobs[1].params.DefaultStateScheme.UnwrapOr("") != StateSchemePath {
+	if !jobs[1].race {
 		t.Errorf("race job %+v", jobs[1])
 	}
 	if jobs[2].params.FollowerExec != "GITHUB_EXPR/arb-reth" {
 		t.Errorf("reth follower %q", jobs[2].params.FollowerExec)
+	}
+}
+
+func TestCIL1ForksReadsGoTestsMatrix(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "ci.yml"), `
+jobs:
+  go-tests:
+    strategy:
+      matrix:
+        l1-fork: [amsterdam, osaka]
+    uses: ./.github/workflows/_standard-go-test-suite.yml
+`)
+	got, err := ciL1Forks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"amsterdam", "osaka"}) {
+		t.Fatalf("forks %v, want amsterdam, osaka", got)
+	}
+
+	writeFile(t, filepath.Join(dir, "ci.yml"), `
+jobs:
+  go-tests:
+    uses: ./.github/workflows/_standard-go-test-suite.yml
+`)
+	if _, err := ciL1Forks(dir); err == nil || !strings.Contains(err.Error(), "go-tests job has no l1-fork matrix list") {
+		t.Fatalf("err %v, want a missing l1-fork matrix error", err)
 	}
 }
 
@@ -420,7 +496,7 @@ func TestCIJobsRejectsUnmodeledArgument(t *testing.T) {
 
 func TestCICoverageFindings(t *testing.T) {
 	job := func(name string, race bool, args ...string) ciJob {
-		j, err := newCIJob(name, args, StateSchemeHash, race)
+		j, err := newCIJob(name, args, race)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -484,16 +560,27 @@ func TestCICoverageFindings(t *testing.T) {
 			name: "external follower",
 			tests: []*builder{
 				registered("RethPlain", WithL1()),
-				registered("RethOverride", WithL1(), WithChainConfigOverride(func(*params.ChainConfig) {})),
+				registered("RethLateFollower", WithL1(), WithFollower(StartsLater())),
 				registered("RethOptOut", WithL1(), WithoutExternalFollower()),
 			},
 			jobs: []ciJob{main, reth},
-			want: []string{"RethOverride: no CI job runs it with an external follower (reth: chain config override changes the genesis)"},
+			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: a follower role arb-reth can't serve runs in-process)"},
 		},
 		{
 			name:  "follower job that names no test",
 			tests: []*builder{registered("L2Only")},
 			jobs:  []ciJob{job("all", false, "-systest.follower-exec=arb-reth")},
+		},
+		{
+			name:  "L1 fork no job runs",
+			tests: []*builder{registered("OsakaOnly", WithL1(RequireFork(forks.Osaka)))},
+			jobs:  withL1Forks([]ciJob{main}, []string{"amsterdam"}),
+			want:  []string{"OsakaOnly: no CI job runs it (main (l1-fork=amsterdam): requires the osaka L1 preset, got amsterdam)"},
+		},
+		{
+			name:  "L1 fork one of the forks runs",
+			tests: []*builder{registered("OsakaOnly", WithL1(RequireFork(forks.Osaka)))},
+			jobs:  withL1Forks([]ciJob{main}, []string{"amsterdam", "osaka"}),
 		},
 		{
 			name:  "renamed test in a job's filter",

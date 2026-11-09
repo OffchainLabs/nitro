@@ -1,6 +1,6 @@
 {
   "name": "gate_build_399_40",
-  "description": "ArbOS v40 calldata pricing increase feature flag (build.rs:399). Sets initial ArbOS v40 so the calldata-pricing-increase reads kick in. Single deposit produces block 1 exercising the gate during DefaultArbOsHooks construction.",
+  "description": "ArbOS v40 calldata pricing increase feature flag (`load_state_params`). Sets initial ArbOS v40 so the calldata-pricing-increase reads kick in. Single deposit produces block 1 exercising the gate during ArbOsHooks construction.",
   "genesis": {
     "config": {
       "chainId": 421614,

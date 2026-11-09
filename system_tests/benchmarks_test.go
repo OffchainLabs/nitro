@@ -20,9 +20,10 @@ func TestBenchmarkGas(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	l2info, l2node, l2client, _, _, _, l1stack := createTestNodeOnL1(t, ctx, true)
-	defer requireClose(t, l1stack)
-	defer l2node.StopAndWait()
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	cleanup := builder.Build(t)
+	defer cleanup()
+	l2info, l2client := builder.L2Info, builder.L2.Client
 
 	ensure := func(tx *types.Transaction, err error) *types.Receipt {
 		t.Helper()

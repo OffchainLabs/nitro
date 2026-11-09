@@ -13,7 +13,7 @@ version.workspace = true
 test-utils = []
 
 [dependencies]
-num_enum.workspace = true
+num_enum = { workspace = true, default-features = true }
 thiserror.workspace = true
 tracing.workspace = true
 
@@ -25,10 +25,10 @@ alloy-rlp.workspace = true
 arbos-types.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-nitro-brotli = { workspace = true, features = ["cc_brotli"] }
+brotli = { workspace = true, features = ["cc_brotli"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-nitro-brotli = { workspace = true }
+brotli = { workspace = true }
 
 [lints]
 workspace = true

@@ -36,6 +36,7 @@ static NEXT_PORT: AtomicU16 = AtomicU16::new(38545);
 
 pub struct ArbrethProcess {
     rpc_url: String,
+    ws_url: String,
     rpc: JsonRpcClient,
     workdir: PathBuf,
     binary: String,
@@ -91,6 +92,7 @@ impl ArbrethProcess {
         } else {
             ctx.authrpc_port
         };
+        let ws_port = free_tcp_port(&NEXT_PORT)?;
 
         let datadir = workdir.join("db");
         let arguments = vec![
@@ -102,13 +104,17 @@ impl ArbrethProcess {
             "--http.addr=127.0.0.1".to_string(),
             format!("--http.port={http_port}"),
             "--http.api=eth,web3,net,debug".to_string(),
+            "--ws".to_string(),
+            "--ws.addr=127.0.0.1".to_string(),
+            format!("--ws.port={ws_port}"),
+            "--ws.api=eth".to_string(),
             "--authrpc.addr=127.0.0.1".to_string(),
             format!("--authrpc.port={auth_port}"),
             format!("--authrpc.jwtsecret={}", jwt_path.display()),
             "--disable-discovery".to_string(),
             "--port=0".to_string(),
             "--db.exclusive=true".to_string(),
-            // Tests use HTTP only; disabling IPC avoids the fixed /tmp/reth.ipc
+            // Tests use HTTP and WS only; disabling IPC avoids the fixed /tmp/reth.ipc
             // socket colliding when instances run concurrently.
             "--ipcdisable".to_string(),
         ];
@@ -117,6 +123,7 @@ impl ArbrethProcess {
         let rpc = JsonRpcClient::new(rpc_url.clone()).with_timeout(Duration::from_secs(60));
         let mut process = Self {
             rpc_url,
+            ws_url: format!("ws://127.0.0.1:{ws_port}"),
             rpc,
             workdir,
             binary,
@@ -127,27 +134,54 @@ impl ArbrethProcess {
         Ok(process)
     }
 
+    pub fn ws_url(&self) -> &str {
+        &self.ws_url
+    }
+
+    /// Sends no new messages, so the head rolls back to the block before `first_message_to_add`.
+    pub fn reorg(&mut self, first_message_to_add: u64) -> Result<()> {
+        self.rpc.call(
+            "nitroexecution_reorg",
+            json!([first_message_to_add, [], []]),
+        )?;
+        Ok(())
+    }
+
+    pub fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    pub fn binary(&self) -> &str {
+        &self.binary
+    }
+
     pub fn restart(&mut self) -> Result<()> {
-        if let Some(mut child) = self.child.take() {
-            let status = Command::new("kill")
-                .arg("-TERM")
-                .arg(child.id().to_string())
-                .status()
-                .map_err(HarnessError::Io)?;
-            if !status.success() {
-                return Err(HarnessError::Rpc(format!("kill -TERM failed: {status}")));
-            }
-            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-            while child.try_wait().map_err(HarnessError::Io)?.is_none() {
-                if Instant::now() >= deadline {
-                    return Err(HarnessError::Rpc(format!(
-                        "arbreth did not exit within {SHUTDOWN_TIMEOUT:?} of SIGTERM"
-                    )));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
+        self.stop()?;
         self.launch()
+    }
+
+    pub fn stop(&mut self) -> Result<()> {
+        let Some(mut child) = self.child.take() else {
+            return Ok(());
+        };
+        let status = Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().to_string())
+            .status()
+            .map_err(HarnessError::Io)?;
+        if !status.success() {
+            return Err(HarnessError::Rpc(format!("kill -TERM failed: {status}")));
+        }
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        while child.try_wait().map_err(HarnessError::Io)?.is_none() {
+            if Instant::now() >= deadline {
+                return Err(HarnessError::Rpc(format!(
+                    "arbreth did not exit within {SHUTDOWN_TIMEOUT:?} of SIGTERM"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
     }
 
     fn launch(&mut self) -> Result<()> {

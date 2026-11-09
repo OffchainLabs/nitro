@@ -223,6 +223,7 @@ mod tests {
     use alloy_consensus::Header;
     use alloy_genesis::GenesisAccount;
     use alloy_primitives::{Address, B256, Bytes, U256};
+    use arb_chainspec::ARBITRUM_ONE_NITRO_GENESIS_BLOCK;
     use reth_chainspec::EthChainSpec;
     use reth_primitives_traits::SealedHeader;
     use serde_json::json;
@@ -498,7 +499,7 @@ mod tests {
                     "EnableArbOS": true,
                     "InitialArbOSVersion": 6,
                     "InitialChainOwner": Address::ZERO,
-                    "GenesisBlockNum": 22_207_817
+                    "GenesisBlockNum": ARBITRUM_ONE_NITRO_GENESIS_BLOCK
                 }
             }))
             .unwrap(),
@@ -526,18 +527,30 @@ mod tests {
         let chain_spec = arb_one_pending_chain_spec();
         let tip_hash = B256::repeat_byte(0xa9);
 
-        let resolved = classic_tip_genesis(&chain_spec, classic_tip(22_207_816, tip_hash))
-            .expect("chain spec from Classic tip");
+        let resolved = classic_tip_genesis(
+            &chain_spec,
+            classic_tip(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1, tip_hash),
+        )
+        .expect("chain spec from Classic tip");
 
-        assert_eq!(resolved.genesis_header().number, 22_207_816);
+        assert_eq!(
+            resolved.genesis_header().number,
+            ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1
+        );
         assert_eq!(resolved.genesis_header().timestamp, 0x630f70f6);
         assert_eq!(
             resolved.genesis_hash(),
             tip_hash,
             "the stored Classic hash must be kept verbatim"
         );
-        assert_eq!(resolved.genesis().number, Some(22_207_816));
-        assert_eq!(resolved.nitro_genesis_block_number(), 22_207_817);
+        assert_eq!(
+            resolved.genesis().number,
+            Some(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1)
+        );
+        assert_eq!(
+            resolved.nitro_genesis_block_number(),
+            ARBITRUM_ONE_NITRO_GENESIS_BLOCK
+        );
     }
 
     #[test]
@@ -546,11 +559,19 @@ mod tests {
 
         let error = classic_tip_genesis(
             &chain_spec,
-            classic_tip(22_207_815, B256::repeat_byte(0xa9)),
+            classic_tip(
+                ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 2,
+                B256::repeat_byte(0xa9),
+            ),
         )
         .expect_err("wrong block must be rejected");
 
-        assert!(error.to_string().contains("22207816"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&(ARBITRUM_ONE_NITRO_GENESIS_BLOCK - 1).to_string()),
+            "{error}"
+        );
     }
 
     #[test]

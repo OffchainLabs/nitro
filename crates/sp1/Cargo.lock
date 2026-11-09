@@ -157,7 +157,7 @@ dependencies = [
  "num_enum 0.7.3",
  "ruint2",
  "serde",
- "thiserror 1.0.63",
+ "thiserror 2.0.18",
  "tiny-keccak",
  "wasmparser 0.245.1",
 ]
@@ -1538,10 +1538,11 @@ dependencies = [
 
 [[package]]
 name = "eyre"
-version = "0.6.12"
+version = "0.6.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cd915d99f24784cdc19fd37ef22b97e3ff0ae756c7e492e9fbfe897d61e2aec"
+checksum = "c08309dbcc659c5549a24ddb9b27027640641b282ef5768267c7e675558986a3"
 dependencies = [
+ "autocfg",
  "indenter",
  "once_cell",
 ]
@@ -3571,6 +3572,7 @@ dependencies = [
  "wasmer",
  "wasmer-compiler-singlepass",
  "wasmer-types",
+ "wasmer-vm",
  "wasmparser 0.245.1",
  "wat",
 ]
@@ -3946,17 +3948,22 @@ dependencies = [
 name = "replay-program"
 version = "0.1.0"
 dependencies = [
+ "arbutil",
  "bytes",
  "caller-env",
  "corosensei",
+ "eyre",
  "hex",
  "once_cell",
+ "prover",
  "rand 0.10.2",
  "replay-io",
  "sp1-zkvm",
  "thiserror 1.0.63",
+ "user-host-trait",
  "validation",
  "wasmer",
+ "wasmer-vm",
 ]
 
 [[package]]
@@ -6350,6 +6357,17 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+]
+
+[[package]]
+name = "user-host-trait"
+version = "0.1.0"
+dependencies = [
+ "arbutil",
+ "caller-env",
+ "eyre",
+ "prover",
+ "ruint2",
 ]
 
 [[package]]

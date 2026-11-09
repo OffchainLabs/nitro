@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1
+# Build from the repository root: docker build -f nitro-reth/Dockerfile .
 # BINARY_STAGE selects the binary source: "compile" (default) builds it here,
 # "prebuilt" takes it from the build context. The release pipeline uses
 # "prebuilt" so per-arch images reuse the binaries already built rather than
@@ -6,7 +7,7 @@
 ARG BINARY_STAGE=compile
 
 # Stage 1: Compile
-FROM rust:1.95-bookworm AS compile
+FROM rust:1.99-bookworm AS compile
 
 RUN apt-get update && apt-get install -y \
     clang \
@@ -20,8 +21,10 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo/ .cargo/
 COPY crates/ crates/
-COPY bin/ bin/
-COPY .gitmodules ./
+COPY nitro-reth/ nitro-reth/
+COPY cmd/chaininfo/arbitrum_chain_info.json cmd/chaininfo/
+COPY contracts/src/node-interface/ contracts/src/node-interface/
+COPY contracts-local/src/precompiles/ contracts-local/src/precompiles/
 COPY brotli/ brotli/
 
 RUN cargo build --release --locked -p arb-reth --bin arb-reth \
@@ -48,8 +51,8 @@ RUN apt-get update && apt-get install -y \
 COPY --from=binsrc --chmod=755 /arb-reth /usr/local/bin/arb-reth
 
 # Copy genesis files and entrypoint
-COPY genesis/ /genesis/
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY nitro-reth/genesis/ /genesis/
+COPY nitro-reth/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 8545 8551
 

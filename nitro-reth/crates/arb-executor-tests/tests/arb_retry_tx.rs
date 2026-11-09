@@ -2,8 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
-use alloy_consensus::transaction::{Recovered, SignerRecoverable};
-use alloy_eips::eip2718::Decodable2718;
+use alloy_consensus::transaction::{Recovered, SignerRecoverable, TxHashRef};
 use alloy_evm::{
     Evm, EvmFactory,
     block::{BlockExecutor, BlockExecutorFactory},
@@ -20,10 +19,15 @@ use arb_executor_tests::helpers::{
 };
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_test_utils::{ArbosHarness, EmptyDb};
-use arbos::retryables::retryable_escrow_address;
+use arbos::retryables::{RETRYABLE_LIFETIME_SECONDS, retryable_escrow_address};
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
-use revm::{database::State, inspector::NoOpInspector, primitives::hardfork::SpecId};
+use revm::{
+    bytecode::opcode::{CALL, CALLDATACOPY, CALLDATASIZE, POP, PUSH0, PUSH1, PUSH3, STOP},
+    database::State,
+    inspector::NoOpInspector,
+    primitives::hardfork::SpecId,
+};
 
 type TestExecutor<'a> = ArbBlockExecutor<
     'a,
@@ -407,8 +411,7 @@ fn scheduled_redeems_execute_in_fifo_order_across_generations() {
     // Drain like the producer: pop one, execute, commit; retries scheduled along the way
     // (r1 redeems t3, scheduling r3) join the back.
     let mut executed = Vec::new();
-    while let Some(encoded) = executor.next_scheduled_tx().expect("next scheduled tx") {
-        let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..]).expect("decode retry");
+    while let Some(retry) = executor.next_scheduled_tx().expect("next scheduled tx") {
         let ArbTypedTransaction::Retry(inner) = retry.inner() else {
             panic!("scheduled tx is not a retry");
         };
@@ -440,13 +443,26 @@ fn retry_for_ticket_redeemed_earlier_in_block_is_skipped() {
     let double_redeemer = address!("00000000000000000000000000000000000D0B1E");
     let ticket = B256::repeat_byte(0x01);
 
-    let forward_calldata_to_arb_retryable_tx = [
-        0x60, 0x00, 0x60, 0x00, 0x36, 0x60, 0x00, 0x60, 0x00, 0x60, 0x6e, 0x5a, 0xf1, 0x50,
+    // memory[0..] = calldata
+    let mut code = vec![CALLDATASIZE, PUSH0, PUSH0, CALLDATACOPY];
+    let call_redeem = [
+        PUSH0,        // retSize = 0, ignore returned value
+        PUSH0,        // retOffset = 0
+        CALLDATASIZE, // argsSize
+        PUSH0,        // argsOffset
+        PUSH0,        // value
+        PUSH1,        // address
+        0x6e,         // ArbRetryableTx precompile
+        PUSH3,        // gas - redeem donates all gas it receives to the retry, so cap each call
+        0x0f,
+        0x00,
+        0x00,
+        CALL,
+        POP, // drop the success flag; a failed redeem shows up in the RedeemScheduled count
     ];
-    let mut code = vec![0x36, 0x60, 0x00, 0x60, 0x00, 0x37];
-    code.extend_from_slice(&forward_calldata_to_arb_retryable_tx);
-    code.extend_from_slice(&forward_calldata_to_arb_retryable_tx);
-    code.push(0x00);
+    code.extend_from_slice(&call_redeem);
+    code.extend_from_slice(&call_redeem);
+    code.push(STOP);
     deploy_contract(scaffold.harness.state(), double_redeemer, code, U256::ZERO);
 
     {
@@ -457,7 +473,7 @@ fn retry_for_ticket_redeemed_earlier_in_block_is_skipped() {
             .create_retryable(
                 unsafe { &mut *state_pointer },
                 ticket,
-                scaffold.timestamp + 604_800,
+                scaffold.timestamp + RETRYABLE_LIFETIME_SECONDS,
                 alice(),
                 Some(RECIPIENT),
                 U256::ZERO,
@@ -502,13 +518,21 @@ fn retry_for_ticket_redeemed_earlier_in_block_is_skipped() {
     executor
         .try_commit_transaction(execution)
         .expect("double redeem commit");
+    assert_eq!(
+        executor.redeem_queue.len(),
+        2,
+        "both redeems must queue a retry"
+    );
 
     let mut executed_tickets = Vec::new();
-    while let Some(encoded) = executor.next_scheduled_tx().expect("next scheduled tx") {
-        let retry = ArbTransactionSigned::decode_2718(&mut &encoded[..]).expect("decode retry");
+    while let Some(retry) = executor.next_scheduled_tx().expect("next scheduled tx") {
         let ArbTypedTransaction::Retry(retry_transaction) = retry.inner() else {
             panic!("scheduled tx is not a retry");
         };
+        assert!(
+            executed_tickets.is_empty(),
+            "the retry for the already redeemed ticket must be skipped"
+        );
         executed_tickets.push(retry_transaction.ticket_id);
 
         let execution = executor
@@ -601,7 +625,7 @@ fn redeem_returns_the_scheduled_retry_tx_hash() {
         .next_scheduled_tx()
         .expect("next scheduled tx")
         .expect("scheduled retry");
-    let scheduled_hash = keccak256(&scheduled);
+    let scheduled_hash = *scheduled.tx_hash();
     let _ = executor.finish().expect("finish");
 
     assert_eq!(event_hash, scheduled_hash);

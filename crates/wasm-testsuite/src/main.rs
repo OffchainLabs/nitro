@@ -11,6 +11,7 @@ use std::{
 };
 
 use arbutil::Color;
+use clap::Parser;
 use eyre::{ErrReport, bail};
 use prover::{
     machine,
@@ -18,7 +19,6 @@ use prover::{
     value::Value,
 };
 use serde::{Deserialize, Serialize};
-use clap::Parser;
 
 #[derive(Parser)]
 #[command(name = "wasm-testsuite")]

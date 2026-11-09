@@ -3,6 +3,7 @@
 //! Performance benchmarking framework for arbreth.
 
 pub mod capture;
+pub mod compare;
 pub mod corpus;
 pub mod metrics;
 pub mod record;

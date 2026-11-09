@@ -17,7 +17,7 @@ func TestDumpConfigRedactsURLPassword(t *testing.T) {
 		configURL string
 		want      string
 	}{
-		{configURL: "https://user:secret@example.com/config.json", want: "https://user:xxxxx@example.com/config.json"},
+		{configURL: "https://user:secret@example.com/config.json", want: "https://user:xxxxx@example.com/config.json"}, // #nosec G101
 		{configURL: "https://example.com/config.json", want: "https://example.com/config.json"},
 	} {
 		k := koanf.New(".")

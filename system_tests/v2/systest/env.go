@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -94,6 +95,10 @@ type Env struct {
 	preBuilt map[any]any
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
+	// coordinator is nil unless the test uses `WithSeqCoordinator`.
+	coordinator *coordinatorSpec
+	// coordinatorDir holds the coordinator members' IPC sockets.
+	coordinatorDir string
 
 	// checking makes a failed assertion leave Ctx live, so the checks after it still run.
 	checking bool
@@ -109,6 +114,12 @@ func (e *Env) setChecking(c bool) {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	e.checking = c
+}
+
+func (e *Env) isBuilding() bool {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	return e.building
 }
 
 func (e *Env) setBuilding(b bool) {
@@ -198,9 +209,8 @@ func (e *Env) Fail(msgAndArgs ...any) {
 	e.guarded(func() { require.Fail(e.t, "scenario failed", msgAndArgs...) })
 }
 
-// RevertedWith fails the scenario unless err reads exactly "execution reverted: "
-// plus reason, or the bare "execution reverted" when reason is empty. A node also
-// answers bare for revert data it can't decode. Check a mined revert with Reverts.
+// RevertedWith fails the scenario unless `err` is a revert with `reason`. Pass an empty `reason`
+// for revert data that the node can't decode, such as a custom error from a deployed contract.
 func (e *Env) RevertedWith(err error, reason string, msgAndArgs ...any) {
 	e.t.Helper()
 	want := vm.ErrExecutionReverted.Error()
@@ -315,11 +325,15 @@ func (e *Env) Followers() []*L2Handle {
 
 // InitialArbOSVersion returns the ArbOS version the chain started on, defaults included.
 func (e *Env) InitialArbOSVersion() uint64 {
+	e.t.Helper()
+	e.requireL2()
 	return e.L2.boot.chainCfg.ArbitrumChainParams.InitialArbOSVersion
 }
 
 // StateScheme returns the state scheme the sequencer runs on, defaults included.
 func (e *Env) StateScheme() StateScheme {
+	e.t.Helper()
+	e.requireL2()
 	return StateScheme(e.L2.boot.execCfg.Caching.StateScheme)
 }
 
@@ -333,6 +347,8 @@ func (e *Env) ValidatorKind() ValidatorKind {
 
 // ChainConfig returns a copy of the L2 chain config the run built.
 func (e *Env) ChainConfig() *params.ChainConfig {
+	e.t.Helper()
+	e.requireL2()
 	return cloneConfig(e.L2.boot.chainCfg)
 }
 
@@ -341,34 +357,47 @@ func (e *Env) ChainConfig() *params.ChainConfig {
 func (e *Env) WaitForFollowersSync() {
 	e.t.Helper()
 	e.requireFollower()
-	e.Require(e.waitFollowersSynced())
+	e.Require(e.waitFollowersReach(false))
 }
 
 // requireFollower fails the scenario if it has no follower node.
 func (e *Env) requireFollower() {
 	e.t.Helper()
-	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower()")
+	msg := "follower helper called on a scenario without followers; register it with systest.WithFollower()"
+	if e.isBuilding() && e.Spec.Topology == TopologyMultiNode {
+		msg = "follower isn't built yet. " + hookScope
+	}
+	e.NotEmpty(e.L2Followers, msg)
 }
 
-// waitFollowersSynced blocks until every follower executes the sequencer's
-// reachable message count and agrees on the header at that height, mining an
-// L1 block while behind so batches post and heads advance.
+// waitFollowersSynced is the check after the scenario. It waits for a ParentChainOnly follower only
+// up to the last posted batch, because a scenario can leave messages unposted.
 func (e *Env) waitFollowersSynced() error {
+	return e.waitFollowersReach(true)
+}
+
+// waitFollowersReach blocks until every follower executes the sequencer's reachable message count
+// and agrees with it on the header there, mining L1 blocks while one is behind so batches post.
+func (e *Env) waitFollowersReach(parentChainOnlyToPosted bool) error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
-	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
+	seqTarget, err := e.sequencerTarget()
 	if err != nil {
 		return err
 	}
-	target, err = e.reachableTarget(target)
-	if err != nil {
-		return err
-	}
+	postedTarget := sync.OnceValues(func() (arbutil.MessageIndex, error) { return e.postedTarget(seqTarget) })
 	for _, f := range e.L2Followers {
+		target := seqTarget
+		if f.parentChainOnly && parentChainOnlyToPosted {
+			if target, err = postedTarget(); err != nil {
+				return err
+			}
+		}
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
-		ingested, unsubscribe := f.consensus.TxStreamer.SubscribeMessageCount()
+		heads, unsubscribeHeads := f.subscribeHeads(e.Ctx)
+		ingested, unsubscribeIngested := f.consensus.TxStreamer.SubscribeMessageCount()
 		behind := false
 		// An external follower reads its head over RPC, so a failed read is
 		// reported at the deadline rather than failing the wait.
@@ -379,7 +408,7 @@ func (e *Env) waitFollowersSynced() error {
 		err := e.await(waitSpec{
 			node:    f.name,
 			desc:    fmt.Sprintf("to execute %d sequencer messages", target),
-			signals: []<-chan struct{}{ingested},
+			signals: []<-chan struct{}{heads, ingested},
 			check: func() (bool, string, error) {
 				behind = false
 				var ingestedCount, processed arbutil.MessageIndex
@@ -414,7 +443,8 @@ func (e *Env) waitFollowersSynced() error {
 				return e.L1.commitEmptyBlock(ctx)
 			},
 		})
-		unsubscribe()
+		unsubscribeIngested()
+		unsubscribeHeads()
 		if err != nil && readErr != nil {
 			return fmt.Errorf("%w (last read error: %w)", err, readErr)
 		}
@@ -445,7 +475,7 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 		return nil
 	}
 	lastMsgIdx := target - 1
-	blockNum := new(big.Int).SetUint64(e.L2.execNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	blockNum := new(big.Int).SetUint64(e.L2.gethExec().ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
 	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
 	if err != nil {
 		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
@@ -458,6 +488,32 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 		return fmt.Errorf("%s: block %v hash %v, sequencer has %v", f.name, blockNum, followerHeader.Hash(), seqHeader.Hash())
 	}
 	return nil
+}
+
+func (e *Env) sequencerTarget() (arbutil.MessageIndex, error) {
+	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
+	if err != nil {
+		return 0, err
+	}
+	return e.reachableTarget(target)
+}
+
+// postedTarget is the message count of the parent chain's last batch, once the sequencer reads it,
+// capped at `seqTarget` so a batch posted after the sequencer's count was read can't raise it.
+func (e *Env) postedTarget(seqTarget arbutil.MessageIndex) (arbutil.MessageIndex, error) {
+	count, err := e.L1.SequencerInbox().BatchCount(&bind.CallOpts{Context: e.Ctx})
+	if err != nil || count.Sign() == 0 {
+		return 0, err
+	}
+	batches := count.Uint64()
+	if err := e.L2.waitForBatchCount(batches); err != nil {
+		return 0, err
+	}
+	posted, err := e.L2.consensus.InboxTracker.GetBatchMessageCount(batches - 1)
+	if err != nil {
+		return 0, err
+	}
+	return min(seqTarget, posted), nil
 }
 
 // reachableTarget drops trailing batch-posting reports, which the poster leaves
@@ -551,6 +607,19 @@ func (e *Env) LookupL2Tx(l1Receipt *types.Receipt) *types.Transaction {
 	}
 	e.Len(submissionTxs, 1, "LookupL2Tx: expected exactly 1 submission tx")
 	return submissionTxs[0]
+}
+
+const hookScope = "A node's Config and WithNodeConfig hooks run before it starts and see only the nodes built before it: env.L1, env.L2, each follower in WithFollower order, then env.L3 and its followers."
+
+// requireL2 fails the scenario when `env.L2` isn't built yet. Calling it from the sequencer's
+// own hooks always fails, because they run before `env.L2` is set.
+func (e *Env) requireL2() {
+	e.t.Helper()
+	// `e.NotNil` isn't used because it would stop the goroutine on a dead env even when it
+	// passes.
+	if e.L2 == nil {
+		e.Fail("env.L2 isn't built yet. " + hookScope)
+	}
 }
 
 // requireL1 fails the scenario with a clear message if it lacks a parent chain.

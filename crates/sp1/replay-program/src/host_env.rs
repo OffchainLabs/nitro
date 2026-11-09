@@ -1,17 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory, wavmio::HasInput};
-use corosensei::Yielder;
 use once_cell::unsync::Lazy;
 use rand::Rng;
 use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
 use wasmer::Memory;
 
-use crate::{
-    Escape, platform,
-    yielder::{SendYielder, YieldRequest},
-};
+use crate::{Escape, platform, replay::RunLastProgram, yielder::Yielder};
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 pub struct HostEnv {
@@ -19,10 +15,10 @@ pub struct HostEnv {
     memory: Option<Memory>,
     pub go_state: GoRuntimeState,
     input: Lazy<ValidationInput>,
-    /// Suspends replay's coroutine back to the event loop. Unused until the stylus hostios
-    /// arrive (NIT-6138): nothing yields yet.
+    /// Suspends replay's coroutine back to the event loop. Unused until the stylus-launching
+    /// hostios arrive: nothing yields yet.
     #[allow(dead_code)]
-    yielder: SendYielder,
+    yielder: Yielder<(), RunLastProgram>,
 }
 
 fn read_input() -> ValidationInput {
@@ -35,12 +31,12 @@ fn read_input() -> ValidationInput {
 }
 
 impl HostEnv {
-    pub fn new(yielder: &Yielder<(), YieldRequest>) -> Self {
+    pub fn new(yielder: &corosensei::Yielder<(), RunLastProgram>) -> Self {
         Self {
             memory: None,
             go_state: GoRuntimeState::default(),
             input: Lazy::new(read_input),
-            yielder: SendYielder::new(yielder),
+            yielder: Yielder::new(yielder),
         }
     }
 

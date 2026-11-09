@@ -150,9 +150,7 @@ impl<R: PreimageResolver> Database for BlockStateDb<R> {
     /// Ancestor hashes, by following `parentHash` back from the last block.
     ///
     /// Lazy and remembered: `number` costs `last_number - number` header
-    /// preimages the first time and none after. The executor's pre-execution
-    /// step asks for the whole 255-block window, and the wasm host traps on a
-    /// missing header, so a recording must hold every header in that window.
+    /// preimages the first time and none after.
     fn block_hash(&mut self, number: u64) -> Result<B256, Self::Error> {
         let last_number = self.last_header.number;
         let Some(steps) = last_number.checked_sub(number) else {

@@ -14,7 +14,7 @@ import (
 
 func init() {
 	systest.Test(testRunStaticForwarder, noBatchPoster, systest.WithRPCEndpoints(),
-		systest.WithL1(), systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
+		systest.WithL1(), systest.WithoutExternalFollower(), systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
 			c.Exec.ForwardingTarget = env.L2.HTTPEndpoint()
 		})))
 	systest.Test(testRunSetForwardToWhilePaused, noBatchPoster, systest.WithRPCEndpoints(), systest.WithoutChainOwner(),

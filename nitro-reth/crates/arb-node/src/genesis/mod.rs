@@ -376,6 +376,7 @@ mod tests {
     use std::str::FromStr;
 
     use alloy_genesis::GenesisAccount;
+    use arb_chainspec::ARBITRUM_ONE_NITRO_GENESIS_BLOCK;
     use arb_storage::ARBOS_STATE_ADDRESS;
     use reth_chainspec::ChainSpec;
     use serde_json::json;
@@ -387,7 +388,7 @@ mod tests {
         let header = classic_import_header(
             B256::from_str("0xa903d86321a537beab1a892c387c3198a6dd75dbd4a68346b04642770d20d8fe")
                 .unwrap(),
-            22_207_817,
+            ARBITRUM_ONE_NITRO_GENESIS_BLOCK,
             0x630f70f6,
             B256::from_str("0x7f2bfc4481d02bfcfc606ebb949384ef78d03a0f30a2dc9cccd652eb80926ae1")
                 .unwrap(),

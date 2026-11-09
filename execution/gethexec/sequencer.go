@@ -243,7 +243,7 @@ var DefaultSequencerConfig = SequencerConfig{
 	PollInterval:                10 * time.Millisecond,
 	SenderWhitelist:             []string{},
 	Forwarder:                   DefaultSequencerForwarderConfig,
-	QueueSize:                   100_000,
+	QueueSize:                   10_000,
 	QueueTimeout:                time.Second * 12,
 	MaxBlockTxCandidates:        3000,
 	NonceCacheSize:              1024,
@@ -594,6 +594,7 @@ type Sequencer struct {
 	// it while background readers (e.g. the filter-set reporting loop) run.
 	addressFilterService     atomic.Pointer[addressfilter.FilterService]
 	pendingFilteredTxReports []addressfilter.FilteredTxReport
+	filterSetReportTicks     atomic.Uint64
 
 	// sequencingState tracks turn alternation between regular tx and delayed
 	// message sequencing.
@@ -1899,6 +1900,7 @@ func (s *Sequencer) startFilterSetReporting() {
 	}
 	interval := s.config().FilterSetReportingInterval
 	s.CallIteratively(func(ctx context.Context) time.Duration {
+		defer s.filterSetReportTicks.Add(1)
 		if !s.IsActive() {
 			return interval
 		}
@@ -1918,6 +1920,12 @@ func (s *Sequencer) NonceFailureCount() int {
 // nonce failures, and the auction resolution queue.
 func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
+}
+
+// FilterSetReportTicksForTesting returns how many filter-set reporting ticks have finished,
+// including any report call, so a test can wait for a tick's report to go out.
+func (s *Sequencer) FilterSetReportTicksForTesting() uint64 {
+	return s.filterSetReportTicks.Load()
 }
 
 // QuiescentForTesting reports whether no regular tx is queued or being forwarded, and no sequencing
