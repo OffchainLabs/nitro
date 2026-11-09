@@ -7,7 +7,7 @@ use replay_io::recv::ValidationPayload;
 use validation::ValidationInput;
 use wasmer::Memory;
 
-use crate::{Escape, platform, replay::RunLastProgram, yielder::Yielder};
+use crate::{Escape, platform, replay::RunLastProgram, stylus::StylusCoroutine, yielder::Yielder};
 
 /// Data attached to the wasmer `FunctionEnv`, shared by all host functions.
 pub struct HostEnv {
@@ -19,6 +19,7 @@ pub struct HostEnv {
     /// hostios arrive: nothing yields yet.
     #[allow(dead_code)]
     yielder: Yielder<(), RunLastProgram>,
+    programs: Vec<StylusCoroutine>,
 }
 
 fn read_input() -> ValidationInput {
@@ -37,7 +38,22 @@ impl HostEnv {
             go_state: GoRuntimeState::default(),
             input: Lazy::new(read_input),
             yielder: Yielder::new(yielder),
+            programs: Vec::new(),
         }
+    }
+
+    /// Registers a launched program and returns its module id; ids count from 1, as wavm's
+    /// module indices do.
+    pub fn push_program(&mut self, program: StylusCoroutine) -> u32 {
+        self.programs.push(program);
+        self.programs.len() as u32
+    }
+
+    /// Retires the last-launched program.
+    pub fn pop_program(&mut self) {
+        self.programs
+            .pop()
+            .expect("replay pops only programs it launched");
     }
 
     pub(crate) fn set_memory(&mut self, memory: Memory) {

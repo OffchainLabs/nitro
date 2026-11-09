@@ -57,6 +57,11 @@ pub struct StylusCoroutine {
     trapped: bool,
 }
 
+/// SAFETY: not truly `Send` (the coroutine's closure holds a raw pointer into the box), but
+/// the registry of launched programs lives in replay's `HostEnv`, whose wasmer `FunctionEnv`
+/// demands `Send`. SP1 is single-threaded, so the claim is never exercised
+unsafe impl Send for StylusCoroutine {}
+
 impl StylusCoroutine {
     /// # Safety
     ///
