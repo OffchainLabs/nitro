@@ -13,7 +13,8 @@ import (
 // Restart stops the node if it is running and starts it again on the same data
 // directory, replacing h's clients and nodes in place. Call it from the scenario
 // goroutine only. A contract bound to the old Client stops working. Each change
-// edits the node's config and carries over to later restarts.
+// carries over to later restarts. A change to a switch the node's roles set fails
+// the scenario, as the same change in a Config hook fails the build.
 //
 // The node needs an on-disk database, which WithRestartableNode provides.
 // Before the scenario returns, restart any node it stopped, or the validation,
@@ -22,20 +23,22 @@ func (h *L2Handle) Restart(changes ...func(*NodeConfig, *Env)) {
 	h.e.t.Helper()
 	h.e.Require(h.restartable())
 	h.Stop()
-	h.applyRestartChanges(changes)
+	h.e.Require(h.applyRestartChanges(changes))
 	h.e.Require(h.restartable())
 	bootNode(h)
 }
 
-func (h *L2Handle) applyRestartChanges(changes []func(*NodeConfig, *Env)) {
+func (h *L2Handle) applyRestartChanges(changes []func(*NodeConfig, *Env)) error {
 	b := h.boot
 	c := &NodeConfig{Node: b.nodeCfg, Exec: b.execCfg, Stack: b.stackCfg, Rollup: b.addresses,
 		TrieNoAsyncFlush: b.trieNoAsyncFlush, NoHistoryIndexDelay: b.noHistoryIndexDelay}
+	check := pinCheck(c, h.name, b.pins)
 	for _, f := range changes {
 		f(c, h.e)
 	}
 	b.nodeCfg, b.execCfg, b.stackCfg, b.addresses = c.Node, c.Exec, c.Stack, c.Rollup
 	b.trieNoAsyncFlush, b.noHistoryIndexDelay = c.TrieNoAsyncFlush, c.NoHistoryIndexDelay
+	return check("a Restart hook")
 }
 
 // Start boots a StartsLater follower. Call it once, from the scenario goroutine only.

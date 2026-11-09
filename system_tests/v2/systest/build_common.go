@@ -98,7 +98,7 @@ func buildSequencer(r *buildRun) {
 		t: t, ctx: ctx,
 		nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: r.chainConfig, arbOSInit: spec.arbOSInit,
 		initData:         r.l2Info.ArbInitData,
-		trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
+		trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay, pins: sequencerPins(spec, r.o),
 	}
 	if r.l1 == nil {
 		boot.wasmRoot = moduleRootFor(t, spec)
@@ -160,6 +160,8 @@ type nodeBoot struct {
 
 	trieNoAsyncFlush    bool
 	noHistoryIndexDelay bool
+
+	pins []pin
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it

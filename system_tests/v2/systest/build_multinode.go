@@ -79,7 +79,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "follower validation requires wasm machines")
 	}
 	cfg, addressFilter := newFollowerConfig(t, spec, fp, rollup, feedURL, valnodeURL)
-	if err := applyHooks(cfg, env, fp.name, followerPins(spec, fp), overrides.NodeConfig, fp.spec.config); err != nil {
+	pins := followerPins(spec, fp)
+	if err := applyHooks(cfg, env, fp.name, pins, overrides.NodeConfig, fp.spec.config); err != nil {
 		t.Fatal(err)
 	}
 	if fp.spec.sequences && overrides.coordinator != nil {
@@ -99,7 +100,7 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: cfg.Rollup,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
-			trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
+			trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay, pins: pins,
 		},
 		unstarted:       fp.spec.startsLater,
 		parentChainOnly: fp.spec.parentChainOnly,

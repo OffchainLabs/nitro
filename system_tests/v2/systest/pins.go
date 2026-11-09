@@ -138,14 +138,14 @@ func validationPins(spec Spec, blockValidator, usesValnode bool) []pin {
 	return pins
 }
 
-// applyHooks runs every WithNodeConfig hook, then the node's own Config hooks. It
-// errors after the first of those two groups that changes a pinned field.
-func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []func(*NodeConfig, *Env)) error {
+// pinCheck records the values of c's pinned fields and returns a check that errors
+// when one has changed since. The error says the hooks that `scope` names changed it.
+func pinCheck(c *NodeConfig, node string, pins []pin) func(scope string) error {
 	want := make([]any, len(pins))
 	for i, p := range pins {
 		want[i] = p.get(c)
 	}
-	check := func(scope string) error {
+	return func(scope string) error {
 		for i, p := range pins {
 			got := p.get(c)
 			if reflect.DeepEqual(got, want[i]) {
@@ -158,6 +158,12 @@ func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []fu
 		}
 		return nil
 	}
+}
+
+// applyHooks runs every WithNodeConfig hook, then the node's own Config hooks. It
+// errors after the first of those two groups that changes a pinned field.
+func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []func(*NodeConfig, *Env)) error {
+	check := pinCheck(c, node, pins)
 	// A hook that reads a node that isn't built yet panics with a nil dereference or an
 	// index out of range. Neither references the node, so the recovered error does.
 	run := func(scope string, hooks []func(*NodeConfig, *Env)) (err error) {
