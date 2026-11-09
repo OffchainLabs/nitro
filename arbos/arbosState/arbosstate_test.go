@@ -242,6 +242,10 @@ func TestHashCacheDoesNotGrowWithDynamicKeys(t *testing.T) {
 			Require(t, err)
 			_, err = state.ChainOwners().IsMember(testhelpers.RandomAddress())
 			Require(t, err)
+			_, err = state.Programs().ProgramCached(testhelpers.RandomHash())
+			Require(t, err)
+			_, err = state.Programs().Params()
+			Require(t, err)
 			blockNumber++
 			Require(t, state.Blockhashes().RecordNewL1Block(blockNumber, testhelpers.RandomHash(), state.ArbOSVersion()))
 		}
