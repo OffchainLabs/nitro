@@ -46,8 +46,6 @@ const HTTP_PORT: u16 = 38545;
 const AUTHRPC_PORT: u16 = 38551;
 pub const METRICS_PORT: u16 = 38552;
 
-const DROP_GRACE: Duration = Duration::from_secs(30);
-
 pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -614,7 +612,7 @@ impl NodeProcess {
 
 impl Drop for NodeProcess {
     fn drop(&mut self) {
-        let _ = self.terminate(DROP_GRACE);
+        self.shutdown();
     }
 }
 

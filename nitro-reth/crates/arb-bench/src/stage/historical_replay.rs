@@ -12,6 +12,7 @@ use std::{
 };
 
 use alloy_primitives::{B256, U64};
+use arb_node::chainspec::BuiltinChain;
 use eyre::{WrapErr, bail, ensure};
 use libc::{SIGTERM, kill, pid_t};
 use serde::de::DeserializeOwned;
@@ -31,12 +32,12 @@ use crate::{
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
-const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(10 * 60);
+const STALL_TIMEOUT: Duration = Duration::from_mins(5);
+const STARTUP_TIMEOUT: Duration = Duration::from_mins(10);
+const SHUTDOWN_GRACE: Duration = Duration::from_mins(10);
 
 pub struct HistoricalReplayStage {
-    pub chain: String,
+    pub chain: BuiltinChain,
     pub from: u64,
     pub count: u64,
     pub end_hash: B256,
@@ -46,15 +47,16 @@ pub struct HistoricalReplayStage {
 impl HistoricalReplayStage {
     pub fn run(&self, config: &BenchConfig) -> eyre::Result<StageRun> {
         let target = self.from + self.count;
+        let chain: &'static str = self.chain.into();
         let stage = BenchStage::HistoricalReplay {
-            chain: self.chain.clone(),
+            chain: chain.to_string(),
             from: self.from,
             count: self.count,
         };
         let definitions = stage.metric_definitions()?;
         let mut subprocess = SubprocessConfig::new(
             config.arbreth_binary.clone(),
-            PathBuf::from(format!("nitro-reth/genesis/{}.json", self.chain)),
+            PathBuf::from(chain),
             self.datadir.clone(),
         );
         subprocess.metrics_port = Some(METRICS_PORT);
@@ -121,7 +123,11 @@ impl HistoricalReplayStage {
                     if head == self.from {
                         start = Instant::now();
                     }
-                    if head >= target {
+                    ensure!(
+                        head <= target,
+                        "fed to block {head}, past {target}; sync-till-block must be from + count"
+                    );
+                    if head == target {
                         break;
                     }
                     None

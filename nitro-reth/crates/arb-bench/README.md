@@ -58,14 +58,14 @@ A node crash fails the command and writes nothing.
 
 ```bash
 arbreth-bench bench --commit $(git rev-parse HEAD) --setup nitro-reth-bench-replay \
-  --historical-replay robinhood-mainnet --from 8000000 --count 100000 \
+  --historical-replay robinhood --from 8000000 --count 100000 \
   --end-hash 0xf552daa0e02ad75fe09723e27f524d2cc1c6aa6e50c5f4757bda25f61549bbf8 \
   --datadir /mnt/nvme2/rh/reth --arbreth-binary target/release/arb-reth
 ```
 
-Starts `arb-reth` on a datadir at block `--from` with
-`nitro-reth/genesis/<chain>.json` as its chain and waits until a consensus node, started separately, has fed
-it to `from + count`. That block's hash must equal `--end-hash`, otherwise no
+Starts `arb-reth --chain <chain>` (one of its built-in chains) on a datadir
+at block `--from` and waits until a consensus node, started separately, has
+fed it to `from + count`. That block's hash must equal `--end-hash`, otherwise no
 record is written. The consensus node needs `<datadir>/jwt.hex`, any 32-byte
 hex secret created before it starts (`arbreth-bench` keeps an existing file),
 `--node.execution-rpc-client.url=http://127.0.0.1:38551`,

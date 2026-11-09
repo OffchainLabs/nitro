@@ -1053,6 +1053,7 @@ dependencies = [
  "arb-chainspec",
  "arb-evm",
  "arb-executor-tests",
+ "arb-node",
  "arb-primitives",
  "arb-test-utils",
  "base64 0.22.1",

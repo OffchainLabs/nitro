@@ -452,7 +452,7 @@ pub struct ArbChainSpecParser;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumString, IntoStaticStr, VariantNames)]
 #[strum(serialize_all = "kebab-case")]
-enum BuiltinChain {
+pub enum BuiltinChain {
     Arb1,
     Nova,
     Sepolia,

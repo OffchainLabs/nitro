@@ -2,7 +2,11 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! arbreth-bench CLI.
 
-use std::{fs, num::NonZeroUsize, path::PathBuf};
+use std::{
+    fs,
+    num::{NonZeroU64, NonZeroUsize},
+    path::PathBuf,
+};
 
 use alloy_primitives::B256;
 use arb_bench::{
@@ -27,6 +31,7 @@ use arb_bench::{
     },
     stage::{historical_replay::HistoricalReplayStage, synthetic::SyntheticStage},
 };
+use arb_node::chainspec::BuiltinChain;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use eyre::{bail, eyre};
 use tracing::info;
@@ -187,14 +192,18 @@ struct BenchCommand {
 #[derive(Args, Debug)]
 struct HistoricalReplayArgs {
     /// Chain to replay from a snapshot datadir; a consensus node must already be feeding it.
-    #[arg(long = "historical-replay", required = false, requires_all = ["from", "count", "end_hash", "datadir"])]
-    chain: String,
+    #[arg(
+        long = "historical-replay",
+        required = false,
+        requires_all = ["from", "count", "end_hash", "datadir"],
+    )]
+    chain: BuiltinChain,
     /// Block to unwind the datadir to.
     #[arg(long, required = false, requires = "chain")]
     from: u64,
     /// Blocks to replay; the consensus node's sync-till-block must be `from + count`.
     #[arg(long, required = false, requires = "chain")]
-    count: u64,
+    count: NonZeroU64,
     /// Hash of block `from + count` on the chain.
     #[arg(long, required = false, requires = "chain")]
     end_hash: B256,
@@ -515,12 +524,12 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
         let stage = HistoricalReplayStage {
             chain: args.chain,
             from: args.from,
-            count: args.count,
+            count: args.count.get(),
             end_hash: args.end_hash,
             datadir: args.datadir,
         };
         info!(
-            chain = stage.chain,
+            chain = <&str>::from(stage.chain),
             from = stage.from,
             count = stage.count,
             "bench"
@@ -618,12 +627,9 @@ mod tests {
         assert!(Cli::try_parse_from(base).is_err());
         let with_stage = base.into_iter().chain(["--synthetic", "bench/corpus"]);
         assert!(Cli::try_parse_from(with_stage).is_ok());
-        let partial = base.into_iter().chain([
-            "--historical-replay",
-            "robinhood-mainnet",
-            "--from",
-            "8000000",
-        ]);
+        let partial =
+            base.into_iter()
+                .chain(["--historical-replay", "robinhood", "--from", "8000000"]);
         assert!(Cli::try_parse_from(partial.clone()).is_err());
         let complete = partial.chain([
             "--count",
