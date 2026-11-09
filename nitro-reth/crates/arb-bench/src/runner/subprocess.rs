@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -418,7 +418,7 @@ fn encode_l2_batch(txs: &[arb_primitives::ArbTransactionSigned]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn write_jwt_secret(path: &Path) -> std::io::Result<()> {
+pub(crate) fn write_jwt_secret(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -579,11 +579,11 @@ impl NodeProcess {
         self.child.id()
     }
 
-    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.try_wait()
     }
 
-    pub(crate) fn terminate(&mut self, grace: Duration) -> std::io::Result<()> {
+    pub(crate) fn terminate(&mut self, grace: Duration) -> io::Result<()> {
         if self.child.try_wait()?.is_none() {
             // SAFETY: `kill` with a pid this process spawned and a valid signal number.
             unsafe { kill(self.child.id() as pid_t, SIGTERM) };

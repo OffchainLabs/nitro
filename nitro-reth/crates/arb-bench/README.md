@@ -66,8 +66,9 @@ arbreth-bench bench --commit $(git rev-parse HEAD) --setup nitro-reth-bench-repl
 Starts `arb-reth` on a datadir at block `--from` with
 `nitro-reth/genesis/<chain>.json` as its chain and waits until a consensus node, started separately, has fed
 it to `from + count`. That block's hash must equal `--end-hash`, otherwise no
-record is written. The consensus node needs the datadir's `jwt.hex`, which
-the first run writes, `--node.execution-rpc-client.url=http://127.0.0.1:38551`,
+record is written. The consensus node needs `<datadir>/jwt.hex`, any 32-byte
+hex secret created before it starts (`arbreth-bench` keeps an existing file),
+`--node.execution-rpc-client.url=http://127.0.0.1:38551`,
 `--node.transaction-streamer.sync-till-block=<from + count>` and, offline,
 `--node.dangerous.no-l1-listener=true`; it may start before `arb-reth` and
 keeps feeding across repetitions. Each repetition first unwinds the datadir

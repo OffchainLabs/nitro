@@ -11,7 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eyre::{WrapErr, bail, ensure, eyre};
+use alloy_primitives::{B256, U64};
+use eyre::{WrapErr, bail, ensure};
+use libc::{SIGTERM, kill, pid_t};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, from_value, json};
 use tracing::info;
 
 use crate::{
@@ -40,7 +44,7 @@ pub struct HistoricalReplayStage {
     pub chain: String,
     pub from: u64,
     pub count: u64,
-    pub end_hash: String,
+    pub end_hash: B256,
     pub datadir: PathBuf,
 }
 
@@ -73,8 +77,8 @@ impl HistoricalReplayStage {
             write_jwt_secret(&subprocess.jwt_secret_path)?;
             self.unwind(&subprocess)?;
             let mut node = NodeProcess::spawn(&subprocess)?;
-            wait_for_ready(&client, &url, subprocess.startup_timeout, &mut node)?;
-            let outcome = self.feed_until(&client, &url, &mut node, target);
+            let outcome = wait_for_ready(&client, &url, subprocess.startup_timeout, &mut node)
+                .and_then(|()| self.feed_until(&client, &url, &mut node, target));
             let stopped = node.terminate(SHUTDOWN_GRACE);
             let (node_metrics, seconds) = outcome?;
             stopped?;
@@ -110,6 +114,11 @@ impl HistoricalReplayStage {
             }
             let last_error = match block_number(client, url) {
                 Ok(current) => {
+                    ensure!(
+                        current >= self.from,
+                        "datadir at block {current}, below {}",
+                        self.from
+                    );
                     if current > head {
                         head = current;
                         last_progress = Instant::now();
@@ -136,7 +145,7 @@ impl HistoricalReplayStage {
         let seconds = start.elapsed().as_secs_f64();
         let hash = block_hash(client, url, target)?;
         ensure!(
-            same_hash(&hash, &self.end_hash),
+            hash == self.end_hash,
             "block {target} hash {hash}, expected {}",
             self.end_hash
         );
@@ -147,49 +156,51 @@ impl HistoricalReplayStage {
 
     fn unwind(&self, subprocess: &SubprocessConfig) -> eyre::Result<()> {
         info!(to_block = self.from, "unwind");
-        let status = Command::new(&subprocess.binary)
+        let mut unwind = Command::new(&subprocess.binary)
             .args(["stage", "unwind", "--chain"])
             .arg(&subprocess.genesis)
             .arg("--datadir")
             .arg(&self.datadir)
             .args(["to-block", &self.from.to_string()])
-            .status()
+            .spawn()
             .wrap_err_with(|| format!("run {}", subprocess.binary.display()))?;
+        let mut signalled = false;
+        let status = loop {
+            if let Some(status) = unwind.try_wait()? {
+                break status;
+            }
+            if INTERRUPTED.load(Ordering::Relaxed) && !signalled {
+                // SAFETY: `kill` with a pid this process spawned and a valid signal number.
+                unsafe { kill(unwind.id() as pid_t, SIGTERM) };
+                signalled = true;
+            }
+            thread::sleep(POLL_INTERVAL);
+        };
+        ensure!(!signalled, "interrupted during unwind");
         ensure!(status.success(), "arb-reth stage unwind: {status}");
         Ok(())
     }
 }
 
-fn same_hash(first: &str, second: &str) -> bool {
-    let strip = |hash: &str| hash.trim_start_matches("0x").to_ascii_lowercase();
-    strip(first) == strip(second)
-}
-
 fn block_number(client: &reqwest::blocking::Client, url: &str) -> eyre::Result<u64> {
-    let result = rpc(client, url, "eth_blockNumber", serde_json::json!([]))?;
-    let hex = result
-        .as_str()
-        .ok_or_else(|| eyre!("eth_blockNumber: {result}"))?;
-    Ok(u64::from_str_radix(hex.trim_start_matches("0x"), 16)?)
+    let number: U64 = rpc(client, url, "eth_blockNumber", json!([]))?;
+    Ok(number.to())
 }
 
-fn block_hash(client: &reqwest::blocking::Client, url: &str, number: u64) -> eyre::Result<String> {
-    let params = serde_json::json!([format!("{number:#x}"), false]);
-    let result = rpc(client, url, "eth_getBlockByNumber", params)?;
-    result["hash"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| eyre!("block {number}: {result}"))
+fn block_hash(client: &reqwest::blocking::Client, url: &str, number: u64) -> eyre::Result<B256> {
+    let params = json!([format!("{number:#x}"), false]);
+    let mut block: Value = rpc(client, url, "eth_getBlockByNumber", params)?;
+    from_value(block["hash"].take()).wrap_err_with(|| format!("block {number}"))
 }
 
-fn rpc(
+fn rpc<T: DeserializeOwned>(
     client: &reqwest::blocking::Client,
     url: &str,
     method: &str,
-    params: serde_json::Value,
-) -> eyre::Result<serde_json::Value> {
-    let body = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-    let mut response: serde_json::Value = client
+    params: Value,
+) -> eyre::Result<T> {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let mut response: Value = client
         .post(url)
         .json(&body)
         .send()?
@@ -198,16 +209,5 @@ fn rpc(
     if let Some(error) = response.get("error") {
         bail!("{method}: {error}");
     }
-    Ok(response["result"].take())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hashes_compare_without_prefix_or_case() {
-        assert!(same_hash("0xABcd", "abCD"));
-        assert!(!same_hash("0xabcd", "0xabce"));
-    }
+    Ok(from_value(response["result"].take())?)
 }

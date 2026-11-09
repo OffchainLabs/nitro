@@ -4,6 +4,7 @@
 
 use std::{fs, num::NonZeroUsize, path::PathBuf};
 
+use alloy_primitives::B256;
 use arb_bench::{
     capture::synthetic::generate,
     compare::BenchComparison,
@@ -198,7 +199,7 @@ struct HistoricalReplayArgs {
     count: u64,
     /// Hash of block `from + count` on the chain.
     #[arg(long, required = false, requires = "chain")]
-    end_hash: String,
+    end_hash: B256,
     #[arg(long, required = false, requires = "chain")]
     datadir: PathBuf,
 }
@@ -638,7 +639,7 @@ mod tests {
             "--count",
             "100000",
             "--end-hash",
-            "0xf5",
+            "f552daa0e02ad75fe09723e27f524d2cc1c6aa6e50c5f4757bda25f61549bbf8",
             "--datadir",
             "/mnt/nvme2/rh/reth",
         ]);
