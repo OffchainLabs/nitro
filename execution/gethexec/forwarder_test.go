@@ -140,9 +140,15 @@ func TestTxForwarder_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
 
 					forwarder := newTestForwarder(t, ctx).WithTargets(targets...).WithTransport(network.transport).Build()
 
-					// matches exact message i.e. nothing could have been leaked
-					require.EqualError(t, op.publish(ctx, forwarder),
-						"failed to publish transaction to any of the forwarding targets")
+					err := op.publish(ctx, forwarder)
+					// The exact match already rules out a leak; the explicit check states the
+					// property and keeps guarding it if the match is ever loosened.
+					require.EqualError(t, err, "failed to publish transaction to any of the forwarding targets")
+					forbidden := []string{secret}
+					for _, url := range urls {
+						forbidden = append(forbidden, strings.TrimPrefix(url, "http://"))
+					}
+					assertNoLeak(t, err, forbidden...)
 				})
 			})
 		}
@@ -255,9 +261,7 @@ func TestTerminalError(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("expected error %v, got %v", tc.wantErr, err)
 			}
-			if err != nil && strings.Contains(err.Error(), targetURL) {
-				t.Fatalf("forwarding target reached the submitter: %v", err)
-			}
+			assertNoLeak(t, err, targetURL)
 		})
 	}
 }
@@ -355,14 +359,26 @@ func assertReturnsErrorWhenContextEnds(t *testing.T, op publishOp) {
 						t.Fatalf("expected the bare context.DeadlineExceeded, got %v", err)
 					}
 				}
-				if strings.Contains(err.Error(), first) {
-					t.Fatalf("forwarding target reached the submitter: %v", err)
-				}
+				assertNoLeak(t, err, first)
 				if got := healthyTargetRecord.calls(); len(got) != 0 {
 					t.Fatalf("submission was offered to a further target: %v", got)
 				}
 			})
 		})
+	}
+}
+
+// assertNoLeak fails when any of forbidden appears in err's text, the way the RPC server would
+// send it: a submitter must never learn a target's address or the credentials in its URL.
+func assertNoLeak(t *testing.T, err error, forbidden ...string) {
+	t.Helper()
+	if err == nil {
+		return
+	}
+	for _, s := range forbidden {
+		if strings.Contains(err.Error(), s) {
+			t.Fatalf("%q reached the submitter in: %v", s, err)
+		}
 	}
 }
 
