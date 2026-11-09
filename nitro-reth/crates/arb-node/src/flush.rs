@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use alloy_consensus::BlockHeader;
 use alloy_eips::BlockNumHash;
 use alloy_primitives::B256;
-use arb_evm::block_producer::BlockProducerError;
+use arb_evm::block_production::BlockProducerError;
 use arb_primitives::ArbPrimitives;
 use parking_lot::Mutex;
 use reth_chain_state::ExecutedBlock;
