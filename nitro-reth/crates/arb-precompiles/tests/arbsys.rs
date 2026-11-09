@@ -5,10 +5,7 @@ mod common;
 use alloy_primitives::{Address, B256, U256, address};
 use arb_chainspec::arbos_version::{ARBOS_VERSION_11, ARBOS_VERSION_30};
 use arb_precompiles::create_arbsys_precompile;
-use common::{
-    PrecompileFailure, PrecompileTest, calldata, decode_address, decode_u256, word_address,
-    word_u256,
-};
+use common::{PrecompileTest, calldata, decode_address, decode_u256, word_address, word_u256};
 
 fn arbsys(
     ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>,
@@ -177,14 +174,17 @@ fn arb_block_hash_reverts_for_too_old_block_arbos11() {
 }
 
 #[test]
-fn arb_block_hash_fatal_for_uncached_in_range_block() {
+fn arb_block_hash_reads_an_uncached_in_range_block_from_the_database() {
+    let target_hash = B256::from_slice(&[0x77; 32]);
     let run = PrecompileTest::new()
         .arbos_version(ARBOS_VERSION_30)
         .block_number(100)
         .arbos_state()
+        .database_block_hash(90, target_hash)
         .call(
             arbsys,
-            &calldata("arbBlockHash(uint256)", &[word_u256(U256::from(99))]),
+            &calldata("arbBlockHash(uint256)", &[word_u256(U256::from(90))]),
         );
-    assert!(matches!(run.assert_err(), PrecompileFailure::Fatal(_)));
+    let returned = B256::from(decode_u256(run.output()).to_be_bytes::<32>());
+    assert_eq!(returned, target_hash);
 }
