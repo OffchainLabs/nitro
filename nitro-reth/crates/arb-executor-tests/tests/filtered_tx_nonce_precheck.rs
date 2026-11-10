@@ -10,6 +10,7 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{B256, Bytes, TxKind, U256};
+use arb_chainspec::arbos_version::ARBOS_VERSION_TRANSACTION_FILTERING;
 use arb_executor_tests::helpers::{
     ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, nonce_of, recover, sign_1559,
 };
@@ -18,7 +19,9 @@ use reth_evm::ConfigureEvm;
 
 #[test]
 fn filtered_tx_with_stale_nonce_is_rejected_before_the_filter_hook() {
-    let mut scaffold = ExecutorScaffold::new().with_funded(&[(alice(), U256::from(ONE_ETH))]);
+    let mut scaffold = ExecutorScaffold::new()
+        .with_arbos_version(ARBOS_VERSION_TRANSACTION_FILTERING)
+        .with_funded(&[(alice(), U256::from(ONE_ETH))]);
     let state = scaffold.harness.state();
     state
         .cache

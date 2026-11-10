@@ -395,6 +395,7 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
             ),
             filtered_transactions: FilteredTransactionsState::open(
                 backing_storage.open_account(FILTERED_TX_STATE_ADDRESS, B256::ZERO),
+                arbos_version,
             ),
             collect_tips: StorageBackedUint64::new(B256::ZERO, COLLECT_TIPS_OFFSET),
             backing_storage,
@@ -716,10 +717,10 @@ fn open_detached<B: Burner>(
             B256::ZERO,
             FILTERED_FUNDS_RECIPIENT_OFFSET,
         ),
-        filtered_transactions: FilteredTransactionsState::open(Storage::<Detached>::detached(
-            FILTERED_TX_STATE_ADDRESS,
-            B256::ZERO,
-        )),
+        filtered_transactions: FilteredTransactionsState::open(
+            Storage::<Detached>::detached(FILTERED_TX_STATE_ADDRESS, B256::ZERO),
+            arbos_version,
+        ),
         collect_tips: StorageBackedUint64::new(B256::ZERO, COLLECT_TIPS_OFFSET),
         backing_storage,
         burner,
