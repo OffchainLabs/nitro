@@ -56,7 +56,9 @@ type Storage struct {
 	db         vm.StateDB
 	storageKey []byte
 	burner     burn.Burner
-	hashCache  *hashCache
+	// hashCache never evicts and stops inserting once full, so a storage whose sub-storage ids or
+	// slot keys come from chain data or calls must use WithoutCache, or those keys crowd out fixed ones.
+	hashCache *hashCache
 }
 
 const StorageReadCost = params.SloadGasEIP2200
@@ -301,6 +303,7 @@ func (s *Storage) OpenCachedSubStorage(id []byte) *Storage {
 	}
 }
 
+// id goes through s's hash cache, so it must be fixed by code unless s is uncached.
 func (s *Storage) OpenSubStorage(id []byte) *Storage {
 	return &Storage{
 		account:    s.account,
