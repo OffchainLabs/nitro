@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"os"
 	"path"
 	"runtime"
 	"testing"
@@ -24,14 +23,11 @@ import (
 
 // TEMPORARY (NIT-5968): runs nitro-reth's MEL replay, which exits early to the
 // piggybacked end global state, under the arbitrator against what the Go
-// recorder serves. Skips unless the wasm from `make build-mel-machine` is present.
+// recorder serves. Needs the wasm from `make build-mel-machine`, which `make test-go-deps` builds.
 func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	machines := path.Join(path.Dir(filename), "../../target/machines")
 	wasm := path.Join(machines, "mel/replay.wasm")
-	if _, err := os.Stat(wasm); err != nil {
-		t.Skipf("%s missing; run `make build-mel-machine`", wasm)
-	}
 	var libs []string
 	for _, lib := range []string{"forward", "soft-float", "wasi_stub", "host_io", "user_host", "arbcompress", "arbcrypto", "program_exec"} {
 		libs = append(libs, path.Join(machines, "latest", lib+".wasm"))
