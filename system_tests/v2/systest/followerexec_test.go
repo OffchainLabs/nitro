@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os/exec"
 	"strings"
@@ -13,8 +14,11 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 
@@ -259,6 +263,55 @@ func TestFollowerExecChainSpec(t *testing.T) {
 			}
 			if got := gen.ToBlock().Root(); got != want {
 				t.Fatalf("chain spec state root %s, harness genesis root %s", got, want)
+			}
+		})
+	}
+}
+
+type stubProofAPI struct {
+	genesisRoot common.Hash
+	proof       []string
+}
+
+func (s *stubProofAPI) GetBlockByNumber(number rpc.BlockNumber, full bool) *types.Header {
+	return &types.Header{Root: s.genesisRoot, Number: big.NewInt(0), Difficulty: big.NewInt(1)}
+}
+
+func (s *stubProofAPI) GetProof(addr common.Address, keys []string, block rpc.BlockNumberOrHash) map[string]any {
+	return map[string]any{"address": addr, "accountProof": s.proof, "balance": "0x0", "nonce": "0x0"}
+}
+
+func TestCheckTrieRootIsGenesis(t *testing.T) {
+	rootNode := []byte{0xc2, 0x80, 0x80}
+	tests := []struct {
+		name        string
+		genesisRoot common.Hash
+		proof       []string
+		wantErr     string
+		leftState   bool
+	}{
+		{"root matches genesis", crypto.Keccak256Hash(rootNode), []string{hexutil.Encode(rootNode)}, "", false},
+		{"root differs from genesis", common.HexToHash("0x01"), []string{hexutil.Encode(rootNode)}, "want genesis root", true},
+		{"empty proof", crypto.Keccak256Hash(rootNode), []string{}, "no trie nodes", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := rpc.NewServer()
+			if err := srv.RegisterName("eth", &stubProofAPI{genesisRoot: tt.genesisRoot, proof: tt.proof}); err != nil {
+				t.Fatalf("RegisterName: %v", err)
+			}
+			t.Cleanup(srv.Stop)
+			client := rpc.DialInProc(srv)
+			t.Cleanup(client.Close)
+			err := checkTrieRootIsGenesis(t.Context(), client)
+			if tt.wantErr == "" && err != nil {
+				t.Fatalf("checkTrieRootIsGenesis: %v", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("checkTrieRootIsGenesis error = %v, want one containing %q", err, tt.wantErr)
+			}
+			if errors.Is(err, errResetLeftState) != tt.leftState {
+				t.Fatalf("errors.Is(%v, errResetLeftState) = %v, want %v", err, !tt.leftState, tt.leftState)
 			}
 		})
 	}
