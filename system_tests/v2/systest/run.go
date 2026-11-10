@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -78,7 +79,7 @@ func Run(t *testing.T) {
 		t.Skip("dry run: no tests executed")
 	}
 
-	if sp.FollowerExec != "" {
+	if slices.ContainsFunc(items, func(it scheduledTest) bool { return it.Spec.FollowerExec != "" && it.SkipReason == "" }) {
 		mustHaveFollowerExecBinary(t, sp.FollowerExec)
 	}
 

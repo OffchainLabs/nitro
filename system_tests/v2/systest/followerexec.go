@@ -497,7 +497,12 @@ func (p *followerExecProc) stop() {
 // execClient is the execution client that a matrix cell runs its follower on.
 type execClient string
 
-const execClientReth execClient = "reth"
+const (
+	execClientGeth execClient = "geth"
+	execClientReth execClient = "reth"
+)
+
+func (c execClient) Valid() bool { return c == execClientGeth || c == execClientReth }
 
 // followerExecEligible returns why the test can't run its follower on arb-reth, or "".
 // Genesis options don't count, because the follower's genesis is built from the sequencer's.

@@ -564,6 +564,15 @@ func TestCICoverageFindings(t *testing.T) {
 			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: a follower has a role arb-reth can't serve)"},
 		},
 		{
+			name: "geth and reth job",
+			tests: []*builder{
+				registered("RethPlain", WithL1()),
+				registered("RethLateFollower", WithL1(), WithFollower(StartsLater())),
+			},
+			jobs: []ciJob{job("both", false, "-systest.tests=Reth*", "-systest.follower-exec=arb-reth", "-systest.matrix.exec-client=geth,reth")},
+			want: []string{"RethLateFollower: no CI job runs it with an external follower (both: a follower has a role arb-reth can't serve)"},
+		},
+		{
 			name:  "follower job that names no test",
 			tests: []*builder{registered("L2Only")},
 			jobs:  []ciJob{job("all", false, "-systest.follower-exec=arb-reth")},

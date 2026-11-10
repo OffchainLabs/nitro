@@ -110,3 +110,24 @@ func TestNodesColumn(t *testing.T) {
 		})
 	}
 }
+
+func TestParseExecClients(t *testing.T) {
+	cases := []struct {
+		list, followerExec string
+		want               []execClient
+		wantErr            bool
+	}{
+		{"", "", nil, false},
+		{"geth", "", []execClient{execClientGeth}, false},
+		{"geth,reth", "arb-reth", []execClient{execClientGeth, execClientReth}, false},
+		{"reth", "", nil, true},
+		{"besu", "arb-reth", nil, true},
+		{"geth,geth", "", nil, true},
+	}
+	for _, c := range cases {
+		got, err := parseExecClients(c.list, c.followerExec)
+		if (err != nil) != c.wantErr || !slices.Equal(got, c.want) {
+			t.Errorf("parseExecClients(%q, %q) = %v, %v; want %v, error %v", c.list, c.followerExec, got, err, c.want, c.wantErr)
+		}
+	}
+}

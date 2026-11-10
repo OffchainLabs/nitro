@@ -281,3 +281,32 @@ func TestFollowerExecChainSpec(t *testing.T) {
 		})
 	}
 }
+
+func TestExecClientMatrix(t *testing.T) {
+	t.Run("reth without a binary panics", func(t *testing.T) {
+		mustPanic(t, "needs -systest.follower-exec", func() {
+			expandMatrix(newBuilder(), scheduleParams{MatrixExecClients: []execClient{execClientReth}})
+		})
+	})
+	sp := scheduleParams{FollowerExec: "arb-reth", MatrixExecClients: []execClient{execClientGeth, execClientReth}}
+	for name, opt := range map[string]TestOption{
+		"eligible":   WithL1(),
+		"ineligible": WithFollower(Stakes()),
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := registered("X", opt)
+			want := expandMatrix(b, scheduleParams{})[0]
+			out := expandMatrix(b, sp)
+			if len(out) != 2 || out[0].Spec.Name != "X/geth" || out[1].Spec.Name != "X/reth" {
+				t.Fatalf("scheduled %d runs, want X/geth and X/reth", len(out))
+			}
+			geth := out[0]
+			if geth.SkipReason != "" || geth.Spec.FollowerExec != "" || len(geth.overrides.Followers) != len(want.overrides.Followers) || geth.Spec.Weight != want.Spec.Weight {
+				t.Fatalf("geth run %+v differs from the run without the axis %+v", geth.Spec, want.Spec)
+			}
+			if reth := out[1]; (reth.SkipReason == "") != (reth.Spec.FollowerExec != "") {
+				t.Fatalf("reth run on %q skips %q, want exactly one of the two", reth.Spec.FollowerExec, reth.SkipReason)
+			}
+		})
+	}
+}

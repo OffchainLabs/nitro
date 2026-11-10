@@ -109,6 +109,9 @@ func mkValidatorAxis(ks []ValidatorKind) []axisVariant {
 func mkExecClientAxis(cs []execClient, rethPath string) []axisVariant {
 	var out []axisVariant
 	for _, c := range cs {
+		if c == execClientReth && rethPath == "" {
+			panic("systest: a reth run needs -systest.follower-exec")
+		}
 		out = append(out, axisVariant{
 			name:  string(c),
 			apply: func(b *builder) { b.useExecClient(c, rethPath) },
@@ -187,8 +190,12 @@ func effectiveAxes(base *builder, sp scheduleParams) [][]axisVariant {
 	if len(sp.MatrixValidators) > 0 && base.validator.IsNone() && base.usesValnode() {
 		replaceAxis(axisValidator, "validator", mkValidatorAxis(sp.MatrixValidators))
 	}
-	if sp.FollowerExec != "" {
-		merged[axisExecClient] = mkExecClientAxis([]execClient{execClientReth}, sp.FollowerExec)
+	clients := sp.MatrixExecClients
+	if len(clients) == 0 && sp.FollowerExec != "" {
+		clients = []execClient{execClientReth}
+	}
+	if len(clients) > 0 {
+		merged[axisExecClient] = mkExecClientAxis(clients, sp.FollowerExec)
 	}
 	var out [][]axisVariant
 	for _, ax := range axisOrder {

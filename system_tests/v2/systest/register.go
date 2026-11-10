@@ -43,10 +43,11 @@ type scheduleParams struct {
 	MatrixStates     []StateScheme
 	MatrixDBs        []DBEngine
 	MatrixValidators []ValidatorKind
+	// MatrixExecClients defaults to reth alone when FollowerExec is set.
+	MatrixExecClients []execClient
 
 	AllCategories bool
-	// FollowerExec is the arb-reth binary that a reth cell runs its follower on. Set alone,
-	// it gives every test one reth cell.
+	// FollowerExec is the arb-reth binary that a reth cell runs its follower on.
 	FollowerExec string
 	Quarantine   quarantineMode
 }

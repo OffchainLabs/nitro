@@ -95,6 +95,7 @@ Two matrices give one run per pair, such as `TestRunner/<Name>/arbos10/path`.
 | `-systest.matrix.state-scheme` | each test's own | Runs each test once per listed scheme, such as `hash,path`. |
 | `-systest.matrix.db-engine` | each test's own | Runs each test once per listed engine, such as `pebble,leveldb`. |
 | `-systest.matrix.validator` | each test's own | Runs each validating test once per listed validator, `jit` or `arbitrator`. |
+| `-systest.matrix.exec-client` | `reth` with `-systest.follower-exec`, otherwise off | Runs each test once per listed execution client, `geth` or `reth`, with its follower on that client. `reth` needs `-systest.follower-exec`. |
 
 #### How flags combine with a test's options
 
