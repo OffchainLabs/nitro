@@ -11,6 +11,7 @@ use core::{
 use arbutil::PreimageType;
 use caller_env::{GuestPtr, MemAccess, static_caller::StaticMem};
 
+#[link(wasm_import_module = "env")]
 unsafe extern "C" {
     pub fn wavm_get_globalstate_bytes32(idx: u32, ptr: *mut u8);
     pub fn wavm_set_globalstate_bytes32(idx: u32, ptr: *const u8);

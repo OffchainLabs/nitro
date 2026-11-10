@@ -1379,7 +1379,7 @@ func tarDirs(t *testing.T, root string, archivePath string, dirs ...string) {
 			if err := tarWriter.WriteHeader(header); err != nil || info.IsDir() {
 				return err
 			}
-			file, err := os.Open(filePath)
+			file, err := os.Open(filePath) // #nosec G122
 			if err != nil {
 				return err
 			}
@@ -1855,7 +1855,7 @@ func TestOpenExistingExecutionDBRefusesUnreadableDatabase(t *testing.T) {
 	Require(t, err)
 	batch := db.NewBatch()
 	for i := 0; i < 20000; i++ {
-		Require(t, batch.Put([]byte{byte(i >> 8), byte(i)}, make([]byte, 200)))
+		Require(t, batch.Put([]byte{byte(i >> 8), byte(i)}, make([]byte, 200))) // #nosec G115
 	}
 	Require(t, batch.Write())
 	Require(t, db.Compact(nil, nil))
@@ -1878,7 +1878,7 @@ func TestOpenExistingExecutionDBRefusesUnreadableDatabase(t *testing.T) {
 		for i := 100; i < len(data)/2; i++ {
 			data[i] ^= 0xff
 		}
-		Require(t, os.WriteFile(path, data, 0600))
+		Require(t, os.WriteFile(path, data, 0600)) // #nosec G703
 		corrupted++
 	}
 	require.NotZero(t, corrupted, "found no sstables to corrupt, the database layout might have changed")

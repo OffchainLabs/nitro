@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/offchainlabs/nitro/util/containers"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 )
 
 type cliFlags struct {
@@ -39,8 +40,8 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 		categories:  fs.String("systest.categories", defaultCategory, "comma-separated categories to run. Tests without WithCategory are in the \"default\" category. Naming a category that has no tests panics"),
 		maxWeight:   fs.Int("systest.max-weight", 0, "maximum total weight of the tests running at once (0 = GOMAXPROCS). A test weighs 1 to 4 depending on its topology. The limit rises if the heaviest scheduled test would not fit"),
 		arbOS:       fs.Uint64("systest.arbos", 0, "ArbOS version for every test (0 = each test's default). Skips tests that declare a different version with WithArbOS or whose MinArbOS or MaxArbOS excludes this one"),
-		stateScheme: fs.String("systest.state-scheme", "", "state scheme for every test, hash or path (default: the --test_state_scheme value, else hash). Skips tests that declare the other scheme with WithStateScheme or list this one in SkipOnStateSchemes"),
-		dbEngine:    fs.String("systest.db-engine", "", "db engine for every test: pebble, leveldb, or in-memory (default: the --test_database_engine value, else in-memory). Skips tests that declare a different engine with WithDBEngine"),
+		stateScheme: fs.String("systest.state-scheme", "", "state scheme for every test, hash or path (default: hash). Skips tests that declare the other scheme with WithStateScheme or list this one in SkipOnStateSchemes"),
+		dbEngine:    fs.String("systest.db-engine", "", "db engine for every test: pebble, leveldb, or in-memory (default: in-memory). Skips tests that declare a different engine with WithDBEngine"),
 
 		matrixArbOS:  fs.String("systest.matrix.arbos", "", "comma-separated ArbOS versions, e.g. 30,40,50. Runs each test once per version, in place of the test's own MatrixArbOS list. A test that declares its version with WithArbOS still runs once, on that version"),
 		matrixStates: fs.String("systest.matrix.state-scheme", "", "comma-separated state schemes, e.g. hash,path. Runs each test once per scheme, in place of the test's own MatrixStateScheme list. A test that declares its scheme with WithStateScheme still runs once, on that scheme"),
@@ -49,9 +50,11 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 			"A test that declares its validator with WithValidatorKind still runs once, on that validator, and a test that doesn't validate runs once"),
 
 		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
-			"A test with a parent chain and no follower gains such a follower and weighs 3 instead of 2. Tests run without it when they are L2-only, change the genesis (including an ArbOS version the test sets, or an ArbOS matrix from the test or a flag; -systest.arbos applies to the follower as well), "+
-			"declare more than one follower or a follower with options, or opt out with WithoutExternalFollower. The runner logs the reason. "+
-			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; the suite's default version is ahead of it and arb-reth fails to start there"),
+			"A ParentChainOnly follower doesn't read the feed, so its blocks are checked only by WaitForFollowersSync and, up to the last posted batch, after the test. "+
+			"A test with no follower gains a follower on arb-reth, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. Tests run without it when they "+
+			"declare more than one follower or a follower with any role but Config, ExecutionClientOnly, and ParentChainOnly, or opt out with WithoutExternalFollower. The runner logs the reason. "+
+			"arb-reth reads no Exec setting, so a follower Config hook that changes Exec fails the build unless the test has WithoutExternalFollower. "+
+			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; arb-reth fails to start above it, at the suite's default version or a test's own pin"),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
 
@@ -66,16 +69,20 @@ func parseCLI() scheduleParams {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	p, err := cli.params(envDefaultScheme())
+	if *testflag.StateSchemeFlag != "" {
+		panic("systest: --test_state_scheme applies only to v1 system tests; pass -systest.state-scheme")
+	}
+	if *testflag.DatabaseEngineFlag != "" {
+		panic("systest: --test_database_engine applies only to v1 system tests; pass -systest.db-engine")
+	}
+	p, err := cli.params()
 	if err != nil {
 		panic(err.Error())
 	}
 	return p
 }
 
-// params converts parsed flag values to scheduleParams. The caller passes the ambient state
-// scheme, because a simulated CI job must not take this process's --test_state_scheme.
-func (f cliFlags) params(defaultScheme containers.Option[StateScheme]) (scheduleParams, error) {
+func (f cliFlags) params() (scheduleParams, error) {
 	p, err := buildCLIParams(
 		*f.tests, *f.categories, *f.arbOS, *f.stateScheme, *f.dbEngine,
 		*f.matrixArbOS, *f.matrixStates, *f.matrixDBs, *f.matrixValidators)
@@ -87,7 +94,6 @@ func (f cliFlags) params(defaultScheme containers.Option[StateScheme]) (schedule
 	if *f.flaky {
 		p.Quarantine = quarantineOnly
 	}
-	p.DefaultStateScheme = defaultScheme
 	return p, nil
 }
 
@@ -216,12 +222,18 @@ func nodesColumn(it scheduledTest) string {
 			if fp.spec.sequences {
 				roles = append(roles, "sequences")
 			}
-			if fp.spec.execClientOnly {
-				roles = append(roles, "exec-client-only")
-			}
 			if fp.spec.startsLater {
 				roles = append(roles, "starts-later")
 			}
+			if fp.spec.expectsFatal {
+				roles = append(roles, "expects-fatal")
+			}
+		}
+		if fp.spec.execClientOnly {
+			roles = append(roles, "exec-client-only")
+		}
+		if fp.spec.parentChainOnly {
+			roles = append(roles, "parent-chain-only")
 		}
 		if fp.spec.parentChainFaults {
 			roles = append(roles, "parent-chain-faults")

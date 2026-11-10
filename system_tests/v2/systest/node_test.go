@@ -26,7 +26,15 @@ func TestNodeOptionPanics(t *testing.T) {
 		{"ValidatesOnRequest with Validates", []TestOption{WithSequencer(Validates(), ValidatesOnRequest())}, "Validates conflicts with ValidatesOnRequest"},
 		{"ValidatesOnRequest with ExecutionClientOnly", []TestOption{WithFollower(ValidatesOnRequest(), ExecutionClientOnly())}, "ValidatesOnRequest conflicts with ExecutionClientOnly"},
 		{"StartsLater on the sequencer", []TestOption{WithSequencer(StartsLater())}, "StartsLater is for followers"},
+		{"ExpectsFatal on the sequencer", []TestOption{WithSequencer(ExpectsFatal())}, "ExpectsFatal is for followers"},
+		{"ExpectsFatal with Validates", []TestOption{WithFollower(ExpectsFatal(), Validates())}, "ExpectsFatal conflicts with Validates and Stakes"},
+		{"ExpectsFatal with a validating sequencer", []TestOption{WithSequencer(Validates()), WithFollower(ExpectsFatal())}, "ExpectsFatal conflicts with Validates and Stakes"},
+		{"ExpectsFatal with a staking follower", []TestOption{WithFollower(ExpectsFatal()), WithFollower(Stakes())}, "ExpectsFatal conflicts with Validates and Stakes"},
+		{"ExpectsFatal on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ExpectsFatal())}, "WithL3Follower takes only Config hooks"},
 		{"StartsLater on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(StartsLater())}, "WithL3Follower takes only Config hooks"},
+		{"ParentChainOnly on the sequencer", []TestOption{WithSequencer(ParentChainOnly())}, "ParentChainOnly is for followers"},
+		{"ParentChainOnly with Sequences", []TestOption{WithL1(), WithFollower(Sequences(), ParentChainOnly())}, "Sequences conflicts with ParentChainOnly"},
+		{"ParentChainOnly on an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ParentChainOnly())}, "WithL3Follower takes only Config hooks"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -94,6 +102,35 @@ func TestAnUnstartedFollowerFailsTheChecksAndRestart(t *testing.T) {
 	}
 }
 
+func TestAStoppedL3NodeFailsTheChecks(t *testing.T) {
+	running := &L2Handle{stop: func() {}}
+	stopped := func(name string) *L2Handle { return &L2Handle{ChainHandle: ChainHandle{name: name}} }
+	cases := []struct {
+		env  *Env
+		want string
+	}{
+		{&Env{L2: running, L3: stopped("l3")}, "the scenario left l3 stopped"},
+		{&Env{L2: running, L3: running, L3Followers: []*L2Handle{stopped("l3-follower")}}, "the scenario left l3-follower stopped"},
+	}
+	for _, c := range cases {
+		if err := c.env.requireRunning(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("requireRunning = %v, want an error containing %q", err, c.want)
+		}
+	}
+}
+
+func TestWaitForFollowersSyncAcceptsOnlyL3Followers(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		e.L2 = &L2Handle{stop: func() {}}
+		e.L3 = &L2Handle{stop: func() {}}
+		e.L3Followers = []*L2Handle{{ChainHandle: ChainHandle{name: "l3-follower"}}}
+		e.WaitForFollowersSync()
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "the scenario left l3-follower stopped") {
+		t.Fatalf("failures = %q, want one saying the scenario left l3-follower stopped", failures)
+	}
+}
+
 func TestStartRejectsAFollowerNotWaitingToStart(t *testing.T) {
 	failures := recordFailures(func(e *Env) {
 		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}}).Start()
@@ -135,36 +172,14 @@ func TestFollowerWithoutAParentChain(t *testing.T) {
 	}
 }
 
-func TestOldNodeOptionsMatchTheirReplacements(t *testing.T) {
-	cases := []struct {
-		name     string
-		old, new []TestOption
-	}{
-		{"WithMultiNode", []TestOption{WithMultiNode()}, []TestOption{WithL1(), WithFollower()}},
-		{"FollowerValidates", []TestOption{WithMultiNode(FollowerValidates())}, []TestOption{WithL1(), WithFollower(Validates())}},
-		{"FollowerSequences", []TestOption{WithMultiNode(FollowerSequences())}, []TestOption{WithL1(), WithFollower(Sequences())}},
-		{"FollowerExecutionClientOnly", []TestOption{WithMultiNode(FollowerExecutionClientOnly())}, []TestOption{WithL1(), WithFollower(ExecutionClientOnly())}},
-		{"WithValidation", []TestOption{WithValidation()}, []TestOption{WithSequencer(Validates())}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			old, repl := newBuilder(), newBuilder()
-			Compose(c.old...)(old)
-			Compose(c.new...)(repl)
-			if !reflect.DeepEqual(old.freeze(""), repl.freeze("")) || !reflect.DeepEqual(old.followers, repl.followers) {
-				t.Fatalf("%s builds %+v with followers %+v, want %+v with %+v", c.name, old.freeze(""), old.followers, repl.freeze(""), repl.followers)
-			}
-		})
-	}
-}
-
-func TestParentChainFaultsAddsTheParentChain(t *testing.T) {
+func TestParentChainRolesAddTheParentChain(t *testing.T) {
 	cases := []struct {
 		opt  TestOption
 		want Topology
 	}{
 		{WithSequencer(ParentChainFaults()), TopologyL1L2},
 		{WithFollower(ParentChainFaults()), TopologyMultiNode},
+		{WithFollower(ParentChainOnly()), TopologyMultiNode},
 	}
 	for _, c := range cases {
 		b := newBuilder()

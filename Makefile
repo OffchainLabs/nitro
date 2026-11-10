@@ -65,15 +65,15 @@ $(error Cannot read the Go version from go.mod)
 endif
 export GOTOOLCHAIN := $(go_toolchain)
 endif
-GOLANGCI_LINT_VERSION := v2.5.0
+GOLANGCI_LINT_VERSION := v2.15.0
 golangci_lint := target/bin/golangci-lint
 # The external geth builds with the repo's Go, as on CI's runners, rather than
 # whatever Go is installed, unless geth's go.mod requires a newer one.
 upstream_geth_toolchain ?= $(go_toolchain)+auto
-# External L1 fork presets, read from l1-forks.json — the single source
-# also feeding CI's fork matrix, the nightly pin-freshness check, and the
-# system-test harness. The file is an ordered list; its first entry is the
-# default preset. Each entry's geth pin is looked up by name in the
+# External L1 fork presets, read from l1-forks.json — also read by the
+# system-test harness and checked by CI, whose workflows name the presets they
+# run. The file is an ordered list; its first entry is the local default
+# preset. Each entry's geth pin is looked up by name in the
 # $(output_root)/bin/l1-%/geth pattern rule below. Amsterdam is the fork under
 # development and the preset CI runs; osaka stays for the parent-chain tests
 # that skip once the parent chain reaches Amsterdam.
@@ -254,6 +254,10 @@ push: lint test-go .make/fmt
 	@printf "%bdone building %s%b\n" $(color_pink) $$(expr $$(echo $? | wc -w) - 1) $(color_reset)
 	@printf "%bready for push!%b\n" $(color_pink) $(color_reset)
 
+.PHONY: pr-rust ## Check formatting, then run clippy and the Rust tests.
+pr-rust: lint-rust test-rust
+	@printf $(done)
+
 ##@ Build
 
 .PHONY: all ## Build primary artifacts and generated proofs.
@@ -329,6 +333,16 @@ fmt: format
 
 .PHONY: lint ## Run linters.
 lint: .make/lint
+	@printf $(done)
+
+.PHONY: fmt-rust ## Check Rust formatting.
+fmt-rust:
+	cargo +nightly fmt -- --check
+	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
+
+.PHONY: lint-rust ## Check formatting and run clippy on the whole workspace.
+lint-rust: fmt-rust
+	cargo clippy --workspace --all-targets -- -D warnings
 	@printf $(done)
 
 .PHONY: lint-fix ## Run linters and apply automatic fixes.
@@ -530,8 +544,8 @@ FORCE:
 # The rule always runs, because Cargo tracks arb-replay's dependencies and a hand-written list would miss some.
 $(mel_replay_wasm): $(DEP_PREDICATE) FORCE
 	mkdir -p `dirname $@`
-	cd nitro-reth && cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
-	cd nitro-reth && cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm ../$@.new
+	cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
+	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@.new
 	./scripts/remove_reference_types.sh $@.new
 	rm $@.new.wat
 	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
@@ -543,17 +557,17 @@ $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
 
 $(arbitrator_stylus_lib): $(DEP_PREDICATE) $(stylus_files)
 	mkdir -p `dirname $(arbitrator_stylus_lib)`
-	cargo build --profile $(CARGO_PROFILE) --lib -p stylus ${CARGOFLAGS}
+	cargo build --profile $(CARGO_PROFILE) --lib -p arb-stylus-native ${CARGOFLAGS}
 	install target/$(CARGO_PROFILE)/libstylus.a $@
 
 $(arbitrator_jit): $(DEP_PREDICATE) $(jit_files)
 	mkdir -p `dirname $(arbitrator_jit)`
-	cargo build --profile $(CARGO_PROFILE) -p jit ${CARGOFLAGS}
+	cargo build --profile $(CARGO_PROFILE) -p arb-jit ${CARGOFLAGS}
 	install target/$(CARGO_PROFILE)/jit $@
 
 $(validation_server): $(DEP_PREDICATE) $(validator_files)
 	mkdir -p `dirname $(validation_server)`
-	cargo build --profile $(CARGO_PROFILE) -p validator ${CARGOFLAGS}
+	cargo build --profile $(CARGO_PROFILE) -p arb-validator ${CARGOFLAGS}
 	install target/$(CARGO_PROFILE)/validator $@
 
 $(arbitrator_cases)/rust/$(wasm32_wasi)/%.wasm: $(arbitrator_cases)/rust/src/bin/%.rs $(arbitrator_cases)/rust/src/lib.rs $(arbitrator_cases)/rust/.cargo/config.toml
@@ -566,11 +580,11 @@ $(arbitrator_cases)/go/testcase.wasm: $(arbitrator_cases)/go/*.go .make/solgen
 $(arbitrator_generated_header): $(DEP_PREDICATE) $(stylus_files)
 	@echo creating ${PWD}/$(arbitrator_generated_header)
 	mkdir -p `dirname $(arbitrator_generated_header)`
-	cd crates/stylus && cbindgen --config cbindgen.toml --crate stylus --output ../../$(arbitrator_generated_header)
+	cd crates/stylus && cbindgen --config cbindgen.toml --crate arb-stylus-native --output ../../$(arbitrator_generated_header)
 	@touch -c $@ # cargo might decide to not rebuild the header
 
 $(output_latest)/wasi_stub.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,wasi-stub)
-	cargo build --release --target wasm32-unknown-unknown --config $(wasm_lib_cargo) --package wasi-stub
+	cargo build --release --target wasm32-unknown-unknown --config $(wasm_lib_cargo) --package arb-wasi-stub
 	install $(wasm32_unknown)/wasi_stub.wasm $@
 	./scripts/remove_reference_types.sh $@
 
@@ -613,41 +627,41 @@ $(output_latest)/soft-float.wasm: $(DEP_PREDICATE) \
 		--export wavm__f64_promote_f32
 
 $(output_latest)/host_io.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,host-io) $(wasm_lib_go_abi)
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package host-io
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-host-io
 	install $(wasm32_wasi)/host_io.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/user_host.wasm: $(DEP_PREDICATE) $(wasm_lib_user_host) $(rust_prover_files) $(output_latest)/forward_stub.wasm .make/machines
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package user-host
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-user-host
 	install $(wasm32_wasi)/user_host.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/program_exec.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,program-exec) $(rust_prover_files) .make/machines
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package program-exec
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-program-exec
 	install $(wasm32_wasi)/program_exec.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/user_test.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,user-test) $(rust_prover_files) .make/machines
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package user-test
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-user-test
 	install $(wasm32_wasi)/user_test.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/arbcompress.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,brotli) $(wasm_lib_go_abi)
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arbcompress
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-compress
 	install $(wasm32_wasi)/arbcompress.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/arbcrypto.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps) $(wasm_lib_go_abi)
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arbcrypto
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-crypto-wasm
 	install $(wasm32_wasi)/arbcrypto.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/forward.wasm: $(DEP_PREDICATE) $(wasm_lib_forward) .make/machines
-	cargo run --release --package forward -- --path $(forward_dir)/forward.wat
+	cargo run --release --package arb-forward -- --path $(forward_dir)/forward.wat
 	wat2wasm $(wasm_lib)/forward/forward.wat -o $@
 
 $(output_latest)/forward_stub.wasm: $(DEP_PREDICATE) $(wasm_lib_forward) .make/machines
-	cargo run --release --package forward -- --path $(forward_dir)/forward_stub.wat --stub
+	cargo run --release --package arb-forward -- --path $(forward_dir)/forward_stub.wat --stub
 	wat2wasm $(wasm_lib)/forward/forward_stub.wat -o $@
 
 $(output_latest)/machine.v2.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator_wasm_libs) $(replay_wasm)
@@ -788,8 +802,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 
 .make/fmt: $(DEP_PREDICATE) build-node-deps .make/yarndeps .make/golangci-lint-$(GOLANGCI_LINT_VERSION) $(ORDER_ONLY_PREDICATE) .make
 	$(golangci_lint) fmt
-	cargo +nightly fmt -- --check
-	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
+	$(MAKE) fmt-rust
 	forge fmt --root contracts-local
 	@touch $@
 
@@ -798,7 +811,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	@touch $@
 
 .make/test-rust: $(DEP_PREDICATE) wasm-ci-build $(ORDER_ONLY_PREDICATE) .make
-	cargo test --release
+	cargo test --workspace --release
 	@touch $@
 
 # Stale packages must not survive a regenerate.

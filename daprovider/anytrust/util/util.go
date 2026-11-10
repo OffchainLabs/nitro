@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -403,7 +404,11 @@ func (keyset *DataAvailabilityKeyset) Serialize(wr io.Writer) error {
 	}
 	for _, pk := range keyset.PubKeys {
 		pkBuf := blsSignatures.PublicKeyToBytes(pk)
-		buf := []byte{byte(len(pkBuf) / 256), byte(len(pkBuf) % 256)}
+		pkLen := len(pkBuf)
+		if pkLen > math.MaxUint16 {
+			return fmt.Errorf("serialized public key is %d bytes, but a keyset can encode at most %d bytes per key", pkLen, math.MaxUint16)
+		}
+		buf := binary.BigEndian.AppendUint16(nil, uint16(pkLen))
 		_, err := wr.Write(append(buf, pkBuf...))
 		if err != nil {
 			return err

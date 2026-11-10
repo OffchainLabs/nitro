@@ -721,7 +721,6 @@ fn activate_and_compile(wasm: &[u8], stylus_version: u16) -> Result<(arbutil::By
         PAGE_LIMIT,
         false,
         &mut gas,
-        0,
     )?;
     let asm = stylus::native::compile(wasm, stylus_version, false, Target::default(), true, None)?;
     Ok(((*module.hash()).into(), asm))
@@ -850,7 +849,6 @@ fn activate_through_loaded_user_host() -> Result<()> {
         PAGE_LIMIT,
         false,
         &mut native_gas,
-        0,
     )?;
 
     const CODEHASH: u32 = 0x100;

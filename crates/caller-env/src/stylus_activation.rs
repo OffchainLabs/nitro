@@ -87,7 +87,6 @@ pub fn activate_v2<M: MemAccess>(
         page_limit,
         debug,
         gas_left,
-        0,
     ) {
         Ok((module, data)) => {
             mem.write_u64(gas_ptr, *gas_left);

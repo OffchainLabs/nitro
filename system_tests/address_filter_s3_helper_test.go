@@ -40,10 +40,6 @@ func setupFakeS3AddressFilterWithScheme(t *testing.T, builder *NodeBuilder, sche
 	return setupFakeS3AddressFilterForConfig(t, builder.execConfig, scheme, 1)
 }
 
-func setupFakeS3AddressFilterMultiFile(t *testing.T, builder *NodeBuilder, numFiles int) *fakeS3AddressFilter {
-	return setupFakeS3AddressFilterForConfig(t, builder.execConfig, addressfilter.HashingSchemeRawBytesInput, numFiles)
-}
-
 func setupFakeS3AddressFilterForConfig(t *testing.T, execConfig *gethexec.Config, scheme addressfilter.HashingScheme, numFiles int) *fakeS3AddressFilter {
 	t.Helper()
 	const bucket = "addressfilter-test"

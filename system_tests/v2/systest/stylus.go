@@ -99,3 +99,13 @@ func (h *L2Handle) ActivateWasmTx(from string, program common.Address) *types.Tr
 	h.e.Require(err, "activate Stylus program %v", program)
 	return tx
 }
+
+// AllowActivation makes account a Stylus activator on ArbOS 70 and later.
+func (h *L2Handle) AllowActivation(account common.Address) {
+	h.e.t.Helper()
+	if h.ArbOSVersion() < params.ArbosVersion_70 {
+		return
+	}
+	owner := h.TransactOpts("Owner")
+	h.Succeeds(Bind(h, precompilesgen.NewArbOwner, types.ArbOwnerAddress).AddWasmActivator(&owner, account))
+}

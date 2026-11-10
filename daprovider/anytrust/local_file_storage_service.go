@@ -117,10 +117,10 @@ func (s *LocalFileStorageService) GetByHash(ctx context.Context, key common.Hash
 	legacyBatchPath := s.legacyLayout.batchPath(key)
 	batchPath := s.layout.batchPath(key)
 
-	data, err := os.ReadFile(batchPath)
+	data, err := os.ReadFile(batchPath) // #nosec G703 -- the storage layout builds this path from a batch hash
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			data, err = os.ReadFile(legacyBatchPath)
+			data, err = os.ReadFile(legacyBatchPath) // #nosec G703 -- the storage layout builds this path from a batch hash
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					return nil, ErrNotFound
@@ -156,7 +156,7 @@ func (s *LocalFileStorageService) Put(ctx context.Context, data []byte, expiry u
 		batchPath = s.legacyLayout.batchPath(key)
 	}
 
-	err := os.MkdirAll(path.Dir(batchPath), 0o700)
+	err := os.MkdirAll(path.Dir(batchPath), 0o700) // #nosec G703 -- the storage layout builds this path from a batch hash
 	if err != nil {
 		return fmt.Errorf("failed to create directory %s: %w", path.Dir(batchPath), err)
 	}
@@ -170,7 +170,7 @@ func (s *LocalFileStorageService) Put(ctx context.Context, data []byte, expiry u
 	defer func() {
 		_ = f.Close()
 		if !renamed {
-			if err := os.Remove(f.Name()); err != nil {
+			if err := os.Remove(f.Name()); err != nil { // #nosec G703 -- os.CreateTemp made this file in the batch's directory
 				log.Error("Couldn't clean up temporary file", "file", f.Name())
 			}
 		}
@@ -202,10 +202,10 @@ func (s *LocalFileStorageService) Put(ctx context.Context, data []byte, expiry u
 		}
 	}
 
-	_, err = os.Stat(batchPath)
+	_, err = os.Stat(batchPath) // #nosec G703 -- the storage layout builds this path from a batch hash
 	if err != nil {
 		if os.IsNotExist(err) {
-			if err = os.Rename(f.Name(), batchPath); err != nil {
+			if err = os.Rename(f.Name(), batchPath); err != nil { // #nosec G703 -- both paths are in the batch's layout directory
 				return err
 			}
 			renamed = true
@@ -335,7 +335,7 @@ func syncDir(dirPath, rootDir string) error {
 	dirPath = filepath.Clean(dirPath)
 	rootDir = filepath.Clean(rootDir)
 	for {
-		d, err := os.Open(dirPath)
+		d, err := os.Open(dirPath) // #nosec G703 -- callers pass layout directories under the data directory
 		if err != nil {
 			return err
 		}
@@ -387,12 +387,12 @@ func copyFile(new, orig string) error {
 
 // Creates a hard link at new, to orig, making any directories needed in the new link's path.
 func createHardLink(orig, new string) error {
-	err := os.MkdirAll(path.Dir(new), 0o700)
+	err := os.MkdirAll(path.Dir(new), 0o700) // #nosec G703 -- the storage layout builds this path from a batch hash
 	if err != nil {
 		return err
 	}
 
-	info, err := os.Stat(new)
+	info, err := os.Stat(new) // #nosec G703 -- the storage layout builds this path from a batch hash
 	if err != nil {
 		if os.IsNotExist(err) {
 			err = os.Link(orig, new)

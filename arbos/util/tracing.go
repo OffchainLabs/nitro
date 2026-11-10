@@ -268,6 +268,10 @@ func (info *TracingInfo) CaptureEVMTraceForHostio(name string, args, outs []byte
 			return
 		}
 		numTopics := int(binary.BigEndian.Uint32(args[:4]))
+		if numTopics > 4 {
+			log.Warn("tracing: too many topics for emit_log", "numTopics", numTopics)
+			return
+		}
 		dataOffset := 4 + 32*numTopics
 		if !checkArgs(dataOffset) {
 			return

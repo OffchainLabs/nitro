@@ -35,15 +35,14 @@ func init() {
 	systest.Test(testRunTransactionFeedDynamicFeeTx, withTransactionFeed())
 	systest.Test(testRunTransactionFeedEffectiveGasPriceWithTips, withTransactionFeed(), withPGA)
 	// Another scenario's slow eviction would raise the same process-wide counter and hide a missed one.
-	// Pinning the scheme keeps the exclusive run to one matrix cell.
 	systest.Test(testRunTransactionFeedSlowConsumerEviction, systest.WithExclusive(),
-		systest.WithStateScheme(systest.StateSchemeHash), withTransactionFeed(func(c *transactionfeed.ServerConfig) {
+		withTransactionFeed(func(c *transactionfeed.ServerConfig) {
 			c.ClientBuf = 4
 			// An hour-long write timeout keeps the stalled client's writer blocked until slow eviction.
 			c.WriteTimeout = time.Hour
 		}))
 	systest.Test(testRunTransactionFeedAbruptDisconnect, withTransactionFeed())
-	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed())
+	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed(), systest.WithoutExternalFollower())
 	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1())
 	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed())
 	systest.Test(testRunTransactionFeedInactiveSequencer, withTransactionFeed(), systest.WithRPCEndpoints(),

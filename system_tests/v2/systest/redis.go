@@ -27,8 +27,8 @@ type Redis struct {
 }
 
 // StartRedis starts a Redis instance for one run and closes it after the nodes
-// stop. Call it from a PreBuild's start, where PreBuildEnv.NodeConfig can put
-// URL into node config.
+// stop. Call it from a PreBuild's start, and put URL into node config with a
+// WithNodeConfig hook that reads the PreBuild's result.
 //
 // Under --test_redis, the instance is a database of that server, flushed when
 // acquired. The database the flag names is left to v1's tests. A run waits for

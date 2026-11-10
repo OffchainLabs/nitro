@@ -1,5 +1,5 @@
 [package]
-name = "validator"
+name = "arb-validator"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -9,8 +9,12 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "validator"
+path = "src/main.rs"
+
 [dependencies]
-alloy-rpc-types-engine = { workspace = true }
+alloy-rpc-types-engine = { workspace = true, default-features = true, features = ["jwt-aws-lc-rs"] }
 anyhow = { workspace = true }
 arbutil = { workspace = true }
 axum = { workspace = true }

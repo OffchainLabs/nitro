@@ -140,12 +140,12 @@ func testRunStorageInkCost(env *systest.Env) {
 	const store, load = "storage_flush_cache", "storage_load_bytes32"
 	slot := testhelpers.RandomHash()
 	storeUnflushed := func(args []byte, value common.Hash) []byte {
-		return multicallAppendStore(args, slot, value, false, true)
+		return systest.MulticallAppendStore(args, slot, value, false, true)
 	}
 	storeFlushed := func(args []byte, value common.Hash) []byte {
-		return multicallAppendStore(args, slot, value, false, false)
+		return systest.MulticallAppendStore(args, slot, value, false, false)
 	}
-	loadSlot := func(args []byte) []byte { return multicallAppendLoad(args, slot, false) }
+	loadSlot := func(args []byte) []byte { return systest.MulticallAppendLoad(args, slot, false) }
 
 	for _, tc := range []struct {
 		name        string
@@ -153,16 +153,16 @@ func testRunStorageInkCost(env *systest.Env) {
 		args        []byte
 		expectedInk []uint64
 	}{
-		{"initialWrite", store, storeUnflushed(multicallEmptyArgs(), testhelpers.RandomHash()), []uint64{221068073}},
-		{"readOnce", load, loadSlot(multicallEmptyArgs()), []uint64{21068480}},
-		{"readTwice", load, loadSlot(loadSlot(multicallEmptyArgs())), []uint64{21068480, 18480}},
-		{"readTwiceWithFlushBetween", load, loadSlot(storeFlushed(loadSlot(multicallEmptyArgs()), testhelpers.RandomHash())), []uint64{21068480, 18480}},
-		{"readTwiceWithClearBetween", load, loadSlot(multicallAppendClearCache(loadSlot(multicallEmptyArgs()))), []uint64{21068480, 1068480}},
-		{"writeNonZeroedSlot", store, storeUnflushed(multicallEmptyArgs(), testhelpers.RandomHash()), []uint64{50068073}},
-		{"writeTwiceWithFlushBetween", store, storeUnflushed(storeFlushed(multicallEmptyArgs(), testhelpers.RandomHash()), testhelpers.RandomHash()), []uint64{50068073, 1068073}},
-		{"writeTwiceWithoutFlushBetween", store, storeUnflushed(storeUnflushed(multicallEmptyArgs(), testhelpers.RandomHash()), testhelpers.RandomHash()), []uint64{50068073}},
-		{"writeZeroToNonZeroedSlot", store, storeUnflushed(multicallEmptyArgs(), common.Hash{}), []uint64{50068073}},
-		{"readZero", load, loadSlot(multicallEmptyArgs()), []uint64{21068480}},
+		{"initialWrite", store, storeUnflushed(systest.MulticallEmptyArgs(), testhelpers.RandomHash()), []uint64{221068073}},
+		{"readOnce", load, loadSlot(systest.MulticallEmptyArgs()), []uint64{21068480}},
+		{"readTwice", load, loadSlot(loadSlot(systest.MulticallEmptyArgs())), []uint64{21068480, 18480}},
+		{"readTwiceWithFlushBetween", load, loadSlot(storeFlushed(loadSlot(systest.MulticallEmptyArgs()), testhelpers.RandomHash())), []uint64{21068480, 18480}},
+		{"readTwiceWithClearBetween", load, loadSlot(systest.MulticallAppendClearCache(loadSlot(systest.MulticallEmptyArgs()))), []uint64{21068480, 1068480}},
+		{"writeNonZeroedSlot", store, storeUnflushed(systest.MulticallEmptyArgs(), testhelpers.RandomHash()), []uint64{50068073}},
+		{"writeTwiceWithFlushBetween", store, storeUnflushed(storeFlushed(systest.MulticallEmptyArgs(), testhelpers.RandomHash()), testhelpers.RandomHash()), []uint64{50068073, 1068073}},
+		{"writeTwiceWithoutFlushBetween", store, storeUnflushed(storeUnflushed(systest.MulticallEmptyArgs(), testhelpers.RandomHash()), testhelpers.RandomHash()), []uint64{50068073}},
+		{"writeZeroToNonZeroedSlot", store, storeUnflushed(systest.MulticallEmptyArgs(), common.Hash{}), []uint64{50068073}},
+		{"readZero", load, loadSlot(systest.MulticallEmptyArgs()), []uint64{21068480}},
 	} {
 		requireHostioInk(env, multicall, tc.hostio, tc.name, tc.args, nil, tc.expectedInk...)
 	}
@@ -205,7 +205,7 @@ func testRunReturnDataInkUsage(env *systest.Env) {
 		{1000, 102153},
 		{10000, 372153},
 	} {
-		args := argsForMulticall(vm.CALL, writeArgs, nil, testhelpers.RandomSlice(tc.dataSize))
+		args := systest.ArgsForMulticall(vm.CALL, writeArgs, nil, testhelpers.RandomSlice(tc.dataSize))
 		requireHostioInk(env, multicall, "read_return_data", fmt.Sprintf("read_return_data_%d", tc.dataSize), args, nil, tc.expectedInk)
 	}
 }
@@ -225,14 +225,14 @@ func testRunCallInkUsage(env *systest.Env) {
 		{"delegate_call_contract", vm.DELEGATECALL},
 		{"static_call_contract", vm.STATICCALL},
 	} {
-		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/burnGas", argsForMulticall(tc.opcode, types.ArbosTestAddress, nil, burnData), nil, 1146395)
-		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/evmContract", argsForMulticall(tc.opcode, evmHostioTest, nil, msgValue), nil, 28325955)
+		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/burnGas", systest.ArgsForMulticall(tc.opcode, types.ArbosTestAddress, nil, burnData), nil, 1146395)
+		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/evmContract", systest.ArgsForMulticall(tc.opcode, evmHostioTest, nil, msgValue), nil, 28325955)
 		// Under Wasmer 7 the caller opens one page, so write-args' one-page footprint stays
 		// inside the two free pages and pays no page charge.
-		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/stylusContract", argsForMulticall(tc.opcode, writeArgs, nil, msgValue), nil, 118475955)
+		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/stylusContract", systest.ArgsForMulticall(tc.opcode, writeArgs, nil, msgValue), nil, 118475955)
 	}
 	value := big.NewInt(1000)
-	requireHostioInk(env, multicall, "call_contract", "call_contract/evmContractWithValue", argsForMulticall(vm.CALL, evmHostioTest, value, msgValue), value, 118325955)
+	requireHostioInk(env, multicall, "call_contract", "call_contract/evmContractWithValue", systest.ArgsForMulticall(vm.CALL, evmHostioTest, value, msgValue), value, 118325955)
 }
 
 func testRunCreateInkUsage(env *systest.Env) {

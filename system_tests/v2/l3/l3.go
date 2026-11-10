@@ -30,4 +30,5 @@ func testRunSimpleL3(env *systest.Env) {
 	follower := env.L3Followers[0]
 	follower.WaitForReceipt(tx.Hash())
 	env.EqualBig(amount, follower.BalanceAt(user2), "L3 follower balance")
+	env.WaitForFollowersSync()
 }

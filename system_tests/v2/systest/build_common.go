@@ -29,6 +29,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -56,80 +57,75 @@ import (
 // overrides bundles the mutators and node specs carried schedule→buildNode. Each
 // slice runs in registration order.
 type overrides struct {
-	NodeConfig   []func(*NodeConfig, *Env)
-	Sequencer    nodeSpec
-	InitData     []func(*arbtest.BlockchainTestInfo)
-	ChainConfig  []func(*params.ChainConfig)
-	RollupConfig []func(*rollupgen.Config)
-	Followers    []nodeSpec
-	L3Followers  []nodeSpec
-	preBuilds    []preBuilder
-	// preBuilt holds what each of preBuilds returned.
-	preBuilt    map[any]any
-	coordinator *coordinatorSpec
+	NodeConfig     []func(*NodeConfig, *Env)
+	Sequencer      nodeSpec
+	InitData       []func(*arbtest.BlockchainTestInfo)
+	ChainConfig    []func(*params.ChainConfig)
+	RollupConfig   []func(*rollupgen.Config)
+	L3RollupConfig []func(*rollupgen.Config)
+	Followers      []nodeSpec
+	L3Followers    []nodeSpec
+	preBuilds      []preBuilder
+	coordinator    *coordinatorSpec
 }
 
-// buildNode constructs the node layout selected by e.Spec.Topology and e.Spec.L3
-// into e and returns a cleanup the runner owns.
-func buildNode(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
+// buildNode builds the run's nodes into `e` and returns a cleanup that the runner owns.
+func buildNode(t *testing.T, ctx context.Context, e *Env, o overrides) func() {
 	t.Helper()
-	cleanup := buildTopology(t, ctx, e, overrides)
-	if e.Spec.L3 {
-		cleanup = buildL3(t, ctx, overrides, e, cleanup)
-	}
-	return cleanup
+	r := &buildRun{t: t, ctx: ctx, e: e, o: o, chainConfig: chainConfigFor(t, e.Spec, o)}
+	return runPlan(r, planFor(e.Spec, o))
 }
 
-func buildTopology(t *testing.T, ctx context.Context, e *Env, overrides overrides) func() {
-	t.Helper()
-	switch e.Spec.Topology {
-	case TopologyL2Only:
-		return buildL2Node(t, ctx, e, &overrides)
-	case TopologyL1L2:
-		return buildL1L2Node(t, ctx, e, &overrides)
-	case TopologyMultiNode:
-		return buildMultiNodeStack(t, ctx, e, overrides)
-	default:
-		t.Fatalf("systest: unknown topology %d", e.Spec.Topology)
-		return nil
-	}
+// prepareL2 creates the L2 accounts, then starts the pre-builds, which read them.
+func prepareL2(r *buildRun) {
+	r.t.Helper()
+	r.l2Info = newL2Info(r.t, r.chainConfig, r.o.InitData)
+	r.e.startPreBuilds(r.ctx, r.o.preBuilds, r.l2Info)
 }
 
-// buildL2Node spins up the sequencer of a test with no parent chain. overrides gains
-// the pre-builds' config mutators, which the followers apply too.
-func buildL2Node(t *testing.T, ctx context.Context, e *Env, overrides *overrides) func() {
+// buildSequencer starts `env.L2`, wired to the parent chain when the run has one.
+func buildSequencer(r *buildRun) {
+	t, ctx, e := r.t, r.ctx, r.e
 	t.Helper()
 	spec := e.Spec
 
-	rb := rollbackGuard{e: e}
-	defer rb.run()
-
-	chainConfig := chainConfigFor(t, spec, *overrides)
-	l2Info := newL2Info(t, chainConfig, overrides.InitData)
-	*overrides = e.startPreBuilds(ctx, *overrides, l2Info)
-	if overrides.coordinator != nil {
-		overrides.coordinator.writePriorities(e, coordinatorMembers(*overrides))
+	newBase := arbnode.ConfigDefaultL2Test
+	var rollup *chaininfo.RollupAddresses
+	if r.l1 != nil {
+		newBase, rollup = arbnode.ConfigDefaultL1Test, e.L1.rollup
 	}
-	cfg, addressFilter := configureSequencer(t, e, spec, *overrides, arbnode.ConfigDefaultL2Test(), nil)
-	h := &L2Handle{
-		ChainHandle:   ChainHandle{Info: l2Info, e: e, name: "l2"},
-		addressFilter: addressFilter,
-		boot: &nodeBoot{
-			t: t, ctx: ctx,
-			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig, arbOSInit: spec.arbOSInit,
-			initData: l2Info.ArbInitData, wasmRoot: moduleRootFor(t, spec),
-		},
+	cfg, addressFilter := configureSequencer(t, e, spec, r.o, newBase(), rollup)
+	boot := &nodeBoot{
+		t: t, ctx: ctx,
+		nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: r.chainConfig, arbOSInit: spec.arbOSInit,
+		initData:         r.l2Info.ArbInitData,
+		trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
+	}
+	if r.l1 == nil {
+		boot.wasmRoot = moduleRootFor(t, spec)
+	} else {
+		// v1's `BuildL1` sets this too. The batch poster's gas-delta probe is
+		// unreliable on Amsterdam.
+		if r.l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
+			cfg.Node.BatchPoster.ParentChainEip7623 = "yes"
+		}
+		boot.initMsg, boot.l1Client, boot.addresses, boot.blobReader, boot.wasmRoot = r.initMsg, r.l1.client, cfg.Rollup, r.l1.blobReader, r.wasmRoot
+		boot.posterTxOpts, boot.dataSigner = sequencerCredentials(ctx, r.l1.info)
+		if r.o.Sequencer.stakes {
+			boot.validatorTxOpts = stakerTxOpts(ctx, r.l1.info, 0)
+		}
+	}
+	h := &L2Handle{ChainHandle: ChainHandle{Info: r.l2Info, e: e, name: "l2"}, addressFilter: addressFilter, boot: boot}
+	if r.o.Sequencer.parentChainFaults {
+		h.boot.injectParentChainFaults()
 	}
 	bootNode(h)
-	rb.stage(h.stopNode)
-	if overrides.coordinator != nil {
+	r.onStop(h.stopNode)
+	if r.o.coordinator != nil {
 		e.WaitForChosenSequencer(h)
 	}
-	becomeChainOwner(t, ctx, spec, h.Client, h.Info)
+	becomeChainOwner(t, ctx, spec, r.chainConfig, h.Client, h.Info)
 	e.L2 = h
-
-	rb.commit()
-	return h.stopNode
 }
 
 // nodeBoot is everything bootNode needs to start an L2 node, kept on the handle
@@ -160,6 +156,11 @@ type nodeBoot struct {
 	execClientOnly  bool
 	// faults is nil unless the node declared ParentChainFaults.
 	faults *ParentChainFaultInjector
+	// fatals is nil unless the node declared `ExpectsFatal`.
+	fatals *expectedFatals
+
+	trieNoAsyncFlush    bool
+	noHistoryIndexDelay bool
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
@@ -171,14 +172,19 @@ func bootNode(h *L2Handle) {
 	rb := rollbackGuard{e: h.e}
 	defer rb.run()
 	applyRPCFlag(b.execCfg, b.nodeCfg, b.stackCfg)
+	if b.fatals != nil {
+		// A restarted node's `WaitForFatal` waits for a fatal of its own.
+		b.fatals = newExpectedFatals()
+	}
 	matchAnyTrustWriter(h.e.Spec, b.nodeCfg)
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
 	// watcher suppress shutdown's context errors as it does at teardown.
 	ctx, cancel := context.WithCancel(b.ctx)
 	rb.stage(cancel)
+	cacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&b.execCfg.Caching, b.trieNoAsyncFlush, b.noHistoryIndexDelay)
 	stack, executionDB, consensusDB, blockchain := createBlockChain(
-		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, b.initMsg, b.arbOSInit, &b.initData)
+		t, h.e, h.name, b.chainCfg, b.stackCfg, b.execCfg, cacheConfig, b.initMsg, b.arbOSInit, &b.initData)
 	rb.stage(func() { cancel(); blockchain.Stop(); closeStack(h.name, stack) })
 
 	var parentChain *parent.ParentChain
@@ -217,9 +223,7 @@ func chainConfigForSpec(spec Spec) *params.ChainConfig {
 // stackConfigForSpec builds the L2 geth stack config for a spec.
 func stackConfigForSpec(t *testing.T, spec Spec) *node.Config {
 	cfg := testhelpers.CreateStackConfigForTest(t.TempDir())
-	if spec.DBEngine.IsSome() {
-		cfg.DBEngine = string(spec.DBEngine.Unwrap())
-	}
+	cfg.DBEngine = string(spec.DBEngine.UnwrapOr(DBEngineInMemory))
 	// When the spec opts in, enable HTTP + WS endpoints on auto-assigned ports
 	// so tests can dial them via L2Handle.HTTPClient / WSClient. overrides can override.
 	if spec.ExposeRPC {
@@ -257,6 +261,9 @@ func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaini
 func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	c := newNodeConfig(t, spec, base, rollup)
+	if spec.L3 {
+		c.Stack.HTTPHost = "127.0.0.1"
+	}
 	var addressFilter gofakes3.Backend
 	if o.Sequencer.addressFilter {
 		addressFilter = newAddressFilter(t, c.Exec)
@@ -269,7 +276,7 @@ func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Conf
 	if o.Sequencer.stakes {
 		enableStaker(c, spec, "l2", 0)
 	}
-	if spec.FollowerExec != "" || (!spec.parentChain && len(o.Followers) > 0) {
+	if externalFollowerReadsFeed(spec, o.Followers) || (!spec.parentChain && len(o.Followers) > 0) {
 		// The external follower verifies block hashes against this feed, and
 		// a follower without a parent chain has no other source.
 		c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
@@ -287,11 +294,11 @@ func configureSequencer(t *testing.T, e *Env, spec Spec, o overrides, base *arbn
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "validation requested but no wasm machines found")
 	}
 	c, addressFilter := newSequencerConfig(t, spec, o, base, rollup, valnodeURL)
-	if err := applyHooks(c, e, "l2", sequencerPins(spec, o.Sequencer), o.NodeConfig, o.Sequencer.config); err != nil {
+	if err := applyHooks(c, e, "l2", sequencerPins(spec, o), o.NodeConfig, o.Sequencer.config); err != nil {
 		t.Fatal(err)
 	}
 	if o.coordinator != nil {
-		o.coordinator.join(e, c.Node, "l2")
+		o.coordinator.join(e, c, "l2")
 	}
 	return c, addressFilter
 }
@@ -323,6 +330,7 @@ func createBlockChain(
 	chainConfig *params.ChainConfig,
 	stackCfg *node.Config,
 	execCfg *gethexec.Config,
+	cacheConfig *core.BlockChainConfig,
 	initMsg *arbostypes.ParsedInitMessage,
 	arbOSInit *params.ArbOSInit,
 	initData *statetransfer.ArbosInitializationInfo,
@@ -360,9 +368,8 @@ func createBlockChain(
 	}
 
 	initReader := statetransfer.NewMemoryInitDataReader(initData)
-	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execCfg.Caching, false, false)
 	blockchain, err := gethexec.WriteOrTestBlockChain(
-		executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
+		executionDB, cacheConfig, initReader, chainConfig, arbOSInit, liveTracer(t, execCfg), initMsg,
 		&gethexec.ConfigDefault.TxIndexer, 0)
 	if err != nil {
 		t.Fatalf("WriteOrTestBlockChain: %v", err)
@@ -480,11 +487,22 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 		for len(fatalCh) > 0 {
 			t.Logf("%s fatal during InitAndStart: %v", h.name, <-fatalCh)
 		}
+		if h.boot.fatals != nil {
+			// The inbox reader's fatal can fail the start, which has already stopped both nodes, so
+			// the fatal is recorded for `WaitForFatal` instead of failing the test.
+			h.boot.fatals.record(err)
+			cancel()
+			return
+		}
 		t.Fatalf("%s InitAndStart: %v", h.name, err)
 	}
 	// Start the fatal watcher as soon as the nodes run, so a fatal during client
 	// setup or becomeChainOwner is reported rather than buffered then possibly lost.
-	stopWatcher := startFatalWatcher(ctx, h.e, fatalCh)
+	onFatal := h.e.reportFatal
+	if h.boot.fatals != nil {
+		onFatal = h.boot.fatals.record
+	}
+	stopWatcher := startFatalWatcher(ctx, fatalCh, onFatal)
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
@@ -525,8 +543,9 @@ func nodeClients(t *testing.T, stack *node.Node, rpc bool) (client, httpClient, 
 }
 
 // becomeChainOwner makes the Owner account a chain owner — required by most
-// tests. No-op when the spec opts out via WithoutChainOwner.
-func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethclient.Client, l2Info *arbtest.BlockchainTestInfo) {
+// tests. From ArbOS 70 it also makes Owner a Stylus activator. No-op when the
+// spec opts out via WithoutChainOwner.
+func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, chainConfig *params.ChainConfig, client *ethclient.Client, l2Info *arbtest.BlockchainTestInfo) {
 	t.Helper()
 	if spec.SkipChainOwner {
 		return
@@ -539,6 +558,20 @@ func becomeChainOwner(t *testing.T, ctx context.Context, spec Spec, client *ethc
 	tx, err := arbDebug.BecomeChainOwner(&debugAuth)
 	if err != nil {
 		t.Fatalf("BecomeChainOwner: %v", err)
+	}
+	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
+		t.Fatal(err)
+	}
+	if chainConfig.ArbitrumChainParams.InitialArbOSVersion < params.ArbosVersion_70 {
+		return
+	}
+	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, client)
+	if err != nil {
+		t.Fatalf("NewArbOwner: %v", err)
+	}
+	tx, err = arbOwner.AddWasmActivator(&debugAuth, debugAuth.From)
+	if err != nil {
+		t.Fatalf("AddWasmActivator: %v", err)
 	}
 	if _, err := ensureTxSucceeded(ctx, client, tx); err != nil {
 		t.Fatal(err)
@@ -579,21 +612,21 @@ func closeStack(name string, stack *node.Node) {
 }
 
 // startFatalWatcher drains consensus-node fatals on a goroutine until the
-// returned stopper is called.
-func startFatalWatcher(ctx context.Context, e *Env, fatalCh <-chan error) func() {
+// returned stopper is called, passing each to `onFatal`.
+func startFatalWatcher(ctx context.Context, fatalCh <-chan error, onFatal func(error)) func() {
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go watchFatalChan(ctx, e, done, fatalCh, &wg)
+	go watchFatalChan(ctx, done, fatalCh, onFatal, &wg)
 	return func() {
 		close(done)
 		wg.Wait()
 	}
 }
 
-// watchFatalChan fails the test on consensus-node fatals and cancels e.Ctx
-// so scenario waits stop. Exits after done is closed and ch is drained.
-func watchFatalChan(ctx context.Context, e *Env, done <-chan struct{}, ch <-chan error, wg *sync.WaitGroup) {
+// watchFatalChan passes consensus-node fatals to `onFatal`. Exits after `done` is
+// closed and `ch` is drained.
+func watchFatalChan(ctx context.Context, done <-chan struct{}, ch <-chan error, onFatal func(error), wg *sync.WaitGroup) {
 	defer wg.Done()
 	report := func(err error) {
 		// Suppress ctx errors only during teardown (ctx done); a fatal wrapping a
@@ -601,7 +634,7 @@ func watchFatalChan(ctx context.Context, e *Env, done <-chan struct{}, ch <-chan
 		if suppressedAtShutdown(ctx, err) {
 			return
 		}
-		e.reportFatal(err)
+		onFatal(err)
 	}
 	for {
 		select {

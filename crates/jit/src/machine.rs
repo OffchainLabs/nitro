@@ -434,14 +434,12 @@ fn prepare_env_from_files(env: &mut WasmEnv, input: &LocalInput) -> Result<()> {
         ..Default::default()
     };
 
-    let mut inbox_position = input.old_state.inbox_position;
     let mut delayed_position = input.delayed_inbox_position;
 
-    for path in &input.inbox {
+    for (inbox_position, path) in (input.old_state.inbox_position..).zip(&input.inbox) {
         let mut msg = vec![];
         File::open(path)?.read_to_end(&mut msg)?;
         vi.sequencer_messages.insert(inbox_position, msg);
-        inbox_position += 1;
     }
     for path in &input.delayed_inbox {
         let mut msg = vec![];

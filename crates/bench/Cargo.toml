@@ -1,5 +1,5 @@
 [package]
-name = "bench"
+name = "arb-prover-bench"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true

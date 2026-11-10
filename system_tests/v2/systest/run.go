@@ -117,7 +117,7 @@ func RunPackage(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("IDE entry point: covered by TestRunner on CI")
 	}
-	sp := scheduleParams{AllCategories: true, DefaultStateScheme: envDefaultScheme()}
+	sp := scheduleParams{AllCategories: true}
 	runPackage(t, callerPackage(), schedule(sp), runOne)
 }
 
@@ -433,7 +433,7 @@ func goroutineStack(stacks []byte, id uint64) string {
 }
 
 // runCheck runs h in its own goroutine, so a failed assertion's Goexit ends only h.
-func runCheck(t testing.TB, env *Env, h Hook) {
+func runCheck(t testing.TB, env *Env, h checkFunc) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

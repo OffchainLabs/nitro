@@ -15,9 +15,6 @@ jobs:
     name: cargo deny & audit
     runs-on: ocl-8cpu-32ram
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/nitro-reth-setup
@@ -30,5 +27,6 @@ jobs:
       # Advisories are checked separately below via cargo audit, so this
       # only runs the categories cargo-deny uniquely covers.
       - run: cargo deny check bans licenses sources
-      # The ignore list lives in nitro-reth/.cargo/audit.toml.
+      # cargo audit reads its ignore list only from .cargo/audit.toml in the working
+      # directory. It scans the whole lockfile, Nitro crates included.
       - run: cargo audit

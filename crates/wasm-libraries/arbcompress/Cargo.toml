@@ -1,5 +1,5 @@
 [package]
-name = "arbcompress"
+name = "arb-compress"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -10,10 +10,11 @@ repository.workspace = true
 rust-version.workspace = true
 
 [lib]
+name = "arbcompress"
 path = "lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-brotli = { workspace = true }
+brotli = { workspace = true, default-features = true }
 caller-env = { workspace = true, features = ["brotli", "static_caller"] }
 paste =  { workspace = true }

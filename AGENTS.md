@@ -1,6 +1,8 @@
 # AGENTS.md
 
-Guidance for coding agents working in this repository.
+Guidance for coding agents working in this repository. Names, comments, and module layout follow the style rules:
+
+@STYLE.md
 
 ## Common pitfalls
 
@@ -19,7 +21,7 @@ Guidance for coding agents working in this repository.
 
 Every PR adds one new file to `changelog/`, named `<author>-<issue-or-slug>.md`. Never edit an existing fragment.
 
-Exception: a PR that only touches Nitro Reth (`nitro-reth/` and its workflows) needs no fragment. It is not released yet, and CI skips the check.
+Exception: a PR that only touches Nitro Reth (its crates, binaries, genesis files, docs, workflows, and dependencies no Nitro crate uses) needs no fragment. It is not released yet, and CI skips the check.
 
 ```
 ### <Section>

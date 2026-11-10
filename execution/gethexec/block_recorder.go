@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"testing"
 
 	"github.com/spf13/pflag"
 
@@ -331,7 +330,7 @@ func (r *BlockRecorder) preparedTrimBeyond(hdr *types.Header) {
 	}
 }
 
-func (r *BlockRecorder) TrimAllPrepared(t *testing.T) {
+func (r *BlockRecorder) TrimAllPrepared() {
 	r.preparedAddTrim(nil, 0)
 }
 
