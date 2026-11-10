@@ -4,12 +4,15 @@ mod common;
 
 use alloy_evm::precompiles::DynPrecompile;
 use alloy_primitives::{Address, B256, U256, address};
+use arb_chainspec::arbos_version::{ARBOS_VERSION_61, ARBOS_VERSION_70};
 use arb_precompiles::create_arbowner_precompile;
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
     layout::{
-        CHAIN_OWNER_SUBSPACE, L2_PRICING_SUBSPACE, ROOT_STORAGE_KEY, derive_subspace_key,
-        map_slot_b256, root_slot, subspace_slot,
+        CHAIN_OWNER_SUBSPACE, L2_PRICING_SUBSPACE, PROGRAMS_SUBSPACE, ROOT_STORAGE_KEY,
+        VERSION_OFFSET, derive_subspace_key, map_slot, map_slot_b256,
+        programs::{ACTIVATORS_KEY, DEACTIVATORS_KEY},
+        root_slot, subspace_slot,
     },
 };
 use arbos::{
@@ -17,6 +20,8 @@ use arbos::{
     l2_pricing::SPEED_LIMIT_PER_SECOND_OFFSET as L2_SPEED_LIMIT,
 };
 use common::{PrecompileTest, calldata, decode_u256, word_address, word_u256};
+
+const WASM_MEMBER: Address = Address::with_last_byte(0xc1);
 
 fn arbowner(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
     create_arbowner_precompile(ctx)
@@ -630,5 +635,130 @@ mod stylus_params {
                 ),
             );
         run.assert_err();
+    }
+}
+
+// The precompile sees ArbOS 70, but the stored version stays at 61 because nitro-reth can't
+// open ArbOS state above its supported version.
+fn owner_at_arbos_70(gas: u64) -> PrecompileTest {
+    fixture(ARBOS_VERSION_70)
+        .storage(
+            ARBOS_STATE_ADDRESS,
+            root_slot(VERSION_OFFSET),
+            U256::from(ARBOS_VERSION_61),
+        )
+        .gas(gas)
+}
+
+fn wasm_set_key(key: &[u8]) -> B256 {
+    let programs = derive_subspace_key(ROOT_STORAGE_KEY, PROGRAMS_SUBSPACE);
+    derive_subspace_key(programs.as_slice(), key)
+}
+
+fn wasm_set_member_slot(key: &[u8], member: Address) -> U256 {
+    let by_address = derive_subspace_key(wasm_set_key(key).as_slice(), &[0]);
+    map_slot_b256(by_address.as_slice(), &member.into_word())
+}
+
+fn wasm_set_size_slot(key: &[u8]) -> U256 {
+    map_slot(wasm_set_key(key).as_slice(), 0)
+}
+
+#[test]
+fn owner_adds_and_removes_wasm_activators_and_deactivators() {
+    for (key, add, remove) in [
+        (
+            ACTIVATORS_KEY,
+            "addWasmActivator(address)",
+            "removeWasmActivator(address)",
+        ),
+        (
+            DEACTIVATORS_KEY,
+            "addWasmDeactivator(address)",
+            "removeWasmDeactivator(address)",
+        ),
+    ] {
+        let added = owner_at_arbos_70(1_000_000)
+            .call(arbowner, &calldata(add, &[word_address(WASM_MEMBER)]));
+        assert!(!added.assert_ok().is_revert(), "{add}");
+        assert_eq!(
+            added.storage(ARBOS_STATE_ADDRESS, wasm_set_size_slot(key)),
+            U256::from(1)
+        );
+        assert_eq!(
+            added.storage(ARBOS_STATE_ADDRESS, wasm_set_member_slot(key, WASM_MEMBER)),
+            U256::from(1)
+        );
+
+        let removed = added
+            .continue_into(owner_at_arbos_70(1_000_000), ARBOS_STATE_ADDRESS)
+            .call(arbowner, &calldata(remove, &[word_address(WASM_MEMBER)]));
+        assert!(!removed.assert_ok().is_revert(), "{remove}");
+        assert_eq!(
+            removed.storage(ARBOS_STATE_ADDRESS, wasm_set_size_slot(key)),
+            U256::ZERO
+        );
+        assert_eq!(
+            removed.storage(ARBOS_STATE_ADDRESS, wasm_set_member_slot(key, WASM_MEMBER)),
+            U256::ZERO
+        );
+    }
+}
+
+#[test]
+fn removing_a_non_activator_reverts() {
+    let run = owner_at_arbos_70(1_000_000).call(
+        arbowner,
+        &calldata("removeWasmActivator(address)", &[word_address(WASM_MEMBER)]),
+    );
+    assert!(run.assert_ok().is_revert());
+}
+
+#[test]
+fn adding_an_existing_activator_only_reads_its_membership() {
+    let existing = |gas| {
+        owner_at_arbos_70(gas)
+            .storage(
+                ARBOS_STATE_ADDRESS,
+                wasm_set_member_slot(ACTIVATORS_KEY, WASM_MEMBER),
+                U256::from(1),
+            )
+            .call(
+                arbowner,
+                &calldata("addWasmActivator(address)", &[word_address(WASM_MEMBER)]),
+            )
+    };
+    assert!(!existing(1_603).assert_ok().is_revert());
+    assert!(existing(1_602).assert_ok().is_revert());
+}
+
+fn with_wasm_member(test: PrecompileTest, key: &[u8]) -> PrecompileTest {
+    test.storage(ARBOS_STATE_ADDRESS, wasm_set_size_slot(key), U256::from(1))
+        .storage(
+            ARBOS_STATE_ADDRESS,
+            map_slot(wasm_set_key(key).as_slice(), 1),
+            U256::from_be_bytes(WASM_MEMBER.into_word().0),
+        )
+        .storage(
+            ARBOS_STATE_ADDRESS,
+            wasm_set_member_slot(key, WASM_MEMBER),
+            U256::from(1),
+        )
+}
+
+#[test]
+fn wasm_permission_owner_methods_are_inactive_before_arbos_70() {
+    for (key, signature) in [
+        (ACTIVATORS_KEY, "addWasmActivator(address)"),
+        (ACTIVATORS_KEY, "removeWasmActivator(address)"),
+        (DEACTIVATORS_KEY, "addWasmDeactivator(address)"),
+        (DEACTIVATORS_KEY, "removeWasmDeactivator(address)"),
+    ] {
+        let run = with_wasm_member(fixture(ARBOS_VERSION_61), key)
+            .gas(1_000_000)
+            .call(arbowner, &calldata(signature, &[word_address(WASM_MEMBER)]));
+        assert!(run.assert_ok().is_revert(), "{signature}");
+        // Go never charges the owner for an inactive method.
+        assert_eq!(run.gas_used(), 0, "{signature}");
     }
 }

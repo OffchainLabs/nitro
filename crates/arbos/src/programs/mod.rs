@@ -11,7 +11,8 @@ pub use arb_storage::layout::programs::DATA_PRICER_KEY;
 use arb_storage::{
     Storage, StorageBackedUint64, StorageBackend, SystemStateBackend,
     layout::programs::{
-        ACTIVATION_GAS_KEY, CACHE_MANAGERS_KEY, MODULE_HASHES_KEY, PARAMS_KEY, PROGRAM_DATA_KEY,
+        ACTIVATION_GAS_KEY, ACTIVATORS_KEY, CACHE_MANAGERS_KEY, DEACTIVATORS_KEY,
+        MODULE_HASHES_KEY, PARAMS_KEY, PROGRAM_DATA_KEY,
     },
 };
 pub use error::ProgramsError;
@@ -114,6 +115,8 @@ pub struct Programs<'a, D> {
     pub data_pricer: DataPricer,
     pub cache_managers: AddressSet<'a, D>,
     activation_gas: StorageBackedUint64,
+    pub activators: AddressSet<'a, D>,
+    pub deactivators: AddressSet<'a, D>,
 }
 
 impl<'a, D> Programs<'a, D> {
@@ -126,6 +129,8 @@ impl<'a, D> Programs<'a, D> {
         let cache_managers = open_address_set(cache_managers_sto);
         let activation_gas_sto = sto.open_sub_storage(ACTIVATION_GAS_KEY);
         let activation_gas = StorageBackedUint64::new(activation_gas_sto.base_key(), 0);
+        let activators = open_address_set(sto.open_sub_storage(ACTIVATORS_KEY));
+        let deactivators = open_address_set(sto.open_sub_storage(DEACTIVATORS_KEY));
         Self {
             arbos_version,
             backing_storage: sto,
@@ -134,6 +139,8 @@ impl<'a, D> Programs<'a, D> {
             data_pricer,
             cache_managers,
             activation_gas,
+            activators,
+            deactivators,
         }
     }
 }
@@ -232,6 +239,28 @@ impl<D> Programs<'_, D> {
             .sload_system(self.module_hashes.account(), slot)
             .map_err(Into::into)?;
         Ok(B256::from(value.to_be_bytes::<32>()))
+    }
+
+    pub fn clear_program<B: StorageBackend>(
+        &self,
+        backend: &mut B,
+        code_hash: B256,
+    ) -> Result<(), ProgramsError> {
+        backend
+            .sstore(
+                self.module_hashes.account(),
+                self.module_hashes.slot_for_key(code_hash),
+                U256::ZERO,
+            )
+            .map_err(Into::into)?;
+        backend
+            .sstore(
+                self.programs.account(),
+                self.programs.slot_for_key(code_hash),
+                U256::ZERO,
+            )
+            .map_err(Into::into)?;
+        Ok(())
     }
 
     /// Retrieve and validate an active program.

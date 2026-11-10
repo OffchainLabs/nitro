@@ -4,21 +4,28 @@ use std::sync::Arc;
 
 use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, Log, U256};
-use alloy_sol_types::{SolError, SolEvent, SolInterface};
+use alloy_sol_types::{SolCall, SolError, SolEvent, SolInterface};
+use arb_chainspec::arbos_version::ARBOS_VERSION_70;
 use arb_context::ArbPrecompileCtx;
-use arb_storage::{ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS};
+use arb_storage::{
+    ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
+};
 use arb_stylus::{
     StylusError, activate_program, decompress_wasm, fragment_read_gas, get_wasm_from_root,
     is_stylus_deployable, is_stylus_fragment, is_stylus_root,
 };
-use arbos::programs::{Program, hours_since_arbitrum, hours_to_age, params::StylusParams};
+use arbos::{
+    address_set::AddressSet,
+    programs::{Program, Programs, hours_since_arbitrum, hours_to_age, params::StylusParams},
+};
 use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
-    gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
+    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas, check_method_version,
+    gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
     init_precompile_gas,
     interfaces::IArbWasm,
+    revert_sol_error,
 };
 
 /// ArbWasm precompile address (0x71).
@@ -30,6 +37,8 @@ pub const ARBWASM_ADDRESS: Address = Address::new([
 const FRAMEWORK_GAS_PROGRAM_ADDR: u64 = COPY_WORD_GAS + STORAGE_READ_GAS;
 const PROGRAM_LOOKUP_GAS: u64 =
     FRAMEWORK_GAS_PROGRAM_ADDR + WARM_SLOAD_GAS + COLD_ACCOUNT_GAS + STORAGE_READ_GAS;
+
+const MAX_PERMITTED_MEMBERS: u64 = 65_536;
 
 const MIN_INIT_GAS_UNITS: u64 = 128;
 const MIN_CACHED_GAS_UNITS: u64 = 32;
@@ -59,7 +68,11 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecomp
         input.is_static,
         input.data,
         gas_limit,
-        &[[0x58, 0xc7, 0x80, 0xc2], [0xc6, 0x89, 0xba, 0xd5]],
+        &[
+            [0x58, 0xc7, 0x80, 0xc2],
+            [0xc6, 0x89, 0xba, 0xd5],
+            IArbWasm::deactivateCodehashCall::SELECTOR,
+        ],
     ) {
         return r;
     }
@@ -288,13 +301,63 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecomp
             let time_left = expiry_seconds.saturating_sub(program.age_seconds);
             ok_u256(&mut gas_used, input.gas, U256::from(time_left))
         }
-        // ArbOS 70 methods. nitro-reth supports up to ArbOS 61, so the version
-        // gate can never pass and the call always reverts as "method not active".
-        Calls::deactivateCodehash(_)
-        | Calls::isActivator(_)
-        | Calls::allActivators(_)
-        | Calls::isDeactivator(_)
-        | Calls::allDeactivators(_) => return crate::burn_all_revert(input.gas),
+        Calls::deactivateCodehash(call) => {
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, input.gas, ARBOS_VERSION_70, 0)
+            {
+                return method_not_active_revert;
+            }
+            handle_deactivate_codehash(&mut input, ctx, &mut gas_used, call.codehash)
+        }
+        Calls::isActivator(call) => {
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, input.gas, ARBOS_VERSION_70, 0)
+            {
+                return method_not_active_revert;
+            }
+            handle_is_permitted(
+                &mut input,
+                ctx,
+                &mut gas_used,
+                ProgramPermission::Activate,
+                call.account,
+            )
+        }
+        Calls::allActivators(_) => {
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, input.gas, ARBOS_VERSION_70, 0)
+            {
+                return method_not_active_revert;
+            }
+            handle_all_permitted(&mut input, ctx, &mut gas_used, ProgramPermission::Activate)
+        }
+        Calls::isDeactivator(call) => {
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, input.gas, ARBOS_VERSION_70, 0)
+            {
+                return method_not_active_revert;
+            }
+            handle_is_permitted(
+                &mut input,
+                ctx,
+                &mut gas_used,
+                ProgramPermission::Deactivate,
+                call.account,
+            )
+        }
+        Calls::allDeactivators(_) => {
+            if let Some(method_not_active_revert) =
+                check_method_version(ctx, input.gas, ARBOS_VERSION_70, 0)
+            {
+                return method_not_active_revert;
+            }
+            handle_all_permitted(
+                &mut input,
+                ctx,
+                &mut gas_used,
+                ProgramPermission::Deactivate,
+            )
+        }
         Calls::activateProgram(_) | Calls::codehashKeepalive(_) => unreachable!(),
     };
     crate::gas_check(ctx, input.gas, gas_used, result)
@@ -452,6 +515,163 @@ fn div_ceil(a: u64, b: u64) -> u64 {
     a.div_ceil(b)
 }
 
+#[derive(Clone, Copy)]
+enum ProgramPermission {
+    Activate,
+    Deactivate,
+}
+
+fn permission_set<'s, 'a, D>(
+    programs: &'s Programs<'a, D>,
+    permission: ProgramPermission,
+) -> &'s AddressSet<'a, D> {
+    match permission {
+        ProgramPermission::Activate => &programs.activators,
+        ProgramPermission::Deactivate => &programs.deactivators,
+    }
+}
+
+fn handle_is_permitted(
+    input: &mut PrecompileInput<'_>,
+    ctx: &ArbPrecompileCtx,
+    gas_used: &mut u64,
+    permission: ProgramPermission,
+    account: Address,
+) -> ArbPrecompileResult {
+    load_arbos(input)?;
+    let gas_limit = input.gas;
+    let internals = input.internals_mut();
+    let arb_state = ctx
+        .block
+        .arbos_state(internals)
+        .map_err(ArbPrecompileError::fatal)?;
+    let is_member = permission_set(&arb_state.programs, permission)
+        .is_member(internals, account)
+        .map_err(ArbPrecompileError::fatal)?;
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    ok_u256(gas_used, gas_limit, U256::from(is_member))
+}
+
+fn handle_all_permitted(
+    input: &mut PrecompileInput<'_>,
+    ctx: &ArbPrecompileCtx,
+    gas_used: &mut u64,
+    permission: ProgramPermission,
+) -> ArbPrecompileResult {
+    load_arbos(input)?;
+    let gas_limit = input.gas;
+    let internals = input.internals_mut();
+    let arb_state = ctx
+        .block
+        .arbos_state(internals)
+        .map_err(ArbPrecompileError::fatal)?;
+    let members = permission_set(&arb_state.programs, permission)
+        .all_members(internals, MAX_PERMITTED_MEMBERS)
+        .map_err(ArbPrecompileError::fatal)?;
+    let count = members.len() as u64;
+
+    let mut output = Vec::with_capacity(64 + members.len() * 32);
+    output.extend_from_slice(&U256::from(32u64).to_be_bytes::<32>());
+    output.extend_from_slice(&U256::from(count).to_be_bytes::<32>());
+    for member in &members {
+        output.extend_from_slice(member.into_word().as_slice());
+    }
+
+    charge_precompile_gas(gas_used, (1 + count) * STORAGE_READ_GAS);
+    charge_precompile_gas(gas_used, COPY_WORD_GAS * (output.len() as u64).div_ceil(32));
+    Ok(PrecompileOutput::new(
+        (*gas_used).min(gas_limit),
+        output.into(),
+        0,
+    ))
+}
+
+fn handle_deactivate_codehash(
+    input: &mut PrecompileInput<'_>,
+    ctx: &ArbPrecompileCtx,
+    gas_used: &mut u64,
+    codehash: B256,
+) -> ArbPrecompileResult {
+    let caller = input.caller;
+    let gas_limit = input.gas;
+    load_arbos(input)?;
+    let program = {
+        let internals = input.internals_mut();
+        let arb_state = ctx
+            .block
+            .arbos_state(internals)
+            .map_err(ArbPrecompileError::fatal)?;
+        let is_deactivator = arb_state
+            .programs
+            .deactivators
+            .is_member(internals, caller)
+            .map_err(ArbPrecompileError::fatal)?;
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+        let permitted = is_deactivator || {
+            charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+            arb_state
+                .chain_owners
+                .is_member(internals, caller)
+                .map_err(ArbPrecompileError::fatal)?
+        };
+        if !permitted {
+            return revert_sol_error(
+                gas_used,
+                IArbWasm::ProgramDeactivationNotPermitted { caller }.abi_encode(),
+                gas_limit,
+            );
+        }
+        let program = arb_state
+            .programs
+            .get_program(internals, codehash, ctx.block.block_timestamp)
+            .map_err(ArbPrecompileError::fatal)?;
+        charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+        program
+    };
+    if program.version == 0 {
+        return revert_sol_error(
+            gas_used,
+            IArbWasm::ProgramNotActivated {}.abi_encode(),
+            gas_limit,
+        );
+    }
+
+    charge_precompile_gas(gas_used, LOG_GAS + 3 * LOG_TOPIC_GAS);
+    input.internals_mut().log(Log::new_unchecked(
+        ARBWASM_ADDRESS,
+        vec![
+            IArbWasm::ProgramDeactivated::SIGNATURE_HASH,
+            caller.into_word(),
+            codehash,
+        ],
+        Default::default(),
+    ));
+
+    {
+        let internals = input.internals_mut();
+        let arb_state = ctx
+            .block
+            .arbos_state(internals)
+            .map_err(ArbPrecompileError::fatal)?;
+        arb_state
+            .programs
+            .clear_program(internals, codehash)
+            .map_err(ArbPrecompileError::fatal)?;
+    }
+    // Go reads the module hash before clearing it and the program, even when the program is
+    // not cached, so that read is charged here although Rust never reads it.
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS + 2 * STORAGE_WRITE_ZERO_GAS);
+    if program.cached {
+        charge_precompile_gas(gas_used, program.init_cost as u64);
+    }
+
+    Ok(PrecompileOutput::new(
+        (*gas_used).min(gas_limit),
+        Vec::new().into(),
+        0,
+    ))
+}
+
 fn handle_activate_program(
     mut input: PrecompileInput<'_>,
     ctx: &ArbPrecompileCtx,
@@ -463,6 +683,45 @@ fn handle_activate_program(
     let args_cost = COPY_WORD_GAS * (input.data.len() as u64).saturating_sub(4).div_ceil(32);
     charge_precompile_gas(&mut gas_used, args_cost);
     charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
+
+    if ctx.block.arbos_version >= ARBOS_VERSION_70 {
+        let caller = input.caller;
+        let code_hash = get_account_codehash(&mut input, &mut gas_used, program_address)?;
+        load_arbos(&mut input)?;
+        let internals = input.internals_mut();
+        let arb_state = ctx
+            .block
+            .arbos_state(internals)
+            .map_err(ArbPrecompileError::fatal)?;
+        let params = arb_state
+            .programs
+            .params(internals)
+            .map_err(ArbPrecompileError::fatal)?;
+        let (version, expired, _) = arb_state
+            .programs
+            .program_exists(internals, code_hash, ctx.block.block_timestamp, &params)
+            .map_err(ArbPrecompileError::fatal)?;
+        charge_precompile_gas(&mut gas_used, WARM_SLOAD_GAS + STORAGE_READ_GAS);
+        // Anyone may reactivate a live program, but only an activator may activate a new or
+        // expired one.
+        let permitted = if version != 0 && !expired {
+            true
+        } else {
+            charge_precompile_gas(&mut gas_used, STORAGE_READ_GAS);
+            arb_state
+                .programs
+                .activators
+                .is_member(internals, caller)
+                .map_err(ArbPrecompileError::fatal)?
+        };
+        if !permitted {
+            return revert_sol_error(
+                &mut gas_used,
+                IArbWasm::ProgramActivationNotPermitted { caller }.abi_encode(),
+                input.gas,
+            );
+        }
+    }
 
     if ctx.block.arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_59 {
         load_arbos(&mut input)?;
@@ -527,7 +786,7 @@ fn handle_activate_program(
     if existing_program.version == params.version
         && existing_program.age_seconds <= (params.expiry_days as u64) * 86400
     {
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramUpToDate {}.abi_encode(),
             input.gas,
@@ -535,7 +794,7 @@ fn handle_activate_program(
     }
 
     if code_bytes.is_empty() {
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramNotWasm {}.abi_encode(),
             input.gas,
@@ -552,7 +811,7 @@ fn handle_activate_program(
                 0,
             ));
         }
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramNotWasm {}.abi_encode(),
             input.gas,
@@ -714,7 +973,7 @@ fn handle_activate_program(
         stashed_outer_value
     };
     if effective_value < data_fee {
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramInsufficientValue {
                 have: effective_value,
@@ -819,14 +1078,14 @@ fn handle_codehash_keepalive(
     charge_precompile_gas(&mut gas_used, 2 * STORAGE_READ_GAS);
 
     if program.version == 0 {
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramNotActivated {}.abi_encode(),
             input.gas,
         );
     }
     if program.version != params.version {
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramNeedsUpgrade {
                 version: program.version,
@@ -838,14 +1097,14 @@ fn handle_codehash_keepalive(
     }
     let age = hours_to_age(time, program.activated_at);
     if age > (params.expiry_days as u64) * 86400 {
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramExpired { ageInSeconds: age }.abi_encode(),
             input.gas,
         );
     }
     if age < (params.keepalive_days as u64) * 86400 {
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramKeepaliveTooSoon { ageInSeconds: age }.abi_encode(),
             input.gas,
@@ -892,7 +1151,7 @@ fn handle_codehash_keepalive(
         stashed_outer_value
     };
     if effective_value < data_fee {
-        return crate::revert_sol_error(
+        return revert_sol_error(
             &mut gas_used,
             IArbWasm::ProgramInsufficientValue {
                 have: effective_value,

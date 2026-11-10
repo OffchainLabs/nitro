@@ -40,6 +40,8 @@ pub mod programs {
     pub const DATA_PRICER_KEY: &[u8] = &[3];
     pub const CACHE_MANAGERS_KEY: &[u8] = &[4];
     pub const ACTIVATION_GAS_KEY: &[u8] = &[5];
+    pub const ACTIVATORS_KEY: &[u8] = &[6];
+    pub const DEACTIVATORS_KEY: &[u8] = &[7];
 }
 
 pub const ROOT_STORAGE_KEY: &[u8] = &[];
