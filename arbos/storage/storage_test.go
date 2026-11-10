@@ -254,3 +254,10 @@ func TestHashCacheHitDoesNotAllocate(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedSubStorageOfUncachedParentStaysUncached(t *testing.T) {
+	root := NewMemoryBacked(burn.NewSystemBurner(nil, false))
+	if child := root.WithoutCache().OpenCachedSubStorage([]byte{1}); child.hashCache != nil {
+		t.Fatal("child of an uncached parent uses the hash cache")
+	}
+}

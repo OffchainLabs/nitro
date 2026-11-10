@@ -296,7 +296,7 @@ func (s *Storage) OpenCachedSubStorage(id []byte) *Storage {
 		db:         s.db,
 		storageKey: s.cachedKeccak(s.storageKey, id),
 		burner:     s.burner,
-		hashCache:  storageHashCache,
+		hashCache:  s.hashCache,
 	}
 }
 
