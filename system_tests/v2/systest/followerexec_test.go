@@ -6,8 +6,12 @@ package systest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math/big"
+	"os"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +27,7 @@ import (
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
+	"github.com/offchainlabs/nitro/util/containers"
 )
 
 func TestFollowerExecEligibility(t *testing.T) {
@@ -308,5 +313,63 @@ func TestExecClientMatrix(t *testing.T) {
 				t.Fatalf("reth run on %q skips %q, want exactly one of the two", reth.Spec.FollowerExec, reth.SkipReason)
 			}
 		})
+	}
+}
+
+func TestRethArbOSCap(t *testing.T) {
+	capReason := fmt.Sprintf("arb-reth supports ArbOS %d and earlier", arbRethMaxArbOS)
+	cases := []struct {
+		name       string
+		opt        TestOption
+		sp         scheduleParams
+		wantArbOS  []uint64
+		wantReason []string
+	}{
+		{"unpinned", WithL1(), scheduleParams{}, []uint64{arbRethMaxArbOS}, []string{""}},
+		{"ceiling below the cap", MaxArbOS(params.ArbosVersion_40), scheduleParams{}, []uint64{params.ArbosVersion_40}, []string{""}},
+		{"pinned above the cap", WithArbOS(params.ArbosVersion_70), scheduleParams{}, []uint64{params.ArbosVersion_70}, []string{capReason}},
+		{"matrix across the cap", MatrixArbOS(params.ArbosVersion_60, params.ArbosVersion_70), scheduleParams{},
+			[]uint64{params.ArbosVersion_60, params.ArbosVersion_70}, []string{"", capReason}},
+		{"flag above the cap", WithL1(), scheduleParams{ArbOS: containers.Some(params.ArbosVersion_70)}, []uint64{params.ArbosVersion_70}, []string{capReason}},
+		{"ceiling above the cap", MaxArbOS(params.ArbosVersion_70 - 1), scheduleParams{}, []uint64{arbRethMaxArbOS}, []string{""}},
+		{"floor above the cap", MinArbOS(params.ArbosVersion_70), scheduleParams{}, []uint64{arbRethMaxArbOS}, []string{capReason}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := registered("X")
+			c.opt(b)
+			c.sp.FollowerExec = "arb-reth"
+			out := expandMatrix(b, c.sp)
+			if len(out) != len(c.wantArbOS) {
+				t.Fatalf("scheduled %d runs, want %d", len(out), len(c.wantArbOS))
+			}
+			for i, it := range out {
+				if got := it.Spec.ArbOSVersion.UnwrapOr(0); got != c.wantArbOS[i] || it.SkipReason != c.wantReason[i] {
+					t.Errorf("%s at ArbOS %d skips %q, want ArbOS %d skipping %q", it.Spec.Name, got, it.SkipReason, c.wantArbOS[i], c.wantReason[i])
+				}
+			}
+		})
+	}
+	t.Run("geth run keeps the default", func(t *testing.T) {
+		b := registered("X")
+		WithL1()(b)
+		sp := scheduleParams{FollowerExec: "arb-reth", MatrixExecClients: []execClient{execClientGeth}}
+		if got := expandMatrix(b, sp)[0].Spec.ArbOSVersion; got.IsSome() {
+			t.Fatalf("geth run pinned to ArbOS %d, want the default", got.Unwrap())
+		}
+	})
+}
+
+func TestArbRethMaxArbOSMatchesChainspec(t *testing.T) {
+	src, err := os.ReadFile("../../../crates/chainspec/src/lib.rs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`MAX_ARBOS_VERSION_SUPPORTED: u64 = ARBOS_VERSION_(\d+);`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("crates/chainspec/src/lib.rs no longer sets MAX_ARBOS_VERSION_SUPPORTED to an ARBOS_VERSION_<n> constant")
+	}
+	if want := strconv.FormatUint(arbRethMaxArbOS, 10); string(m[1]) != want {
+		t.Fatalf("arb-reth supports ArbOS %s, but arbRethMaxArbOS is %s", m[1], want)
 	}
 }

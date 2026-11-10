@@ -46,6 +46,9 @@ import (
 const (
 	followerExecShutdownTimeout = 5 * time.Second
 	followerExecLogTailBytes    = 16 * 1024
+	// arbRethMaxArbOS is the newest ArbOS that arb-reth starts at. Keep it equal to
+	// `MAX_ARBOS_VERSION_SUPPORTED` in crates/chainspec/src/lib.rs.
+	arbRethMaxArbOS = params.ArbosVersion_61
 )
 
 // followerExecPool owns the shared external exec client (arb-reth) for the
@@ -533,8 +536,8 @@ func anyParentChainOnly(followers []nodeSpec) bool {
 	return slices.ContainsFunc(followers, func(f nodeSpec) bool { return f.parentChainOnly })
 }
 
-// useExecClient moves an eligible reth cell's follower to arb-reth. A cell that
-// `followerExecEligible` rejects keeps its nodes and skips with that reason.
+// useExecClient moves an eligible reth cell's follower to arb-reth and caps the cell at the newest
+// ArbOS that arb-reth supports. A cell that `followerExecEligible` rejects skips with that reason.
 func (b *builder) useExecClient(c execClient, rethPath string) {
 	b.execClient = c
 	if c != execClientReth {
@@ -546,5 +549,8 @@ func (b *builder) useExecClient(c execClient, rethPath string) {
 	b.followerExec = rethPath
 	if len(b.followers) == 0 {
 		b.followers = append(b.followers, nodeSpec{})
+	}
+	if b.maxArbOS == 0 || b.maxArbOS > arbRethMaxArbOS {
+		b.maxArbOS = arbRethMaxArbOS
 	}
 }

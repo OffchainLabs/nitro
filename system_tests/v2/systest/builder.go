@@ -293,6 +293,9 @@ func (b *builder) conflictReason(sp scheduleParams) string {
 	if !b.skipExternalFollower && b.rethSkip != "" {
 		return b.rethSkip
 	}
+	if b.followerExec != "" && (b.arbOS.UnwrapOr(defaultArbOSVersion()) > arbRethMaxArbOS || b.minArbOS > arbRethMaxArbOS) {
+		return fmt.Sprintf("arb-reth supports ArbOS %d and earlier", arbRethMaxArbOS)
+	}
 	if b.arbOS.IsSome() && sp.ArbOS.IsSome() && sp.ArbOS.Unwrap() != b.arbOS.Unwrap() {
 		return fmt.Sprintf("ArbOS %d conflicts with ArbOS pin %d", b.arbOS.Unwrap(), sp.ArbOS.Unwrap())
 	}
