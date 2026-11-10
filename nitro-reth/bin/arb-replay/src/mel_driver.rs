@@ -8,10 +8,7 @@ use arb_chain_state::PreimageResolver;
 use arb_wavmio::{HaltStatus, WavmioOracle};
 
 use crate::{
-    assertion_end::{
-        GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH, assert_batch_in_bounds, batch_count_at_target,
-        reached_batch_count,
-    },
+    assertion_end::{GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH, batch_count_at_target},
     exit_early,
 };
 
@@ -33,14 +30,13 @@ pub fn run_with<O: WavmioOracle, R: PreimageResolver>(oracle: &mut O, resolver: 
     // TEMPORARY (NIT-5968): the stand-in hides the real target and end state behind the served
     // word.
     let (target, end) = exit_early::read_recorded_end_state(oracle, target_parent_chain_block_hash);
-    if target == GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH {
-        // Genesis holds no batches, so the run must start at (0, 0).
-        assert_batch_in_bounds(oracle.inbox_position(), oracle.position_within_message(), 0);
-        println!("arb-replay mel halt: genesis, finished");
-        return HaltStatus::Finished;
-    }
-    let batch_count = batch_count_at_target(resolver, target, config)
-        .unwrap_or_else(|err| panic!("batch count at target {target}: {err}"));
+    // Genesis names no block and holds no batches.
+    let batch_count = if target == GENESIS_TARGET_PARENT_CHAIN_BLOCK_HASH {
+        0
+    } else {
+        batch_count_at_target(resolver, target, config)
+            .unwrap_or_else(|err| panic!("batch count at target {target}: {err}"))
+    };
     if is_finished(oracle, batch_count) {
         println!("arb-replay mel halt: started at batch count {batch_count}, finished");
         return HaltStatus::Finished;
@@ -72,11 +68,15 @@ fn read_mel_inputs(oracle: &impl WavmioOracle) -> (B256, Address) {
     (target_parent_chain_block_hash, mel_config_address)
 }
 
-/// Whether the global-state registers sit at the batch count; panics if they are past it.
+/// Whether the global-state registers sit at the batch count. A position past the start of
+/// batch `batch_count` panics, which traps the machine: the target block holds no such batch.
 fn is_finished(oracle: &impl WavmioOracle, batch_count: u64) -> bool {
     let (batch, pos_in_batch) = (oracle.inbox_position(), oracle.position_within_message());
-    assert_batch_in_bounds(batch, pos_in_batch, batch_count);
-    reached_batch_count(batch, pos_in_batch, batch_count)
+    assert!(
+        batch < batch_count || (batch == batch_count && pos_in_batch == 0),
+        "position ({batch}, {pos_in_batch}) is past the target batch count {batch_count}"
+    );
+    batch == batch_count
 }
 
 #[cfg(test)]
