@@ -160,12 +160,12 @@ func (s *FullSequencingHooks) TxAccepted(header *types.Header, tx *types.Transac
 
 // NextTxToSequence returns the next transaction to include in the block, or nil when the block is done.
 // The fetcher decides how to handle a tx too big for the remaining size or gas budget.
-func (s *FullSequencingHooks) NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
+func (s *FullSequencingHooks) NextTxToSequence(newHeader *types.Header, statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
 	// This is not supposed to happen, if so we have a bug
 	if n := len(s.sequencedTxs); n > 0 && errors.Is(s.sequencedTxs[n-1].err, txNotFinalized) {
 		return nil, nil, fmt.Errorf("NextTxToSequence called before the block processor reported tx %s's result", s.sequencedTxs[n-1].queueItem.tx.Hash())
 	}
-	item, finishReason := s.fetcher.NextQueueItem(statedb, s.maxSequencedTxsSize-s.sequencedTxsSizeSoFar, blockGasLeft)
+	item, finishReason := s.fetcher.NextQueueItem(newHeader, statedb, s.maxSequencedTxsSize-s.sequencedTxsSizeSoFar, blockGasLeft)
 	if finishReason != fetchedTx {
 		s.ordererStatus = finishReason
 		return nil, nil, nil

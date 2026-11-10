@@ -10,7 +10,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
-	"time"
+	"testing"
 
 	"github.com/johannesboyne/gofakes3"
 
@@ -90,6 +90,14 @@ func (c *ChainHandle) CodeAt(addr common.Address, blockNumber *big.Int) []byte {
 	code, err := c.Client.CodeAt(c.e.Ctx, addr, blockNumber)
 	c.e.Require(err, "%s CodeAt %v", c.name, addr)
 	return code
+}
+
+// RequireStorageAt requires slot `key` of `contract` to hold `want` at the latest block.
+func (c *ChainHandle) RequireStorageAt(contract common.Address, key, want common.Hash) {
+	c.e.t.Helper()
+	got, err := c.Client.StorageAt(c.e.Ctx, contract, key, nil)
+	c.e.Require(err, "%s StorageAt %v", c.name, contract)
+	c.e.Equal(want, common.BytesToHash(got), "%s slot %v of %v", c.name, key, contract)
 }
 
 func (c *ChainHandle) CallContract(msg ethereum.CallMsg, blockNumber *big.Int) []byte {
@@ -185,7 +193,8 @@ func (c *ChainHandle) Succeeds(tx *types.Transaction, err error) *types.Receipt 
 	return receipt
 }
 
-// Reverts requires a sent tx to be mined and revert, with err as in Succeeds.
+// Reverts requires a sent tx to be mined and revert, with `err` as in `Succeeds`. To check
+// the revert reason, pass the receipt to `arbutil.DetailTxError`.
 func (c *ChainHandle) Reverts(tx *types.Transaction, err error) *types.Receipt {
 	c.e.t.Helper()
 	c.requireSent(tx, err)
@@ -217,23 +226,6 @@ func Bind[T any](chain Chain, newContract func(common.Address, bind.ContractBack
 	return contract
 }
 
-// EnsureTxSucceeded polls until tx is included on this chain and fails the test
-// if tx reverted.
-//
-// Deprecated: Use Send to send tx and wait for it, or Succeeds(tx, nil) for a tx already sent.
-func (c *ChainHandle) EnsureTxSucceeded(tx *types.Transaction) *types.Receipt {
-	c.e.t.Helper()
-	return c.Succeeds(tx, nil)
-}
-
-// SendTx submits tx to this chain, failing the test if the send is rejected.
-//
-// Deprecated: Use Send to send tx and wait for success, or env.Require(h.TrySend(tx)) to send without waiting.
-func (c *ChainHandle) SendTx(tx *types.Transaction) {
-	c.e.t.Helper()
-	c.e.Require(c.TrySend(tx), "%s send tx", c.name)
-}
-
 // DeployCode deploys code as a contract's runtime code and returns its address.
 func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
 	c.e.t.Helper()
@@ -242,24 +234,6 @@ func (c *ChainHandle) DeployCode(from string, code []byte) common.Address {
 	// The padding absorbs a parent-chain price update between estimate and inclusion.
 	tx := c.Info.PrepareTxTo(from, nil, gas+gas/5, nil, initCode)
 	return c.Send(tx).ContractAddress
-}
-
-// EnsureTxFailed waits for tx to be mined and fails the test unless it reverted.
-//
-// Deprecated: Use Reverts(tx, nil), or Reverts(tx, h.TrySend(tx)) to send tx too.
-func (c *ChainHandle) EnsureTxFailed(tx *types.Transaction) *types.Receipt {
-	c.e.t.Helper()
-	return c.Reverts(tx, nil)
-}
-
-// WaitForTx waits for tx's receipt with no success checks.
-//
-// Deprecated: Use WaitForReceipt(tx.Hash()), which fails the scenario instead
-// of returning an error.
-func (c *ChainHandle) WaitForTx(tx *types.Transaction, timeout time.Duration) (*types.Receipt, error) {
-	ctx, cancel := context.WithTimeout(c.e.Ctx, timeout)
-	defer cancel()
-	return waitForReceipt(ctx, c.Client, tx.Hash())
 }
 
 // WaitForReceipt waits for the receipt of a tx known only by its hash, failing
@@ -317,16 +291,8 @@ func (c *ChainHandle) TransferBalance(from, to string, amount *big.Int) (*types.
 	return tx, c.Send(tx)
 }
 
-// SendWaitTestTransactions submits all txs, then waits for each.
-//
-// Deprecated: Use SendAll.
-func (c *ChainHandle) SendWaitTestTransactions(txs []*types.Transaction) []*types.Receipt {
-	c.e.t.Helper()
-	return c.SendAll(txs)
-}
-
-// L2Handle is the live L2 client plus low-level escape hatches for tests
-// needing raw stack or exec-node access.
+// L2Handle is the live L2 client. Internals reaches the node's geth objects
+// for a test that needs them.
 type L2Handle struct {
 	ChainHandle
 
@@ -335,25 +301,25 @@ type L2Handle struct {
 	HTTPClient *ethclient.Client
 	WSClient   *ethclient.Client
 
-	// Read-only escape hatches; geth-only. Prefer Client (eth JSON-RPC) for
-	// client-agnostic access.
-	Stack    *node.Node
-	ExecNode *gethexec.ExecutionNode
-
-	// Consensus is the L2 consensus node. Exposed so scenarios can reach the
-	// parent-chain data source (batch counts/metadata) on L1 topologies.
-	Consensus *arbnode.Node
+	// Scenarios reach stack and execNode only through Internals, so a geth-specific read is searchable.
+	stack     *node.Node
+	execNode  *gethexec.ExecutionNode
+	consensus *arbnode.Node
 
 	addressFilter gofakes3.Backend
 
 	// boot is nil on the external follower.
 	boot *nodeBoot
+	// externalCfg holds the external follower's config. That node doesn't have a `boot` to read
+	// it from.
+	externalCfg *NodeConfig
 
 	stopMu sync.Mutex
 	// stop is nil while the node isn't running.
 	stop func()
 	// unstarted is true for a StartsLater follower until its Start.
-	unstarted bool
+	unstarted       bool
+	parentChainOnly bool
 
 	parentOfL3 bool
 }
@@ -405,31 +371,60 @@ func (h *L2Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
 	h.e.True(h.e.Spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
 	h.e.NotNil(h.boot, "%s runs on an external execution client, whose HTTP endpoint the harness doesn't expose", h.name)
-	return h.Stack.HTTPEndpoint()
+	return h.stack.HTTPEndpoint()
+}
+
+// Internals returns the node's in-process objects. Calling it on an external execution
+// client fails the scenario, because that client has no in-process execution node.
+func (h *L2Handle) Internals() NodeInternals {
+	h.e.t.Helper()
+	return NodeInternals{Stack: h.stack, Exec: h.gethExec()}
+}
+
+// NodeInternals holds geth-specific in-process objects on an L2 node.
+type NodeInternals struct {
+	Stack *node.Node
+	Exec  *gethexec.ExecutionNode
+}
+
+// gethExec returns the node's in-process execution node. Calling it on an external execution
+// client fails the scenario, because that client has no in-process execution node.
+func (h *L2Handle) gethExec() *gethexec.ExecutionNode {
+	h.e.t.Helper()
+	h.e.NotNil(h.boot, "%s runs on an external execution client, not the in-process geth client", h.name)
+	return h.execNode
+}
+
+func (h *L2Handle) Consensus() *arbnode.Node {
+	return h.consensus
 }
 
 // FeedURL returns the URL of this node's sequencer feed. It fails the scenario
 // when the node's feed output is off.
 func (h *L2Handle) FeedURL() string {
 	h.e.t.Helper()
-	h.e.NotNil(h.Consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
-	return fmt.Sprintf("ws://%s/feed", h.Consensus.BroadcastServer.ListenerAddr())
+	h.e.NotNil(h.consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
+	return fmt.Sprintf("ws://%s/feed", h.consensus.BroadcastServer.ListenerAddr())
 }
 
-// Config returns a copy of the configuration this node runs with, whose Stack
-// shares its slices with the node's. It fails the scenario on the external
-// follower, which runs no Nitro execution config.
+// Config returns a copy of the configuration that this node runs with, whose `Stack`
+// shares its slices with the node's. `Exec` is nil on an external execution client.
 func (h *L2Handle) Config() NodeConfig {
-	h.e.t.Helper()
-	h.e.NotNil(h.boot, "%s runs on an external execution client and has no node config", h.name)
-	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
-	stack := *h.boot.stackCfg
-	return NodeConfig{
-		Node:   cloneConfig(h.boot.nodeCfg),
-		Exec:   cloneConfig(h.boot.execCfg),
-		Stack:  &stack,
-		Rollup: cloneRollup(h.boot.addresses),
+	src := h.externalCfg
+	if h.boot != nil {
+		src = &NodeConfig{Node: h.boot.nodeCfg, Exec: h.boot.execCfg, Stack: h.boot.stackCfg, Rollup: h.boot.addresses,
+			TrieNoAsyncFlush: h.boot.trieNoAsyncFlush, NoHistoryIndexDelay: h.boot.noHistoryIndexDelay}
 	}
+	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
+	stack := *src.Stack
+	c := NodeConfig{
+		Node: cloneConfig(src.Node), Stack: &stack, Rollup: cloneRollup(src.Rollup),
+		TrieNoAsyncFlush: src.TrieNoAsyncFlush, NoHistoryIndexDelay: src.NoHistoryIndexDelay,
+	}
+	if src.Exec != nil {
+		c.Exec = cloneConfig(src.Exec)
+	}
+	return c
 }
 
 // ParentChainFaults returns the injector for this node's parent-chain faults. It
@@ -460,15 +455,17 @@ type L1Handle struct {
 	miner *externall1.MiningClient
 	// rollup is the deployed rollup, where every L2 node's NodeConfig.Rollup starts.
 	rollup *chaininfo.RollupAddresses
+	// redeploy deploys another rollup with the settings rollup was deployed with.
+	redeploy func(testing.TB, context.Context) *chaininfo.RollupAddresses
 
 	httpURL string
 }
 
 // HTTPEndpoint returns the parent chain's HTTP RPC URL. It fails the scenario
-// unless the test registered with WithL1HTTP.
+// unless the test registered with WithL1(OverHTTP()).
 func (h *L1Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
-	h.e.True(h.httpURL != "", "L1 HTTP endpoint requested; register the test with systest.WithL1HTTP()")
+	h.e.True(h.httpURL != "", "L1 HTTP endpoint requested; register the test with systest.WithL1(systest.OverHTTP())")
 	return h.httpURL
 }
 

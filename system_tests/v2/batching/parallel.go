@@ -15,12 +15,10 @@ import (
 
 var parallelPosterRedis = systest.NewRedis()
 
-// parallelPosterOptions leaves posting to the scenario's own batch posters, whose batches an
-// in-process follower reads from L1.
+// parallelPosterOptions leaves posting to the scenario's own batch posters.
 func parallelPosterOptions(opts ...systest.TestOption) []systest.TestOption {
 	return append([]systest.TestOption{
-		systest.WithL1(), systest.WithFollower(),
-		systest.WithoutExternalFollower(),
+		systest.WithL1(), systest.WithFollower(systest.ParentChainOnly()),
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }),
 		systest.WithPreBuild(externalSigner),
 	}, opts...)
@@ -84,12 +82,9 @@ func sequenceTransfersForPosting(env *systest.Env, signerFunds *big.Int) ([]*typ
 
 // requireFollowerReadTransfers waits for the follower to read the last of txs, then checks User2 was paid.
 func requireFollowerReadTransfers(env *systest.Env, txs []*types.Transaction) {
-	lastTxHash := txs[len(txs)-1].Hash()
+	env.WaitForFollowersSync()
 	follower := env.Follower()
-	env.WaitForL1State("follower to read the batch holding the last tx", func() bool {
-		_, err := follower.Client.TransactionReceipt(env.Ctx, lastTxHash)
-		return err == nil
-	})
+	follower.WaitForReceipt(txs[len(txs)-1].Hash())
 	l2balance := follower.BalanceAt(env.L2.Info.GetAddress("User2"))
 	env.True(l2balance.Sign() != 0, "Unexpected zero balance")
 }

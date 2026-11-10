@@ -9,8 +9,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/containers"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 )
 
 func TestPinMatrixConflictPanics(t *testing.T) {
@@ -57,6 +57,7 @@ func TestMatrixOptionsRejectInvalidValues(t *testing.T) {
 		{"MatrixDBEngine invalid", func() { _ = MatrixDBEngine("rocksdb") }, "MatrixDBEngine invalid"},
 		{"MatrixValidatorKind invalid", func() { _ = MatrixValidatorKind("bogus") }, "MatrixValidatorKind invalid"},
 		{"MatrixArbOS duplicate", func() { _ = MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_30) }, "MatrixArbOS has duplicate"},
+		{"MatrixArbOS above MaxDebug", func() { _ = MatrixArbOS(params.ArbosVersion_30, params.MaxDebugArbosVersionSupported+1) }, "is above MaxDebugArbosVersionSupported"},
 		{"MatrixStateScheme duplicate", func() { _ = MatrixStateScheme(StateSchemeHash, StateSchemeHash) }, "MatrixStateScheme has duplicate"},
 		{"MatrixDBEngine duplicate", func() { _ = MatrixDBEngine(DBEnginePebble, DBEnginePebble) }, "MatrixDBEngine has duplicate"},
 		{"MatrixValidatorKind duplicate", func() { _ = MatrixValidatorKind(ValidatorJIT, ValidatorJIT) }, "MatrixValidatorKind has duplicate"},
@@ -268,7 +269,7 @@ func TestExpandMatrix(t *testing.T) {
 func TestOverridesPropagateThroughExpansion(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 1 {
 		t.Fatalf("expansion: got %d cells, want 1", len(out))
@@ -278,15 +279,18 @@ func TestOverridesPropagateThroughExpansion(t *testing.T) {
 	}
 }
 
-func TestMergeParamsFillsEnvDefaultScheme(t *testing.T) {
+func TestMergeParamsDefaultsSchemeToHash(t *testing.T) {
+	saved := *testflag.StateSchemeFlag
+	t.Cleanup(func() { *testflag.StateSchemeFlag = saved })
+	*testflag.StateSchemeFlag = string(StateSchemePath)
 	b := newBuilder()
 	b.name = "E"
-	out := expandMatrix(b, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)})
+	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 1 {
 		t.Fatalf("got %d cells, want 1", len(out))
 	}
-	if out[0].Spec.StateScheme.UnwrapOr("") != StateSchemePath {
-		t.Fatalf("Spec.StateScheme = %q, want env default path", out[0].Spec.StateScheme.UnwrapOr(""))
+	if out[0].Spec.StateScheme.UnwrapOr("") != StateSchemeHash {
+		t.Fatalf("Spec.StateScheme = %q, want default hash", out[0].Spec.StateScheme.UnwrapOr(""))
 	}
 }
 
@@ -320,8 +324,8 @@ func TestExpandMatrixPropagatesPostHooks(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
 	MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b)
-	WithPostHook(func(*Env) error { return nil })(b)
-	WithPostHook(func(*Env) error { return nil })(b)
+	WithCheck(func(*Env) {})(b)
+	WithCheck(func(*Env) {})(b)
 
 	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 2 {

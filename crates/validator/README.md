@@ -58,7 +58,7 @@ The `RUST_LOG` environment variable controls log verbosity via [tracing](https:/
 Alternatively, during development you can build and run in one step:
 
 ```bash
-cargo run --release -p validator -- --mode continuous
+cargo run --release -p arb-validator -- --mode continuous
 ```
 
 | Flag | Default | Description |

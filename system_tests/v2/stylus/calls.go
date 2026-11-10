@@ -70,14 +70,14 @@ func testRunProgramCalls(env *systest.Env) {
 		slots := map[common.Hash]common.Hash{}
 		var node func(level uint) []byte
 		node = func(level uint) []byte {
-			args := multicallEmptyArgs()
+			args := systest.MulticallEmptyArgs()
 			for range 2 {
 				if level == 0 {
 					key, value := testhelpers.RandomHash(), testhelpers.RandomHash()
 					slots[key] = value
-					args = multicallAppend(args, opcode, storage, argsForStorageWrite(key, value))
+					args = systest.MulticallAppend(args, opcode, storage, argsForStorageWrite(key, value))
 				} else {
-					args = multicallAppend(args, opcode, multicall, node(level-1))
+					args = systest.MulticallAppend(args, opcode, multicall, node(level-1))
 				}
 			}
 			return args
@@ -96,10 +96,10 @@ func testRunProgramCalls(env *systest.Env) {
 	requireStorage(storage, slots)
 	requireStorage(multicall, callTree(vm.DELEGATECALL))
 
-	reads := multicallEmptyArgs()
+	reads := systest.MulticallEmptyArgs()
 	var expected []byte
 	for key, value := range slots {
-		reads = multicallAppend(reads, vm.STATICCALL, storage, argsForStorageRead(key))
+		reads = systest.MulticallAppend(reads, vm.STATICCALL, storage, argsForStorageRead(key))
 		expected = append(expected, value[:]...)
 	}
 	env.Equal(expected, env.L2.CallContract(ethereum.CallMsg{To: &multicall, Data: reads}, nil), "static call results")
@@ -107,7 +107,7 @@ func testRunProgramCalls(env *systest.Env) {
 
 	// A static call can't write.
 	write := argsForStorageWrite(testhelpers.RandomHash(), testhelpers.RandomHash())
-	requireRevert(argsForMulticall(vm.STATICCALL, storage, nil, write), "")
+	requireRevert(systest.ArgsForMulticall(vm.STATICCALL, storage, nil, write), "")
 
 	burnArbGas, _ := util.NewCallParser(precompilesgen.ArbosTestABI, "burnArbGas")
 	customRevert, _ := util.NewCallParser(precompilesgen.ArbDebugABI, "customRevert")
@@ -119,7 +119,7 @@ func testRunProgramCalls(env *systest.Env) {
 	}
 
 	burn := func(gas uint64) uint64 {
-		args := argsForMulticall(vm.CALL, types.ArbosTestAddress, nil, pack(burnArbGas(new(big.Int).SetUint64(gas))))
+		args := systest.ArgsForMulticall(vm.CALL, types.ArbosTestAddress, nil, pack(burnArbGas(new(big.Int).SetUint64(gas))))
 		receipt := send(args, nil)
 		// The burn amount changes how many calldata bytes are zero, which changes intrinsic gas.
 		return receipt.GasUsed - receipt.GasUsedForL1 - calldataGas(args)
@@ -130,15 +130,15 @@ func testRunProgramCalls(env *systest.Env) {
 	env.True(arbmath.Within(large-small, largeGas-smallGas, 2), "burns of %d and %d used %d and %d", smallGas, largeGas, small, large)
 
 	spider := ": error Custom(32, This spider family wards off bugs: /\\oo/\\ //\\(oo)//\\ /\\oo/\\, true)"
-	requireRevert(argsForMulticall(vm.CALL, types.ArbDebugAddress, nil, pack(customRevert(uint64(32)))), spider)
-	requireRevert(argsForMulticall(vm.CALL, types.ArbDebugAddress, nil, pack(legacyError())), "")
+	requireRevert(systest.ArgsForMulticall(vm.CALL, types.ArbDebugAddress, nil, pack(customRevert(uint64(32)))), spider)
+	requireRevert(systest.ArgsForMulticall(vm.CALL, types.ArbDebugAddress, nil, pack(legacyError())), "")
 
 	keccakArgs := append([]byte{0x01}, []byte(spider)...)
-	send(argsForMulticall(vm.CALL, mockAddress, nil, pack(callKeccak(keccak, keccakArgs))), nil)
+	send(systest.ArgsForMulticall(vm.CALL, mockAddress, nil, pack(callKeccak(keccak, keccakArgs))), nil)
 
 	eoa := testhelpers.RandomAddress()
 	value := testhelpers.RandomCallValue(1e12)
-	send(argsForMulticall(vm.CALL, eoa, value, nil), value)
+	send(systest.ArgsForMulticall(vm.CALL, eoa, value, nil), value)
 	env.EqualBig(value, env.L2.BalanceAt(eoa), "balance sent to an EOA")
 	balance, err := arbInfo.GetBalance(env.L2.CallOpts(), eoa)
 	env.Require(err)
@@ -174,7 +174,7 @@ func testRunProgramErrors(env *systest.Env) {
 	// A failure deep in nested calls unwinds cleanly.
 	var args []byte
 	for range 32 {
-		args = argsForMulticall(vm.CALL, multicall, nil, args)
+		args = systest.ArgsForMulticall(vm.CALL, multicall, nil, args)
 	}
 	tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, args)
 	env.L2.Reverts(tx, env.L2.TrySend(tx))
@@ -271,7 +271,7 @@ func testRunReturnDataCost(env *systest.Env) {
 
 	// The EVM's PUSH32 and PUSH0 cost a few gas that Stylus doesn't spend.
 	similar := max(stylusGas, evmGas)-min(stylusGas, evmGas) <= 100
-	statedb, err := env.L2.ExecNode.Backend.BlockChain().State()
+	statedb, err := env.L2.Internals().Exec.Backend.BlockChain().State()
 	env.Require(err)
 	state, err := arbosState.OpenSystemArbosState(statedb, nil, true)
 	env.Require(err)

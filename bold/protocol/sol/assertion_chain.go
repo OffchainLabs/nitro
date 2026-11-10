@@ -44,20 +44,6 @@ var (
 	ErrTooLate          = errors.New("too late to create assertion sibling")
 )
 
-var assertionCreatedId common.Hash
-
-func init() {
-	rollupAbi, err := rollupgen.RollupCoreMetaData.GetAbi()
-	if err != nil {
-		panic(err)
-	}
-	assertionCreatedEvent, ok := rollupAbi.Events["AssertionCreated"]
-	if !ok {
-		panic("RollupCore ABI missing AssertionCreated event")
-	}
-	assertionCreatedId = assertionCreatedEvent.ID
-}
-
 // ReceiptFetcher defines the ability to retrieve transactions receipts from the chain.
 type ReceiptFetcher interface {
 	TransactionReceipt(ctx context.Context, txHash common.Hash) (*types.Receipt, error)
@@ -103,9 +89,9 @@ type AssertionChain struct {
 	backend   protocol.ChainBackend
 	rollup    *rollupgen.RollupCore
 	userLogic *rollupgen.RollupUserLogic
-	// rollupCodecs holds one codec per contract generation. A write selects
-	// the codec of its parent's generation, since the rollup judges a child
-	// by the parent's config type.
+	// rollupCodecs holds one codec per contract generation. A write uses the
+	// codec of the parent assertion's generation, because the rollup checks a
+	// child against its parent's config.
 	rollupCodecs                             map[protocol.ContractGeneration]rollupCodec
 	txOpts                                   *bind.TransactOpts
 	rollupAddr                               common.Address
@@ -249,7 +235,8 @@ func NewAssertionChain(
 		}
 		chain.rollupCodecs[gen] = codec
 	}
-	// The adapter is built for the v3_2_0 challenge manager, which a pre-MEL rollup's challengeManager() view names.
+	// The adapter assumes the challenge manager at chalManagerAddr is a v3_2_0
+	// contract.
 	specChallengeManager, err := NewSpecChallengeManager(
 		ctx,
 		chain.chalManagerAddr,
@@ -626,6 +613,9 @@ func (a *AssertionChain) createAndStakeOnAssertion(
 	if err != nil {
 		return nil, err
 	}
+	if !hasValidInboxMaxCount(parentAssertionCreationInfo) {
+		return nil, errors.New("prev assertion creation info inbox max count not a uint64")
+	}
 	if postState.GlobalState.Batch == 0 {
 		return nil, errors.New("assertion post state cannot have a batch count of 0, as only genesis can")
 	}
@@ -695,20 +685,22 @@ func (a *AssertionChain) createAndStakeOnAssertion(
 	if len(receipt.Logs) == 0 {
 		return nil, errors.New("no logs observed from assertion creation")
 	}
-	var assertionCreated *rollupgen.RollupCoreAssertionCreated
-	var found bool
-	for _, log := range receipt.Logs {
-		creationEvent, err := a.rollup.ParseAssertionCreated(*log)
-		if err == nil {
-			assertionCreated = creationEvent
-			found = true
+	// The receipt's AssertionCreated event can be any of the three versions, so
+	// decode by topic0. Only the rollup's own log counts.
+	var created *protocol.AssertionCreatedInfo
+	for _, ethLog := range receipt.Logs {
+		if ethLog.Address != a.rollupAddr {
+			continue
+		}
+		if info, err := DecodeAssertionCreated(*ethLog); err == nil {
+			created = info
 			break
 		}
 	}
-	if !found {
+	if created == nil {
 		return nil, errors.New("could not find assertion created event in logs")
 	}
-	return a.GetAssertion(ctx, opts, protocol.AssertionHash{Hash: assertionCreated.AssertionHash})
+	return a.GetAssertion(ctx, opts, created.AssertionHash)
 }
 
 func (a *AssertionChain) GenesisAssertionHash(ctx context.Context) (common.Hash, error) {
@@ -856,6 +848,9 @@ func (a *AssertionChain) ConfirmAssertionByChallengeWinner(
 	if err != nil {
 		return err
 	}
+	if !hasValidInboxMaxCount(prevCreationInfo) {
+		return errors.New("assertion prev creation info inbox max count was not a uint64")
+	}
 	receipt, err := a.transact(ctx, a.backend, func(opts *bind.TransactOpts) (*types.Transaction, error) {
 		return codec.confirmAssertion(opts, creationInfo, prevCreationInfo, winningEdgeId.Hash)
 	})
@@ -899,14 +894,25 @@ func (a *AssertionChain) SpecChallengeManager() protocol.SpecChallengeManager {
 	return a.specChallengeManager
 }
 
-// rollupCodecFor returns the codec that speaks the ABI the rollup expects for
-// a child of parent.
+// rollupCodecFor returns the codec for the writes that create or confirm a
+// child of parent.
 func (a *AssertionChain) rollupCodecFor(parent *protocol.AssertionCreatedInfo) (rollupCodec, error) {
 	codec, ok := a.rollupCodecs[parent.Generation]
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", protocol.ErrUnsupportedContractGeneration, parent.Generation)
+		return nil, fmt.Errorf("%w: %s parent %#x", protocol.ErrUnsupportedContractGeneration, parent.Generation, parent.AssertionHash.Hash)
 	}
 	return codec, nil
+}
+
+// hasValidInboxMaxCount reports whether parent's InboxMaxCount is valid for
+// its contract generation. A v3_2_0 assertion must carry one that fits a
+// uint64. For any other generation the function returns true without looking
+// at the field, because only the v3_2_0 codec reads it.
+func hasValidInboxMaxCount(parent *protocol.AssertionCreatedInfo) bool {
+	if parent.Generation != protocol.ContractGenerationV3_2_0 {
+		return true
+	}
+	return parent.InboxMaxCount != nil && parent.InboxMaxCount.IsUint64()
 }
 
 // AssertionUnrivaledBlocks gets the number of blocks an assertion was unrivaled. That is, it looks up the
@@ -1053,7 +1059,7 @@ func (a *AssertionChain) readAssertionCreationInfo(
 			return nil, errors.New("rollup deployment block was not a uint64")
 		}
 		assertionCreationBlock = rollupDeploymentBlock.Uint64()
-		topics = [][]common.Hash{{assertionCreatedId}}
+		topics = [][]common.Hash{AssertionCreatedTopics()}
 	} else {
 		var b [32]byte
 		copy(b[:], id.Bytes())
@@ -1065,7 +1071,7 @@ func (a *AssertionChain) readAssertionCreationInfo(
 			return nil, fmt.Errorf("for assertion hash %#x, createdAtBlock was not a uint64", b)
 		}
 		assertionCreationBlock = createdAtBlock.Uint64()
-		topics = [][]common.Hash{{assertionCreatedId}, {id.Hash}}
+		topics = [][]common.Hash{AssertionCreatedTopics(), {id.Hash}}
 	}
 	var query = ethereum.FilterQuery{
 		FromBlock: new(big.Int).SetUint64(assertionCreationBlock),
@@ -1084,31 +1090,16 @@ func (a *AssertionChain) readAssertionCreationInfo(
 		return nil, errors.New("found multiple instances of requested node")
 	}
 	ethLog := logs[0]
-	parsedLog, err := a.rollup.ParseAssertionCreated(ethLog)
+	info, err := DecodeAssertionCreated(ethLog)
 	if err != nil {
 		return nil, err
 	}
-	afterState := parsedLog.Assertion.AfterState
-	res, err := a.rollup.GetAssertion(callOpts, parsedLog.AssertionHash)
+	res, err := a.rollup.GetAssertion(callOpts, info.AssertionHash.Hash)
 	if err != nil {
 		return nil, err
 	}
-	creationL1Block := res.CreatedAtBlock
-	return &protocol.AssertionCreatedInfo{
-		ConfirmPeriodBlocks: parsedLog.ConfirmPeriodBlocks,
-		RequiredStake:       parsedLog.RequiredStake,
-		ParentAssertionHash: protocol.AssertionHash{Hash: parsedLog.ParentAssertionHash},
-		BeforeState:         parsedLog.Assertion.BeforeState,
-		AfterState:          afterState,
-		InboxMaxCount:       parsedLog.InboxMaxCount,
-		AfterInboxBatchAcc:  parsedLog.AfterInboxBatchAcc,
-		AssertionHash:       protocol.AssertionHash{Hash: parsedLog.AssertionHash},
-		WasmModuleRoot:      parsedLog.WasmModuleRoot,
-		ChallengeManager:    parsedLog.ChallengeManager,
-		TransactionHash:     ethLog.TxHash,
-		CreationParentBlock: ethLog.BlockNumber,
-		CreationL1Block:     creationL1Block,
-	}, nil
+	info.CreationL1Block = res.CreatedAtBlock
+	return info, nil
 }
 
 func handleCreateAssertionError(err error, blockHash common.Hash) error {

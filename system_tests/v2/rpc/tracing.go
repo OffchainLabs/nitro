@@ -38,7 +38,8 @@ func init() {
 		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.Caching.Archive = true }))
 	// Exclusive, because every live tracer in the process records into liveTraced.
 	systest.Test(testRunLiveTracingInNode, systest.WithoutChainOwner(), systest.WithExclusive(),
-		systest.WithL1(), systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName })))
+		systest.WithL1(), systest.WithoutExternalFollower(),
+		systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName })))
 	systest.Test(testRunDebugAPI)
 	systest.Test(testRunPrestateTracingSimple)
 	systest.Test(testRunArbTxTypesTracingPrestateTracerAndCallTracer, systest.WithL1())
@@ -317,7 +318,7 @@ func testRunPrestateTracerRegistersArbitrumStorage(env *systest.Env) {
 	tx, err := arbOwner.ScheduleArbOSUpgrade(&auth, 1, 1)
 	env.L2.Succeeds(tx, err)
 
-	statedb, err := env.L2.ExecNode.Backend.ArbInterface().BlockChain().State()
+	statedb, err := env.L2.Internals().Exec.Backend.ArbInterface().BlockChain().State()
 	env.Require(err)
 	arbosSt, err := arbosState.OpenArbosState(statedb, burn.NewSystemBurner(nil, false))
 	env.Require(err)

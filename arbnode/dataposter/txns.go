@@ -67,7 +67,7 @@ func (p *DataPoster) PostSimpleTransaction(ctx context.Context, to common.Addres
 // Post the next transaction.
 //
 // Handles locking the internal state and performing the transaction posting.
-func (p *DataPoster) PostTransaction(ctx context.Context, dataCreatedAt time.Time, nonce uint64, meta []byte, to common.Address, calldata []byte, gasLimit uint64, value *big.Int, kzgBlobs []kzg4844.Blob, accessList types.AccessList) (*types.Transaction, error) {
+func (p *DataPoster) PostTransaction(ctx context.Context, dataCreatedAt time.Time, nonce uint64, meta []byte, to common.Address, calldata []byte, gasLimit uint64, value *big.Int, kzgBlobs []kzg4844.Blob) (*types.Transaction, error) {
 	lockedState := p.internalState.Lock()
 	defer p.internalState.Unlock()
 	opts := PostTxOpts{
@@ -79,7 +79,6 @@ func (p *DataPoster) PostTransaction(ctx context.Context, dataCreatedAt time.Tim
 		GasLimit:      gasLimit,
 		Value:         value,
 		KzgBlobs:      kzgBlobs,
-		AccessList:    accessList,
 	}
 	return p.postTx(ctx, lockedState, &opts)
 }

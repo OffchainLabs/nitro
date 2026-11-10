@@ -15,7 +15,6 @@ import (
 	"unicode"
 
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
@@ -52,18 +51,15 @@ type builder struct {
 	exclusive        bool
 	logCapture       containers.Option[slog.Level]
 
-	requiredL1Fork       containers.Option[forks.Fork]
-	l1GenesisOverrides   map[string]any
-	l1HTTP               bool
+	l1Spec               l1Spec
 	moduleRoot           string
 	validator            containers.Option[ValidatorKind]
-	chainTipRecorder     bool
 	fastConfirm          containers.Option[FastConfirmer]
 	followerExec         string
 	skipExternalFollower bool
 
 	setups []func(*Env)
-	checks []Hook
+	checks []checkFunc
 	dims   map[axis][]axisVariant
 
 	nodeConfig            []func(*NodeConfig, *Env)
@@ -73,6 +69,7 @@ type builder struct {
 	sequencer             nodeSpec
 	followers             []nodeSpec
 	l3Followers           []nodeSpec
+	l3RollupConfig        []func(*rollupgen.Config)
 	preBuilds             []preBuilder
 	coordinator           *coordinatorSpec
 }
@@ -91,7 +88,7 @@ func (b *builder) clone() *builder {
 		out.setups = append([]func(*Env){}, b.setups...)
 	}
 	if len(b.checks) > 0 {
-		out.checks = append([]Hook{}, b.checks...)
+		out.checks = append([]checkFunc{}, b.checks...)
 	}
 	if len(b.nodeConfig) > 0 {
 		out.nodeConfig = append([]func(*NodeConfig, *Env){}, b.nodeConfig...)
@@ -111,6 +108,9 @@ func (b *builder) clone() *builder {
 	if len(b.l3Followers) > 0 {
 		out.l3Followers = append([]nodeSpec{}, b.l3Followers...)
 	}
+	if len(b.l3RollupConfig) > 0 {
+		out.l3RollupConfig = append([]func(*rollupgen.Config){}, b.l3RollupConfig...)
+	}
 	if len(b.preBuilds) > 0 {
 		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
 	}
@@ -124,14 +124,19 @@ func (b *builder) validate() {
 	if b.maxArbOS != 0 && b.minArbOS > b.maxArbOS {
 		panic(fmt.Sprintf("systest: MinArbOS(%d) > MaxArbOS(%d)", b.minArbOS, b.maxArbOS))
 	}
+	for _, v := range b.declaredArbOS() {
+		if v < b.minArbOS {
+			panic(fmt.Sprintf("systest: ArbOS %d is below MinArbOS(%d)", v, b.minArbOS))
+		}
+		if b.maxArbOS != 0 && v > b.maxArbOS {
+			panic(fmt.Sprintf("systest: ArbOS %d is above MaxArbOS(%d)", v, b.maxArbOS))
+		}
+	}
 	if b.validator.IsSome() && !b.usesValnode() {
 		panic("systest: WithValidatorKind requires a validating node")
 	}
 	if _, ok := b.dims[axisValidator]; ok && !b.usesValnode() {
 		panic("systest: MatrixValidatorKind requires a validating node")
-	}
-	if b.chainTipRecorder && !b.usesValnode() {
-		panic("systest: WithChainTipBlockRecorder requires a validating node")
 	}
 	for _, n := range append([]nodeSpec{b.sequencer}, b.followers...) {
 		if n.validates && n.validatesOnRequest {
@@ -152,18 +157,27 @@ func (b *builder) validate() {
 		if f.sequences && f.execClientOnly {
 			panic("systest: Sequences conflicts with ExecutionClientOnly, whose consensus has no sequencer")
 		}
+		if f.sequences && f.parentChainOnly {
+			panic("systest: Sequences conflicts with ParentChainOnly, because a sequencing follower also gets messages through the sequencer coordinator")
+		}
+	}
+	if b.validates() && slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.expectsFatal }) {
+		panic("systest: ExpectsFatal conflicts with Validates and Stakes on any node, because the checks after the scenario need every node running")
 	}
 	if b.fastConfirm.IsSome() && b.stakers() == 0 {
 		panic("systest: fast confirmation requires a staking node; give a node systest.Stakes()")
 	}
 	if b.l3 && !b.hasParentChain() {
-		panic("systest: WithL3 requires WithL1, WithMultiNode, or WithStakingValidation")
+		panic("systest: WithL3 requires a parent chain; add systest.WithL1()")
 	}
 	if len(b.l3Followers) > 0 && !b.l3 {
 		panic("systest: WithL3Follower requires WithL3")
 	}
+	if len(b.l3RollupConfig) > 0 && !b.l3 {
+		panic("systest: WithL3RollupConfigOverride requires WithL3")
+	}
 	for _, f := range b.l3Followers {
-		if f.usesValnode() || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes {
+		if f.usesValnode() || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes || f.expectsFatal || f.parentChainOnly {
 			panic("systest: WithL3Follower takes only Config hooks, not roles")
 		}
 	}
@@ -172,9 +186,8 @@ func (b *builder) validate() {
 // hasParentChain reports whether the test asked for a parent chain, or for anything that
 // needs one.
 func (b *builder) hasParentChain() bool {
-	return b.l1 || b.usesValnode() || b.injectsParentChainFaults() || len(b.rollupConfigOverrides) > 0 ||
-		b.requiredL1Fork.IsSome() || b.l1GenesisOverrides != nil || b.l1HTTP || b.moduleRoot != "" ||
-		b.da.IsSome() || len(b.dims[axisDA]) > 0
+	return b.l1 || b.usesValnode() || b.injectsParentChainFaults() || anyParentChainOnly(b.followers) ||
+		len(b.rollupConfigOverrides) > 0 || b.moduleRoot != "" || b.da.IsSome() || len(b.dims[axisDA]) > 0
 }
 
 // topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
@@ -204,8 +217,8 @@ func (b *builder) usesValnode() bool {
 }
 
 // harnessChecks returns the checks the test's nodes imply, in the order they run.
-func (b *builder) harnessChecks() []Hook {
-	var checks []Hook
+func (b *builder) harnessChecks() []checkFunc {
+	var checks []checkFunc
 	if slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.startsLater }) {
 		checks = append(checks, requireStarted)
 	}
@@ -245,7 +258,7 @@ func (b *builder) resolvedValidator() containers.Option[ValidatorKind] {
 // usesChainTipRecorder reports whether this cell validates on the chain-tip block recorder. Call
 // it after mergeParams, so an unpinned scheme has resolved to the cell's.
 func (b *builder) usesChainTipRecorder() bool {
-	return b.usesValnode() && (b.chainTipRecorder || b.stateScheme.UnwrapOr("") == StateSchemePath)
+	return b.usesValnode() && b.stateScheme.UnwrapOr("") == StateSchemePath
 }
 
 func (b *builder) shouldSkip(sp scheduleParams) (reason string, optedOut bool) {
@@ -262,8 +275,8 @@ func (b *builder) optOutReason(sp scheduleParams) string {
 	if raceEnabled && b.skipOnRace {
 		return "skipped under -race"
 	}
-	if scheme := b.resolvedStateScheme(sp); scheme.IsSome() && slices.Contains(b.skipStateSchemes, scheme.Unwrap()) {
-		return fmt.Sprintf("incompatible with state scheme %q", scheme.Unwrap())
+	if scheme := b.resolvedStateScheme(sp); slices.Contains(b.skipStateSchemes, scheme) {
+		return fmt.Sprintf("incompatible with state scheme %q", scheme)
 	}
 	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
 		return "quarantined as flaky; runs with -systest.flaky"
@@ -288,8 +301,8 @@ func (b *builder) conflictReason(sp scheduleParams) string {
 	if b.dbEngine.IsSome() && sp.DBEngine.IsSome() && b.dbEngine.Unwrap() != sp.DBEngine.Unwrap() {
 		return fmt.Sprintf("db engine %q conflicts with db engine pin %q", b.dbEngine.Unwrap(), sp.DBEngine.Unwrap())
 	}
-	if b.requiredL1Fork.IsSome() {
-		want := b.requiredL1Fork.Unwrap()
+	if b.l1Spec.requiredFork.IsSome() {
+		want := b.l1Spec.requiredFork.Unwrap()
 		// An unresolvable L1 fork fails the test in createL1Chain. A skip would hide the bad
 		// value. A panic here would stop every test in the binary.
 		if got, err := externall1.ForkFromEnv(); err == nil && got != want {
@@ -303,16 +316,33 @@ func (b *builder) conflictReason(sp scheduleParams) string {
 }
 
 // resolvedStateScheme is the scheme this test will actually run under:
-// test pin (or matrix cell) → params pin → env default.
-func (b *builder) resolvedStateScheme(sp scheduleParams) containers.Option[StateScheme] {
-	if b.stateScheme.IsSome() {
-		return b.stateScheme
-	}
-	return sp.resolvedScheme()
+// test pin (or matrix cell) → params pin → hash.
+func (b *builder) resolvedStateScheme(sp scheduleParams) StateScheme {
+	return b.stateScheme.UnwrapOr(sp.resolvedScheme())
 }
 
 func defaultArbOSVersion() uint64 {
 	return params.MaxDebugArbosVersionSupported
+}
+
+// declaredArbOS returns the versions the test's own WithArbOS or MatrixArbOS runs it at.
+func (b *builder) declaredArbOS() []uint64 {
+	if b.arbOS.IsSome() {
+		return []uint64{b.arbOS.Unwrap()}
+	}
+	var out []uint64
+	for _, variant := range b.dims[axisArbOS] {
+		var cell builder
+		variant.apply(&cell)
+		out = append(out, cell.arbOS.Unwrap())
+	}
+	return out
+}
+
+// ceilingBelowDefault reports whether MaxArbOS moves a run that nothing pins. A floor never moves
+// one, because the default is the highest version MinArbOS accepts.
+func (b *builder) ceilingBelowDefault() bool {
+	return b.maxArbOS != 0 && b.maxArbOS < defaultArbOSVersion()
 }
 
 // raceEnabled reports whether the binary was built with the race detector.
@@ -330,27 +360,32 @@ var raceEnabled = func() bool {
 	return false
 }()
 
-// mergeParams fills unpinned axes from params/env defaults. Matrix axes are handled in expansion.
+// mergeParams fills unpinned axes from params and defaults. Matrix axes are handled in expansion.
 func (b *builder) mergeParams(sp scheduleParams) {
 	if b.arbOS.IsNone() {
 		b.arbOS = sp.ArbOS
 	}
+	if b.arbOS.IsNone() && b.ceilingBelowDefault() {
+		b.arbOS = containers.Some(b.maxArbOS)
+	}
 	if b.stateScheme.IsNone() {
-		b.stateScheme = sp.resolvedScheme()
+		b.stateScheme = containers.Some(sp.resolvedScheme())
 	}
 	if b.dbEngine.IsNone() {
 		b.dbEngine = sp.DBEngine
 	}
 }
 
-// weight is the scheduler-slot cost: topology-derived, floored to weightMax
-// when the run validates (validation saturates cores) or has a second follower.
-// Each L3 node adds one step, up to weightMax.
+// weight returns how many scheduler slots the run takes, one per node. A validating run takes
+// `weightMax`, because validation saturates cores, and so does a run with a second follower.
 func (b *builder) weight() weight {
 	if b.validates() || len(b.followers) > 1 {
 		return weightMax
 	}
-	w := specWeight(b.topology())
+	w := weightLight + weight(len(b.followers))
+	if b.hasParentChain() {
+		w++
+	}
 	if b.l3 {
 		w += weight(1 + len(b.l3Followers))
 	}
@@ -378,8 +413,8 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		SkipChainOwner:     b.skipChainOwner,
 		ExposeRPC:          b.exposeRPC,
 		arbOSInit:          b.arbOSInit,
-		l1GenesisOverrides: b.l1GenesisOverrides,
-		l1HTTP:             b.l1HTTP,
+		l1GenesisOverrides: b.l1Spec.genesisOverrides,
+		l1HTTP:             b.l1Spec.http,
 		parentChain:        b.hasParentChain(),
 		moduleRoot:         b.moduleRoot,
 		Validate:           b.sequencer.validates,

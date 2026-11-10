@@ -1,0 +1,21 @@
+[package]
+name = "arb-chainspec"
+authors = ["0xBloctopus", "Offchain Labs"]
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+alloy-genesis = { workspace = true }
+alloy-primitives = { workspace = true, features = ["serde"] }
+reth-chainspec = { workspace = true }
+revm = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

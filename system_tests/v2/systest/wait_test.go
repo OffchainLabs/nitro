@@ -7,10 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	ethereum "github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 func TestBackoffUntilSucceedsImmediately(t *testing.T) {
@@ -39,6 +43,26 @@ func TestBackoffUntilReturnsFnError(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("fn must not retry after error; got %d calls", got)
+	}
+}
+
+func TestBackoffUntilWakesOnSignal(t *testing.T) {
+	wake := make(chan struct{}, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	calls := 0
+	// With an hour-long delay, only the wake can cause a second check.
+	b := backoff{initial: time.Hour, max: time.Hour, factor: 1}
+	err := b.until(ctx, func() (bool, error) {
+		calls++
+		if calls == 1 {
+			wake <- struct{}{}
+			return false, nil
+		}
+		return true, nil
+	}, wake)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
@@ -171,8 +195,47 @@ func TestWaitForParentHeadReachesTheL1Head(t *testing.T) {
 		env.L1.AdvanceBlocks(20)
 		head := env.L1.BlockNumber()
 		env.L2.WaitForParentHead(head)
-		header, err := env.L2.Consensus.L1Reader.LastHeaderWithError()
+		header, err := env.L2.consensus.L1Reader.LastHeaderWithError()
 		env.Require(err)
 		env.True(header.Number.Uint64() >= head, "L1 reader at block %d, want at least %d", header.Number, head)
 	}, WithL1()))
+}
+
+func TestWaitForBlockWaitsForAFollower(t *testing.T) {
+	runOne(t, preBuildItem(func(env *Env) {
+		env.L2.AdvanceBlocks(3)
+		n := env.L2.BlockNumber()
+		header := env.Follower().WaitForBlock(n)
+		env.Equal(n, header.Number.Uint64())
+		env.Equal(env.L2.HeaderByNumber(header.Number).Hash(), header.Hash())
+	}, WithL1(), WithFollower()))
+}
+
+func TestWaitForDelayedMessagesReadAndItsInboxEvent(t *testing.T) {
+	runOne(t, preBuildItem(func(env *Env) {
+		tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, big.NewInt(1), nil)
+		l1Receipt := env.PostSignedTxToDelayedInbox(tx)
+
+		// The message was delivered before the wait began, so `FromBlock` has to reach back to it.
+		delivered := env.L1.WaitForEvent(ethereum.FilterQuery{
+			FromBlock: l1Receipt.BlockNumber,
+			Addresses: []common.Address{env.L1.Info.GetAddress("Inbox")},
+		})
+		env.Equal(l1Receipt.TxHash, delivered.TxHash)
+		n := delivered.Topics[1].Big().Uint64() + 1
+
+		header := env.L2.WaitForDelayedMessagesRead(n)
+		env.EqualBig(header.Number, env.L2.WaitForReceipt(tx.Hash()).BlockNumber, "block that executed the posted tx")
+		parent := env.L2.HeaderByNumber(new(big.Int).Sub(header.Number, common.Big1))
+		env.True(parent.Nonce.Uint64() < n, "the returned header isn't the first to read the message")
+	}, WithL1()))
+}
+
+func TestExternalParentChainOnlyFollowerDrivesItsParent(t *testing.T) {
+	if !(&L2Handle{parentChainOnly: true}).drivesParent() {
+		t.Fatal("drivesParent = false for an external ParentChainOnly follower, want true")
+	}
+	if (&L2Handle{}).drivesParent() {
+		t.Fatal("drivesParent = true for an external follower that reads a feed, want false")
+	}
 }

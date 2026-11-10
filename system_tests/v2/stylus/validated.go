@@ -40,7 +40,7 @@ func requireWasmStore(env *systest.Env, extraArchs []string, modules int) {
 	env.Require(config.Validate())
 	want := config.WasmTargets()
 
-	store := env.L2.ExecNode.Backend.BlockChain().WasmStore()
+	store := env.L2.Internals().Exec.Backend.BlockChain().WasmStore()
 	hashes := map[common.Hash]bool{}
 	it := store.NewIterator([]byte{0x00, 'w'}, nil)
 	defer it.Release()
@@ -69,7 +69,7 @@ func upgradeArbOS(env *systest.Env, version uint64) {
 	env.L2.Succeeds(arbOwner.ScheduleArbOSUpgrade(&auth, version, 0))
 	env.L2.TransferBalance("Owner", "Owner", common.Big1)
 
-	statedb, err := env.L2.ExecNode.Backend.BlockChain().State()
+	statedb, err := env.L2.Internals().Exec.Backend.BlockChain().State()
 	env.Require(err)
 	state, err := arbosState.OpenSystemArbosState(statedb, nil, true)
 	env.Require(err)

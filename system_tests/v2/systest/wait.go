@@ -5,15 +5,23 @@ package systest
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
 
+	ethereum "github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
 
+	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 )
 
 // backoff parameterises exponential-backoff polling.
@@ -32,8 +40,12 @@ var defaultBackoff = backoff{
 // until polls fn until done=true, fn errs, or ctx cancels. fn's error is
 // treated as permanent and returned immediately. done=false + err=nil means
 // "not ready yet; keep polling".
-func (b backoff) until(ctx context.Context, fn func() (done bool, err error)) error {
+func (b backoff) until(ctx context.Context, fn func() (done bool, err error), wake ...<-chan struct{}) error {
+	signal, stop := mergeSignals(wake...)
+	defer stop()
 	delay := b.initial
+	timer := time.NewTimer(delay) //nolint:forbidigo // backoff for conditions with no signal
+	defer timer.Stop()
 	for {
 		done, err := fn()
 		if err != nil {
@@ -45,12 +57,15 @@ func (b backoff) until(ctx context.Context, fn func() (done bool, err error)) er
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(delay): //nolint:forbidigo // backoff for conditions with no signal
+		case <-signal:
+			continue
+		case <-timer.C:
 		}
 		delay = time.Duration(float64(delay) * b.factor)
 		if delay > b.max {
 			delay = b.max
 		}
+		timer.Reset(delay)
 	}
 }
 
@@ -151,10 +166,23 @@ func (e *Env) waitFailed(w waitSpec, last string, start time.Time, err error, l1
 	} else {
 		fmt.Fprintf(&b, " (after %v)", time.Since(start).Round(time.Second))
 	}
-	if l1Hint {
-		return fmt.Errorf("%s: %w\nno parent-chain block was mined during the wait; if this condition needs parent-chain blocks, use WaitForL1State or advance the L1", b.String(), err)
+	var fatal string
+	if f := e.recordedFatal(w.node); f != nil {
+		fatal = fmt.Sprintf("\n%s had a fatal: %v", w.node, f)
 	}
-	return fmt.Errorf("%s: %w", b.String(), err)
+	if l1Hint {
+		return fmt.Errorf("%s: %w\nno parent-chain block was mined during the wait; if this condition needs parent-chain blocks, use WaitForL1State or advance the L1%s", b.String(), err, fatal)
+	}
+	return fmt.Errorf("%s: %w%s", b.String(), err, fatal)
+}
+
+func (e *Env) recordedFatal(node string) error {
+	for _, f := range e.L2Followers {
+		if f != nil && f.name == node && f.boot != nil {
+			return f.boot.fatals.get()
+		}
+	}
+	return nil
 }
 
 // l1Head reads the L1 head, and reports false when the run has no L1 or the read fails.
@@ -216,8 +244,12 @@ func mergeSignals(chs ...<-chan struct{}) (<-chan struct{}, func()) {
 // subscribeHeads signals each new head on c. With no subscription, it returns
 // a nil channel and the wait falls back to its backoff.
 func (c *ChainHandle) subscribeHeads(ctx context.Context) (<-chan struct{}, func()) {
+	return subscribeHeads(ctx, c.Client)
+}
+
+func subscribeHeads(ctx context.Context, client *ethclient.Client) (<-chan struct{}, func()) {
 	heads := make(chan *types.Header, 16)
-	sub, err := c.Client.SubscribeNewHead(ctx, heads)
+	sub, err := client.SubscribeNewHead(ctx, heads)
 	if err != nil {
 		return nil, func() {}
 	}
@@ -232,7 +264,7 @@ func (c *ChainHandle) subscribeHeads(ctx context.Context) (<-chan struct{}, func
 				case signal <- struct{}{}:
 				default:
 				}
-			case <-sub.Err():
+			case <-sub.Err(): //nolint:errcheck // the wait falls back to its backoff
 				return
 			case <-done:
 				return
@@ -253,67 +285,101 @@ func (h *L2Handle) onL3() bool {
 	return l3 != nil && h.boot != nil && l3.boot != nil && h.boot.chainCfg.ChainID.Cmp(l3.boot.chainCfg.ChainID) == 0
 }
 
+// parentChain returns the chain this node reads its batches from.
+func (h *L2Handle) parentChain() *ChainHandle {
+	if h.onL3() {
+		return &h.e.L2.ChainHandle
+	}
+	return &h.e.L1.ChainHandle
+}
+
 // drivesParent reports whether this node's waits mine parent-chain blocks,
 // because a follower with no feed reads only what the on-demand parent holds.
 func (h *L2Handle) drivesParent() bool {
-	return h.boot != nil && !h.boot.execCfg.Sequencer.Enable && len(h.boot.nodeCfg.Feed.Input.URL) == 0
+	return h.parentChainOnly || h.boot != nil && !h.boot.execCfg.Sequencer.Enable && len(h.boot.nodeCfg.Feed.Input.URL) == 0
 }
 
-// parentDrive returns a drive that mines one block on this node's parent
-// chain, or nil unless drivesParent. An L2 parent has no block builder, so its
-// drive sends a transfer.
 func (h *L2Handle) parentDrive() func(ctx context.Context) error {
 	if !h.drivesParent() {
 		return nil
 	}
-	if h.onL3() {
-		return h.e.L2.advanceBlock
-	}
-	return h.e.L1.commitEmptyBlock
+	return h.advanceParent
 }
 
-// WaitForBatchCount blocks until this node has read at least n sequencer batches.
+// advanceParent mines one block on this node's parent chain. An L2 parent has
+// no block builder, so it sends a transfer.
+func (h *L2Handle) advanceParent(ctx context.Context) error {
+	if h.onL3() {
+		return h.e.L2.advanceBlock(ctx)
+	}
+	return h.e.L1.commitEmptyBlock(ctx)
+}
+
+// WaitForBatchCount blocks until this node has read at least n sequencer
+// batches, and its batch n-1 is the one the parent chain holds. A node keeps a
+// reorged-out batch until the next post replaces it, so stale batches don't count.
 func (h *L2Handle) WaitForBatchCount(n uint64) {
 	h.e.t.Helper()
 	h.e.requireL1()
-	source := h.Consensus.GetParentChainDataSource()
-	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
-	signal, unsubscribe := h.subscribeBatchCount()
+	h.e.Require(h.waitForBatchCount(n))
+}
+
+func (h *L2Handle) waitForBatchCount(n uint64) error {
+	source := h.consensus.GetParentChainDataSource()
+	if source == nil {
+		return fmt.Errorf("%s reads no parent chain batches", h.name)
+	}
+	signals, unsubscribe := h.subscribeInbox((*arbnode.InboxTracker).SubscribeBatchCount)
 	defer unsubscribe()
-	h.e.Require(h.e.await(waitSpec{
+	return h.e.await(waitSpec{
 		node:    h.name,
 		desc:    fmt.Sprintf("batch count at least %d", n),
-		signals: []<-chan struct{}{signal},
+		signals: signals,
 		check: func() (bool, string, error) {
 			count, err := source.GetBatchCount()
-			if err != nil {
-				return false, "", err
+			if err != nil || count < n {
+				return false, fmt.Sprint(count), err
 			}
-			return count >= n, fmt.Sprint(count), nil
+			if n == 0 {
+				return true, "0", nil
+			}
+			matches, err := h.batchMatchesParent(source, n-1)
+			if !matches {
+				return false, fmt.Sprintf("%d, batch %d not on the parent chain", count, n-1), err
+			}
+			return true, fmt.Sprint(count), nil
 		},
 		drive: h.parentDrive(),
-	}))
+	})
 }
 
 // WaitForBatchContaining blocks until this node has read the batch holding
-// message msgIdx, and returns that batch's number.
+// message msgIdx, as the parent chain holds it, and returns that batch's number.
 func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 	h.e.t.Helper()
 	h.e.requireL1()
-	source := h.Consensus.GetParentChainDataSource()
+	source := h.consensus.GetParentChainDataSource()
 	h.e.NotNil(source, "%s reads no parent chain batches", h.name)
-	signal, unsubscribe := h.subscribeBatchCount()
+	signals, unsubscribe := h.subscribeInbox((*arbnode.InboxTracker).SubscribeBatchCount)
 	defer unsubscribe()
 	var batchNum uint64
 	h.e.Require(h.e.await(waitSpec{
 		node:    h.name,
 		desc:    fmt.Sprintf("the batch holding message %d", msgIdx),
-		signals: []<-chan struct{}{signal},
+		signals: signals,
 		check: func() (bool, string, error) {
 			var found bool
 			var err error
 			batchNum, found, err = source.FindInboxBatchContainingMessage(msgIdx)
-			return found, "", err
+			if err != nil || !found {
+				count, countErr := source.GetBatchCount()
+				return false, fmt.Sprintf("batch count %d", count), errors.Join(ignoreReorgedEntry(err), countErr)
+			}
+			matches, err := h.batchMatchesParent(source, batchNum)
+			if !matches {
+				return false, fmt.Sprintf("batch %d not on the parent chain", batchNum), err
+			}
+			return true, "", nil
 		},
 		drive: h.parentDrive(),
 	}))
@@ -325,7 +391,7 @@ func (h *L2Handle) WaitForBatchContaining(msgIdx arbutil.MessageIndex) uint64 {
 func (h *L2Handle) WaitForParentHead(n uint64) {
 	h.e.t.Helper()
 	h.e.requireL1()
-	reader := h.Consensus.L1Reader
+	reader := h.consensus.L1Reader
 	h.e.NotNil(reader, "%s reads no parent chain headers", h.name)
 	h.e.Require(h.e.await(waitSpec{
 		node: h.name,
@@ -345,13 +411,282 @@ func (h *L2Handle) WaitForParentHead(n uint64) {
 	}))
 }
 
-// subscribeBatchCount signals each change to this node's batch count. With no
-// tracker under MEL, it returns a nil channel and the wait only polls.
-func (h *L2Handle) subscribeBatchCount() (<-chan struct{}, func()) {
-	if tracker := h.Consensus.InboxTracker; tracker != nil {
-		return tracker.SubscribeBatchCount()
+func (h *L2Handle) WaitForBlock(n uint64) *types.Header {
+	h.e.t.Helper()
+	heads, unsubscribe := h.subscribeHeads(h.e.Ctx)
+	defer unsubscribe()
+	h.e.Require(h.e.await(waitSpec{
+		node:    h.name,
+		desc:    fmt.Sprintf("head at least block %d", n),
+		signals: []<-chan struct{}{heads},
+		check: func() (bool, string, error) {
+			head, err := h.Client.BlockNumber(h.e.Ctx)
+			return head >= n, fmt.Sprint(head), err
+		},
+		drive: h.parentDrive(),
+	}))
+	return h.HeaderByNumber(new(big.Int).SetUint64(n))
+}
+
+// WaitForDelayedMessagesRead returns the first canonical header to have read `n` delayed messages.
+// It mines parent-chain blocks on any node, because the delayed sequencer waits for finality.
+func (h *L2Handle) WaitForDelayedMessagesRead(n uint64) *types.Header {
+	h.e.t.Helper()
+	h.e.requireL1()
+	heads, unsubscribe := h.subscribeHeads(h.e.Ctx)
+	defer unsubscribe()
+	var head *types.Header
+	h.e.Require(h.e.await(waitSpec{
+		node:    h.name,
+		desc:    fmt.Sprintf("delayed messages read at least %d", n),
+		signals: []<-chan struct{}{heads},
+		check: func() (bool, string, error) {
+			var err error
+			head, err = h.Client.HeaderByNumber(h.e.Ctx, nil)
+			if err != nil {
+				return false, "", err
+			}
+			// A header's nonce is its count of delayed messages read.
+			read := head.Nonce.Uint64()
+			return read >= n, fmt.Sprint(read), nil
+		},
+		drive: func(ctx context.Context) error {
+			for range l1BlocksPerPoll {
+				if err := h.advanceParent(ctx); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}))
+	// The count never falls along the canonical chain, so a binary search finds its first block.
+	lo, hi := h.e.ChainConfig().ArbitrumChainParams.GenesisBlockNum, head.Number.Uint64()
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if h.HeaderByNumber(new(big.Int).SetUint64(mid)).Nonce.Uint64() >= n {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
 	}
-	return nil, func() {}
+	return h.HeaderByNumber(new(big.Int).SetUint64(lo))
+}
+
+// WaitForEvent returns the first log matching `q` on `c`'s canonical chain, from `q.FromBlock`
+// or genesis, once one exists. On `env.L1` it mines blocks while nothing matches.
+func (c *ChainHandle) WaitForEvent(q ethereum.FilterQuery) types.Log {
+	c.e.t.Helper()
+	if q.FromBlock == nil {
+		q.FromBlock = common.Big0
+	}
+	var drive func(context.Context) error
+	if c.e.L1 != nil && c == &c.e.L1.ChainHandle {
+		drive = func(ctx context.Context) error { return c.e.L1.commitEmptyBlocks(ctx, l1BlocksPerPoll) }
+	}
+	heads, unsubscribe := c.subscribeHeads(c.e.Ctx)
+	defer unsubscribe()
+	var found types.Log
+	var readErr error
+	err := c.e.await(waitSpec{
+		node:    c.name,
+		desc:    fmt.Sprintf("a log from %v with topics %v", q.Addresses, q.Topics),
+		signals: []<-chan struct{}{heads},
+		check: func() (bool, string, error) {
+			var logs []types.Log
+			// `eth_getLogs` can fail while the log index trails the head, so the
+			// wait retries an error and reports it at the deadline.
+			logs, readErr = c.Client.FilterLogs(c.e.Ctx, q)
+			if readErr != nil || len(logs) == 0 {
+				return false, "no match", nil //nolint:nilerr // reported at the deadline
+			}
+			found = logs[0]
+			return true, "", nil
+		},
+		drive: drive,
+	})
+	if err != nil && readErr != nil {
+		err = fmt.Errorf("%w (last read error: %w)", err, readErr)
+	}
+	c.e.Require(err)
+	return found
+}
+
+// batchMatchesParent reports whether this node's batch seqNum has the
+// accumulator the parent chain's inbox holds at its head. A parent chain with no
+// batch seqNum is a mismatch, because the inbox reverts a read past its end.
+func (h *L2Handle) batchMatchesParent(source arbnode.ParentChainDataSource, seqNum uint64) (bool, error) {
+	head, err := h.parentChain().Client.BlockNumber(h.e.Ctx)
+	if err != nil {
+		return false, err
+	}
+	inbox, err := bridgegen.NewSequencerInboxCaller(h.consensus.DeployInfo.SequencerInbox, h.parentChain().Client)
+	if err != nil {
+		return false, err
+	}
+	opts := &bind.CallOpts{Context: h.e.Ctx, BlockNumber: new(big.Int).SetUint64(head)}
+	parentCount, err := inbox.BatchCount(opts)
+	if err != nil || parentCount.Uint64() <= seqNum {
+		return false, err
+	}
+	have, err := source.GetBatchAcc(seqNum)
+	if err != nil {
+		return false, ignoreReorgedEntry(err)
+	}
+	want, err := inbox.InboxAccs(opts, new(big.Int).SetUint64(seqNum))
+	return err == nil && have == want, err
+}
+
+// WaitForMessageCount blocks until this node's consensus has stored at least n
+// messages, executed or not. The count alone can't tell a reorged-out message
+// from its replacement, so after a parent-chain reorg call WaitForBatchCount first.
+func (h *L2Handle) WaitForMessageCount(n uint64) {
+	h.e.t.Helper()
+	streamer := h.consensus.TxStreamer
+	stored, unsubscribe := streamer.SubscribeMessageCount()
+	defer unsubscribe()
+	h.e.Require(h.e.await(waitSpec{
+		node:    h.name,
+		desc:    fmt.Sprintf("message count at least %d", n),
+		signals: []<-chan struct{}{stored},
+		check: func() (bool, string, error) {
+			count, err := streamer.GetMessageCount()
+			return uint64(count) >= n, fmt.Sprint(count), err
+		},
+		drive: h.parentDrive(),
+	}))
+}
+
+// WaitForDelayedCount blocks until this node has read at least n delayed
+// messages, and its message n-1 is the one the parent chain's bridge holds. Only
+// a follower with no feed mines blocks for it, so wait on the sequencer to keep
+// a message unfinalized.
+func (h *L2Handle) WaitForDelayedCount(n uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	source := h.consensus.GetParentChainDataSource()
+	h.e.NotNil(source, "%s reads no parent chain delayed messages", h.name)
+	signals, unsubscribe := h.subscribeInbox((*arbnode.InboxTracker).SubscribeDelayedCount)
+	defer unsubscribe()
+	h.e.Require(h.e.await(waitSpec{
+		node:    h.name,
+		desc:    fmt.Sprintf("delayed message count at least %d", n),
+		signals: signals,
+		check: func() (bool, string, error) {
+			count, err := source.GetDelayedCount()
+			if err != nil || count < n {
+				return false, fmt.Sprint(count), err
+			}
+			if n == 0 {
+				return true, "0", nil
+			}
+			matches, err := h.delayedMatchesParent(source, n-1)
+			if !matches {
+				return false, fmt.Sprintf("%d, delayed message %d not on the parent chain", count, n-1), err
+			}
+			return true, fmt.Sprint(count), nil
+		},
+		drive: h.parentDrive(),
+	}))
+}
+
+// delayedMatchesParent reports whether this node's delayed message seqNum has
+// the accumulator the parent chain's bridge holds at its head.
+func (h *L2Handle) delayedMatchesParent(source arbnode.ParentChainDataSource, seqNum uint64) (bool, error) {
+	head, err := h.parentChain().Client.BlockNumber(h.e.Ctx)
+	if err != nil {
+		return false, err
+	}
+	bridge, err := bridgegen.NewBridgeCaller(h.consensus.DeployInfo.Bridge, h.parentChain().Client)
+	if err != nil {
+		return false, err
+	}
+	opts := &bind.CallOpts{Context: h.e.Ctx, BlockNumber: new(big.Int).SetUint64(head)}
+	parentCount, err := bridge.DelayedMessageCount(opts)
+	if err != nil || parentCount.Uint64() <= seqNum {
+		return false, err
+	}
+	have, err := source.GetDelayedAcc(seqNum)
+	if err != nil {
+		return false, ignoreReorgedEntry(err)
+	}
+	want, err := bridge.DelayedInboxAccs(opts, new(big.Int).SetUint64(seqNum))
+	return err == nil && have == want, err
+}
+
+// ignoreReorgedEntry drops the error for an inbox entry that a parent-chain
+// reorg deleted between a check's reads. The wait then polls again.
+func ignoreReorgedEntry(err error) error {
+	if errors.Is(err, arbnode.AccumulatorNotFoundErr) {
+		return nil
+	}
+	return err
+}
+
+// subscribeInbox signals each change trackerSub reports on this node's inbox
+// tracker, and each new parent-chain head, which can bring a message that
+// replaces a stale one.
+func (h *L2Handle) subscribeInbox(trackerSub func(*arbnode.InboxTracker) (<-chan struct{}, func())) ([]<-chan struct{}, func()) {
+	heads, unsubscribeHeads := h.parentChain().subscribeHeads(h.e.Ctx)
+	changes, unsubscribeChanges := trackerSub(h.consensus.InboxTracker)
+	return []<-chan struct{}{heads, changes}, func() {
+		unsubscribeChanges()
+		unsubscribeHeads()
+	}
+}
+
+// WaitForSequencerQueue blocks until at least n txs sit in this paused sequencer's incoming queue.
+// It fails at once on an active sequencer, whose turns drain the queue as it fills.
+func (h *L2Handle) WaitForSequencerQueue(n int) {
+	h.e.t.Helper()
+	seq := h.sequencer()
+	h.e.Require(h.e.await(waitSpec{
+		node: h.name,
+		desc: fmt.Sprintf("at least %d txs in the paused sequencer's queue", n),
+		check: func() (bool, string, error) {
+			if seq.IsActive() {
+				return false, "", errors.New("the sequencer is active")
+			}
+			count := seq.QueuedTxCount()
+			return count >= n, fmt.Sprint(count), nil
+		},
+	}))
+}
+
+// WaitForSequencerQuiescent blocks until this sequencer has no regular tx queued, apart from parked
+// nonce failures, and no sequencing turn running or waiting for EndSequencing. It fails at once on
+// a paused sequencer that forwards, and on one that holds queued txs with no forwarder.
+func (h *L2Handle) WaitForSequencerQuiescent() {
+	h.e.t.Helper()
+	seq := h.sequencer()
+	h.e.Require(h.e.await(waitSpec{
+		node: h.name,
+		desc: "the sequencer to go quiescent",
+		check: func() (bool, string, error) {
+			// A forwarding sequencer's txs are sequenced on its forward target, which this wait doesn't watch.
+			if !seq.IsActive() && seq.ForwardTarget() != "" {
+				return false, "", errors.New("the sequencer is paused and forwarding")
+			}
+			if seq.QuiescentForTesting() {
+				return true, "", nil
+			}
+			pending := seq.PendingRegularTxCountForTesting()
+			if pending > 0 && !seq.IsActive() {
+				return false, "", fmt.Errorf("%d txs are queued on a paused sequencer with no forwarder", pending)
+			}
+			if pending == 0 {
+				return false, "a sequencing turn or forwarding pass still open", nil
+			}
+			return false, fmt.Sprintf("%d regular txs queued", pending), nil
+		},
+	}))
+}
+
+// sequencer returns this node's in-process sequencer, and fails the scenario when it has none.
+func (h *L2Handle) sequencer() *gethexec.Sequencer {
+	h.e.t.Helper()
+	exec := h.gethExec()
+	h.e.True(exec != nil && exec.Sequencer != nil, "%s doesn't sequence", h.name)
+	return exec.Sequencer
 }
 
 // WaitForDelayedSequencerHalt blocks until this node's delayed sequencer is halted
@@ -385,17 +720,18 @@ func (h *L2Handle) WaitForDelayedSequencerResume() {
 func (h *L2Handle) waitForFilteredTxState(desc string, accept func(hashes []common.Hash, waiting bool) bool) {
 	h.e.t.Helper()
 	h.e.requireL1()
-	h.e.NotNil(h.Consensus.DelayedSequencer, "%s runs no delayed sequencer", h.name)
+	h.e.NotNil(h.consensus.DelayedSequencer, "%s runs no delayed sequencer", h.name)
 	// Subscribe before the first read, so a change in between wakes the wait
 	// rather than being missed.
-	changed, unsubscribe := h.ExecNode.SubscribeWaitingForFilteredTx(nil)
+	exec := h.gethExec()
+	changed, unsubscribe := exec.SubscribeWaitingForFilteredTx(nil)
 	defer unsubscribe()
 	h.e.Require(h.e.await(waitSpec{
 		node:    h.name,
 		desc:    "delayed sequencer to " + desc,
 		signals: []<-chan struct{}{changed},
 		check: func() (bool, string, error) {
-			hashes, waiting := h.ExecNode.WaitingForFilteredTx(nil)
+			hashes, waiting := exec.WaitingForFilteredTx(nil)
 			return accept(hashes, waiting), fmt.Sprintf("halted %v on %v", waiting, hashes), nil
 		},
 	}))

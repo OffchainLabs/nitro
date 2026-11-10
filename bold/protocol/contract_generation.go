@@ -12,13 +12,15 @@ import (
 
 var ErrUnsupportedContractGeneration = errors.New("unsupported contract generation")
 
-// ContractGeneration names one generation of the rollup and challenge-manager
-// contracts, with its Go bindings under solgen/go/<generation>. An assertion
-// is tagged with the generation of the contracts that emitted its
-// AssertionCreated log, and that tag fixes which config type the assertion
-// recorded for its children: v3_2_0 carries nextInboxPosition, mel0 carries
-// targetParentChainBlockHash. The zero value is v3_2_0, so a log decoded from
-// the pre-MEL event is tagged without any decoder work.
+// ContractGeneration is a version of the rollup and challenge manager
+// contracts. The Go bindings of each generation are under solgen/go/<generation>.
+//
+// An assertion is tagged with the generation of the contracts that emitted its
+// AssertionCreated event. The tag says which config the assertion stores for
+// its child: a v3_2_0 config has nextInboxPosition, a mel0 config has
+// targetParentChainBlockHash. The zero value is v3_2_0. DecodeAssertionCreated
+// in bold/protocol/sol sets the tag from the event's topic0: a pre-MEL event
+// gives v3_2_0, a transitional or MEL0 event gives mel0.
 type ContractGeneration uint8
 
 const (

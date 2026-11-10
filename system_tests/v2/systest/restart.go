@@ -6,6 +6,7 @@ package systest
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/node"
 
@@ -75,7 +76,7 @@ func (h *L2Handle) restartable() error {
 		return fmt.Errorf("systest: Restart does not support %s, which runs on an external execution client", h.name)
 	}
 	if h.parentOfL3 {
-		return errors.New("systest: Restart does not support the L2 under WithL3, because the L3 nodes would keep the L2's closed client")
+		return errors.New("systest: Restart does not support the L2 under WithL3, because the restarted L2 serves HTTP on a new port and the L3 nodes keep the old one")
 	}
 	if h.e.Spec.FollowerExec != "" {
 		return errors.New("systest: Restart does not support a scenario with an external follower, whose feed URL would go stale; register the scenario with WithRestartableNode()")
@@ -106,8 +107,11 @@ func (e *Env) requireRunning() error {
 	if err := requireStarted(e); err != nil {
 		return err
 	}
-	for _, h := range append([]*L2Handle{e.L2}, e.L2Followers...) {
+	for _, h := range slices.Concat([]*L2Handle{e.L2}, e.L2Followers, []*L2Handle{e.L3}, e.L3Followers) {
 		if h != nil && h.stopped() {
+			if h.boot != nil && h.boot.fatals.get() != nil {
+				return fmt.Errorf("systest: %s stopped on the fatal it expected", h.name)
+			}
 			return fmt.Errorf("systest: the scenario left %s stopped; Restart it before returning", h.name)
 		}
 	}

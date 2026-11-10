@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
@@ -75,8 +77,13 @@ func TestEnvValidatorKind(t *testing.T) {
 
 func TestL2HandleConfig(t *testing.T) {
 	e := envWithBoot(t)
-	got := e.L2.Config()
 	boot := e.L2.boot
+	boot.trieNoAsyncFlush = true
+	boot.noHistoryIndexDelay = true
+	got := e.L2.Config()
+	if !got.TrieNoAsyncFlush || !got.NoHistoryIndexDelay {
+		t.Errorf("Config dropped the blockchain flags: TrieNoAsyncFlush=%v NoHistoryIndexDelay=%v", got.TrieNoAsyncFlush, got.NoHistoryIndexDelay)
+	}
 	for name, pair := range map[string][2]any{
 		"arbnode.Config":  {*boot.nodeCfg, *got.Node},
 		"gethexec.Config": {*boot.execCfg, *got.Exec},
@@ -99,9 +106,27 @@ func TestL2HandleConfig(t *testing.T) {
 		t.Error("changing Config's Stack changed the node's config")
 	}
 
-	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}}
-	if errs := recordFailures(func(e *Env) { external.e = e; external.Config() }); len(errs) != 1 {
-		t.Fatalf("Config on an external follower recorded %q, want one failure", errs)
+	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, externalCfg: &NodeConfig{
+		Node: boot.nodeCfg, Stack: boot.stackCfg, Rollup: &chaininfo.RollupAddresses{Bridge: common.HexToAddress("0xb")},
+	}}
+	got = external.Config()
+	if got.Exec != nil {
+		t.Errorf("Config on an external follower has Exec %+v, want nil", got.Exec)
+	}
+	if diff := diffStructs("arbnode.Config", *boot.nodeCfg, *got.Node); diff != "" {
+		t.Errorf("external Config's Node differs:\n%s", diff)
+	}
+	if diff := diffStructs("node.Config", *boot.stackCfg, *got.Stack); diff != "" {
+		t.Errorf("external Config's Stack differs:\n%s", diff)
+	}
+	if *got.Rollup != *external.externalCfg.Rollup {
+		t.Errorf("external Config's Rollup = %+v, want %+v", *got.Rollup, *external.externalCfg.Rollup)
+	}
+	got.Node.Feed.Output.Enable = !boot.nodeCfg.Feed.Output.Enable
+	got.Stack.DataDir = "elsewhere"
+	got.Rollup.Bridge = common.Address{}
+	if boot.nodeCfg.Feed.Output.Enable == got.Node.Feed.Output.Enable || boot.stackCfg.DataDir == "elsewhere" || external.externalCfg.Rollup.Bridge == (common.Address{}) {
+		t.Error("changing the external Config's copy changed the node's config")
 	}
 }
 
@@ -117,12 +142,12 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stack.Close() })
 
-	h := &L2Handle{ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{ExposeRPC: true}), name: "l2"}, Stack: stack, boot: &nodeBoot{}}
+	h := &L2Handle{ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{ExposeRPC: true}), name: "l2"}, stack: stack, boot: &nodeBoot{}}
 	if got := h.HTTPEndpoint(); got != stack.HTTPEndpoint() || !strings.HasPrefix(got, "http://127.0.0.1:") {
 		t.Fatalf("HTTPEndpoint = %q, want the stack's %q", got, stack.HTTPEndpoint())
 	}
 
-	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, Stack: stack}
+	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, stack: stack}
 	errs := recordFailures(func(e *Env) {
 		e.Spec.ExposeRPC = true
 		external.e = e
@@ -137,8 +162,29 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 	}
 }
 
+func TestL2HandleInternals(t *testing.T) {
+	want := NodeInternals{Stack: &node.Node{}, Exec: &gethexec.ExecutionNode{}}
+	consensus := &arbnode.Node{}
+	h := &L2Handle{
+		ChainHandle: ChainHandle{e: newEnv(t, context.Background(), Spec{}), name: "l2"},
+		stack:       want.Stack, execNode: want.Exec, consensus: consensus, boot: &nodeBoot{},
+	}
+	if got := h.Internals(); got != want {
+		t.Fatalf("Internals = %+v, want the handle's nodes %+v", got, want)
+	}
+	if h.Consensus() != consensus {
+		t.Fatalf("Consensus = %p, want the handle's node %p", h.Consensus(), consensus)
+	}
+
+	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, stack: want.Stack, consensus: consensus}
+	errs := recordFailures(func(e *Env) { external.e = e; external.Internals() })
+	if len(errs) != 1 || !strings.Contains(errs[0], "follower runs on an external execution client") {
+		t.Fatalf("Internals on an external follower recorded %q, want one failure naming the follower", errs)
+	}
+}
+
 func TestL2HandleFeedURLWithoutFeedOutputFails(t *testing.T) {
-	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, Consensus: &arbnode.Node{}}
+	h := &L2Handle{ChainHandle: ChainHandle{name: "l2"}, consensus: &arbnode.Node{}}
 	if errs := recordFailures(func(e *Env) { h.e = e; h.FeedURL() }); len(errs) != 1 {
 		t.Fatalf("FeedURL without feed output recorded %q, want one failure", errs)
 	}
@@ -162,5 +208,44 @@ func TestL2HandleArbOSVersion(t *testing.T) {
 	h := &L2Handle{ChainHandle: ChainHandle{Client: client, e: newEnv(t, t.Context(), Spec{}), name: "l2"}}
 	if got := h.ArbOSVersion(); got != 51 {
 		t.Fatalf("ArbOSVersion = %d, want 51", got)
+	}
+}
+
+func TestEnvNamesTheNodeAHookReadsBeforeItStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		read func(*Env)
+		want string
+	}{
+		{"InitialArbOSVersion", func(e *Env) { e.InitialArbOSVersion() }, "env.L2 isn't built yet"},
+		{"StateScheme", func(e *Env) { e.StateScheme() }, "env.L2 isn't built yet"},
+		{"ChainConfig", func(e *Env) { e.ChainConfig() }, "env.L2 isn't built yet"},
+		{"Follower", func(e *Env) { e.Follower() }, "follower isn't built yet"},
+	} {
+		errs := recordFailures(func(e *Env) {
+			e.Spec.Topology = TopologyMultiNode
+			e.setBuilding(true)
+			tc.read(e)
+		})
+		if len(errs) != 1 || !strings.Contains(errs[0], tc.want) || !strings.Contains(errs[0], hookScope) {
+			t.Errorf("%s during the build: failures = %q, want one saying %q", tc.name, errs, tc.want)
+		}
+	}
+	if errs := recordFailures(func(e *Env) { e.Follower() }); len(errs) != 1 || !strings.Contains(errs[0], "systest.WithFollower()") {
+		t.Errorf("Follower on a run without followers: failures = %q, want one naming WithFollower", errs)
+	}
+}
+
+func TestEnvRunAccessorsReturnAfterTeardown(t *testing.T) {
+	e := envWithBoot(t)
+	e.dead = true
+	returned := make(chan bool, 1)
+	go func() {
+		defer func() { returned <- false }()
+		e.ChainConfig()
+		returned <- true
+	}()
+	if !<-returned {
+		t.Fatal("ChainConfig stopped its goroutine on a dead env whose sequencer exists")
 	}
 }

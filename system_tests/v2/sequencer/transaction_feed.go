@@ -28,22 +28,21 @@ func init() {
 	systest.Test(testRunTransactionFeedOrdering, withTransactionFeed())
 	systest.Test(testRunTransactionFeedManualRetryableRedeem, withTransactionFeed(), systest.WithL1())
 	systest.Test(testRunTransactionFeedCascadingRedeemRollback, withTransactionFeed(), systest.WithL1(),
-		systest.WithArbOS(params.ArbosVersion_60),
+		systest.MinArbOS(params.ArbosVersion_60),
 		systest.WithArbOSInit(params.ArbOSInit{TransactionFilteringEnabled: true}), systest.WithAddressFilter())
 	systest.Test(testRunTransactionFeedDisabled)
 	systest.Test(testRunTransactionFeedMultipleSubscribers, withTransactionFeed())
 	systest.Test(testRunTransactionFeedDynamicFeeTx, withTransactionFeed())
 	systest.Test(testRunTransactionFeedEffectiveGasPriceWithTips, withTransactionFeed(), withPGA)
 	// Another scenario's slow eviction would raise the same process-wide counter and hide a missed one.
-	// Pinning the scheme keeps the exclusive run to one matrix cell.
 	systest.Test(testRunTransactionFeedSlowConsumerEviction, systest.WithExclusive(),
-		systest.WithStateScheme(systest.StateSchemeHash), withTransactionFeed(func(c *transactionfeed.ServerConfig) {
+		withTransactionFeed(func(c *transactionfeed.ServerConfig) {
 			c.ClientBuf = 4
 			// An hour-long write timeout keeps the stalled client's writer blocked until slow eviction.
 			c.WriteTimeout = time.Hour
 		}))
 	systest.Test(testRunTransactionFeedAbruptDisconnect, withTransactionFeed())
-	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed())
+	systest.Test(testRunTransactionFeedStopAndWaitWithClients, withTransactionFeed(), systest.WithoutExternalFollower())
 	systest.Test(testRunTransactionFeedDelayedSequencerBroadcast, withTransactionFeed(), systest.WithL1())
 	systest.Test(testRunTransactionFeedReorgRebroadcast, withTransactionFeed())
 	systest.Test(testRunTransactionFeedInactiveSequencer, withTransactionFeed(), systest.WithRPCEndpoints(),
@@ -225,7 +224,7 @@ func testRunTransactionFeedCascadingRedeemRollback(env *systest.Env) {
 }
 
 func testRunTransactionFeedDisabled(env *systest.Env) {
-	env.True(env.L2.ExecNode.TransactionFeedServer == nil, "TransactionFeedServer should be nil when TransactionFeed.Enable is false")
+	env.True(env.L2.Internals().Exec.TransactionFeedServer == nil, "TransactionFeedServer should be nil when TransactionFeed.Enable is false")
 }
 
 func testRunTransactionFeedMultipleSubscribers(env *systest.Env) {
@@ -397,12 +396,12 @@ func testRunTransactionFeedReorgRebroadcast(env *systest.Env) {
 	tx, _ := transferToNewAccount(env, "ReorgRecv", big.NewInt(1e12))
 	first := feed.awaitOne(tx.Hash())
 
-	headIdx, err := env.L2.ExecNode.ExecEngine.HeadMessageIndex()
+	headIdx, err := env.L2.Internals().Exec.ExecEngine.HeadMessageIndex()
 	env.Require(err)
 	env.True(headIdx > 0, "head message index is 0, so there is nothing to reorg")
 
 	// Resequencing the message the reorg removes broadcasts its tx a second time.
-	env.Require(env.L2.Consensus.TxStreamer.ReorgAt(headIdx))
+	env.Require(env.L2.Consensus().TxStreamer.ReorgAt(headIdx))
 	second := feed.await(tx.Hash(), 2)[1]
 	env.True(second.TimestampMs >= first.TimestampMs,
 		"second broadcast timestamp %d is earlier than the first, %d", second.TimestampMs, first.TimestampMs)
@@ -411,7 +410,7 @@ func testRunTransactionFeedReorgRebroadcast(env *systest.Env) {
 
 func testRunTransactionFeedInactiveSequencer(env *systest.Env) {
 	inactive := env.Follower()
-	env.Require(inactive.ExecNode.ForwardTo(env.L2.HTTPEndpoint()), "ForwardTo")
+	env.Require(inactive.Internals().Exec.ForwardTo(env.L2.HTTPEndpoint()), "ForwardTo")
 	feed := startFeedClient(env)
 	defer feed.close()
 	inactiveFeed := startNodeFeedClient(env, inactive)

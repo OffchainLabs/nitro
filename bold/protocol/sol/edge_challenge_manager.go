@@ -416,8 +416,8 @@ type specChallengeManager struct {
 	numBigStepLevel       uint8
 }
 
-// NewSpecChallengeManager returns an adapter for the challenge manager at addr,
-// sending confirmEdgeByOneStepProof through the bindings of gen.
+// NewSpecChallengeManager returns an adapter for the challenge manager at addr.
+// It sends confirmEdgeByOneStepProof through the bindings of gen.
 func NewSpecChallengeManager(
 	ctx context.Context,
 	addr common.Address,
@@ -775,6 +775,9 @@ func (cm *specChallengeManager) ConfirmEdgeByOneStepProof(
 	creationInfo, err := cm.assertionChain.ReadAssertionCreationInfo(ctx, assertionHash)
 	if err != nil {
 		return err
+	}
+	if !hasValidInboxMaxCount(creationInfo) {
+		return errors.New("inbox max count not a uint64")
 	}
 
 	machineStep, _ := edge.Unwrap().StartCommitment()

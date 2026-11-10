@@ -67,11 +67,14 @@ FROM wasm-base AS wasm-libs-builder
 	# clang / lld used by soft-float wasm
 RUN apt-get update && \
     apt-get install -y clang=1:14.0-55.7~deb12u1 lld=1:14.0-55.7~deb12u1 wabt
-    # pinned rust 1.93.0
-RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.93.0 --target x86_64-unknown-linux-gnu,wasm32-unknown-unknown,wasm32-wasip1
+COPY rust-toolchain.toml ./
+RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain none && \
+    . ~/.cargo/env && rustup toolchain install && rustup target add x86_64-unknown-linux-gnu
 COPY ./Makefile ./
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY bin/ bin/
+COPY genesis/ genesis/
 COPY brotli brotli
 COPY scripts/build-brotli.sh scripts/
 COPY scripts/remove_reference_types.sh scripts/
@@ -84,7 +87,7 @@ COPY --from=wasm-libs-builder /workspace/ /
 
 FROM wasm-base AS wasm-bin-builder
 RUN apt update && apt install -y wabt
-# pinned go version
+# The Makefile's GOTOOLCHAIN compiles replay.wasm. This Go only downloads that toolchain.
 RUN curl -fL --retry 3 https://golang.org/dl/go1.25.9.linux-`dpkg --print-architecture`.tar.gz | tar -C /usr/local -xzf -
 COPY ./Makefile ./go.mod ./go.sum ./
 COPY ./arbcompress ./arbcompress
@@ -121,15 +124,24 @@ COPY --from=contracts-builder workspace/contracts-legacy/build/contracts/src/pre
 COPY --from=contracts-builder workspace/.make/ .make/
 RUN PATH="$PATH:/usr/local/go/bin" NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-wasm-bin
 
-FROM rust:1.93.0-slim-bookworm AS prover-header-builder
+# rust-toolchain.toml picks the Rust toolchain. A rust: tag at any other version
+# makes rustup download a second toolchain.
+FROM rust:1.99.1-slim-bookworm AS prover-header-builder
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y make clang wabt && \
-    cargo install --force cbindgen --version 0.29.2
+    apt-get install -y make clang wabt
+COPY versions.env /versions/
+COPY scripts/read-version.sh /versions/scripts/
+RUN CBINDGEN_VERSION=$(/versions/scripts/read-version.sh CBINDGEN_VERSION) && \
+    cargo install --force cbindgen --version "$CBINDGEN_VERSION"
 COPY Cargo.* ./
 COPY ./Makefile ./
 COPY crates/ crates/
+COPY bin/ bin/
+COPY genesis/ genesis/
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
 COPY brotli brotli
@@ -139,8 +151,10 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-prover-header
 FROM scratch AS prover-header-export
 COPY --from=prover-header-builder /workspace/target/include/ /include/
 
-FROM rust:1.93.0-slim-bookworm AS prover-builder
+FROM rust:1.99.1-slim-bookworm AS prover-builder
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make wget gpg software-properties-common zlib1g-dev libstdc++-12-dev wabt
@@ -151,6 +165,8 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
 COPY --from=brotli-library-export / target/
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY bin/ bin/
+COPY genesis/ genesis/
 COPY ./Makefile ./
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
@@ -225,7 +241,7 @@ RUN ./download-machine.sh consensus-v51.1 0xc2c02df561d4afaf9a1d6785f70098ec3874
 RUN ./download-machine.sh consensus-v61 0xc10cd7ec6acaf1c441a3f6bd0900ad20f15855ba775a96f1939118cbc629dc97
 
 # Factored out of node-builder so the stripped variant doesn't depend on it.
-FROM golang:1.25-bookworm AS node-builder-base
+FROM golang:1.27.3-bookworm AS node-builder-base
 WORKDIR /workspace
 ARG tag=""
 ARG branch=""
@@ -422,8 +438,10 @@ USER user
 #   Rust: [profile.stripped] in arbitrator/Cargo.toml (strip = symbols)
 # ---------------------------------------------------------------------------
 
-FROM rust:1.93.0-slim-bookworm AS prover-builder-stripped
+FROM rust:1.99.1-slim-bookworm AS prover-builder-stripped
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make wget gpg software-properties-common zlib1g-dev libstdc++-12-dev wabt
@@ -434,6 +452,8 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
 COPY --from=brotli-library-export / target/
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY bin/ bin/
+COPY genesis/ genesis/
 COPY ./Makefile ./
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/

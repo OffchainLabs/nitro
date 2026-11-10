@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -22,6 +23,7 @@ import (
 	"github.com/offchainlabs/nitro/solgen/go/yulgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
@@ -31,6 +33,17 @@ func TestChainConfigForSpec(t *testing.T) {
 	}
 	if cc := chainConfigForSpec(Spec{ArbOSVersion: containers.Some(params.ArbosVersion_40)}); cc.ArbitrumChainParams.InitialArbOSVersion != params.ArbosVersion_40 {
 		t.Fatalf("pinned ArbOS: got %d, want 40", cc.ArbitrumChainParams.InitialArbOSVersion)
+	}
+}
+
+func TestChainConfigHookCannotChangeArbOS(t *testing.T) {
+	tb := &recordingT{}
+	o := overrides{ChainConfig: []func(*params.ChainConfig){func(c *params.ChainConfig) {
+		c.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_40
+	}}}
+	runIsolated(func() { chainConfigFor(tb, Spec{}, o) })
+	if tb.errCount() != 1 || !strings.Contains(tb.errors[0], "declare the version with WithArbOS") {
+		t.Fatalf("got errors %q, want one naming WithArbOS", tb.errors)
 	}
 }
 
@@ -66,16 +79,18 @@ func TestNewL2InfoFundsGenesisAccounts(t *testing.T) {
 }
 
 func TestStackConfigForSpec(t *testing.T) {
+	saved := *testflag.DatabaseEngineFlag
+	t.Cleanup(func() { *testflag.DatabaseEngineFlag = saved })
+	*testflag.DatabaseEngineFlag = string(DBEnginePebble)
 	def := stackConfigForSpec(t, Spec{})
 	if def.HTTPHost != "" || def.WSHost != "" {
 		t.Fatalf("hosts must stay unset without ExposeRPC: %q %q", def.HTTPHost, def.WSHost)
 	}
-	engine := DBEnginePebble
-	if def.DBEngine == string(engine) {
-		engine = DBEngineLevelDB
+	if def.DBEngine != string(DBEngineInMemory) {
+		t.Fatalf("unpinned db engine with --test_database_engine=pebble: got %q, want %q", def.DBEngine, DBEngineInMemory)
 	}
-	if got := stackConfigForSpec(t, Spec{DBEngine: containers.Some(engine)}).DBEngine; got != string(engine) {
-		t.Fatalf("pinned db engine: got %q, want %q", got, engine)
+	if got := stackConfigForSpec(t, Spec{DBEngine: containers.Some(DBEngineLevelDB)}).DBEngine; got != string(DBEngineLevelDB) {
+		t.Fatalf("pinned db engine: got %q, want %q", got, DBEngineLevelDB)
 	}
 	rpc := stackConfigForSpec(t, Spec{ExposeRPC: true})
 	if rpc.HTTPHost != "127.0.0.1" || rpc.WSHost != "127.0.0.1" {
@@ -121,7 +136,7 @@ func TestFatalWatcherCancelsEnv(t *testing.T) {
 			e := newEnv(tb, context.Background(), Spec{})
 			fatalCh := make(chan error, 1)
 			fatalCh <- tc.err
-			startFatalWatcher(ctx, e, fatalCh)()
+			startFatalWatcher(ctx, fatalCh, e.reportFatal)()
 			if canceled := e.Ctx.Err() != nil; canceled != tc.wantReport {
 				t.Fatalf("env.Ctx canceled = %v, want %v", canceled, tc.wantReport)
 			}
@@ -142,7 +157,7 @@ func TestFatalWatcherSilentAfterAbandon(t *testing.T) {
 	e.abandon()
 	fatalCh := make(chan error, 1)
 	fatalCh <- errors.New("boom")
-	startFatalWatcher(context.Background(), e, fatalCh)()
+	startFatalWatcher(context.Background(), fatalCh, e.reportFatal)()
 	if tb.errCount() != 0 {
 		t.Fatalf("a fatal after abandon reached t: %v", tb.errors)
 	}
@@ -273,13 +288,35 @@ func TestNodeConfigRollupPointsOnlyItsOwnNodeAtAPreBuiltInbox(t *testing.T) {
 	}
 	runOne(t, preBuildItem(func(env *Env) {
 		stubInbox, deployedInbox := stub.Get(env).SequencerInbox, env.L1.Info.GetAddress("SequencerInbox")
-		env.Equal(stubInbox, env.L2.Consensus.DeployInfo.SequencerInbox, "sequencer's inbox")
-		env.Equal(deployedInbox, env.Followers()[0].Consensus.DeployInfo.SequencerInbox, "plain follower's inbox")
-		env.Equal(stubInbox, env.Followers()[1].Consensus.DeployInfo.SequencerInbox, "stub follower's inbox")
+		env.Equal(stubInbox, env.L2.consensus.DeployInfo.SequencerInbox, "sequencer's inbox")
+		env.Equal(deployedInbox, env.Followers()[0].consensus.DeployInfo.SequencerInbox, "plain follower's inbox")
+		env.Equal(stubInbox, env.Followers()[1].consensus.DeployInfo.SequencerInbox, "stub follower's inbox")
 	}, WithL1(), WithPreBuild(stub),
+		// `WithoutChainOwner` skips setup's L2 transactions, because the sequencer reorgs on
+		// each batch it reads back. `SequencerInboxStub` overrides `getTimeBounds` to return zeros.
+		WithoutChainOwner(),
 		WithSequencer(Config(readStub)),
 		WithFollower(),
 		WithFollower(Config(readStub))))
+}
+
+func TestDeployRollupGivesAFollowerItsOwnRollup(t *testing.T) {
+	second := NewPreBuild(DeployRollup)
+	readSecond := func(c *NodeConfig, env *Env) {
+		rollup := second.Get(env)
+		c.Rollup = &rollup
+	}
+	runOne(t, preBuildItem(func(env *Env) {
+		rollup, follower := second.Get(env), env.Followers()[0]
+		env.Equal(rollup.SequencerInbox, follower.Consensus().DeployInfo.SequencerInbox, "follower's inbox")
+		env.True(rollup.Rollup != env.L2.Config().Rollup.Rollup, "second rollup reuses the run's address")
+		env.Equal(env.L2.Config().Rollup.SequencerInbox, env.L1.Info.GetAddress("SequencerInbox"), "L1 info's inbox")
+		env.WaitForL1State("follower reads the second rollup's init message", func() bool {
+			count, err := follower.Consensus().InboxTracker.GetDelayedCount()
+			env.Require(err)
+			return count > 0
+		})
+	}, WithL1(), WithPreBuild(second), WithFollower(Config(readSecond))))
 }
 
 func TestStakingNodesTakeAccountsInNodeOrder(t *testing.T) {
@@ -320,9 +357,9 @@ func TestSafeConfirmsOwnsEveryStakerAndItsExtraOwners(t *testing.T) {
 		opts []TestOption
 		want []string
 	}{
-		{"validator", []TestOption{WithStakingValidation(), WithFastConfirmation(ValidatorConfirms())}, []string{"Validator"}},
-		{"Safe of two stakers", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"Validator", "Validator2"}},
-		{"Safe without quorum", []TestOption{WithStakingValidation(), WithSafeFastConfirmationWithoutQuorum()}, []string{"Validator", "Validator2"}},
+		{"validator", []TestOption{WithFollower(Stakes()), WithFastConfirmation(ValidatorConfirms())}, []string{"Validator"}},
+		{"Safe of two stakers", []TestOption{WithFollower(Stakes()), WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(0))}, []string{"Validator", "Validator2"}},
+		{"Safe without quorum", []TestOption{WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(1))}, []string{"Validator", "Validator2"}},
 		{"Safe with a staking sequencer", []TestOption{WithSequencer(Stakes()), WithFollower(Stakes()), WithFastConfirmation(SafeConfirms(2))},
 			[]string{"Validator", "Validator2", "Validator3", "Validator4"}},
 	}
@@ -364,35 +401,5 @@ func TestOnlyAConfirmingStakerFastConfirms(t *testing.T) {
 	}
 	if fastConfirms(Spec{stakers: 1}, 0) {
 		t.Error("a staker fast-confirms with no fast confirmer")
-	}
-}
-
-func TestSafeFastConfirmationAddsOnlyAResolver(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		opts []TestOption
-		want []string
-	}{
-		{"alone", []TestOption{WithSafeFastConfirmation()}, []string{"ResolveNodes"}},
-		{"beside a staking follower", []TestOption{WithStakingValidation(), WithSafeFastConfirmation()}, []string{"MakeNodes", "ResolveNodes"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b := newBuilder()
-			b.name = "X"
-			Compose(tc.opts...)(b)
-			b.validate()
-			var got []string
-			for i, f := range b.followers {
-				c := &NodeConfig{Node: arbnode.ConfigDefaultL1NonSequencerTest()}
-				enableStaker(c, Spec{}, followerName("follower", i), i)
-				for _, hook := range f.config {
-					hook(c, nil)
-				}
-				got = append(got, c.Node.Staker.Strategy)
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("staker strategies = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
