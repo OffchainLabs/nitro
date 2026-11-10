@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-arbutil = { path = "../../arbutil/" }
-prover = { path = "../../prover/" }
+arbutil = { package = "arb-util", path = "../../arbutil/" }
+prover = { package = "arb-prover", path = "../../prover/" }
 eyre = "0.6.5"
 clap = { version = "4.4.8", features = ["derive"] }
 

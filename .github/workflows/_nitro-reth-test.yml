@@ -26,7 +26,10 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Run unit + integration tests
-        run: cargo nextest run -p 'arb-*' -p 'arbos*' -p 'mel-*' --profile ci
+        # The excluded crates' tests need the wasm build, so _rust-tests.yml runs them.
+        run: >-
+          cargo nextest run --workspace --profile ci
+          --exclude arb-jit --exclude arb-prover --exclude arb-stylus-native --exclude arb-util --exclude arb-validation --exclude arb-validator
 
   wasm-replay:
     name: Test replay wasm
@@ -53,4 +56,4 @@ jobs:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
           brotli: "true"
-      - run: cargo test --doc -p 'arb-*' -p 'arbos*' -p 'mel-*'
+      - run: cargo test --doc --workspace

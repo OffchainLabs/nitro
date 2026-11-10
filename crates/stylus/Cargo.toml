@@ -1,5 +1,5 @@
 [package]
-name = "stylus"
+name = "arb-stylus-native"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -45,4 +45,5 @@ rayon = ["prover/rayon"]
 cc_brotli = ["brotli/cc_brotli"]
 
 [lib]
+name = "stylus"
 crate-type = ["lib", "staticlib"]
