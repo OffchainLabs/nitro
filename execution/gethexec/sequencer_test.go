@@ -1170,7 +1170,7 @@ func closeChannel() func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
 // A sync submitter whose own wait ends first gets the EIP-7966 code 4 answer. One still waiting
 // when the queue drops the tx gets the bare deadline, as a plain submitter does: the tx is gone.
 func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
-	var validReceipt = arbitrum_types.JsonReceipt{}
+	var validReceipt = arbitrum_types.TxReceipt{}
 	var customError = errors.New("custom error")
 	for _, tc := range []struct {
 		name               string

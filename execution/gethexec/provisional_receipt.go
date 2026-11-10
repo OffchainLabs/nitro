@@ -18,7 +18,7 @@ import (
 
 // marshalProvisionalReceipt renders the receipt as eth_getTransactionReceipt does, with a zero
 // blockHash and "provisional": true, copying everything it embeds from the live receipt.
-func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.JsonReceipt {
+func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.TxReceipt {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	from, _ := types.Sender(signer, tx)
 	txIndex := hexutil.Uint64(receipt.TransactionIndex)
@@ -42,7 +42,7 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pga
 		})
 	}
 
-	fields := arbitrum_types.JsonReceipt{
+	fields := arbitrum_types.TxReceipt{
 		"provisional":       true,
 		"blockHash":         common.Hash{},
 		"blockNumber":       hexutil.Uint64(header.Number.Uint64()),

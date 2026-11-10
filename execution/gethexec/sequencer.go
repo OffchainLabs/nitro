@@ -355,7 +355,7 @@ func (o orderingStrategy) String() string {
 // submissionResult is the answer to a submission: the execution answer of a
 // ProvisionalReceiptAtExecution submission, or the terminal result of any submission.
 type submissionResult struct {
-	Receipt arbitrum_types.JsonReceipt
+	Receipt arbitrum_types.TxReceipt
 	Err     error
 }
 
@@ -728,7 +728,7 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 // abort deadline. A sync submitter whose own params.Timeout ends gets the EIP-7966 code 4 error
 // carrying the tx hash. A tx the queue drops at its timeout gets the bare deadline, for every
 // submitter. A submitter that hangs up gets context.Canceled.
-func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
+func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
 		// ErrNoSequencer: the forwarder was disabled before sending, so the tx is not sent yet.
@@ -1213,7 +1213,7 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 		return false
 	}
 	var err error
-	var receipt arbitrum_types.JsonReceipt
+	var receipt arbitrum_types.TxReceipt
 	if item.isAuctionResolution {
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {
