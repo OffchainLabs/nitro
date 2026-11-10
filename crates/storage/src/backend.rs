@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, Bytes, U256};
 use arb_storage_errors::{DatabaseError, StorageError};
-use revm::Database;
+use revm::{Database, database::State};
 
 use crate::{
     state_ops::{
@@ -56,7 +56,7 @@ pub trait SystemStateBackend {
     fn sload_system(&mut self, account: Address, slot: U256) -> Result<U256, Self::Error>;
 }
 
-impl<D: Database> StorageBackend for revm::database::State<D> {
+impl<D: Database> StorageBackend for State<D> {
     fn sload(&mut self, account: Address, slot: U256) -> Result<U256, StorageError> {
         read_storage_at(self, account, slot)
     }
@@ -66,7 +66,7 @@ impl<D: Database> StorageBackend for revm::database::State<D> {
     }
 }
 
-impl<D: Database> SystemStateBackend for revm::database::State<D> {
+impl<D: Database> SystemStateBackend for State<D> {
     type Error = StorageError;
 
     fn sload_system(&mut self, account: Address, slot: U256) -> Result<U256, Self::Error> {
@@ -82,23 +82,18 @@ pub trait AccountBackend {
     fn set_nonce(&mut self, address: Address, nonce: u64) -> Result<(), StorageError>;
 }
 
-impl<D: Database> AccountBackend for revm::database::State<D> {
+impl<D: Database> AccountBackend for State<D> {
     fn has_code(&mut self, address: Address) -> Result<bool, StorageError> {
         let account = Database::basic(self, address).map_err(db_read_error)?;
         Ok(account.is_some_and(|info| !info.is_empty_code_hash()))
     }
 
     fn set_code(&mut self, address: Address, code: Bytes) -> Result<(), StorageError> {
-        // The setter skips the write when the account can't be loaded, so load it here first.
-        self.load_cache_account(address).map_err(db_read_error)?;
-        set_account_code(self, address, code);
-        Ok(())
+        set_account_code(self, address, code)
     }
 
     fn set_nonce(&mut self, address: Address, nonce: u64) -> Result<(), StorageError> {
-        self.load_cache_account(address).map_err(db_read_error)?;
-        set_account_nonce(self, address, nonce);
-        Ok(())
+        set_account_nonce(self, address, nonce)
     }
 }
 
@@ -160,7 +155,7 @@ mod tests {
     use std::fmt;
 
     use alloy_primitives::{B256, keccak256};
-    use revm::database::{CacheDB, EmptyDB, State};
+    use revm::database::{CacheDB, EmptyDB};
     use revm_database_interface::DBErrorMarker;
     use revm_state::{AccountInfo, Bytecode};
 

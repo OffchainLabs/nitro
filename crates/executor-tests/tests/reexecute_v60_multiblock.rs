@@ -127,8 +127,9 @@ fn reexecute_v60_multiblock_persists_each_start_block() {
         harness.state(),
         HISTORY_STORAGE_ADDRESS,
         HISTORY_STORAGE_CODE_ARBITRUM.clone(),
-    );
-    set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1);
+    )
+    .expect("set account code");
+    set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1).expect("set account nonce");
     // Recorded L1 height starts just below the first block's value.
     write_storage_at(
         harness.state(),

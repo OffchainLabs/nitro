@@ -332,7 +332,7 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
             // statement before any live borrow into `backing_storage` is used
             // again.
             let state_ref = unsafe { backing_storage.state_mut() };
-            set_account_nonce(state_ref, FILTERED_TX_STATE_ADDRESS, 1);
+            set_account_nonce(state_ref, FILTERED_TX_STATE_ADDRESS, 1)?;
         }
 
         let chain_config_key = chain_config_root_key();
@@ -471,7 +471,7 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
                     // SAFETY: see `Storage` struct-level invariant.
                     let state = unsafe { self.backing_storage.state_mut() };
                     let pool_balance =
-                        get_account_balance(state, l1_pricing::L1_PRICER_FUNDS_POOL_ADDRESS);
+                        get_account_balance(state, l1_pricing::L1_PRICER_FUNDS_POOL_ADDRESS)?;
                     self.l1_pricing_state
                         .set_l1_fees_available(backend, pool_balance)?;
                 }
@@ -516,12 +516,12 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
                 40 => {
                     // SAFETY: see `Storage` struct-level invariant.
                     let state = unsafe { self.backing_storage.state_mut() };
-                    set_account_nonce(state, HISTORY_STORAGE_ADDRESS, 1);
+                    set_account_nonce(state, HISTORY_STORAGE_ADDRESS, 1)?;
                     set_account_code(
                         state,
                         HISTORY_STORAGE_ADDRESS,
                         HISTORY_STORAGE_CODE_ARBITRUM.clone(),
-                    );
+                    )?;
                     let mut params = self.programs.params(backend)?;
                     params.upgrade_to_arbos_version(next)?;
                     params.save(
@@ -604,11 +604,11 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
                 }
             }
 
-            for &(addr, version) in PRECOMPILE_MIN_ARBOS_VERSIONS {
+            for &(address, version) in PRECOMPILE_MIN_ARBOS_VERSIONS {
                 if version == next {
                     // SAFETY: see `Storage` struct-level invariant.
                     let state = unsafe { self.backing_storage.state_mut() };
-                    set_account_code(state, addr, Bytes::from_static(&[0xFE]));
+                    set_account_code(state, address, Bytes::from_static(&[0xFE]))?;
                 }
             }
 

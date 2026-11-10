@@ -104,7 +104,12 @@ pub fn initialize_arbos_state<D: Database>(
 
     // SAFETY: genesis runs single-threaded; no two state_mut borrows are live
     // concurrently. `backing` is the only live Storage handle.
-    set_account_nonce(unsafe { backing.state_mut() }, ARBOS_STATE_ADDRESS, 1);
+    set_account_nonce(unsafe { backing.state_mut() }, ARBOS_STATE_ADDRESS, 1).map_err(
+        |source| GenesisError::StorageWrite {
+            what: "ArbOS account nonce",
+            source,
+        },
+    )?;
 
     // 1. Set version to 1 (base version before upgrades).
     backing
@@ -139,7 +144,11 @@ pub fn initialize_arbos_state<D: Database>(
             unsafe { backing.state_mut() },
             *addr,
             Bytes::from_static(&[0xFE]),
-        );
+        )
+        .map_err(|source| GenesisError::StorageWrite {
+            what: "precompile code marker",
+            source,
+        })?;
     }
 
     // 3b. Set network fee account (chain owner for version >= 2).

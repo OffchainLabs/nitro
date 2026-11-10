@@ -172,7 +172,8 @@ fn upgrade_to_70_keeps_existing_factory_code() {
         harness.state(),
         DETERMINISTIC_FACTORY_ADDRESS,
         existing.clone(),
-    );
+    )
+    .expect("set account code");
     let mut arbos_state = harness.arbos_state();
 
     arbos_state

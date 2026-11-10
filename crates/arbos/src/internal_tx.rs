@@ -647,12 +647,18 @@ where
             .parent_gas_floor_per_token(backend)
             .unwrap_or(0);
 
-        let floor_gas_spent = batch_calldata_floor_gas(
-            glamsterdam,
-            gas_floor_per_token,
-            inputs.batch_calldata_length,
-            inputs.batch_calldata_non_zeros,
-        );
+        let floor_gas_spent = if glamsterdam {
+            batch_calldata_floor_gas_post_glamsterdam(
+                gas_floor_per_token,
+                inputs.batch_calldata_length,
+            )
+        } else {
+            batch_calldata_floor_gas_pre_glamsterdam(
+                gas_floor_per_token,
+                inputs.batch_calldata_length,
+                inputs.batch_calldata_non_zeros,
+            )
+        };
 
         if floor_gas_spent > gas_spent {
             gas_spent = floor_gas_spent;
@@ -677,20 +683,23 @@ where
     Ok(())
 }
 
-fn batch_calldata_floor_gas(
-    glamsterdam: bool,
+fn batch_calldata_floor_gas_pre_glamsterdam(
     gas_floor_per_token: u64,
     calldata_length: u64,
     calldata_non_zeros: u64,
 ) -> u64 {
-    if !glamsterdam {
-        let tokens = calldata_length
-            .saturating_add(calldata_non_zeros.saturating_mul(3))
-            .saturating_add(FLOOR_GAS_ADDITIONAL_TOKENS);
-        return gas_floor_per_token
-            .saturating_mul(tokens)
-            .saturating_add(TX_MIN_GAS);
-    }
+    let tokens = calldata_length
+        .wrapping_add(calldata_non_zeros.wrapping_mul(3))
+        .wrapping_add(FLOOR_GAS_ADDITIONAL_TOKENS);
+    gas_floor_per_token
+        .wrapping_mul(tokens)
+        .wrapping_add(TX_MIN_GAS)
+}
+
+fn batch_calldata_floor_gas_post_glamsterdam(
+    gas_floor_per_token: u64,
+    calldata_length: u64,
+) -> u64 {
     let tokens = calldata_length
         .saturating_mul(GLAMSTERDAM_FLOOR_TOKENS_PER_BYTE)
         .saturating_add(GLAMSTERDAM_FLOOR_GAS_ADDITIONAL_TOKENS);
@@ -713,6 +722,7 @@ mod tests {
             ("Glamsterdam all zero bytes", true, 16, 1000, 0, 91_032),
             ("pre-Glamsterdam rate 0", false, 0, 1000, 900, TX_MIN_GAS),
             ("Glamsterdam rate 0", true, 0, 1000, 900, 15_000),
+            ("pre-Glamsterdam wraps", false, u64::MAX, 137, 130, 20_301),
             (
                 "Glamsterdam saturates",
                 true,
@@ -723,11 +733,12 @@ mod tests {
             ),
         ];
         for (name, glamsterdam, rate, length, non_zeros, want) in cases {
-            assert_eq!(
-                batch_calldata_floor_gas(glamsterdam, rate, length, non_zeros),
-                want,
-                "{name}"
-            );
+            let floor_gas = if glamsterdam {
+                batch_calldata_floor_gas_post_glamsterdam(rate, length)
+            } else {
+                batch_calldata_floor_gas_pre_glamsterdam(rate, length, non_zeros)
+            };
+            assert_eq!(floor_gas, want, "{name}");
         }
     }
 }
