@@ -164,8 +164,7 @@ type nodeBoot struct {
 	pins []pin
 }
 
-// config returns b's config without copying it. A change through its pointers
-// reaches the next boot, and setConfig stores a field the caller replaced.
+// config returns b's config without copying it.
 func (b *nodeBoot) config() *NodeConfig {
 	return &NodeConfig{Node: b.nodeCfg, Exec: b.execCfg, Stack: b.stackCfg, Rollup: b.addresses,
 		TrieNoAsyncFlush: b.trieNoAsyncFlush, NoHistoryIndexDelay: b.noHistoryIndexDelay}

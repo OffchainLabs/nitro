@@ -30,15 +30,15 @@ func (h *L2Handle) Restart(changes ...func(*NodeConfig, *Env)) {
 }
 
 func (h *L2Handle) applyRestartChanges(changes []func(*NodeConfig, *Env)) error {
-	c := h.boot.config()
-	check := pinCheck(c, h.name, h.boot.pins)
+	c := h.Config()
+	check := pinCheck(&c, h.name, h.boot.pins)
 	for _, f := range changes {
-		f(c, h.e)
+		f(&c, h.e)
 	}
 	if err := check("a Restart hook"); err != nil {
 		return err
 	}
-	h.boot.setConfig(c)
+	h.boot.setConfig(&c)
 	return nil
 }
 

@@ -47,7 +47,7 @@ func TestRestartHookChangingAPinFails(t *testing.T) {
 				t.Fatalf("want no error, got %v", err)
 			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
 				t.Fatalf("applyRestartChanges = %v, want an error containing %q", err, tc.wantErr)
-			case tc.wantErr != "" && !h.boot.nodeCfg.Staker.Enable:
+			case tc.wantErr != "" && !(h.boot.nodeCfg.BlockValidator.Enable && h.boot.nodeCfg.Staker.Enable):
 				t.Fatal("the node kept a config that the pin check rejected")
 			case tc.wantErr == "" && h.boot.nodeCfg.BlockValidator.Dangerous.Revalidation.StartBatch != 1:
 				t.Fatal("the restarted node would run without the hook's replacement config")
