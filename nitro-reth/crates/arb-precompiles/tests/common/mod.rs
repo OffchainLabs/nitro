@@ -207,6 +207,10 @@ impl PrecompileTest {
         self.l2_block_hashes.push((l2_block, hash));
         self
     }
+    pub fn database_block_hash(mut self, number: u64, hash: B256) -> Self {
+        self.db.cache.block_hashes.insert(U256::from(number), hash);
+        self
+    }
     pub fn allow_debug_precompiles(mut self, allow: bool) -> Self {
         self.allow_debug_precompiles = allow;
         self

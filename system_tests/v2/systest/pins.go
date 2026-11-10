@@ -35,6 +35,13 @@ func sequencerPins(spec Spec, o overrides) []pin {
 			get: func(c *NodeConfig) any { return c.Node.Feed.Output.Enable },
 		})
 	}
+	if spec.L3 {
+		pins = append(pins, pin{
+			field: "Stack.HTTPHost", role: "WithL3",
+			fix: "The L3 nodes read the L2 over HTTP. To change which methods they reach, edit Stack.HTTPModules instead.",
+			get: func(c *NodeConfig) any { return fmt.Sprintf("%q", c.Stack.HTTPHost) },
+		})
+	}
 	return pins
 }
 

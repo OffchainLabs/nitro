@@ -223,6 +223,7 @@ impl ChainFixture {
 
         let parent = Header {
             number: PARENT_NUMBER,
+            parent_hash: B256::repeat_byte(0x99),
             nonce: B64::from(PARENT_DELAYED_MESSAGES_READ.to_be_bytes()),
             gas_limit: PARENT_GAS_LIMIT,
             timestamp: PARENT_TIMESTAMP,

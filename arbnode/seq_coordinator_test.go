@@ -50,14 +50,14 @@ func coordinatorTestThread(ctx context.Context, coord *SeqCoordinator, data *Coo
 		var execError error
 		for {
 			messageCount := data.messageCount.Load()
-			if messageCount >= messagesPerRound {
+			if messageCount >= uint64(len(sequenced)) {
 				break
 			}
 			asIndex := arbutil.MessageIndex(messageCount)
 			holdingLockout := atomicTimeRead(&coord.lockoutUntil)
 			err := coord.acquireLockoutAndWriteMessage(ctx, asIndex, asIndex+1, &arbostypes.EmptyTestMessageWithMetadata, nil)
 			if err == nil {
-				sequenced[messageCount] = true // #nosec G602
+				sequenced[messageCount] = true
 				data.messageCount.Store(messageCount + 1)
 				randNr := rand.Intn(20)
 				if randNr > 15 {

@@ -352,11 +352,12 @@ func (e *Env) ChainConfig() *params.ChainConfig {
 	return cloneConfig(e.L2.boot.chainCfg)
 }
 
-// WaitForFollowersSync blocks until every follower catches up to the sequencer.
-// Fails the test if there is no follower.
+// WaitForFollowersSync blocks until each L2 follower catches up to `env.L2` and each L3
+// follower to `env.L3`. Calling it in a test without an L2 or L3 follower fails the scenario.
 func (e *Env) WaitForFollowersSync() {
 	e.t.Helper()
-	e.requireFollower()
+	e.True(len(e.L2Followers)+len(e.L3Followers) > 0,
+		"WaitForFollowersSync called on a scenario without followers; register one with systest.WithFollower() or systest.WithL3Follower()")
 	e.Require(e.waitFollowersReach(false))
 }
 
@@ -376,18 +377,33 @@ func (e *Env) waitFollowersSynced() error {
 	return e.waitFollowersReach(true)
 }
 
-// waitFollowersReach blocks until every follower executes the sequencer's reachable message count
-// and agrees with it on the header there, mining L1 blocks while one is behind so batches post.
+// waitFollowersReach blocks until every follower executes its sequencer's reachable message count
+// and agrees with it on the header there, mining parent-chain blocks while behind so batches post.
 func (e *Env) waitFollowersReach(parentChainOnlyToPosted bool) error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
-	seqTarget, err := e.sequencerTarget()
+	// Syncing an L3 follower sends L2 transactions, so the L2 followers sync last.
+	if err := e.waitSynced(e.L3, e.L3Followers, parentChainOnlyToPosted); err != nil {
+		return err
+	}
+	return e.waitSynced(e.L2, e.L2Followers, parentChainOnlyToPosted)
+}
+
+func (e *Env) waitSynced(seq *L2Handle, followers []*L2Handle, parentChainOnlyToPosted bool) error {
+	if len(followers) == 0 {
+		return nil
+	}
+	seqTarget, err := seq.consensus.TxStreamer.GetMessageCount()
+	if err != nil {
+		return err
+	}
+	seqTarget, err = reachableTarget(seq, seqTarget)
 	if err != nil {
 		return err
 	}
 	postedTarget := sync.OnceValues(func() (arbutil.MessageIndex, error) { return e.postedTarget(seqTarget) })
-	for _, f := range e.L2Followers {
+	for _, f := range followers {
 		target := seqTarget
 		if f.parentChainOnly && parentChainOnlyToPosted {
 			if target, err = postedTarget(); err != nil {
@@ -438,9 +454,9 @@ func (e *Env) waitFollowersReach(parentChainOnlyToPosted bool) error {
 					// The follower syncs from the sequencer's feed, which needs no nudge.
 					return nil
 				}
-				// The follower has no sequencer feed: it syncs from the L1 inbox,
-				// and the simulated L1 only mines on demand.
-				return e.L1.commitEmptyBlock(ctx)
+				// The follower syncs from its parent chain's inbox, and the test's
+				// parent chains make blocks only on demand.
+				return f.advanceParent(ctx)
 			},
 		})
 		unsubscribeIngested()
@@ -451,7 +467,7 @@ func (e *Env) waitFollowersReach(parentChainOnlyToPosted bool) error {
 		if err != nil {
 			return err
 		}
-		if err := e.checkHeaderAtTarget(f, target); err != nil {
+		if err := e.checkHeaderAtTarget(seq, f, target); err != nil {
 			return err
 		}
 	}
@@ -470,13 +486,13 @@ func readFollowerCounts(ctx context.Context, f *L2Handle) (ingested, processed a
 // checkHeaderAtTarget returns an error unless the follower's header at the
 // target height has the sequencer's hash. Equal counts show the same height,
 // not the same state.
-func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) error {
+func (e *Env) checkHeaderAtTarget(seq, f *L2Handle, target arbutil.MessageIndex) error {
 	if target == 0 {
 		return nil
 	}
 	lastMsgIdx := target - 1
-	blockNum := new(big.Int).SetUint64(e.L2.gethExec().ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
-	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
+	blockNum := new(big.Int).SetUint64(seq.gethExec().ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	seqHeader, err := seq.Client.HeaderByNumber(e.Ctx, blockNum)
 	if err != nil {
 		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
 	}
@@ -488,14 +504,6 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 		return fmt.Errorf("%s: block %v hash %v, sequencer has %v", f.name, blockNum, followerHeader.Hash(), seqHeader.Hash())
 	}
 	return nil
-}
-
-func (e *Env) sequencerTarget() (arbutil.MessageIndex, error) {
-	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
-	if err != nil {
-		return 0, err
-	}
-	return e.reachableTarget(target)
 }
 
 // postedTarget is the message count of the parent chain's last batch, once the sequencer reads it,
@@ -519,9 +527,9 @@ func (e *Env) postedTarget(seqTarget arbutil.MessageIndex) (arbutil.MessageIndex
 // reachableTarget drops trailing batch-posting reports, which the poster leaves
 // unbatched by default. The wait polls for got >= target, so a low target only
 // ever finishes early, while one the poster never reaches hangs.
-func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
+func reachableTarget(seq *L2Handle, target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
 	for target > 0 {
-		msg, err := e.L2.consensus.TxStreamer.GetMessage(target - 1)
+		msg, err := seq.consensus.TxStreamer.GetMessage(target - 1)
 		if err != nil {
 			return 0, err
 		}

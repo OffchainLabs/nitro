@@ -272,6 +272,65 @@ fn blockhash_opcode_returns_zero_for_out_of_range() {
     );
 }
 
+/// Records L1 block `number` in the ArbOS ring buffer, leaving the counter at `number + 1`.
+fn record_l1_block(s: &mut ExecutorScaffold, number: u64, hash: B256) {
+    let arbos_version = s.harness.arbos_version();
+    let arb_state = s.harness.arbos_state();
+    arb_state
+        .blockhashes
+        .record_new_l1_block(s.harness.state(), number, hash, arbos_version)
+        .expect("record L1 block");
+}
+
+fn blockhash_of(number: u8) -> Vec<u8> {
+    let mut code = vec![0x60, number, 0x40];
+    code.extend_from_slice(&store_and_return_top());
+    code
+}
+
+#[test]
+fn blockhash_opcode_reads_the_recorded_l1_hash() {
+    let mut s = ExecutorScaffold::new();
+    let recorded = B256::repeat_byte(0xAB);
+    // `execute_call` runs at L1 block 1, so block 0 is the one block in the window.
+    record_l1_block(&mut s, 0, recorded);
+    let target = Address::repeat_byte(0x41);
+    fund_account(s.harness.state(), alice(), U256::from(10u128 * ONE_ETH));
+    deploy_contract(s.harness.state(), target, blockhash_of(0), U256::ZERO);
+    let (success, output) = execute_call(
+        &mut s.harness,
+        s.base_fee,
+        s.chain_id,
+        target,
+        alice_key(),
+        0,
+    )
+    .expect("call");
+    assert!(success);
+    assert_eq!(read_word(&output), U256::from_be_bytes(recorded.0));
+}
+
+#[test]
+fn blockhash_opcode_fails_the_tx_when_the_ring_buffer_has_moved_on() {
+    let mut s = ExecutorScaffold::new();
+    // The counter lands at 301 while the block still runs at L1 block 1: block 0 passes the
+    // window check but the ring buffer no longer holds it. Go fails the transaction.
+    record_l1_block(&mut s, 300, B256::repeat_byte(0xCD));
+    let target = Address::repeat_byte(0x42);
+    fund_account(s.harness.state(), alice(), U256::from(10u128 * ONE_ETH));
+    deploy_contract(s.harness.state(), target, blockhash_of(0), U256::ZERO);
+    let (success, _) = execute_call(
+        &mut s.harness,
+        s.base_fee,
+        s.chain_id,
+        target,
+        alice_key(),
+        0,
+    )
+    .expect("call");
+    assert!(!success);
+}
+
 #[test]
 fn basefee_opcode_returns_block_basefee() {
     let mut s = ExecutorScaffold::new();

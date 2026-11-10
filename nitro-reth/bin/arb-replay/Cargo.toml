@@ -59,6 +59,7 @@ caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 eyre = { workspace = true }
 arbutil = { workspace = true }
 prover = { workspace = true }
+validation = { workspace = true }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 
 [lints]
