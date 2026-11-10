@@ -988,8 +988,8 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 		t.Errorf("pendingTxs.len() = %d, want 0 after the submission returned", n)
 	}
 	stale := <-seq.txQueue
-	if stale.ctx.Err() == nil {
-		t.Error("the stale queue item ctx is not canceled")
+	if err := stale.ctx.Err(); err != nil {
+		t.Errorf("the queue item outlives its canceled submitter, but its ctx err = %v", err)
 	}
 
 	secondResult := make(chan error, 1)
@@ -1009,9 +1009,9 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 	if n := seq.pendingTxs.len(); n != 0 {
 		t.Errorf("pendingTxs.len() = %d, want 0 after the timed out submission returned", n)
 	}
-	expired := <-seq.txQueue
-	if !errors.Is(expired.ctx.Err(), context.Canceled) {
-		t.Errorf("the expired queue item ctx err = %v, want context.Canceled", expired.ctx.Err())
+	timedOut := <-seq.txQueue
+	if err := timedOut.ctx.Err(); err != nil {
+		t.Errorf("the queue item outlives its timed out submitter, but its ctx err = %v", err)
 	}
 }
 
@@ -1246,15 +1246,15 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 			assertQueueItemErr: assertError(context.DeadlineExceeded),
 		},
 		// demonstrates behavior when request timeout interacts with queue timeout
-		// {
-		// 	name:               "request timeout ends first",
-		// 	requestTimeout:     2 * time.Second,
-		// 	queueTimeout:       5 * time.Second,
-		// 	reactAt:            2 * time.Second,
-		// 	reactWith:          answerWith(submissionResult{Err: customError}), // the result should be ignored as it's too late
-		// 	assertPublishErr:   assertSyncTimeout,
-		// 	assertQueueItemErr: assertError(nil), // => queue item should not expire despite request handler ending
-		// },
+		{
+			name:               "request timeout ends first",
+			requestTimeout:     2 * time.Second,
+			queueTimeout:       5 * time.Second,
+			reactAt:            2 * time.Second,
+			reactWith:          answerWith(submissionResult{Err: customError}), // the result should be ignored as it's too late
+			assertPublishErr:   assertSyncTimeout,
+			assertQueueItemErr: assertError(nil), // => queue item should not expire despite request handler ending
+		},
 		{
 			name:               "request timeout exceeds queue timeout",
 			requestTimeout:     7 * time.Second,
@@ -1294,8 +1294,8 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 					synctest.Wait() // ensures all go routines have reacted to time changes
 					tc.assertQueueItemErr(t, item.ctx.Err())
 					tc.reactWith(cancelRequest, &item)
-					// synctest.Wait()                          // ensures request handler reacts to the action
-					// tc.assertQueueItemErr(t, item.ctx.Err()) // => ensure the queue item error is checked after reacting
+					synctest.Wait()                          // ensures request handler reacts to the action
+					tc.assertQueueItemErr(t, item.ctx.Err()) // => ensure the queue item error is checked after reacting
 				}
 
 				err := <-answers

@@ -105,9 +105,9 @@ func testRunSendRawTransactionSyncForwardRelaysSequencerTimeout(env *systest.Env
 	env.True(errors.As(err, &rpcErr) && rpcErr.ErrorCode() == 4 && errors.As(err, &dataErr) && dataErr.ErrorData() == tx.Hash().Hex(),
 		"expected the relayed code 4 Sync timeout for %s, got %v", tx.Hash(), err)
 
-	// Returning withdrew the queued tx, so the same tx is accepted again once sequencing resumes.
+	// Returning withdrew nothing: the tx is still queued and lands once sequencing resumes.
 	env.L2.Internals().Exec.Activate()
-	env.L2.Send(tx)
+	env.L2.Succeeds(tx, nil)
 }
 
 func testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock(env *systest.Env) {

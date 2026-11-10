@@ -722,11 +722,12 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// PublishTransaction forwards while this sequencer is on standby. The queued tx lives as long
-// as this call: returning withdraws it, so a tx answered at execution is dropped if its block
-// is retried. A zero params.Timeout leaves the queue timeout and the abort deadline. A sync
-// submitter whose own params.Timeout ends gets the EIP-7966 code 4 error carrying the tx hash.
-// A tx the queue drops at its timeout gets the bare deadline, for every submitter.
+// PublishTransaction forwards while this sequencer is on standby. The queued tx outlives this
+// call: returning, for any reason, withdraws nothing, and the tx stays queued until it is
+// sequenced or its queue timeout ends. A zero params.Timeout leaves the queue timeout and the
+// abort deadline. A sync submitter whose own params.Timeout ends gets the EIP-7966 code 4 error
+// carrying the tx hash. A tx the queue drops at its timeout gets the bare deadline, for every
+// submitter. A submitter that hangs up gets context.Canceled.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -746,25 +747,26 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		if err != nil {
 			return nil, err
 		}
-		// Keep this defer above the cancelFunc defer. The item ctx must be canceled before the
-		// nonce is released, or a new submission can be admitted while the drain still sees
-		// the old copy as live.
+		// Released when this call returns, while the queued item may still be live: a
+		// resubmission of the same nonce is then admitted next to it.
 		defer release()
 	}
 
 	queueTimeout := config.QueueTimeout
-	queueCtx, cancelFunc := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout+config.Timeboost.ExpressLaneAdvantage) // Include timeboost delay in ctx timeout
-	defer cancelFunc()
+	// Detached from parentCtx and never canceled here, so the item outlives this call. It ends
+	// at its own deadline, which includes the timeboost delay and also frees its timer.
+	queueItemCtx, _ := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage) //nolint:govet // lostcancel: the item ends at its own deadline
 
 	resultChan := make(chan submissionResult, 2)
-	err := s.publishTransactionToQueue(queueCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
+	err := s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
 		return nil, err
 	}
 
 	now := time.Now()
-	// Just to be safe, make sure we don't run over twice the queue timeout
-	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout*2)
+	// Just to be safe, make sure we don't run over twice the queue timeout. Detached from
+	// parentCtx: a hang-up is its own case below.
+	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout*2)
 	defer cancel()
 	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(context.Background(), params.Timeout)
 	defer cancelWait()
@@ -785,14 +787,15 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		return res.Receipt, nil
 	case <-waitCtx.Done():
 		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
+	case <-parentCtx.Done():
+		// The submitter hung up. The queued tx stays.
+		return nil, parentCtx.Err()
 	case <-abortCtx.Done():
-		// We use abortCtx here and not queueCtx, because the QueueTimeout only applies to the background queue.
+		// We use abortCtx here and not queueItemCtx, because the QueueTimeout only applies to the background queue.
 		// We want to give the background queue as much time as possible to make a response.
+		// Hitting the abort deadline means something went wrong.
 		err := abortCtx.Err()
-		if parentCtx.Err() == nil {
-			// If we've hit the abort deadline (as opposed to parentCtx being canceled), something went wrong.
-			log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
-		}
+		log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
 		return nil, err
 	}
 }
