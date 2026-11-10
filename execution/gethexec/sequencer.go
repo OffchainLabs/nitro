@@ -768,8 +768,13 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	// parentCtx: a hang-up is its own case below.
 	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout*2)
 	defer cancel()
-	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(context.Background(), params.Timeout)
-	defer cancelWait()
+	// Only a submitter waiting for a receipt has its own deadline; a nil channel never fires.
+	var waitDone <-chan struct{}
+	if params.WaitMode.ReturnsReceipt() {
+		waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(context.Background(), params.Timeout)
+		defer cancelWait()
+		waitDone = waitCtx.Done()
+	}
 
 	select {
 	case res, ok := <-resultChan:
@@ -785,7 +790,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 			return nil, sequencerInternalError
 		}
 		return res.Receipt, nil
-	case <-waitCtx.Done():
+	case <-waitDone:
 		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
 	case <-parentCtx.Done():
 		// The submitter hung up. The queued tx stays.

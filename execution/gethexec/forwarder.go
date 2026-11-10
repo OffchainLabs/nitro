@@ -143,12 +143,10 @@ func (f *TxForwarder) forward(attempt func(context.Context, *ethclient.Client, *
 }
 
 // PublishTransaction ignores the caller's context: once the target has the tx it may sequence it.
+// It relies on params.Validate passing, which geth checks before params reach Nitro.
 func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
 	switch params.WaitMode {
 	case arbitrum_types.ProvisionalReceiptAtExecution:
-		if params.Conditional != nil {
-			return nil, errors.New("conditional options cannot be forwarded with eth_sendRawTransactionSync")
-		}
 		timeout := f.timeout
 		if timeout != 0 && params.Timeout != 0 {
 			timeout += params.Timeout
