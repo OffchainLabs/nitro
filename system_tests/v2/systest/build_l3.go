@@ -28,9 +28,13 @@ func buildL3(r *buildRun) {
 	wasmModuleRoot := env.L2.boot.wasmRoot
 	// An Arbitrum parent chain has no blobs.
 	addresses, initMsg := deployRollup(t, ctx, env.L2.Info, env.L2.Client, chainConfig, wasmModuleRoot,
-		rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}, false, nil)
+		rollupDeployParams{ConfirmPeriodBlocks: defaultConfirmPeriodBlocks}, false, r.o.L3RollupConfig)
 	registerRollup(env.L2.Info, addresses)
 	cfg := newNodeConfig(t, spec, arbnode.ConfigDefaultL1Test(), addresses)
+	// The L3 nodes read the L2 over HTTP, as a production node does, so the L2
+	// sequencer's `Stack.HTTPModules` decides which methods they can call.
+	parentClient := dialOptional(t, env.L2.stack.HTTPEndpoint())
+	r.onStop(parentClient.Close)
 
 	seqTxOpts, dataSigner := sequencerCredentials(ctx, env.L2.Info)
 	l3Info := newL2Info(t, chainConfig, nil)
@@ -39,7 +43,7 @@ func buildL3(r *buildRun) {
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
 			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig,
-			initData: l3Info.ArbInitData, initMsg: initMsg, l1Client: env.L2.Client, addresses: cfg.Rollup,
+			initData: l3Info.ArbInitData, initMsg: initMsg, l1Client: parentClient, addresses: cfg.Rollup,
 			posterTxOpts: seqTxOpts, dataSigner: dataSigner, wasmRoot: wasmModuleRoot,
 		},
 	}

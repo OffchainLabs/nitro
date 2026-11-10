@@ -573,9 +573,12 @@ func WithModuleRoot(machine string) TestOption {
 }
 
 // WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
-// whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. L3
-// nodes never validate. Of the L2's settings, they use only the ArbOS version,
-// state scheme, DB engine, and WithRPCEndpoints. Requires an L1, which WithL1 adds.
+// whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. The
+// L3 nodes read the L2 through env.L2's HTTP endpoint, so env.L2's
+// Stack.HTTPModules decides which methods they can call. A hook that changes
+// env.L2's Stack.HTTPHost fails the build. L3 nodes never validate. Of the L2's
+// settings, they use only the ArbOS version, state scheme, DB engine, and
+// WithRPCEndpoints. Requires an L1, which WithL1 adds.
 func WithL3() TestOption {
 	return func(b *builder) {
 		if b.l3 {
@@ -595,6 +598,12 @@ func WithL3Follower(opts ...NodeOption) TestOption {
 		}
 		b.l3Followers = append(b.l3Followers, f)
 	}
+}
+
+// WithL3RollupConfigOverride mutates the L3 rollup's deploy config, as `WithRollupConfigOverride`
+// does the L2's. Concurrent runs each call `f` once, so keep it stateless. Panics without `WithL3`.
+func WithL3RollupConfigOverride(f func(*rollupgen.Config)) TestOption {
+	return func(b *builder) { b.l3RollupConfig = append(b.l3RollupConfig, f) }
 }
 
 // WithValidatorKind declares the validator every validating node in this test runs. Panics
