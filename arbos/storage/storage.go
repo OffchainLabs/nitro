@@ -96,7 +96,8 @@ func (c *hashCache) keccak(data ...[]byte) []byte {
 	if hash, ok := entries[string(key)]; ok {
 		return hash
 	}
-	// Hashing data directly would make every caller's slices escape, so even a hit would allocate.
+	// Keccak256's arguments escape, so passing key or data would move buffer or the callers' keys to
+	// the heap on every call, hits included.
 	hash := crypto.Keccak256(bytes.Clone(key))
 	if len(entries) >= c.capacity {
 		return hash
@@ -176,7 +177,8 @@ func (s *Storage) mapAddress(key common.Hash) common.Hash {
 	if s.hashCache != nil {
 		pageHash = s.hashCache.keccak(s.storageKey, keyBytes[:boundary])
 	} else {
-		// Hashing a copy keeps key on the stack, so a cache hit does not allocate.
+		// Keccak256's arguments escape, so passing key's bytes to it here would move key to the heap
+		// for the whole function, cached path included.
 		page := key
 		pageHash = crypto.Keccak256(s.storageKey, page[:boundary])
 	}
