@@ -766,7 +766,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	// Just to be safe, make sure we don't run over twice the queue timeout
 	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout*2)
 	defer cancel()
-	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(parentCtx, params.Timeout)
+	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(context.Background(), params.Timeout)
 	defer cancelWait()
 
 	select {
@@ -784,10 +784,6 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		}
 		return res.Receipt, nil
 	case <-waitCtx.Done():
-		if parentCtx.Err() != nil {
-			// The submitter hung up.
-			return nil, waitCtx.Err()
-		}
 		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
 	case <-abortCtx.Done():
 		// We use abortCtx here and not queueCtx, because the QueueTimeout only applies to the background queue.
