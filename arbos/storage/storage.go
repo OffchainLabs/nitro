@@ -21,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/hashdb"
@@ -72,6 +73,8 @@ const stackKeyLength = 96
 
 var storageHashCache = newHashCache(storageKeyCacheSize)
 
+var storageHashCacheSizeGauge = metrics.NewRegisteredGauge("arb/arbos/storage/hashcache/size/gauge", nil)
+
 // Readers use the map without the mutex, so a stored map is never modified; an insert stores a
 // modified copy.
 type hashCache struct {
@@ -115,6 +118,7 @@ func (c *hashCache) keccak(data ...[]byte) []byte {
 	maps.Copy(next, current)
 	next[string(key)] = hash
 	c.entries.Store(&next)
+	storageHashCacheSizeGauge.Update(int64(len(next)))
 	if len(next) == c.capacity {
 		log.Warn("Storage hash cache is full, new storage keys will not be cached", "capacity", c.capacity, "lastKey", hexutil.Encode(key))
 	}
