@@ -485,6 +485,18 @@ func TestWithL3FollowerReachesOverrides(t *testing.T) {
 	}
 }
 
+func TestWithL3RollupConfigOverrideReachesOnlyTheL3Rollup(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithL1()(b)
+	WithL3()(b)
+	WithL3RollupConfigOverride(func(*rollupgen.Config) {})(b)
+	o := expandMatrix(b, scheduleParams{})[0].overrides
+	if len(o.L3RollupConfig) != 1 || len(o.RollupConfig) != 0 {
+		t.Fatalf("got %d L3 and %d L2 rollup overrides, want 1 and 0", len(o.L3RollupConfig), len(o.RollupConfig))
+	}
+}
+
 func TestWithL3Panics(t *testing.T) {
 	cases := []struct {
 		name string
@@ -494,6 +506,7 @@ func TestWithL3Panics(t *testing.T) {
 		{"WithL3 twice", []TestOption{WithL1(), WithL3(), WithL3()}, "WithL3 applied twice"},
 		{"no parent chain", []TestOption{WithL3()}, "WithL3 requires a parent chain"},
 		{"follower without WithL3", []TestOption{WithL1(), WithL3Follower()}, "WithL3Follower requires WithL3"},
+		{"L3 rollup override without WithL3", []TestOption{WithL1(), WithL3RollupConfigOverride(func(*rollupgen.Config) {})}, "WithL3RollupConfigOverride requires WithL3"},
 		{"validating L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(Validates())}, "WithL3Follower takes only"},
 		{"sequencing L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(Sequences())}, "WithL3Follower takes only"},
 		{"execution-client-only L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ExecutionClientOnly())}, "WithL3Follower takes only"},

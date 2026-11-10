@@ -268,6 +268,10 @@ func (info *TracingInfo) CaptureEVMTraceForHostio(name string, args, outs []byte
 			return
 		}
 		numTopics := int(binary.BigEndian.Uint32(args[:4]))
+		if numTopics > 4 {
+			log.Warn("tracing: too many topics for emit_log", "numTopics", numTopics)
+			return
+		}
 		dataOffset := 4 + 32*numTopics
 		if !checkArgs(dataOffset) {
 			return
@@ -275,7 +279,7 @@ func (info *TracingInfo) CaptureEVMTraceForHostio(name string, args, outs []byte
 		data := args[dataOffset:]
 		offset := []byte(nil)
 		size := lenToBytes(data)
-		opcode := vm.LOG0 + vm.OpCode(numTopics) // #nosec G115 -- the host rejects more than 4 topics before tracing emit_log
+		opcode := vm.LOG0 + vm.OpCode(numTopics)
 		stack := [][]byte{offset, size}
 		for i := 0; i < numTopics; i++ {
 			topic := args[4+32*i : 4+32*(i+1)]

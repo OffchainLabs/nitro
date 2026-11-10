@@ -69,6 +69,7 @@ type builder struct {
 	sequencer             nodeSpec
 	followers             []nodeSpec
 	l3Followers           []nodeSpec
+	l3RollupConfig        []func(*rollupgen.Config)
 	preBuilds             []preBuilder
 	coordinator           *coordinatorSpec
 }
@@ -106,6 +107,9 @@ func (b *builder) clone() *builder {
 	}
 	if len(b.l3Followers) > 0 {
 		out.l3Followers = append([]nodeSpec{}, b.l3Followers...)
+	}
+	if len(b.l3RollupConfig) > 0 {
+		out.l3RollupConfig = append([]func(*rollupgen.Config){}, b.l3RollupConfig...)
 	}
 	if len(b.preBuilds) > 0 {
 		out.preBuilds = append([]preBuilder{}, b.preBuilds...)
@@ -168,6 +172,9 @@ func (b *builder) validate() {
 	}
 	if len(b.l3Followers) > 0 && !b.l3 {
 		panic("systest: WithL3Follower requires WithL3")
+	}
+	if len(b.l3RollupConfig) > 0 && !b.l3 {
+		panic("systest: WithL3RollupConfigOverride requires WithL3")
 	}
 	for _, f := range b.l3Followers {
 		if f.usesValnode() || f.sequences || f.execClientOnly || f.startsLater || f.addressFilter || f.stakes || f.expectsFatal || f.parentChainOnly {

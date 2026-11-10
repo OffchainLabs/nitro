@@ -228,6 +228,8 @@ pub struct ValidationRequest {
     pub target_parent_chain_block_hash: Bytes32,
     #[serde(default, with = "As::<DisplayFromStr>")]
     pub mel_config_address: Bytes20,
+    #[serde(default)]
+    pub expected_end_state: Option<GoGlobalState>,
 }
 
 #[cfg(feature = "std")]
@@ -290,6 +292,7 @@ mod tests {
             max_user_wasm_size: 0,
             target_parent_chain_block_hash: Bytes32([3u8; 32]),
             mel_config_address: Bytes20([4u8; 20]),
+            expected_end_state: None,
         }
     }
 

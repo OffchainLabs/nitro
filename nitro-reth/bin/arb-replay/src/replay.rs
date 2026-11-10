@@ -108,6 +108,19 @@ mod tests {
     }
 
     #[test]
+    fn a_block_that_never_asks_for_a_block_hash_reads_no_ancestor_header() {
+        let oracle = ChainFixtureBuilder::transfer().build().oracle();
+        let replayed = replay_block(oracle.clone());
+        let grandparent = replayed.parent.parent_hash;
+        assert!(
+            oracle
+                .preimage_requests()
+                .iter()
+                .all(|(_, hash)| *hash != grandparent)
+        );
+    }
+
+    #[test]
     fn replays_a_blob_posted_batch() {
         let calldata = replay_block(ChainFixtureBuilder::transfer().build().oracle());
         let blobs = replay_block(

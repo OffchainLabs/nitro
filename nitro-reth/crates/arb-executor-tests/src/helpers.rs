@@ -275,6 +275,15 @@ impl ExecutorScaffold {
         }
     }
 
+    /// Rebuilds the harness at `version`; call before `with_funded`, which writes to it.
+    pub fn with_arbos_version(mut self, version: u64) -> Self {
+        self.harness = ArbosHarness::new()
+            .with_arbos_version(version)
+            .with_chain_id(self.chain_id)
+            .initialize();
+        self
+    }
+
     pub fn with_funded(mut self, accounts: &[(Address, U256)]) -> Self {
         for (addr, bal) in accounts {
             fund_account(self.harness.state(), *addr, *bal);

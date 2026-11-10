@@ -14,6 +14,7 @@ use alloy_evm::{
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, keccak256};
 use arb_alloy_consensus::tx::ArbSubmitRetryableTx;
+use arb_chainspec::arbos_version::ARBOS_VERSION_TRANSACTION_FILTERING;
 use arb_evm::config::ArbEvmConfig;
 use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
 use arb_test_utils::ArbosHarness;
@@ -38,7 +39,7 @@ const RETRY_TO: Address = address!("00000000000000000000000000000000DEC0DEDA");
 #[test]
 fn filtered_submit_retryable_emits_ticket_created() {
     let mut harness = ArbosHarness::new()
-        .with_arbos_version(10)
+        .with_arbos_version(ARBOS_VERSION_TRANSACTION_FILTERING)
         .with_chain_id(CHAIN_ID)
         .initialize();
 

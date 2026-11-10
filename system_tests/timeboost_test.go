@@ -694,12 +694,11 @@ func TestTimeboostBulkBlockMetadataFetcher(t *testing.T) {
 		}
 	}
 	var sampleBulkData []common.BlockMetadata
-	for i := 1; i <= int(latestL2); i++ { // #nosec G115
+	for i := uint64(1); i <= latestL2; i++ {
 		// #nosec G115
 		blockMetadata := []byte{0, uint8(i)}
 		sampleBulkData = append(sampleBulkData, blockMetadata)
-		// #nosec G115
-		Require(t, consensusDB.Put(dbKey(schema.BlockMetadataInputFeedPrefix, uint64(i)), blockMetadata))
+		Require(t, consensusDB.Put(dbKey(schema.BlockMetadataInputFeedPrefix, i), blockMetadata))
 	}
 
 	nodecfg := arbnode.ConfigDefaultL1NonSequencerTest()

@@ -57,15 +57,16 @@ import (
 // overrides bundles the mutators and node specs carried schedule→buildNode. Each
 // slice runs in registration order.
 type overrides struct {
-	NodeConfig   []func(*NodeConfig, *Env)
-	Sequencer    nodeSpec
-	InitData     []func(*arbtest.BlockchainTestInfo)
-	ChainConfig  []func(*params.ChainConfig)
-	RollupConfig []func(*rollupgen.Config)
-	Followers    []nodeSpec
-	L3Followers  []nodeSpec
-	preBuilds    []preBuilder
-	coordinator  *coordinatorSpec
+	NodeConfig     []func(*NodeConfig, *Env)
+	Sequencer      nodeSpec
+	InitData       []func(*arbtest.BlockchainTestInfo)
+	ChainConfig    []func(*params.ChainConfig)
+	RollupConfig   []func(*rollupgen.Config)
+	L3RollupConfig []func(*rollupgen.Config)
+	Followers      []nodeSpec
+	L3Followers    []nodeSpec
+	preBuilds      []preBuilder
+	coordinator    *coordinatorSpec
 }
 
 // buildNode builds the run's nodes into `e` and returns a cleanup that the runner owns.
@@ -260,6 +261,9 @@ func newNodeConfig(t *testing.T, spec Spec, base *arbnode.Config, rollup *chaini
 func newSequencerConfig(t *testing.T, spec Spec, o overrides, base *arbnode.Config, rollup *chaininfo.RollupAddresses, valnodeURL string) (*NodeConfig, gofakes3.Backend) {
 	t.Helper()
 	c := newNodeConfig(t, spec, base, rollup)
+	if spec.L3 {
+		c.Stack.HTTPHost = "127.0.0.1"
+	}
 	var addressFilter gofakes3.Backend
 	if o.Sequencer.addressFilter {
 		addressFilter = newAddressFilter(t, c.Exec)
