@@ -261,3 +261,41 @@ func TestCachedSubStorageOfUncachedParentStaysUncached(t *testing.T) {
 		t.Fatal("child of an uncached parent uses the hash cache")
 	}
 }
+
+func TestCachedAndUncachedSlotsMatch(t *testing.T) {
+	root := NewMemoryBacked(burn.NewSystemBurner(nil, false))
+	root.hashCache = newHashCache(storageKeyCacheSize)
+	id := []byte{3}
+	nested := root.OpenCachedSubStorage([]byte{5})
+	for _, parent := range []*Storage{root, root.WithoutCache(), nested, nested.WithoutCache()} {
+		wantKey := crypto.Keccak256(parent.storageKey, id)
+		if got := parent.OpenCachedSubStorage(id).storageKey; !bytes.Equal(got, wantKey) {
+			t.Fatalf("cached sub-storage key %x, want %x", got, wantKey)
+		}
+		if got := parent.OpenSubStorage(id).storageKey; !bytes.Equal(got, wantKey) {
+			t.Fatalf("sub-storage key %x, want %x", got, wantKey)
+		}
+	}
+	keys := []common.Hash{
+		util.UintToHash(0),
+		util.UintToHash(255),
+		util.UintToHash(256),
+		util.UintToHash(1 << 40),
+		common.HexToHash("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
+	}
+	for name, cached := range map[string]*Storage{"root": root, "sub-storage": root.OpenCachedSubStorage(id)} {
+		uncached := cached.WithoutCache()
+		for _, key := range keys {
+			pageHash := crypto.Keccak256(cached.storageKey, key[:common.HashLength-1])
+			want := common.BytesToHash(append(pageHash[:common.HashLength-1], key[common.HashLength-1]))
+			for range 2 {
+				if got := cached.GetStorageSlot(key); got != want {
+					t.Fatalf("%s: cached slot for %v is %v, want %v", name, key, got, want)
+				}
+			}
+			if got := uncached.GetStorageSlot(key); got != want {
+				t.Fatalf("%s: uncached slot for %v is %v, want %v", name, key, got, want)
+			}
+		}
+	}
+}
