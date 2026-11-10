@@ -18,8 +18,10 @@ import (
 
 func TestGenerateAddressHashesFixtureScript(t *testing.T) {
 	const script = "../../../scripts/generate-address-hashes-fixture.sh"
-	if _, err := exec.LookPath("bash"); err != nil {
-		t.Skip("bash not available; skipping generator script test")
+	for _, tool := range []string{"bash", "uuidgen", "tr", "awk"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available; skipping generator script test", tool)
+		}
 	}
 	salt := uuid.MustParse("ce823987-8c5b-42c8-9d44-11df313b91e9")
 	addrs := []common.Address{
