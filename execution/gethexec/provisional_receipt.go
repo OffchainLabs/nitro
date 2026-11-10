@@ -16,8 +16,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos"
 )
 
-// marshalProvisionalReceipt renders the receipt as eth_getTransactionReceipt does, with a zero
-// blockHash and "provisional": true, copying everything it embeds from the live receipt.
+// The result has a zero blockHash and "provisional": true, and shares no memory with exec.
 func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.TxReceipt {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
 	from, _ := types.Sender(signer, tx)

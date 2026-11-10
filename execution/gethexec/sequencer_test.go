@@ -786,21 +786,16 @@ func awaitResult(t *testing.T, resultChan chan error, label string) error {
 	}
 }
 
-// publishForCompletion submits tx as eth_sendRawTransaction does and returns its outcome.
 func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transaction) error {
 	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted})
 	return err
 }
 
-// publishForReceipt submits tx as eth_sendRawTransactionSync does, with the client's timeout,
-// and returns its outcome.
 func publishForReceipt(seq *Sequencer, ctx context.Context, tx *types.Transaction, timeout time.Duration) error {
 	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{Timeout: timeout, WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
 	return err
 }
 
-// assertSyncTimeout checks that err is the EIP-7966 code 4 answer carrying tx's hash, as the
-// RPC server reads it, and that it still unwraps to the deadline.
 func assertSyncTimeout(t *testing.T, err error, tx *types.Transaction) {
 	t.Helper()
 	var coded rpc.Error
@@ -1001,8 +996,6 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 		t.Errorf("resubmission = %v, want nil", res)
 	}
 
-	// A sync submission whose own timeout elapses, with the submitter still waiting, gets the
-	// EIP-7966 answer instead of the bare deadline, and frees the nonce the same way.
 	timedOutResult := make(chan error, 1)
 	go func() { timedOutResult <- publishForReceipt(seq, context.Background(), tx, 50*time.Millisecond) }()
 	assertSyncTimeout(t, awaitResult(t, timedOutResult, "timed out submission"), tx)
@@ -1055,8 +1048,6 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		}
 	}
 
-	// The queue timeout answers a drained item with the bare deadline, for sync and plain
-	// submitters alike, as eth_sendRawTransaction does: the queue dropped the tx.
 	syncResult := make(chan error, 1)
 	go func() { syncResult <- publishForReceipt(seq, ctx, tx, 10*time.Second) }()
 	plainResult := make(chan error, 1)

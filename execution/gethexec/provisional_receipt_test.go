@@ -77,7 +77,7 @@ func TestMarshalProvisionalReceiptIsolatesLiveBlockState(t *testing.T) {
 			t.Errorf("log %d blockHash %v, want the zero hash", i, l.BlockHash)
 		}
 	}
-	// Clients reject a log whose topics encode as null.
+	// topics must encode as [], never null.
 	if !bytes.Contains(before, []byte(`"topics":[]`)) {
 		t.Errorf("LOG0 encodes as %s, want \"topics\":[]", before)
 	}

@@ -197,8 +197,6 @@ func TestTxForwarder_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
 					forwarder := newTestForwarder(t, ctx).WithTargets(targets...).WithTransport(network.transport).Build()
 
 					err := op.publish(ctx, forwarder)
-					// The exact match already rules out a leak; the explicit check states the
-					// property and keeps guarding it if the match is ever loosened.
 					require.EqualError(t, err, "failed to publish transaction to any of the forwarding targets")
 					forbidden := []string{secret}
 					for _, url := range urls {
@@ -211,8 +209,6 @@ func TestTxForwarder_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
 	}
 }
 
-// A shutdown while a target holds the request ends the submission with the cancel reason: the
-// in-flight request is aborted and no further target is tried, since none could be awaited.
 func TestTxForwarder_StopsWhenShutDownMidRequest(t *testing.T) {
 	for _, op := range allOps {
 		t.Run(op.rpcMethod, func(t *testing.T) {
@@ -243,9 +239,6 @@ func TestTxForwarder_StopsWhenShutDownMidRequest(t *testing.T) {
 	}
 }
 
-// The forwarder's own deadline ends the submission the same way, with the bare deadline. A sync
-// submitter gets no EIP-7966 code 4 for it: nothing shows the target took the tx. The clock runs
-// on the bubble, so a 5 s window costs nothing.
 func TestTxForwarder_StopsAtDeadline(t *testing.T) {
 	for _, op := range allOps {
 		t.Run(op.rpcMethod, func(t *testing.T) {
@@ -271,7 +264,6 @@ func TestTxForwarder_StopsAtDeadline(t *testing.T) {
 	}
 }
 
-// A target that answers late but inside the window is waited for, not abandoned.
 func TestTxForwarder_WaitsForSlowTarget(t *testing.T) {
 	for _, op := range allOps {
 		t.Run(op.rpcMethod, func(t *testing.T) {
@@ -291,9 +283,6 @@ func TestTxForwarder_WaitsForSlowTarget(t *testing.T) {
 	}
 }
 
-// With no timeout of its own the forwarder sets no deadline, so the submitter's wait window does
-// not become one. The target runs that window on its own clock, which starts later, so its answer
-// arrives after the window has passed on the forwarder's side and must still be relayed.
 func TestTxForwarder_PublishTransactionSync_SetsNoDeadlineWithoutOwnTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -313,8 +302,6 @@ func TestTxForwarder_PublishTransactionSync_SetsNoDeadlineWithoutOwnTimeout(t *t
 	})
 }
 
-// The submitter's context is ignored on purpose: once a target has the tx it may sequence it, so a
-// submitter hanging up must not abort the forward.
 func TestTxForwarder_IgnoresSubmitterHangUp(t *testing.T) {
 	for _, op := range allOps {
 		t.Run(op.rpcMethod, func(t *testing.T) {
@@ -337,7 +324,6 @@ func TestTxForwarder_IgnoresSubmitterHangUp(t *testing.T) {
 	}
 }
 
-// The target's own EIP-7966 code 4 answer reaches the submitter with its code and tx hash intact.
 func TestTxForwarder_PublishTransactionSync_RelaysTargetErrorCodeAndData(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -476,8 +462,6 @@ func expiredContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// assertNoLeak fails when any of forbidden appears in err's text, the way the RPC server would
-// send it: a submitter must never learn a target's address or the credentials in its URL.
 func assertNoLeak(t *testing.T, err error, forbidden ...string) {
 	t.Helper()
 	if err == nil {
@@ -490,14 +474,6 @@ func assertNoLeak(t *testing.T, err error, forbidden ...string) {
 	}
 }
 
-// The forwarder tests run inside a synctest bubble on an in-memory network. Every target is a real
-// http.Server on a name of that network, and every connection is a net.Pipe, so a wait on the wire
-// is a channel wait the bubble can see: the clock only moves once every goroutine is blocked, and
-// a deadline can neither drift nor race an answer. The helpers below start one kind of target each
-// and return its URL.
-
-// pipeNetwork is the in-memory network: names mapped to listeners, and the transport that dials
-// them.
 type pipeNetwork struct {
 	t         *testing.T
 	transport *http.Transport
@@ -515,12 +491,9 @@ func newPipeNetwork(t *testing.T) *pipeNetwork {
 	return network
 }
 
-// refuse is the handler of a target nothing listens on: there is none, so dialing the name is
-// refused.
+// refuse makes startTarget hand out a name that refuses connections.
 var refuse http.Handler
 
-// startTarget starts an http.Server serving handler on a fresh name and returns its URL. With the
-// refuse handler it starts nothing and only hands out the name.
 func (n *pipeNetwork) startTarget(handler http.Handler) string {
 	n.t.Helper()
 	addr := n.newAddr()
@@ -538,13 +511,11 @@ func (n *pipeNetwork) startTarget(handler http.Handler) string {
 			n.t.Errorf("target %s stopped serving: %v", addr, err)
 		}
 	}()
-	// Close ends the listener and every connection, so the handlers and the client's connection
-	// goroutines all exit before the bubble does.
+	// Handlers and connection goroutines must exit before the synctest bubble does.
 	n.t.Cleanup(func() { server.Close() })
 	return "http://" + addr
 }
 
-// newAddr returns a host:port no target has used yet.
 func (n *pipeNetwork) newAddr() string {
 	n.mutex.Lock()
 	defer n.mutex.Unlock()
@@ -552,8 +523,6 @@ func (n *pipeNetwork) newAddr() string {
 	return fmt.Sprintf("target-%d.test:8547", n.hosts)
 }
 
-// dial connects the transport to the listener registered for addr through a fresh net.Pipe, or
-// refuses the connection when nothing listens there.
 func (n *pipeNetwork) dial(ctx context.Context, _, addr string) (net.Conn, error) {
 	n.mutex.Lock()
 	listener := n.listeners[addr]
@@ -575,7 +544,6 @@ func (n *pipeNetwork) dial(ctx context.Context, _, addr string) (net.Conn, error
 	}
 }
 
-// pipeListener hands an http.Server the server ends of the pipes the network dials.
 type pipeListener struct {
 	addr   string
 	conns  chan net.Conn
@@ -604,8 +572,6 @@ type pipeAddr string
 func (a pipeAddr) Network() string { return "pipe" }
 func (a pipeAddr) String() string  { return string(a) }
 
-// rejectingTarget starts a target that answers every request with a rejection carrying message,
-// the way a sequencer refuses a bad tx.
 func rejectingTarget(network *pipeNetwork, message string) string {
 	network.t.Helper()
 	return network.startTarget(respondWith(network.t, http.StatusOK, func(r *http.Request) string {
@@ -613,8 +579,6 @@ func rejectingTarget(network *pipeNetwork, message string) string {
 	}))
 }
 
-// forwarderBuilder assembles a TxForwarder for a test. The With methods set what a case needs and
-// Build initializes the forwarder against ctx and registers its shutdown.
 type forwarderBuilder struct {
 	t         *testing.T
 	ctx       context.Context
@@ -628,20 +592,17 @@ func newTestForwarder(t *testing.T, ctx context.Context) *forwarderBuilder {
 	return &forwarderBuilder{t: t, ctx: ctx}
 }
 
-// WithTargets sets the forwarding targets, tried in order.
 func (b *forwarderBuilder) WithTargets(targets ...string) *forwarderBuilder {
 	b.targets = targets
 	return b
 }
 
-// WithTimeout bounds every forwarded call. The default is no deadline: a target that is meant to
-// answer does so at once, and a deadline would only add a second way for a case to end.
+// The default is no deadline.
 func (b *forwarderBuilder) WithTimeout(timeout time.Duration) *forwarderBuilder {
 	b.timeout = timeout
 	return b
 }
 
-// WithTransport replaces the forwarder's HTTP transport.
 func (b *forwarderBuilder) WithTransport(transport *http.Transport) *forwarderBuilder {
 	b.transport = transport
 	return b
@@ -661,9 +622,6 @@ func (b *forwarderBuilder) Build() *TxForwarder {
 	return forwarder
 }
 
-// callRecord remembers the JSON-RPC methods a target was asked, and how many held requests the
-// client gave up on, so a test can check whether the target was reached and whether a
-// cancellation reached it. The target is started with one of the handlers below.
 type callRecord struct {
 	t *testing.T
 
@@ -683,15 +641,10 @@ func (r *callRecord) record(method string) {
 	r.mutex.Unlock()
 }
 
-// answering returns a handler that records each request's method and answers with the reply
-// answer builds for the request's id.
 func (r *callRecord) answering(answer func(id json.RawMessage) string) http.Handler {
 	return r.answeringAfter(0, answer)
 }
 
-// answeringAfter is answering for a slow target: it waits delay on the clock before replying. It
-// stops waiting and sends nothing when the client gives up or the server closes, so a test that
-// ends early leaves no handler waiting in the bubble.
 func (r *callRecord) answeringAfter(delay time.Duration, answer func(id json.RawMessage) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		request := decodeRequest(r.t, req)
@@ -707,9 +660,6 @@ func (r *callRecord) answeringAfter(delay time.Duration, answer func(id json.Raw
 	})
 }
 
-// heldUntilAborted returns a handler that records each request's method, holds the request until
-// the client gives up, and records that abort. It returns on its own at teardown, since closing
-// the server ends the request's context.
 func (r *callRecord) heldUntilAborted() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.record(decodeRequest(r.t, req).Method)
@@ -720,22 +670,18 @@ func (r *callRecord) heldUntilAborted() http.Handler {
 	})
 }
 
-// calls returns the JSON-RPC methods the target has answered, in order.
 func (r *callRecord) calls() []string {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	return append([]string(nil), r.methods...)
 }
 
-// aborts returns how many held requests the client gave up on.
 func (r *callRecord) aborts() int {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	return r.aborted
 }
 
-// respondWith returns a handler that answers every request with status and the body respond
-// builds from the request.
 func respondWith(t *testing.T, status int, respond func(r *http.Request) string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body := respond(r)
@@ -747,19 +693,16 @@ func respondWith(t *testing.T, status int, respond func(r *http.Request) string)
 	}
 }
 
-// static returns a respond func that sends body whatever the request says.
 func static(body string) func(*http.Request) string {
 	return func(*http.Request) string { return body }
 }
 
-// jsonRPCRequest is the part of a request a reply needs: the id to echo and the method asked.
 type jsonRPCRequest struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
 }
 
-// decodeRequest reads the JSON-RPC request r carries. The body can be read once, so a respond
-// func calls it once and keeps the result.
+// The body can be read only once per request.
 func decodeRequest(t *testing.T, r *http.Request) jsonRPCRequest {
 	var request jsonRPCRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -768,8 +711,6 @@ func decodeRequest(t *testing.T, r *http.Request) jsonRPCRequest {
 	return request
 }
 
-// sequencerRejects carries err's message and, as the rpc server does, its code when it has one
-// and the generic -32000 otherwise.
 func sequencerRejects(id json.RawMessage, err error) string {
 	code := -32000
 	var coded rpc.Error

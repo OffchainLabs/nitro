@@ -423,8 +423,8 @@ func newAuctionResolutionTxQueueItem(tx *types.Transaction) txQueueItem {
 	return item
 }
 
-// send drops res when the channel is full, so the sequencer never blocks. The channel has
-// capacity two: an execution answer and the terminal result.
+// send never blocks: it drops res when the channel is full. The channel needs capacity two, for
+// an execution answer and the terminal result.
 func (i *txQueueItem) send(res submissionResult) {
 	select {
 	case i.resultChan <- res:
@@ -432,8 +432,7 @@ func (i *txQueueItem) send(res submissionResult) {
 	}
 }
 
-// answer sends an execution answer. The terminal result is always the last message and closes
-// the channel, so an answer after it is dropped.
+// answer is dropped once the terminal result has closed the channel.
 func (i *txQueueItem) answer(res submissionResult) {
 	if i.returnedResult.Load() {
 		return
@@ -722,16 +721,13 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// PublishTransaction forwards while this sequencer is on standby. The queued tx outlives this
-// call: returning, for any reason, withdraws nothing, and the tx stays queued until it is
-// sequenced or its queue timeout ends. A zero params.Timeout leaves the queue timeout and the
-// abort deadline. A sync submitter whose own params.Timeout ends gets the EIP-7966 code 4 error
-// carrying the tx hash. A tx the queue drops at its timeout gets the bare deadline, for every
-// submitter. A submitter that hangs up gets context.Canceled.
+// PublishTransaction forwards while on standby. Returning never withdraws the queued tx. A sync
+// submitter gets code 4 when params.Timeout ends; any submitter gets the bare deadline when the
+// queue drops the tx.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
-		// ErrNoSequencer: the forwarder was disabled before sending, so the tx is not sent yet.
+		// ErrNoSequencer means the tx was not sent, so it may be queued here.
 		if !errors.Is(err, ErrNoSequencer) {
 			return receipt, err
 		}
@@ -753,8 +749,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 
 	queueTimeout := config.QueueTimeout
-	// Detached from parentCtx and never canceled here, so the item outlives this call. It ends
-	// at its own deadline, which includes the timeboost delay and also frees its timer.
+	// Must not derive from parentCtx: the item outlives this call and ends at its own deadline.
 	queueItemCtx, _ := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage) //nolint:govet // lostcancel: the item ends at its own deadline
 
 	resultChan := make(chan submissionResult, 2)
@@ -764,8 +759,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 
 	now := time.Now()
-	// Just to be safe, make sure we don't run over twice the queue timeout. Detached from
-	// parentCtx: a hang-up is its own case below.
+	// Just to be safe, make sure we don't run over twice the queue timeout
 	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout*2)
 	defer cancel()
 	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(context.Background(), params.Timeout)
@@ -788,12 +782,10 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	case <-waitCtx.Done():
 		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
 	case <-parentCtx.Done():
-		// The submitter hung up. The queued tx stays.
 		return nil, parentCtx.Err()
 	case <-abortCtx.Done():
 		// We use abortCtx here and not queueItemCtx, because the QueueTimeout only applies to the background queue.
 		// We want to give the background queue as much time as possible to make a response.
-		// Hitting the abort deadline means something went wrong.
 		err := abortCtx.Err()
 		log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
 		return nil, err
@@ -873,8 +865,7 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 	return s.expressLaneService.SequenceExpressLaneSubmission(msg)
 }
 
-// PublishTimeboostedTransaction returns once tx is queued; nothing reads its result, and
-// queueCtx bounds the queued tx's life.
+// PublishTimeboostedTransaction returns once tx is queued. queueCtx bounds the queued tx's life.
 func (s *Sequencer) PublishTimeboostedTransaction(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	resultChan := make(chan submissionResult, 2)
 	params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted, Conditional: options}
@@ -1134,8 +1125,7 @@ func (queueFullError) ErrorCode() int { return queueFullErrorCode }
 
 var ErrQueueFull error = queueFullError{}
 
-// txSyncTimeoutErrorCode is the EIP-7966 eth_sendRawTransactionSync timeout: the tx was accepted
-// but did not execute within the wait. The error data carries the tx hash for the client to poll.
+// txSyncTimeoutErrorCode is the EIP-7966 timeout code; its error data carries the tx hash.
 const txSyncTimeoutErrorCode = 4
 
 // txSyncTimeoutError must reach the RPC server unwrapped: it reads the code and data through
@@ -1151,7 +1141,6 @@ func (e txSyncTimeoutError) Error() string {
 func (e txSyncTimeoutError) ErrorCode() int         { return txSyncTimeoutErrorCode }
 func (e txSyncTimeoutError) ErrorData() interface{} { return e.hash.Hex() }
 
-// Unwrap keeps the answer a deadline for errors.Is callers.
 func (e txSyncTimeoutError) Unwrap() error { return context.DeadlineExceeded }
 
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout

@@ -142,8 +142,7 @@ func (f *TxForwarder) forward(attempt func(context.Context, *ethclient.Client, *
 	return f.forwardWithTimeout(f.timeout, attempt)
 }
 
-// PublishTransaction ignores the caller's context: once the target has the tx it may sequence it.
-// It relies on params.Validate passing, which geth checks before params reach Nitro.
+// PublishTransaction ignores the caller's context. params must pass Validate.
 func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
 	switch params.WaitMode {
 	case arbitrum_types.ProvisionalReceiptAtExecution:
@@ -151,14 +150,13 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 		if timeout != 0 && params.Timeout != 0 {
 			timeout += params.Timeout
 		}
-		// The target's own code 4 answer is relayed as is. When this window ends first, nothing
-		// shows the target took the tx, so the deadline is returned as for a plain submission.
+		// When this window ends first, the submitter gets the bare deadline, not code 4.
 		return f.forwardWithTimeout(timeout, func(
 			ctx context.Context,
 			ethClient *ethclient.Client,
 			rpcClient *rpc.Client,
 		) (arbitrum_types.TxReceipt, error) {
-			// types.Receipt lacks the Nitro fields, so the raw JSON is relayed.
+			// Relay the raw JSON: types.Receipt drops the Nitro fields.
 			rawTx, err := tx.MarshalBinary()
 			if err != nil {
 				return nil, err

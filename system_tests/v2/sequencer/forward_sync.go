@@ -19,8 +19,6 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// A follower gets neither the sequencer's feed nor its batches, so with tx-sync-forward it can
-// answer eth_sendRawTransactionSync only by forwarding the call.
 func init() {
 	systest.Test(testRunSendRawTransactionSyncForwardReturnsSequencerReceipt, noBatchPoster, systest.WithRPCEndpoints(),
 		txSyncForward, systest.WithL1(), forwardingFollower(true))
@@ -46,8 +44,7 @@ func forwardingFollower(txSyncForward bool) systest.TestOption {
 }
 
 func testRunSendRawTransactionSyncForwardReturnsSequencerReceipt(env *systest.Env) {
-	// The tx's block is the first on the new L1 block. Its header holds the parent's L1 block
-	// number until the block is finalized, so the provisional receipt must not read it there.
+	// Puts the tx first on a new L1 block, where its header's L1 block number is stale.
 	env.L1.AdvanceBlocks(1)
 	l1Head, err := env.L1.Client.BlockNumber(env.Ctx)
 	env.Require(err, "L1 head")
@@ -94,9 +91,6 @@ func testRunSendRawTransactionSyncForwardRelaysSequencerError(env *systest.Env) 
 }
 
 func testRunSendRawTransactionSyncForwardRelaysSequencerTimeout(env *systest.Env) {
-	// A paused sequencer queues the tx but builds no block, so the submitter's timeout ends the
-	// wait. The sequencer answers with the EIP-7966 code 4 error, and the follower must relay
-	// it with the hash as its data.
 	env.L2.Internals().Exec.Pause()
 	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
 	_, err := sendRawTransactionSync(env, env.Follower().Client, tx, 500)
@@ -105,7 +99,6 @@ func testRunSendRawTransactionSyncForwardRelaysSequencerTimeout(env *systest.Env
 	env.True(errors.As(err, &rpcErr) && rpcErr.ErrorCode() == 4 && errors.As(err, &dataErr) && dataErr.ErrorData() == tx.Hash().Hex(),
 		"expected the relayed code 4 Sync timeout for %s, got %v", tx.Hash(), err)
 
-	// Returning withdrew nothing: the tx is still queued and lands once sequencing resumes.
 	env.L2.Internals().Exec.Activate()
 	env.L2.Succeeds(tx, nil)
 }

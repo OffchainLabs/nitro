@@ -185,9 +185,7 @@ func (s *blockBuildState) clearGroupCheckpoint() {
 	s.activeGroupCP = nil
 }
 
-// txExecution snapshots a user tx for the TxSucceeded hook. The L1 block number comes from
-// ArbOS state, which the start-block internal tx has already advanced; the header's copy
-// lags behind until FinalizeBlock.
+// The L1 block number must come from ArbOS state: the header's copy is stale until FinalizeBlock.
 func (s *blockBuildState) txExecution(header *types.Header, tx *types.Transaction, receipt *types.Receipt) TxExecution {
 	l1BlockNumber, err := s.arbState.Blockhashes().L1BlockNumber()
 	if err != nil {
