@@ -333,6 +333,10 @@ func TestRethArbOSCap(t *testing.T) {
 		{"flag above the cap", WithL1(), scheduleParams{ArbOS: containers.Some(params.ArbosVersion_70)}, []uint64{params.ArbosVersion_70}, []string{capReason}},
 		{"ceiling above the cap", MaxArbOS(params.ArbosVersion_70 - 1), scheduleParams{}, []uint64{arbRethMaxArbOS}, []string{""}},
 		{"floor above the cap", MinArbOS(params.ArbosVersion_70), scheduleParams{}, []uint64{arbRethMaxArbOS}, []string{capReason}},
+		{"upgrade above the cap", Compose(WithArbOS(params.ArbosVersion_61), UpgradesArbOS(params.ArbosVersion_70)), scheduleParams{},
+			[]uint64{params.ArbosVersion_61}, []string{capReason}},
+		{"upgrade within the cap", Compose(WithArbOS(params.ArbosVersion_60), UpgradesArbOS(params.ArbosVersion_61)), scheduleParams{},
+			[]uint64{params.ArbosVersion_60}, []string{""}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

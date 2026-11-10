@@ -76,6 +76,9 @@ func TestDoubleAppliedSilentOptionsNowPanic(t *testing.T) {
 		{"WithoutChainOwner twice", []TestOption{WithoutChainOwner(), WithoutChainOwner()}, "WithoutChainOwner applied twice"},
 		{"MinArbOS zero", []TestOption{MinArbOS(0)}, "MinArbOS version must be positive"},
 		{"MaxArbOS zero", []TestOption{MaxArbOS(0)}, "MaxArbOS version must be positive"},
+		{"UpgradesArbOS twice", []TestOption{UpgradesArbOS(params.ArbosVersion_60), UpgradesArbOS(params.ArbosVersion_61)}, "UpgradesArbOS applied twice"},
+		{"UpgradesArbOS zero", []TestOption{UpgradesArbOS(0)}, "UpgradesArbOS version must be positive"},
+		{"UpgradesArbOS above MaxDebug", []TestOption{UpgradesArbOS(params.MaxDebugArbosVersionSupported + 1)}, "is above MaxDebugArbosVersionSupported"},
 		{"Named empty", []TestOption{Named("")}, "must be non-empty"},
 		{"Named with slash", []TestOption{Named("Foo/arbos30")}, "must not contain '/'"},
 	}

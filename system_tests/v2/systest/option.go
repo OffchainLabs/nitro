@@ -288,6 +288,23 @@ func MinArbOS(v uint64) TestOption {
 	}
 }
 
+// UpgradesArbOS declares the newest ArbOS version the scenario upgrades the chain to, so a reth
+// run skips when arb-reth doesn't support it. The harness doesn't check the upgrade itself.
+// Panics if v is zero or above MaxDebugArbosVersionSupported, if v isn't above the test's WithArbOS,
+// MatrixArbOS, or MinArbOS version, or if the option is applied twice.
+func UpgradesArbOS(v uint64) TestOption {
+	return func(b *builder) {
+		if v == 0 {
+			panic("systest: UpgradesArbOS version must be positive")
+		}
+		panicAboveMaxDebugArbOS("UpgradesArbOS", v)
+		if b.upgradesArbOS != 0 {
+			panic(fmt.Sprintf("systest: UpgradesArbOS applied twice (existing=%d, new=%d)", b.upgradesArbOS, v))
+		}
+		b.upgradesArbOS = v
+	}
+}
+
 // MaxArbOS sets the highest ArbOS version this test supports. A run that nothing pins
 // moves down to it, and a run that a flag pins above it skips. Panics if zero, if
 // applied twice, or if below MinArbOS.

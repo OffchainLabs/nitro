@@ -280,6 +280,9 @@ That's the newest version the node supports, including unreleased ones.
 Use `MinArbOS` and `MaxArbOS` to bound the versions a test supports. Use
 `WithArbOS` only for an assertion that holds at one version alone.
 
+A test that upgrades ArbOS during the scenario declares the version it reaches
+with `UpgradesArbOS`, so its reth run skips when arb-reth can't follow it.
+
 ### State scheme
 
 The `systest` CI job runs each test on both `hash` and `path`. A local run uses

@@ -57,7 +57,7 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 			"A test with no follower gains a follower on arb-reth, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. A test skips when it "+
 			"declares more than one follower or a follower with any role but Config, ExecutionClientOnly, and ParentChainOnly, or opts out with WithoutExternalFollower. -systest.dry-run shows the reason. "+
 			"arb-reth reads no Exec setting, so a follower Config hook that changes Exec fails the build unless the test has WithoutExternalFollower. "+
-			fmt.Sprintf("A reth run that sets no ArbOS version runs at %d, the newest arb-reth supports, and a reth run that starts at a later version skips", arbRethMaxArbOS)),
+			fmt.Sprintf("A reth run that sets no ArbOS version runs at %d, the newest arb-reth supports, and a reth run that starts at a later version, or declares UpgradesArbOS to one, skips", arbRethMaxArbOS)),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
 
