@@ -34,10 +34,11 @@ func (r *recordingBroadcaster) requirePGARoundEnds(t *testing.T, blockNumber uin
 	if len(r.pgaRoundEnds) != len(pgaRounds) {
 		t.Fatalf("broadcast %d PGARoundEnds, want %d", len(r.pgaRoundEnds), len(pgaRounds))
 	}
-	for i, msg := range r.pgaRoundEnds {
-		if msg.PGARound != pgaRounds[i] || msg.BlockNumber != blockNumber { // #nosec G602
+	for i, wantRound := range pgaRounds {
+		msg := r.pgaRoundEnds[i]
+		if msg.PGARound != wantRound || msg.BlockNumber != blockNumber {
 			t.Errorf("PGARoundEnd %d = (round %d, block %d), want (round %d, block %d)",
-				i, msg.PGARound, msg.BlockNumber, pgaRounds[i], blockNumber) // #nosec G602
+				i, msg.PGARound, msg.BlockNumber, wantRound, blockNumber)
 		}
 	}
 }
