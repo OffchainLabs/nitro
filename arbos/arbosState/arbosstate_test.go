@@ -246,6 +246,12 @@ func TestHashCacheDoesNotGrowWithDynamicKeys(t *testing.T) {
 			Require(t, err)
 			_, err = state.Programs().Params()
 			Require(t, err)
+			_, err = state.L1PricingState().BatchPosterTable().AddPoster(address, address)
+			Require(t, err)
+			Require(t, state.ChainOwners().Add(address))
+			_, err = state.SendMerkleAccumulator().Append(testhelpers.RandomHash())
+			Require(t, err)
+			Require(t, state.L2PricingState().AddGasConstraint(1, 1, 0))
 			blockNumber++
 			Require(t, state.Blockhashes().RecordNewL1Block(blockNumber, testhelpers.RandomHash(), state.ArbOSVersion()))
 		}
