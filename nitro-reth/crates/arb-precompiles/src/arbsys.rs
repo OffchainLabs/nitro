@@ -2,7 +2,10 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::sync::Arc;
 
-use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
+use alloy_evm::{
+    ErasedError,
+    precompiles::{DynPrecompile, PrecompileInput},
+};
 use alloy_primitives::{Address, B256, Log, U256, keccak256};
 use alloy_sol_types::{SolError, SolEvent, SolInterface};
 use arb_context::ArbPrecompileCtx;
@@ -10,7 +13,7 @@ use arb_storage::{
     ARBOS_STATE_ADDRESS, STORAGE_READ_GAS, STORAGE_WRITE_GAS, STORAGE_WRITE_ZERO_GAS,
 };
 use arbos::merkle_accumulator::calc_num_partials;
-use revm::precompile::PrecompileOutput;
+use revm::{Database, precompile::PrecompileOutput};
 
 use crate::{
     ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
@@ -161,10 +164,10 @@ fn handle_arb_block_number(
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("arbBlockHash: L2 block {requested} hash unavailable (current {current})")]
+#[error("arbBlockHash: reading L2 block {requested} hash: {source}")]
 struct MissingL2BlockHash {
     requested: u64,
-    current: u64,
+    source: ErasedError,
 }
 
 fn handle_arb_block_hash(
@@ -198,16 +201,20 @@ fn handle_arb_block_hash(
         return Err(ArbPrecompileError::empty_revert(*gas_used));
     }
 
-    // The window is populated before execution, so an in-range miss is an
-    // internal inconsistency — fail loudly instead of returning a zero hash.
+    // The cache holds the parent and the blocks already asked for; anything else is
+    // read from the database on demand.
     let hash = match ctx.block.cached_l2_block_hash(requested) {
         Some(hash) => hash,
-        None => {
-            return Err(ArbPrecompileError::fatal(MissingL2BlockHash {
-                requested,
-                current,
-            }));
-        }
+        None => input
+            .internals
+            .db_mut()
+            .block_hash(requested)
+            .map_err(|err| {
+                ArbPrecompileError::fatal(MissingL2BlockHash {
+                    requested,
+                    source: err,
+                })
+            })?,
     };
 
     charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(32));

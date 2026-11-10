@@ -27,7 +27,7 @@ use arb_chainspec::{
     },
     spec_id_by_arbos_version,
 };
-use arb_context::{ArbPrecompileCtx, BlockCtx};
+use arb_context::ArbPrecompileCtx;
 use arb_primitives::{
     SetArbReceiptFields, SubmitRetryableInfo, TX_MIN_GAS, signed_tx::ArbTransactionExt,
     tx_types::ArbTxType,
@@ -549,33 +549,6 @@ fn load_state_params<D: Database>(
         collect_tips_enabled,
     );
     *arb_hooks = Some(hooks);
-}
-
-/// Fill the `arbBlockHash` window `[current_l2-256, current_l2-1]`: parent from the
-/// header, deeper committed ancestors from `lookup`, stopping at the first gap.
-/// Entries already present (chunk-internal predecessors) are kept.
-fn populate_l2_block_hash_window(
-    block: &BlockCtx,
-    current_l2: u64,
-    parent_hash: B256,
-    mut lookup: impl FnMut(u64) -> Option<B256>,
-) {
-    let Some(parent) = current_l2.checked_sub(1) else {
-        return;
-    };
-    block.cache_l2_block_hash(parent, parent_hash);
-    for offset in 2..=256u64 {
-        let Some(n) = current_l2.checked_sub(offset) else {
-            break;
-        };
-        if block.cached_l2_block_hash(n).is_some() {
-            continue;
-        }
-        match lookup(n) {
-            Some(hash) => block.cache_l2_block_hash(n, hash),
-            None => break,
-        }
-    }
 }
 
 impl<'db, DB, E, Spec, R> ArbBlockExecutor<'_, E, Spec, R>
@@ -1370,15 +1343,6 @@ where
                         state_ref,
                         &arb_state,
                     );
-
-                    if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
-                        let lower = l1_block_number.saturating_sub(256);
-                        for n in lower..l1_block_number {
-                            if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
-                                state_ref.block_hashes.insert(n, hash);
-                            }
-                        }
-                    }
                 }
             }
 
@@ -2366,25 +2330,10 @@ where
                 .unwrap_or(0),
         );
 
-        if let Ok(l1_block_number) = arb_state.blockhashes.l1_block_number(state_ref) {
-            let lower = l1_block_number.saturating_sub(256);
-            for n in lower..l1_block_number {
-                if let Ok(Some(hash)) = arb_state.blockhashes.block_hash(state_ref, n) {
-                    state_ref.block_hashes.insert(n, hash);
-                }
-            }
-        }
-
-        {
-            let parent_hash = self.arb_ctx.parent_hash;
-            let current_l2 = self.arb_ctx.l2_block_number;
-            let block = Arc::clone(&self.precompile_ctx.block);
-            populate_l2_block_hash_window(&block, current_l2, parent_hash, |n| {
-                match state_ref.database.block_hash(n) {
-                    Ok(hash) if hash != B256::ZERO => Some(hash),
-                    _ => None,
-                }
-            });
+        if let Some(parent) = self.arb_ctx.l2_block_number.checked_sub(1) {
+            self.precompile_ctx
+                .block
+                .cache_l2_block_hash(parent, self.arb_ctx.parent_hash);
         }
 
         trace!(
@@ -3478,7 +3427,7 @@ fn decode_retry_tx(encoded: &[u8]) -> Option<ArbRetryTx> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Arc};
+    use std::sync::Arc;
 
     use alloy_consensus::transaction::{Recovered, SignerRecoverable};
     use alloy_eips::{Decodable2718, eip7702::constants::EIP7702_DELEGATION_DESIGNATOR};
@@ -3488,7 +3437,6 @@ mod tests {
         eth::EthBlockExecutionCtx,
     };
     use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, address, hex};
-    use arb_context::BlockCtx;
     use arb_primitives::ArbTransactionSigned;
     use arb_test_utils::{ArbosHarness, EmptyDb};
     use arbos::{arbos_state::ArbosState, burn::SystemBurner, l1_pricing::BATCH_POSTER_ADDRESS};
@@ -3501,7 +3449,7 @@ mod tests {
         state::{AccountInfo, Bytecode},
     };
 
-    use super::{TryCommitTransaction, populate_l2_block_hash_window};
+    use super::TryCommitTransaction;
     use crate::config::ArbEvmConfig;
 
     // Arb1 block 388206428, where nitro-reth diverged from nitro-geth.
@@ -3552,41 +3500,6 @@ mod tests {
             storage: Default::default(),
         });
         cached.status = AccountStatus::InMemoryChange;
-    }
-
-    #[test]
-    fn fills_window_from_parent_and_lookup() {
-        let block = BlockCtx::new(60, 0, 0, 1000, false);
-        let parent_hash = B256::repeat_byte(0xfe);
-        let mut db: HashMap<u64, B256> = (744..=998)
-            .map(|n| (n, B256::from(U256::from(n))))
-            .collect();
-        populate_l2_block_hash_window(&block, 1000, parent_hash, |n| db.remove(&n));
-
-        assert_eq!(block.cached_l2_block_hash(999), Some(parent_hash));
-        assert_eq!(
-            block.cached_l2_block_hash(998),
-            Some(B256::from(U256::from(998u64)))
-        );
-        assert_eq!(
-            block.cached_l2_block_hash(744),
-            Some(B256::from(U256::from(744u64)))
-        );
-        assert_eq!(block.cached_l2_block_hash(743), None);
-    }
-
-    #[test]
-    fn keeps_chunk_internal_and_stops_at_gap() {
-        let block = BlockCtx::new(60, 0, 0, 1000, false);
-        populate_l2_block_hash_window(&block, 1000, B256::repeat_byte(0xfe), |n| {
-            (n == 997).then(|| B256::repeat_byte(0x97))
-        });
-        assert_eq!(
-            block.cached_l2_block_hash(999),
-            Some(B256::repeat_byte(0xfe))
-        );
-        assert_eq!(block.cached_l2_block_hash(998), None);
-        assert_eq!(block.cached_l2_block_hash(997), None);
     }
 
     #[test]
