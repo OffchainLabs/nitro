@@ -49,10 +49,10 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 		matrixValidators: fs.String("systest.matrix.validator", "", "comma-separated validators, jit or arbitrator. Runs each test that validates once per validator, in place of the test's own MatrixValidatorKind list. "+
 			"A test that declares its validator with WithValidatorKind still runs once, on that validator, and a test that doesn't validate runs once"),
 
-		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
+		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Runs each test with its follower's execution on arb-reth and per-block parity checks, in a run whose name ends in /reth. "+
 			"A ParentChainOnly follower doesn't read the feed, so its blocks are checked only by WaitForFollowersSync and, up to the last posted batch, after the test. "+
-			"A test with no follower gains a follower on arb-reth, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. Tests run without it when they "+
-			"declare more than one follower or a follower with any role but Config, ExecutionClientOnly, and ParentChainOnly, or opt out with WithoutExternalFollower. The runner logs the reason. "+
+			"A test with no follower gains a follower on arb-reth, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. A test skips when it "+
+			"declares more than one follower or a follower with any role but Config, ExecutionClientOnly, and ParentChainOnly, or opts out with WithoutExternalFollower. -systest.dry-run shows the reason. "+
 			"arb-reth reads no Exec setting, so a follower Config hook that changes Exec fails the build unless the test has WithoutExternalFollower. "+
 			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; arb-reth fails to start above it, at the suite's default version or a test's own pin"),
 

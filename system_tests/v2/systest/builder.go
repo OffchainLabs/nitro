@@ -57,6 +57,8 @@ type builder struct {
 	fastConfirm          containers.Option[FastConfirmer]
 	followerExec         string
 	skipExternalFollower bool
+	execClient           execClient
+	rethSkip             string
 
 	setups []func(*Env)
 	checks []checkFunc
@@ -190,7 +192,7 @@ func (b *builder) hasParentChain() bool {
 		len(b.rollupConfigOverrides) > 0 || b.moduleRoot != "" || b.da.IsSome() || len(b.dims[axisDA]) > 0
 }
 
-// topology isn't stored, because applyFollowerExec adds a follower after Test registers the test.
+// topology isn't stored, because a reth cell adds a follower after Test registers the test.
 func (b *builder) topology() Topology {
 	switch {
 	case len(b.followers) > 0:
@@ -281,10 +283,16 @@ func (b *builder) optOutReason(sp scheduleParams) string {
 	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
 		return "quarantined as flaky; runs with -systest.flaky"
 	}
+	if b.skipExternalFollower && b.rethSkip != "" {
+		return b.rethSkip
+	}
 	return ""
 }
 
 func (b *builder) conflictReason(sp scheduleParams) string {
+	if !b.skipExternalFollower && b.rethSkip != "" {
+		return b.rethSkip
+	}
 	if b.arbOS.IsSome() && sp.ArbOS.IsSome() && sp.ArbOS.Unwrap() != b.arbOS.Unwrap() {
 		return fmt.Sprintf("ArbOS %d conflicts with ArbOS pin %d", b.arbOS.Unwrap(), sp.ArbOS.Unwrap())
 	}
@@ -424,6 +432,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		fastConfirm:        b.fastConfirm,
 		stakers:            b.stakers(),
 		FollowerExec:       b.followerExec,
+		execClient:         b.execClient,
 	}
 }
 

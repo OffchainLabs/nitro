@@ -200,7 +200,7 @@ func applyExternalFollowerHooks(cfg *NodeConfig, env *Env, spec Spec, o override
 		return err
 	}
 	if externalFollowerReadsFeed(spec, o.Followers) && len(cfg.Node.Feed.Input.URL) == 0 {
-		return fmt.Errorf("systest: %s: a hook cleared Node.Feed.Input.URL. The external follower checks block hashes against a feed, so keep a feed URL or register the test with WithoutExternalFollower()", fp.name)
+		return fmt.Errorf("systest: %s: a hook cleared Node.Feed.Input.URL. The external follower checks block hashes against a feed, so keep a feed URL or register the test with WithoutExternalFollower() to skip its reth run", fp.name)
 	}
 	return nil
 }

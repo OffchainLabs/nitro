@@ -34,11 +34,11 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"L2-only", func(b *builder) {}, ""},
 		{"with L1", func(b *builder) { WithL1()(b) }, ""},
 		{"multi-node", func(b *builder) { WithL1()(b); WithFollower()(b) }, ""},
-		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, "a follower role arb-reth can't serve runs in-process"},
-		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, "a follower role arb-reth can't serve runs in-process"},
-		{"follower expecting a fatal", func(b *builder) { WithL1()(b); WithFollower(ExpectsFatal())(b) }, "a follower role arb-reth can't serve runs in-process"},
+		{"follower validating on request", func(b *builder) { WithFollower(ValidatesOnRequest())(b) }, "a follower has a role arb-reth can't serve"},
+		{"late follower", func(b *builder) { WithL1()(b); WithFollower(StartsLater())(b) }, "a follower has a role arb-reth can't serve"},
+		{"follower expecting a fatal", func(b *builder) { WithL1()(b); WithFollower(ExpectsFatal())(b) }, "a follower has a role arb-reth can't serve"},
 		{"follower without a parent chain", func(b *builder) { WithFollower()(b) }, ""},
-		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, "a follower role arb-reth can't serve runs in-process"},
+		{"staking follower", func(b *builder) { WithFollower(Stakes())(b) }, "a follower has a role arb-reth can't serve"},
 		{"staking sequencer", func(b *builder) { WithSequencer(Stakes())(b) }, ""},
 		{"arbos pin", func(b *builder) { WithL1()(b); WithArbOS(params.ArbosVersion_40)(b) }, ""},
 		{"arbos floor", func(b *builder) { WithL1()(b); MinArbOS(params.ArbosVersion_40)(b) }, ""},
@@ -55,13 +55,13 @@ func TestFollowerExecEligibility(t *testing.T) {
 			WithL1()(b)
 			WithFollower(Config(func(*NodeConfig, *Env) {}))(b)
 		}, ""},
-		{"sequencing follower", func(b *builder) { WithL1()(b); WithFollower(Sequences())(b) }, "a follower role arb-reth can't serve runs in-process"},
+		{"sequencing follower", func(b *builder) { WithL1()(b); WithFollower(Sequences())(b) }, "a follower has a role arb-reth can't serve"},
 		{"parent-chain-only follower", func(b *builder) { WithFollower(ParentChainOnly())(b) }, ""},
 		{"execution-client-only follower", func(b *builder) { WithL1()(b); WithFollower(ExecutionClientOnly())(b) }, ""},
-		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, "a follower role arb-reth can't serve runs in-process"},
-		{"two followers", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower()(b) }, "extra followers run in-process"},
-		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, "the scenario needs an in-process follower"},
-		{"without external follower", func(b *builder) { WithL1()(b); WithFollower()(b); WithoutExternalFollower()(b) }, "the scenario needs an in-process follower"},
+		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, "a follower has a role arb-reth can't serve"},
+		{"two followers", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower()(b) }, "arb-reth follows only a test with one follower"},
+		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, "the test needs an in-process follower"},
+		{"without external follower", func(b *builder) { WithL1()(b); WithFollower()(b); WithoutExternalFollower()(b) }, "the test needs an in-process follower"},
 		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, ""},
 		{"onchain DA", func(b *builder) { WithDA(DAOnchain)(b) }, ""},
 		{"AnyTrust", func(b *builder) { WithDA(DAAnyTrust)(b) }, ""},
@@ -78,15 +78,16 @@ func TestFollowerExecEligibility(t *testing.T) {
 	}
 }
 
-func TestApplyFollowerExec(t *testing.T) {
-	t.Run("no params value is a no-op", func(t *testing.T) {
-		b := newBuilder()
-		applyFollowerExec(b, scheduleParams{})
-		if b.followerExec != "" || len(b.harnessChecks()) != 0 || b.topology() != TopologyL2Only {
-			t.Fatalf("builder mutated without params value: %+v", b)
+func TestRethCell(t *testing.T) {
+	reth := scheduleParams{FollowerExec: "arb-reth"}
+	t.Run("no axis without follower-exec", func(t *testing.T) {
+		b := registered("X")
+		out := expandMatrix(b, scheduleParams{})
+		if len(out) != 1 || out[0].Spec.Name != "X" || out[0].Spec.FollowerExec != "" || len(out[0].overrides.Followers) != 0 {
+			t.Fatalf("scheduled %+v, want one unchanged run named X", out)
 		}
 	})
-	t.Run("upgrades eligible topologies", func(t *testing.T) {
+	t.Run("eligible test follows on arb-reth", func(t *testing.T) {
 		for name, c := range map[string]struct {
 			setup      func(*builder)
 			wantWeight weight
@@ -96,31 +97,48 @@ func TestApplyFollowerExec(t *testing.T) {
 			"MultiNode": {func(b *builder) { WithL1()(b); WithFollower()(b) }, weightHeavy},
 		} {
 			t.Run(name, func(t *testing.T) {
-				b := newBuilder()
+				b := registered("X")
 				c.setup(b)
-				applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-				if got := b.freeze("").FollowerExec; got != "arb-reth" {
-					t.Fatalf("Spec.FollowerExec = %q, want arb-reth", got)
+				out := expandMatrix(b, reth)
+				if len(out) != 1 {
+					t.Fatalf("scheduled %d runs, want 1", len(out))
 				}
-				if b.topology() != TopologyMultiNode {
-					t.Fatalf("topology = %v, want TopologyMultiNode", b.topology())
+				it := out[0]
+				if it.Spec.Name != "X/reth" || it.Spec.FollowerExec != "arb-reth" || it.SkipReason != "" {
+					t.Fatalf("run %q on %q skipping %q, want X/reth on arb-reth", it.Spec.Name, it.Spec.FollowerExec, it.SkipReason)
 				}
-				if checks := b.harnessChecks(); len(checks) != 1 {
-					t.Fatalf("harnessChecks = %d, want 1 (waitFollowersSynced)", len(checks))
+				if len(it.overrides.Followers) != 1 {
+					t.Fatalf("followers = %d, want 1", len(it.overrides.Followers))
 				}
-				if got := b.weight(); got != c.wantWeight {
-					t.Fatalf("weight = %d, want %d", got, c.wantWeight)
+				if len(it.Checks) != 1 {
+					t.Fatalf("checks = %d, want 1 (waitFollowersSynced)", len(it.Checks))
+				}
+				if it.Spec.Weight != c.wantWeight {
+					t.Fatalf("weight = %d, want %d", it.Spec.Weight, c.wantWeight)
 				}
 			})
 		}
 	})
-	t.Run("ineligible test runs unchanged", func(t *testing.T) {
-		b := newBuilder()
-		WithFollower(Stakes())(b)
-		checks := len(b.harnessChecks())
-		applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-		if b.followerExec != "" || len(b.harnessChecks()) != checks || len(b.followers) != 1 {
-			t.Fatalf("ineligible builder mutated: %+v", b)
+	t.Run("ineligible test skips", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			opt        TestOption
+			wantOptOut bool
+			wantReason string
+		}{
+			"staking follower": {WithFollower(Stakes()), false, "a follower has a role arb-reth can't serve"},
+			"opted out":        {Compose(WithFollower(), WithoutExternalFollower()), true, "the test needs an in-process follower"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				b := registered("X")
+				c.opt(b)
+				it := expandMatrix(b, reth)[0]
+				if it.SkipReason != c.wantReason || it.OptedOut != c.wantOptOut {
+					t.Fatalf("skip %q (opted out %v), want %q (opted out %v)", it.SkipReason, it.OptedOut, c.wantReason, c.wantOptOut)
+				}
+				if it.Spec.FollowerExec != "" || len(it.overrides.Followers) != 1 {
+					t.Fatalf("skipped run changed its follower: FollowerExec %q, %d followers", it.Spec.FollowerExec, len(it.overrides.Followers))
+				}
+			})
 		}
 	})
 }

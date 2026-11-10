@@ -147,4 +147,6 @@ type Spec struct {
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string
+	// execClient is empty when the run has no execution-client axis.
+	execClient execClient
 }

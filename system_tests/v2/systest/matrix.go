@@ -22,12 +22,13 @@ import (
 // scheduleParams matrix axes can supply variants at runtime;
 // they override a declared axis on the same key unless the test pinned the
 // axis with WithArbOS / WithStateScheme / WithDBEngine / WithValidatorKind. No param
-// supplies DA modes.
+// supplies DA modes, and only params supply the execution client.
 // The validator axis applies only to a test that validates.
 
 // axis identifies one matrix dimension over which a test can be expanded.
-// Possible values: ArbOS version, state scheme, db engine, DA mode, validator. Used as the key
-// into builder.dims so pin/matrix conflict detection is a single map lookup.
+// Possible values: ArbOS version, state scheme, db engine, DA mode, validator, execution
+// client. Used as the key into builder.dims so pin/matrix conflict detection is a single
+// map lookup.
 type axis int
 
 const (
@@ -36,11 +37,12 @@ const (
 	axisDBEngine
 	axisValidator
 	axisDA
+	axisExecClient
 )
 
 // axisOrder is the deterministic iteration order for matrix expansion —
 // guarantees stable subtest names across runs.
-var axisOrder = []axis{axisArbOS, axisStateScheme, axisDBEngine, axisDA, axisValidator}
+var axisOrder = []axis{axisArbOS, axisStateScheme, axisDBEngine, axisDA, axisValidator, axisExecClient}
 
 // axisVariant is one value along an axis: a display name plus a mutator that
 // applies the value to a cloned builder during expansion.
@@ -99,6 +101,17 @@ func mkValidatorAxis(ks []ValidatorKind) []axisVariant {
 		out = append(out, axisVariant{
 			name:  string(k),
 			apply: func(b *builder) { b.validator = containers.Some(k) },
+		})
+	}
+	return out
+}
+
+func mkExecClientAxis(cs []execClient, rethPath string) []axisVariant {
+	var out []axisVariant
+	for _, c := range cs {
+		out = append(out, axisVariant{
+			name:  string(c),
+			apply: func(b *builder) { b.useExecClient(c, rethPath) },
 		})
 	}
 	return out
@@ -173,6 +186,9 @@ func effectiveAxes(base *builder, sp scheduleParams) [][]axisVariant {
 	}
 	if len(sp.MatrixValidators) > 0 && base.validator.IsNone() && base.usesValnode() {
 		replaceAxis(axisValidator, "validator", mkValidatorAxis(sp.MatrixValidators))
+	}
+	if sp.FollowerExec != "" {
+		merged[axisExecClient] = mkExecClientAxis([]execClient{execClientReth}, sp.FollowerExec)
 	}
 	var out [][]axisVariant
 	for _, ax := range axisOrder {

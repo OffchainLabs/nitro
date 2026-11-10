@@ -103,7 +103,6 @@ func TestNodesColumn(t *testing.T) {
 			b.name = "X"
 			Compose(c.opts...)(b)
 			b.validate()
-			applyFollowerExec(b, c.sp)
 			out := expandMatrix(b, c.sp)
 			if got := nodesColumn(out[0]); got != c.want {
 				t.Fatalf("nodesColumn = %q, want %q", got, c.want)

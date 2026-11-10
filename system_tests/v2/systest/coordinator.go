@@ -36,7 +36,7 @@ func CoordinatorSwitchTo(r *PreBuild[*Redis]) CoordinatorOption {
 // the chosen sequencer.
 //
 // The option registers r and any CoordinatorSwitchTo instance as pre-builds.
-// -systest.follower-exec never adds an external follower to the test. Panics if
+// The test's reth run under -systest.follower-exec skips. Panics if
 // r is nil, if it's applied twice, if the switch target is r, or if the test
 // also passes WithPreBuild for either instance.
 func WithSeqCoordinator(r *PreBuild[*Redis], opts ...CoordinatorOption) TestOption {

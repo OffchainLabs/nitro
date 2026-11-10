@@ -45,8 +45,8 @@ type scheduleParams struct {
 	MatrixValidators []ValidatorKind
 
 	AllCategories bool
-	// FollowerExec is the external exec client binary eligible tests run their
-	// follower on. Empty = in-process geth followers only.
+	// FollowerExec is the arb-reth binary that a reth cell runs its follower on. Set alone,
+	// it gives every test one reth cell.
 	FollowerExec string
 	Quarantine   quarantineMode
 }
@@ -149,11 +149,7 @@ func schedule(sp scheduleParams) []scheduledTest {
 		if sp.Quarantine == quarantineOnly && !isQuarantined(orig.name) {
 			continue
 		}
-		// Mutate a copy, not the shared registry builder; clone() drops dims, restore for expansion.
-		b := orig.clone()
-		b.dims = orig.dims
-		applyFollowerExec(b, sp)
-		out = append(out, expandMatrix(b, sp)...)
+		out = append(out, expandMatrix(orig, sp)...)
 	}
 	for p := range unmatchedTests {
 		panic(fmt.Sprintf("systest: tests pattern %q matched no registered test", p))
@@ -203,8 +199,8 @@ type scheduledTest struct {
 	Setups     []func(*Env)
 	Checks     []checkFunc
 	SkipReason string
-	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, or Flaky name skips this run,
-	// even when SkipReason names a conflict.
+	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, WithoutExternalFollower, or
+	// Flaky name skips this run, even when SkipReason names a conflict.
 	OptedOut  bool
 	pkgPath   string
 	overrides overrides

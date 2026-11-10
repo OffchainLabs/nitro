@@ -444,8 +444,7 @@ func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
 	b = newBuilder()
 	WithL1()(b)
 	WithCheck(own)(b)
-	applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	checks := expandMatrix(b, scheduleParams{FollowerExec: "arb-reth"})[0].Checks
 	if len(checks) != 2 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf((*Env).waitFollowersSynced).Pointer() {
 		t.Fatalf("checks = %d, want waitFollowersSynced, then the test's own", len(checks))
 	}

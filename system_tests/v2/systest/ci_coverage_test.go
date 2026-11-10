@@ -310,13 +310,12 @@ func ciCoverageFindings(jobs []ciJob) []string {
 		}
 		for _, it := range items {
 			name, _, _ := strings.Cut(it.Spec.Name, "/")
-			b := builders[name]
 			values := []string{
 				"state-scheme=" + dashIfNone(it.Spec.StateScheme),
 				"db-engine=" + string(it.Spec.DBEngine.UnwrapOr("default")),
 				fmt.Sprintf("arbos=%d", it.Spec.ArbOSVersion.UnwrapOr(defaultArbOSVersion())),
 			}
-			askFollower := wantsFollower && !b.skipExternalFollower
+			askFollower := wantsFollower && it.Spec.execClient == execClientReth
 			follower := cell{name, externalFollower}
 			if it.SkipReason == "" {
 				ran[name] = true
@@ -325,8 +324,6 @@ func ciCoverageFindings(jobs []ciJob) []string {
 				}
 				if it.Spec.FollowerExec != "" {
 					covered[follower] = true
-				} else if askFollower {
-					missed[follower] = append(missed[follower], job.name+": "+b.followerExecEligible())
 				}
 				continue
 			}
@@ -564,7 +561,7 @@ func TestCICoverageFindings(t *testing.T) {
 				registered("RethOptOut", WithL1(), WithoutExternalFollower()),
 			},
 			jobs: []ciJob{main, reth},
-			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: a follower role arb-reth can't serve runs in-process)"},
+			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: a follower has a role arb-reth can't serve)"},
 		},
 		{
 			name:  "follower job that names no test",

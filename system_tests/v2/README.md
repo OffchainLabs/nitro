@@ -79,7 +79,7 @@ These standard Go
 | `-systest.db-engine` | `in-memory` | Runs every test on `pebble`, `leveldb`, or `in-memory`. Skips a run whose [options](#how-flags-combine-with-a-tests-options) exclude this engine. |
 | `-systest.max-weight` | `GOMAXPROCS` | Limits the total weight of concurrent runs. A run weighs 1 to 4, depending on its nodes. |
 | `-systest.test-timeout` | `10m` | Limits each run. `0` means no limit. Keep it at least 1m30s below `-timeout`. Otherwise a hung run stops the whole binary. |
-| `-systest.follower-exec` | off | Runs each eligible test's follower on this `arb-reth` binary. `-args -h` says which tests are eligible. |
+| `-systest.follower-exec` | off | Runs each test with its follower on this `arb-reth` binary, in a run whose name ends in `/reth`. A test that arb-reth can't follow skips, and `-systest.dry-run` shows why. |
 
 `-args -h` lists every `-systest.*` flag with its full description.
 

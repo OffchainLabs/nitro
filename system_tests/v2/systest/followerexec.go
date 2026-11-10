@@ -494,22 +494,27 @@ func (p *followerExecProc) stop() {
 	_ = os.RemoveAll(p.workdir)
 }
 
-// followerExecEligible returns why the test may not take an external exec follower, or "".
+// execClient is the execution client that a matrix cell runs its follower on.
+type execClient string
+
+const execClientReth execClient = "reth"
+
+// followerExecEligible returns why the test can't run its follower on arb-reth, or "".
 // Genesis options don't count, because the follower's genesis is built from the sequencer's.
 func (b *builder) followerExecEligible() string {
 	switch {
-	case len(b.followers) > 1:
-		return "extra followers run in-process"
-	case slices.ContainsFunc(b.followers, nodeSpec.needsInProcessExec):
-		return "a follower role arb-reth can't serve runs in-process"
 	case b.skipExternalFollower:
-		return "the scenario needs an in-process follower"
+		return "the test needs an in-process follower"
+	case len(b.followers) > 1:
+		return "arb-reth follows only a test with one follower"
+	case slices.ContainsFunc(b.followers, nodeSpec.needsInProcessExec):
+		return "a follower has a role arb-reth can't serve"
 	}
 	return ""
 }
 
 // needsInProcessExec reports whether the node has a role that only the in-process geth client
-// serves. It starts from `customized`, so a role added later runs in-process by default.
+// serves. It starts from `customized`, so a role added later keeps the test off arb-reth by default.
 func (s nodeSpec) needsInProcessExec() bool {
 	s.config, s.execClientOnly, s.parentChainOnly = nil, false, false
 	return s.customized()
@@ -523,17 +528,17 @@ func anyParentChainOnly(followers []nodeSpec) bool {
 	return slices.ContainsFunc(followers, func(f nodeSpec) bool { return f.parentChainOnly })
 }
 
-// applyFollowerExec attaches an external exec follower to an eligible builder;
-// ineligible tests run unchanged. A harness check waits for the follower to sync.
-func applyFollowerExec(b *builder, sp scheduleParams) {
-	if sp.FollowerExec == "" {
+// useExecClient moves an eligible reth cell's follower to arb-reth. A cell that
+// `followerExecEligible` rejects keeps its nodes and skips with that reason.
+func (b *builder) useExecClient(c execClient, rethPath string) {
+	b.execClient = c
+	if c != execClientReth {
 		return
 	}
-	if reason := b.followerExecEligible(); reason != "" {
-		log.Printf("systest: external follower skipped for %q: %s", b.name, reason)
+	if b.rethSkip = b.followerExecEligible(); b.rethSkip != "" {
 		return
 	}
-	b.followerExec = sp.FollowerExec
+	b.followerExec = rethPath
 	if len(b.followers) == 0 {
 		b.followers = append(b.followers, nodeSpec{})
 	}
