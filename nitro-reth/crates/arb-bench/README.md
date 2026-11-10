@@ -73,10 +73,7 @@ hex secret created before it starts (`arbreth-bench` keeps an existing file),
 `--node.dangerous.no-l1-listener=true`; it may start before `arb-reth` and
 keeps feeding across repetitions. Each repetition first unwinds the datadir
 to `--from` with `arb-reth stage unwind`, so the datadir stays at
-`from + count` after a run. Metrics come from
-`nitro-reth/bench/metrics/historical_replay.json`. SIGINT or SIGTERM stops `arb-reth`
-cleanly first; after a SIGKILL the MDBX database needs `mdbx_chk -w` before
-the next run.
+`from + count` after a run.
 
 ### Compare two bench records
 
