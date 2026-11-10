@@ -150,7 +150,7 @@ func (f *TxForwarder) PublishTransaction(incctx context.Context, tx *types.Trans
 			return nil, errors.New("conditional options cannot be forwarded with eth_sendRawTransactionSync")
 		}
 		timeout := f.timeout
-		if params.Timeout != 0 {
+		if timeout != 0 && params.Timeout != 0 {
 			timeout += params.Timeout
 		}
 		// The target's own code 4 answer is relayed as is. When this window ends first, nothing

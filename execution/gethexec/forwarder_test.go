@@ -291,6 +291,28 @@ func TestTxForwarder_WaitsForSlowTarget(t *testing.T) {
 	}
 }
 
+// With no timeout of its own the forwarder sets no deadline, so the submitter's wait window does
+// not become one. The target runs that window on its own clock, which starts later, so its answer
+// arrives after the window has passed on the forwarder's side and must still be relayed.
+func TestTxForwarder_PublishTransactionSync_SetsNoDeadlineWithoutOwnTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		network := newPipeNetwork(t)
+
+		const submitterTimeout = 5 * time.Second
+		lateTargetRecord := newCallRecord(t)
+		lateTarget := network.startTarget(lateTargetRecord.answeringAfter(submitterTimeout+1*time.Millisecond, sequencerReturnsReceipt))
+		forwarder := newTestForwarder(t, ctx).WithTargets(lateTarget).WithTimeout(0).WithTransport(network.transport).Build()
+
+		receipt, err := forwarder.PublishTransaction(ctx, testTransaction(),
+			arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution, Timeout: submitterTimeout})
+		require.NoError(t, err, "the answer after the submitter's wait window was not waited for")
+		assert.Equal(t, json.RawMessage(`"0x1"`), receipt["status"], "the target's receipt was not relayed")
+		assert.Equal(t, []string{"eth_sendRawTransactionSync"}, lateTargetRecord.calls(), "the target did not receive the submission")
+	})
+}
+
 // The submitter's context is ignored on purpose: once a target has the tx it may sequence it, so a
 // submitter hanging up must not abort the forward.
 func TestTxForwarder_IgnoresSubmitterHangUp(t *testing.T) {
@@ -667,13 +689,21 @@ func (r *callRecord) answering(answer func(id json.RawMessage) string) http.Hand
 	return r.answeringAfter(0, answer)
 }
 
-// answeringAfter is answering for a slow target: it waits delay on the clock before replying.
+// answeringAfter is answering for a slow target: it waits delay on the clock before replying. It
+// stops waiting and sends nothing when the client gives up or the server closes, so a test that
+// ends early leaves no handler waiting in the bubble.
 func (r *callRecord) answeringAfter(delay time.Duration, answer func(id json.RawMessage) string) http.Handler {
-	return respondWith(r.t, http.StatusOK, func(req *http.Request) string {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		request := decodeRequest(r.t, req)
 		r.record(request.Method)
-		time.Sleep(delay)
-		return answer(request.ID)
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-req.Context().Done():
+			return
+		}
+		respondWith(r.t, http.StatusOK, static(answer(request.ID)))(w, req)
 	})
 }
 
