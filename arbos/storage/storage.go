@@ -126,18 +126,19 @@ func KVStorage(statedb vm.StateDB, burner burn.Burner, account common.Address) *
 		db:         statedb,
 		storageKey: []byte{},
 		burner:     burner,
-		hashCache:  storageHashCache,
 	}
 }
 
 // NewGeth uses a Geth database to create an evm key-value store backed by the ArbOS state account.
 func NewGeth(statedb vm.StateDB, burner burn.Burner) *Storage {
-	return KVStorage(statedb, burner, types.ArbosStateAddress)
+	sto := KVStorage(statedb, burner, types.ArbosStateAddress)
+	sto.hashCache = storageHashCache
+	return sto
 }
 
 // FilteredTransactionsStorage creates an evm key-value store backed by the dedicated filtered tx state account.
 func FilteredTransactionsStorage(statedb vm.StateDB, burner burn.Burner) *Storage {
-	return KVStorage(statedb, burner, types.FilteredTransactionsStateAddress).WithoutCache()
+	return KVStorage(statedb, burner, types.FilteredTransactionsStateAddress)
 }
 
 // NewMemoryBacked uses Geth's memory-backed database to create an evm key-value store.
