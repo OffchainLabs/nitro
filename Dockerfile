@@ -251,8 +251,10 @@ RUN ./download-machine.sh consensus-v51.1 0xc2c02df561d4afaf9a1d6785f70098ec3874
 RUN ./download-machine.sh consensus-v61 0xc10cd7ec6acaf1c441a3f6bd0900ad20f15855ba775a96f1939118cbc629dc97
 
 # Factored out of node-builder so the stripped variant doesn't depend on it.
-FROM golang:1.27.3-bookworm AS node-builder-base
+FROM buildpack-deps:bookworm-scm AS node-builder-base
 WORKDIR /workspace
+COPY --from=go-installer /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:$PATH"
 ARG tag=""
 ARG branch=""
 ARG commit=""
@@ -265,7 +267,7 @@ ENV NITRO_DATETIME=$datetime
 ENV NITRO_MODIFIED=$modified
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y wabt
+    apt-get install -y --no-install-recommends g++ gcc libc6-dev make pkg-config wabt
 COPY go.mod go.sum ./
 COPY go-ethereum/go.mod go-ethereum/go.sum go-ethereum/
 RUN go mod download
