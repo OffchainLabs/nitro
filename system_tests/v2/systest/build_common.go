@@ -72,8 +72,8 @@ type overrides struct {
 // buildNode builds the run's nodes into `e` and returns a cleanup that the runner owns.
 func buildNode(t *testing.T, ctx context.Context, e *Env, o overrides) func() {
 	t.Helper()
-	r := &buildRun{t: t, ctx: ctx, e: e, o: o, chainConfig: chainConfigFor(t, e.Spec, o)}
-	return runPlan(r, planFor(e.Spec, o))
+	r := &buildRun{t: t, ctx: ctx, e: e, o: o, chainConfig: chainConfigFor(t, e.spec, o)}
+	return runPlan(r, planFor(e.spec, o))
 }
 
 // prepareL2 creates the L2 accounts, then starts the pre-builds, which read them.
@@ -87,7 +87,7 @@ func prepareL2(r *buildRun) {
 func buildSequencer(r *buildRun) {
 	t, ctx, e := r.t, r.ctx, r.e
 	t.Helper()
-	spec := e.Spec
+	spec := e.spec
 
 	newBase := arbnode.ConfigDefaultL2Test
 	var rollup *chaininfo.RollupAddresses
@@ -188,7 +188,7 @@ func bootNode(h *L2Handle) {
 		// A restarted node's `WaitForFatal` waits for a fatal of its own.
 		b.fatals = newExpectedFatals()
 	}
-	matchAnyTrustWriter(h.e.Spec, b.nodeCfg)
+	matchAnyTrustWriter(h.e.spec, b.nodeCfg)
 
 	// Stop cancels this ctx before shutting the node down, which lets the fatal
 	// watcher suppress shutdown's context errors as it does at teardown.
@@ -518,7 +518,7 @@ func startNode(t *testing.T, ctx context.Context, cancel context.CancelFunc, rb 
 	rb.stage(func() { cancel(); cleanup(); stopWatcher() })
 
 	var closeClients func()
-	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.stack, h.e.Spec.ExposeRPC)
+	h.Client, h.HTTPClient, h.WSClient, closeClients = nodeClients(t, h.stack, h.e.spec.ExposeRPC)
 	// Stop nodes (joins fatalCh senders) → drain watcher → close clients.
 	h.stopMu.Lock()
 	h.stop = func() {
@@ -611,7 +611,7 @@ func (r *rollbackGuard) run() {
 	}
 	// boundedStop marks the env when the rollback leaks. Teardown reads that mark and
 	// abandons the env.
-	r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.Spec.Name), r.fn)
+	r.e.boundedStop(fmt.Sprintf("build rollback for %q", r.e.spec.Name), r.fn)
 }
 
 // closeStack closes a node stack on teardown, logging (not dropping) any close
