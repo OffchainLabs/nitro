@@ -1061,6 +1061,9 @@ func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
 		engine: engine,
 		seq:    seq,
 	}
+	// Callers run in a synctest bubble, which must not end while a tx's lifecycle goroutine waits
+	// for its abort deadline.
+	t.Cleanup(func() { time.Sleep(2 * configFetcher().QueueTimeout) })
 	return f
 }
 
