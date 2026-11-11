@@ -1259,6 +1259,7 @@ dependencies = [
  "revm-state",
  "serde",
  "serde_json",
+ "wat",
 ]
 
 [[package]]

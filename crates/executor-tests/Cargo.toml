@@ -35,6 +35,7 @@ revm-database-interface = { workspace = true }
 revm-state = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+wat = { workspace = true }
 
 [lints]
 workspace = true
