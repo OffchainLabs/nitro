@@ -1047,13 +1047,15 @@ func TestPublishTransactionKeepsItemAfterCallerHangsUp(t *testing.T) {
 	timedOutResult := make(chan error, 1)
 	go func() { timedOutResult <- publishForReceipt(seq, context.Background(), tx, 50*time.Millisecond) }()
 	assertSyncTimeout(t, awaitResult(t, timedOutResult, "timed out submission"), tx)
-	if n := seq.pendingTxs.len(); n != 0 {
-		t.Errorf("pendingTxs.len() = %d, want 0 after the timed out submission returned", n)
+	if n := seq.pendingTxs.len(); n != 1 {
+		t.Errorf("pendingTxs.len() = %d, want 1 while the timed out submission's item is queued", n)
 	}
 	timedOut := <-seq.txQueue
 	if err := timedOut.ctx.Err(); err != nil {
 		t.Errorf("the queue item outlives its timed out submitter, but its ctx err = %v", err)
 	}
+	timedOut.returnResult(nil)
+	waitForPendingTxsLen(t, seq, 0)
 }
 
 func TestPublishTransactionKeepsPairAfterExecutionAnswer(t *testing.T) {
@@ -1365,6 +1367,8 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 
 				err := <-answers
 				tc.assertPublishErr(t, err, tx)
+				// Lets the nonce release, which waits for the item to return or expire, finish in the bubble.
+				time.Sleep(tc.queueTimeout + tc.elAdvantage)
 			})
 		})
 	}

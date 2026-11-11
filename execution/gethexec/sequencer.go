@@ -742,21 +742,15 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 
 	queueTimeout := config.QueueTimeout
 	// Must not derive from parentCtx: the item outlives this call and ends at its own deadline.
-	queueItemCtx, cancelQueueItem := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage)
+	queueItemCtx, _ := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage) //nolint:govet // lostcancel: the item ends at its own deadline
 
 	resultChan := make(chan submissionResult, 2)
 	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
-		cancelQueueItem()
 		releaseNonce()
 		return nil, err
 	}
-	defer func() {
-		go waitForQueueItem(queueItemCtx, resultChan, func() {
-			releaseNonce()
-			cancelQueueItem()
-		})
-	}()
+	defer func() { go waitForQueueItem(queueItemCtx, resultChan, releaseNonce) }()
 
 	now := time.Now()
 	// Just to be safe, make sure we don't run over twice the queue timeout
@@ -793,9 +787,8 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 }
 
 func (s *Sequencer) claimSenderAndNonce(config *SequencerConfig, tx *types.Transaction) (func(), error) {
-	var noop func() = func() {}
 	if !config.RejectNoopReplacements {
-		return noop, nil
+		return func() {}, nil
 	}
 	sender, err := types.Sender(s.currentSigner(), tx)
 	if err != nil {
