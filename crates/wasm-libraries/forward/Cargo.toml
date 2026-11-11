@@ -1,5 +1,5 @@
 [package]
-name = "forward"
+name = "arb-forward"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -11,6 +11,7 @@ repository.workspace = true
 rust-version = "1.93"
 
 [lib]
+name = "forward"
 path = "lib.rs"
 
 [[bin]]

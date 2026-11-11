@@ -51,6 +51,10 @@ impl FromStr for PreimageType {
 }
 
 /// cbindgen:field-names=[bytes]
+#[allow(
+    rustdoc::broken_intra_doc_links,
+    reason = "cbindgen reads this annotation from the doc comment"
+)]
 #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(C)]
 pub struct Bytes32(pub [u8; 32]);
@@ -198,6 +202,10 @@ impl From<U256> for Bytes32 {
 }
 
 /// cbindgen:field-names=[bytes]
+#[allow(
+    rustdoc::broken_intra_doc_links,
+    reason = "cbindgen reads this annotation from the doc comment"
+)]
 #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(C)]
 pub struct Bytes20(pub [u8; 20]);

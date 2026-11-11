@@ -1050,6 +1050,7 @@ dependencies = [
  "alloy-evm",
  "alloy-primitives",
  "alloy-rlp",
+ "arb-brotli",
  "arb-chainspec",
  "arb-evm",
  "arb-executor-tests",
@@ -1057,7 +1058,6 @@ dependencies = [
  "arb-primitives",
  "arb-test-utils",
  "base64 0.22.1",
- "brotli 0.1.0",
  "chrono",
  "clap",
  "comfy-table",
@@ -1079,6 +1079,34 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wat",
+]
+
+[[package]]
+name = "arb-brotli"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "lazy_static",
+ "num_enum",
+ "wasmer",
+]
+
+[[package]]
+name = "arb-caller-env"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-prover",
+ "arb-util",
+ "arb-validation",
+ "hex",
+ "k256",
+ "rand 0.10.2",
+ "rand_pcg",
+ "sha2 0.10.9",
+ "spin",
+ "tiny-keccak",
+ "wasmer",
 ]
 
 [[package]]
@@ -1110,13 +1138,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-compress"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-caller-env",
+ "paste",
+]
+
+[[package]]
 name = "arb-context"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
+ "arb-os",
  "arb-primitives",
  "arb-storage",
- "arbos",
  "parking_lot",
  "revm",
 ]
@@ -1128,6 +1165,13 @@ dependencies = [
  "alloy-consensus",
  "alloy-primitives",
  "revm",
+]
+
+[[package]]
+name = "arb-crypto-wasm"
+version = "0.1.0"
+dependencies = [
+ "arb-caller-env",
 ]
 
 [[package]]
@@ -1165,12 +1209,12 @@ dependencies = [
  "arb-alloy-consensus",
  "arb-chainspec",
  "arb-context",
+ "arb-os",
  "arb-precompiles",
  "arb-primitives",
  "arb-storage",
  "arb-stylus",
  "arb-test-utils",
- "arbos",
  "parking_lot",
  "reth-chainspec",
  "reth-ethereum-primitives",
@@ -1200,11 +1244,11 @@ dependencies = [
  "arb-chainspec",
  "arb-context",
  "arb-evm",
+ "arb-os",
  "arb-primitives",
  "arb-storage",
  "arb-stylus",
  "arb-test-utils",
- "arbos",
  "k256",
  "reth-chainspec",
  "reth-db-api",
@@ -1218,17 +1262,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-forward"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eyre",
+]
+
+[[package]]
 name = "arb-fuzz"
 version = "0.1.5"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "arb-alloy-consensus",
+ "arb-os",
  "arb-primitives",
  "arb-stylus",
  "arb-test-harness",
  "arbitrary",
- "arbos",
  "hex",
  "libfuzzer-sys",
  "serde",
@@ -1253,21 +1305,120 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-host-io"
+version = "0.1.0"
+dependencies = [
+ "arb-caller-env",
+ "arb-util",
+]
+
+[[package]]
 name = "arb-inbox"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
- "arbos-types",
- "brotli 0.1.0",
+ "arb-brotli",
+ "arb-os-types",
  "num_enum",
  "thiserror 2.0.21",
  "tracing",
 ]
 
 [[package]]
+name = "arb-jit"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-caller-env",
+ "arb-prover",
+ "arb-stylus-native",
+ "arb-util",
+ "arb-validation",
+ "clap",
+ "eyre",
+ "hex",
+ "libc",
+ "rand 0.10.2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wasmer",
+ "wasmer-compiler-cranelift",
+ "wasmer-compiler-llvm",
+]
+
+[[package]]
 name = "arb-math"
 version = "0.1.5"
+
+[[package]]
+name = "arb-mel-chain-storage"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-primitives",
+ "arb-chain-state",
+ "arb-os-types",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "arb-mel-inbox"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "arb-brotli",
+ "arb-chain-state",
+ "arb-inbox",
+ "arb-mel-chain-storage",
+ "arb-os-types",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "arb-mel-provider"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rpc-types-eth",
+ "arb-chain-state",
+ "arb-mel-chain-storage",
+ "arb-mel-recording",
+ "async-trait",
+ "clap",
+ "eyre",
+ "jsonrpsee",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "arb-mel-recording"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-json-rpc",
+ "alloy-primitives",
+ "alloy-provider",
+ "alloy-rlp",
+ "alloy-rpc-client",
+ "alloy-rpc-types-eth",
+ "alloy-transport",
+ "alloy-trie",
+ "arb-chain-state",
+ "arb-mel-chain-storage",
+ "async-trait",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+]
 
 [[package]]
 name = "arb-node"
@@ -1288,6 +1439,7 @@ dependencies = [
  "arb-errors",
  "arb-evm",
  "arb-geth-freezer",
+ "arb-os",
  "arb-parent-chain-client",
  "arb-payload",
  "arb-primitives",
@@ -1297,7 +1449,6 @@ dependencies = [
  "arb-stylus",
  "arb-test-harness",
  "arb-txpool",
- "arbos",
  "async-trait",
  "base64 0.22.1",
  "clap",
@@ -1365,6 +1516,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-os"
+version = "0.1.5"
+dependencies = [
+ "alloy-consensus",
+ "alloy-eips",
+ "alloy-primitives",
+ "alloy-rlp",
+ "arb-alloy-consensus",
+ "arb-brotli",
+ "arb-chainspec",
+ "arb-math",
+ "arb-os-types",
+ "arb-primitives",
+ "arb-storage",
+ "arb-test-utils",
+ "proptest",
+ "revm",
+ "revm-database",
+ "revm-database-interface",
+ "revm-state",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "arb-os-types"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "alloy-rlp",
+ "tracing",
+]
+
+[[package]]
 name = "arb-parent-chain-client"
 version = "0.1.5"
 dependencies = [
@@ -1409,12 +1595,12 @@ dependencies = [
  "alloy-sol-types",
  "arb-chainspec",
  "arb-context",
+ "arb-os",
  "arb-primitives",
  "arb-storage",
  "arb-storage-errors",
  "arb-stylus",
- "arbos",
- "arbutil",
+ "arb-util",
  "parking_lot",
  "revm",
  "thiserror 2.0.21",
@@ -1440,6 +1626,77 @@ dependencies = [
 ]
 
 [[package]]
+name = "arb-program-exec"
+version = "0.1.0"
+
+[[package]]
+name = "arb-prover"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-forward",
+ "arb-util",
+ "arb-validation",
+ "bincode",
+ "bitvec",
+ "c-kzg",
+ "clap",
+ "criterion",
+ "derivative",
+ "digest 0.10.7",
+ "enum-iterator",
+ "eyre",
+ "fnv",
+ "hex",
+ "lazy_static",
+ "libc",
+ "nom",
+ "num",
+ "num-derive",
+ "num-traits",
+ "parking_lot",
+ "rand 0.10.2",
+ "rayon",
+ "rustc-demangle",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "sha2 0.10.9",
+ "smallvec",
+ "tiny-keccak",
+ "wasmer",
+ "wasmer-compiler-singlepass",
+ "wasmer-types",
+ "wasmer-vm",
+ "wasmparser 0.245.1",
+ "wat",
+]
+
+[[package]]
+name = "arb-prover-bench"
+version = "0.1.0"
+dependencies = [
+ "arb-prover",
+ "clap",
+ "eyre",
+ "gperftools",
+]
+
+[[package]]
+name = "arb-prover-ffi"
+version = "0.1.0"
+dependencies = [
+ "arb-prover",
+ "arb-util",
+ "eyre",
+ "lazy_static",
+ "libc",
+ "lru 0.16.3",
+ "once_cell",
+ "static_assertions",
+]
+
+[[package]]
 name = "arb-replay"
 version = "0.1.5"
 dependencies = [
@@ -1447,27 +1704,28 @@ dependencies = [
  "alloy-evm",
  "alloy-genesis",
  "alloy-primitives",
+ "arb-brotli",
+ "arb-caller-env",
  "arb-chain-state",
  "arb-chainspec",
  "arb-crypto",
  "arb-da",
  "arb-evm",
  "arb-inbox",
+ "arb-os",
+ "arb-os-types",
  "arb-primitives",
+ "arb-prover",
  "arb-replay-abi",
  "arb-state-root",
  "arb-storage",
  "arb-stylus",
  "arb-test-utils",
+ "arb-util",
+ "arb-validation",
  "arb-wavmio",
- "arbos",
- "arbos-types",
- "arbutil",
- "brotli 0.1.0",
- "caller-env",
  "cfg-if 1.0.4",
  "eyre",
- "prover",
  "reth-chainspec",
  "reth-evm",
  "reth-primitives-traits",
@@ -1475,7 +1733,6 @@ dependencies = [
  "revm",
  "serde",
  "serde_json",
- "validation",
  "wasmer",
  "wat",
 ]
@@ -1500,8 +1757,8 @@ dependencies = [
  "alloy-trie",
  "arb-chainspec",
  "arb-node",
+ "arb-os",
  "arb-primitives",
- "arbos",
  "clap",
  "eyre",
  "reth",
@@ -1558,11 +1815,11 @@ dependencies = [
  "arb-chainspec",
  "arb-errors",
  "arb-evm",
+ "arb-os",
  "arb-precompiles",
  "arb-primitives",
  "arb-storage",
  "arb-stylus",
- "arbos",
  "async-trait",
  "base64 0.22.1",
  "eyre",
@@ -1597,9 +1854,9 @@ name = "arb-spec-tests"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
+ "arb-os",
  "arb-test-harness",
  "arb-test-utils",
- "arbos",
  "hex",
  "serde",
  "serde_json",
@@ -1651,24 +1908,51 @@ name = "arb-stylus"
 version = "0.1.5"
 dependencies = [
  "alloy-primitives",
+ "arb-brotli",
  "arb-chainspec",
  "arb-context",
+ "arb-os",
  "arb-primitives",
- "arbos",
- "arbutil",
- "brotli 0.1.0",
+ "arb-prover",
+ "arb-util",
  "cc",
  "eyre",
  "lazy_static",
  "parking_lot",
  "proptest",
- "prover",
  "revm",
  "thiserror 2.0.21",
  "tracing",
  "wasmer",
  "wasmer-compiler",
  "wat",
+]
+
+[[package]]
+name = "arb-stylus-native"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-caller-env",
+ "arb-prover",
+ "arb-prover-ffi",
+ "arb-user-host-trait",
+ "arb-util",
+ "clru",
+ "derivative",
+ "eyre",
+ "hex",
+ "lazy_static",
+ "num-bigint 0.4.6",
+ "parking_lot",
+ "rand 0.10.2",
+ "thiserror 2.0.21",
+ "wasmer",
+ "wasmer-compiler-cranelift",
+ "wasmer-compiler-llvm",
+ "wasmer-compiler-singlepass",
+ "wasmer-types",
+ "wasmer-vm",
 ]
 
 [[package]]
@@ -1695,10 +1979,10 @@ dependencies = [
  "alloy-genesis",
  "alloy-primitives",
  "arb-node",
+ "arb-os",
+ "arb-os-types",
  "arb-primitives",
  "arb-storage",
- "arbos",
- "arbos-types",
  "axum",
  "base64 0.22.1",
  "hex",
@@ -1721,11 +2005,11 @@ dependencies = [
  "arb-chainspec",
  "arb-da",
  "arb-inbox",
+ "arb-os",
+ "arb-os-types",
  "arb-storage",
  "arb-stylus",
  "arb-wavmio",
- "arbos",
- "arbos-types",
  "revm",
 ]
 
@@ -1744,76 +2028,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-wavmio"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "arbutil",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "arbcompress"
+name = "arb-user-host"
 version = "0.1.0"
 dependencies = [
- "brotli 0.1.0",
- "caller-env",
- "paste",
+ "arb-caller-env",
+ "arb-prover",
+ "arb-user-host-trait",
+ "arb-util",
+ "eyre",
+ "fnv",
+ "hex",
+ "wasmer-types",
 ]
 
 [[package]]
-name = "arbcrypto"
+name = "arb-user-host-trait"
 version = "0.1.0"
 dependencies = [
- "caller-env",
+ "arb-caller-env",
+ "arb-prover",
+ "arb-util",
+ "eyre",
+ "ruint2",
 ]
 
 [[package]]
-name = "arbitrary"
-version = "1.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
+name = "arb-user-test"
+version = "0.1.0"
 dependencies = [
- "derive_arbitrary",
+ "arb-caller-env",
+ "arb-prover",
+ "arb-user-host-trait",
+ "arb-util",
+ "eyre",
+ "fnv",
+ "hex",
+ "lazy_static",
+ "parking_lot",
 ]
 
 [[package]]
-name = "arbos"
-version = "0.1.5"
-dependencies = [
- "alloy-consensus",
- "alloy-eips",
- "alloy-primitives",
- "alloy-rlp",
- "arb-alloy-consensus",
- "arb-chainspec",
- "arb-math",
- "arb-primitives",
- "arb-storage",
- "arb-test-utils",
- "arbos-types",
- "brotli 0.1.0",
- "proptest",
- "revm",
- "revm-database",
- "revm-database-interface",
- "revm-state",
- "serde_json",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "arbos-types"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "tracing",
-]
-
-[[package]]
-name = "arbutil"
+name = "arb-util"
 version = "0.1.0"
 dependencies = [
  "digest 0.10.7",
@@ -1826,6 +2081,68 @@ dependencies = [
  "thiserror 2.0.21",
  "tiny-keccak",
  "wasmparser 0.245.1",
+]
+
+[[package]]
+name = "arb-validation"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-util",
+ "rkyv",
+ "serde",
+ "serde_json",
+ "serde_with",
+]
+
+[[package]]
+name = "arb-validator"
+version = "0.1.0"
+dependencies = [
+ "alloy-rpc-types-engine",
+ "anyhow",
+ "arb-jit",
+ "arb-util",
+ "arb-validation",
+ "axum",
+ "axum-extra",
+ "clap",
+ "rand 0.10.2",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "arb-wasi-stub"
+version = "0.1.0"
+dependencies = [
+ "arb-caller-env",
+ "paste",
+ "wee_alloc",
+]
+
+[[package]]
+name = "arb-wavmio"
+version = "0.1.5"
+dependencies = [
+ "alloy-primitives",
+ "arb-util",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "arbitrary"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
+dependencies = [
+ "derive_arbitrary",
 ]
 
 [[package]]
@@ -2490,16 +2807,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d86b93f97252c47b41663388e6d155714a9d0c398b99f1005cbc5f978b29f445"
 
 [[package]]
-name = "bench"
-version = "0.1.0"
-dependencies = [
- "clap",
- "eyre",
- "gperftools",
- "prover",
-]
-
-[[package]]
 name = "bimap"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2844,16 +3151,6 @@ dependencies = [
 
 [[package]]
 name = "brotli"
-version = "0.1.0"
-dependencies = [
- "cc",
- "lazy_static",
- "num_enum",
- "wasmer",
-]
-
-[[package]]
-name = "brotli"
 version = "8.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bd8b9603c7aa97359dbd97ecf258968c95f3adddd6db2f7e7a5bef101c84560"
@@ -2996,24 +3293,6 @@ checksum = "5abbd6eeda6885048d357edc66748eea6e0268e3dd11f326fff5bd248d779c26"
 dependencies = [
  "core_maths",
  "displaydoc",
-]
-
-[[package]]
-name = "caller-env"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli 0.1.0",
- "hex",
- "k256",
- "prover",
- "rand 0.10.2",
- "rand_pcg",
- "sha2 0.10.9",
- "spin",
- "tiny-keccak",
- "validation",
- "wasmer",
 ]
 
 [[package]]
@@ -3302,7 +3581,7 @@ version = "0.4.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb7b51a7d9c967fc26773061ba86150f19c50c0d65c887cb1fbe295fd16619b7"
 dependencies = [
- "brotli 8.0.2",
+ "brotli",
  "compression-core",
  "flate2",
  "memchr",
@@ -4750,14 +5029,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forward"
-version = "0.1.0"
-dependencies = [
- "clap",
- "eyre",
-]
-
-[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5342,14 +5613,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest 0.10.7",
-]
-
-[[package]]
-name = "host-io"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "caller-env",
 ]
 
 [[package]]
@@ -5991,29 +6254,6 @@ name = "ixdtf"
 version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d3667095d64c3ecffc96463a21157b04bf3e252f6e8d5750b20c02e33c194e3"
-
-[[package]]
-name = "jit"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli 0.1.0",
- "caller-env",
- "clap",
- "eyre",
- "hex",
- "libc",
- "prover",
- "rand 0.10.2",
- "serde",
- "serde_json",
- "stylus",
- "thiserror 2.0.21",
- "validation",
- "wasmer",
- "wasmer-compiler-cranelift",
- "wasmer-compiler-llvm",
-]
 
 [[package]]
 name = "jni"
@@ -6726,74 +6966,6 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
-
-[[package]]
-name = "mel-chain-storage"
-version = "0.1.5"
-dependencies = [
- "alloy-consensus",
- "alloy-primitives",
- "arb-chain-state",
- "arbos-types",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mel-inbox"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "arb-chain-state",
- "arb-inbox",
- "arbos-types",
- "brotli 0.1.0",
- "mel-chain-storage",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mel-provider"
-version = "0.1.5"
-dependencies = [
- "alloy-primitives",
- "alloy-provider",
- "alloy-rpc-types-eth",
- "arb-chain-state",
- "async-trait",
- "clap",
- "eyre",
- "jsonrpsee",
- "mel-chain-storage",
- "mel-recording",
- "serde",
- "serde_json",
- "serde_with",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "mel-recording"
-version = "0.1.5"
-dependencies = [
- "alloy-consensus",
- "alloy-json-rpc",
- "alloy-primitives",
- "alloy-provider",
- "alloy-rlp",
- "alloy-rpc-client",
- "alloy-rpc-types-eth",
- "alloy-transport",
- "alloy-trie",
- "arb-chain-state",
- "async-trait",
- "mel-chain-storage",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tower",
-]
 
 [[package]]
 name = "memchr"
@@ -7951,10 +8123,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "program-exec"
-version = "0.1.0"
-
-[[package]]
 name = "proptest"
 version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8035,63 +8203,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8991c4cbdb8bc5b11f0b074ffe286c30e523de90fee5ba8132f1399f23cb3dd7"
 dependencies = [
  "prost",
-]
-
-[[package]]
-name = "prover"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "bincode",
- "bitvec",
- "brotli 0.1.0",
- "c-kzg",
- "clap",
- "criterion",
- "derivative",
- "digest 0.10.7",
- "enum-iterator",
- "eyre",
- "fnv",
- "forward",
- "hex",
- "lazy_static",
- "libc",
- "nom",
- "num",
- "num-derive",
- "num-traits",
- "parking_lot",
- "rand 0.10.2",
- "rayon",
- "rustc-demangle",
- "serde",
- "serde_json",
- "serde_with",
- "sha2 0.10.9",
- "smallvec",
- "tiny-keccak",
- "validation",
- "wasmer",
- "wasmer-compiler-singlepass",
- "wasmer-types",
- "wasmer-vm",
- "wasmparser 0.245.1",
- "wat",
-]
-
-[[package]]
-name = "prover-ffi"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "eyre",
- "lazy_static",
- "libc",
- "lru 0.16.3",
- "once_cell",
- "prover",
- "static_assertions",
 ]
 
 [[package]]
@@ -12615,33 +12726,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stylus"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli 0.1.0",
- "caller-env",
- "clru",
- "derivative",
- "eyre",
- "hex",
- "lazy_static",
- "num-bigint 0.4.6",
- "parking_lot",
- "prover",
- "prover-ffi",
- "rand 0.10.2",
- "thiserror 2.0.21",
- "user-host-trait",
- "wasmer",
- "wasmer-compiler-cranelift",
- "wasmer-compiler-llvm",
- "wasmer-compiler-singlepass",
- "wasmer-types",
- "wasmer-vm",
-]
-
-[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13671,46 +13755,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "user-host"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "caller-env",
- "eyre",
- "fnv",
- "hex",
- "prover",
- "user-host-trait",
- "wasmer-types",
-]
-
-[[package]]
-name = "user-host-trait"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "caller-env",
- "eyre",
- "prover",
- "ruint2",
-]
-
-[[package]]
-name = "user-test"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "caller-env",
- "eyre",
- "fnv",
- "hex",
- "lazy_static",
- "parking_lot",
- "prover",
- "user-host-trait",
-]
-
-[[package]]
 name = "utf16_iter"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13737,41 +13781,6 @@ dependencies = [
  "getrandom 0.4.2",
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "validation"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli 0.1.0",
- "rkyv",
- "serde",
- "serde_json",
- "serde_with",
-]
-
-[[package]]
-name = "validator"
-version = "0.1.0"
-dependencies = [
- "alloy-rpc-types-engine",
- "anyhow",
- "arbutil",
- "axum",
- "axum-extra",
- "clap",
- "jit",
- "rand 0.10.2",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "validation",
 ]
 
 [[package]]
@@ -13875,15 +13884,6 @@ name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
-
-[[package]]
-name = "wasi-stub"
-version = "0.1.0"
-dependencies = [
- "caller-env",
- "paste",
- "wee_alloc",
-]
 
 [[package]]
 name = "wasip1"

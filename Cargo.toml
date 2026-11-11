@@ -19,44 +19,44 @@ members = [
     "crates/wasm-libraries/user-host-trait",
     "crates/wasm-libraries/user-test",
     "crates/wasm-libraries/wasi-stub",
-    "nitro-reth/crates/arb-primitives",
-    "nitro-reth/crates/arb-chainspec",
-    "nitro-reth/crates/arb-context",
-    "nitro-reth/crates/arb-math",
-    "nitro-reth/crates/arb-consensus/parent-chain-client",
-    "nitro-reth/crates/arb-crypto",
-    "nitro-reth/crates/arb-state-root",
-    "nitro-reth/crates/arb-storage",
-    "nitro-reth/crates/arb-storage-errors",
-    "nitro-reth/crates/arb-errors",
-    "nitro-reth/crates/arb-evm",
-    "nitro-reth/crates/arb-inbox",
-    "nitro-reth/crates/arb-da",
-    "nitro-reth/crates/arb-precompiles",
-    "nitro-reth/crates/arb-node",
-    "nitro-reth/crates/arb-payload",
-    "nitro-reth/crates/arb-chain-state",
-    "nitro-reth/crates/arb-rpc",
-    "nitro-reth/crates/arb-txpool",
-    "nitro-reth/crates/arb-wavmio",
-    "nitro-reth/crates/arb-executor-tests",
-    "nitro-reth/crates/arb-spec-tests",
-    "nitro-reth/crates/arb-stylus",
-    "nitro-reth/crates/arb-test-utils",
-    "nitro-reth/crates/arb-test-harness",
-    "nitro-reth/crates/arb-fuzz",
-    "nitro-reth/crates/arb-bench",
-    "nitro-reth/crates/arbos",
-    "nitro-reth/crates/arbos-types",
-    "nitro-reth/crates/geth-freezer",
-    "nitro-reth/crates/mel/chain-storage",
-    "nitro-reth/crates/mel/inbox",
-    "nitro-reth/crates/mel/recording",
-    "nitro-reth/bin/arb-reth",
-    "nitro-reth/bin/arb-replay",
-    "nitro-reth/bin/arb-replay-abi",
-    "nitro-reth/bin/arb-test",
-    "nitro-reth/bin/mel-provider",
+    "crates/primitives",
+    "crates/chainspec",
+    "crates/context",
+    "crates/math",
+    "crates/consensus/parent-chain-client",
+    "crates/crypto",
+    "crates/state-root",
+    "crates/storage",
+    "crates/storage-errors",
+    "crates/errors",
+    "crates/evm",
+    "crates/inbox",
+    "crates/da",
+    "crates/precompiles",
+    "crates/node",
+    "crates/payload",
+    "crates/chain-state",
+    "crates/rpc",
+    "crates/txpool",
+    "crates/wavmio",
+    "crates/executor-tests",
+    "crates/spec-tests",
+    "crates/arb-stylus",
+    "crates/test-utils",
+    "crates/test-harness",
+    "crates/fuzz",
+    "crates/arb-bench",
+    "crates/arbos",
+    "crates/arbos-types",
+    "crates/geth-freezer",
+    "crates/mel/chain-storage",
+    "crates/mel/inbox",
+    "crates/mel/recording",
+    "bin/arb-reth",
+    "bin/arb-replay",
+    "bin/arb-replay-abi",
+    "bin/arb-test",
+    "bin/mel-provider",
 ]
 default-members = [
     "crates/jit",
@@ -166,16 +166,16 @@ wat = { version = "1.0.56" }
 wee_alloc = { version = "0.4.5" }
 wiremock = { version = "0.6" }
 
-arbutil = { path = "crates/arbutil" }
-brotli = { path = "crates/brotli", default-features = false }
-caller-env = { path = "crates/caller-env", default-features = false }
-forward = { path = "crates/wasm-libraries/forward" }
-jit = { path = "crates/jit" }
-prover = { path = "crates/prover", default-features = false }
-prover-ffi = { path = "crates/prover-ffi" }
-stylus = { path = "crates/stylus", default-features = false }
-user-host-trait = { path = "crates/wasm-libraries/user-host-trait" }
-validation = { path = "crates/validation", default-features = false }
+arbutil = { package = "arb-util", path = "crates/arbutil" }
+brotli = { package = "arb-brotli", path = "crates/brotli", default-features = false }
+caller-env = { package = "arb-caller-env", path = "crates/caller-env", default-features = false }
+forward = { package = "arb-forward", path = "crates/wasm-libraries/forward" }
+jit = { package = "arb-jit", path = "crates/jit" }
+prover = { package = "arb-prover", path = "crates/prover", default-features = false }
+prover-ffi = { package = "arb-prover-ffi", path = "crates/prover-ffi" }
+stylus = { package = "arb-stylus-native", path = "crates/stylus", default-features = false }
+user-host-trait = { package = "arb-user-host-trait", path = "crates/wasm-libraries/user-host-trait" }
+validation = { package = "arb-validation", path = "crates/validation", default-features = false }
 
 # wasmer
 wasmer = { path = "crates/tools/wasmer/lib/api", default-features = false }
@@ -187,39 +187,39 @@ wasmer-types = { path = "crates/tools/wasmer/lib/types" }
 wasmer-vm = { path = "crates/tools/wasmer/lib/vm" }
 
 # Internal crates
-arb-primitives = { path = "nitro-reth/crates/arb-primitives" }
-arb-crypto = { path = "nitro-reth/crates/arb-crypto" }
-arb-state-root = { path = "nitro-reth/crates/arb-state-root" }
-arb-replay-abi = { path = "nitro-reth/bin/arb-replay-abi" }
-arb-chainspec = { path = "nitro-reth/crates/arb-chainspec" }
-arb-context = { path = "nitro-reth/crates/arb-context" }
-arb-math = { path = "nitro-reth/crates/arb-math" }
-arb-parent-chain-client = { path = "nitro-reth/crates/arb-consensus/parent-chain-client" }
-arb-storage = { path = "nitro-reth/crates/arb-storage" }
-arb-storage-errors = { path = "nitro-reth/crates/arb-storage-errors" }
-arb-errors = { path = "nitro-reth/crates/arb-errors" }
-arb-evm = { path = "nitro-reth/crates/arb-evm" }
-arb-inbox = { path = "nitro-reth/crates/arb-inbox" }
-arb-da = { path = "nitro-reth/crates/arb-da" }
-arb-precompiles = { path = "nitro-reth/crates/arb-precompiles" }
-arb-node = { path = "nitro-reth/crates/arb-node" }
-arb-payload = { path = "nitro-reth/crates/arb-payload" }
-arb-chain-state = { path = "nitro-reth/crates/arb-chain-state" }
-arb-rpc = { path = "nitro-reth/crates/arb-rpc" }
-arb-txpool = { path = "nitro-reth/crates/arb-txpool" }
-arb-wavmio = { path = "nitro-reth/crates/arb-wavmio" }
+arb-primitives = { path = "crates/primitives" }
+arb-crypto = { path = "crates/crypto" }
+arb-state-root = { path = "crates/state-root" }
+arb-replay-abi = { path = "bin/arb-replay-abi" }
+arb-chainspec = { path = "crates/chainspec" }
+arb-context = { path = "crates/context" }
+arb-math = { path = "crates/math" }
+arb-parent-chain-client = { path = "crates/consensus/parent-chain-client" }
+arb-storage = { path = "crates/storage" }
+arb-storage-errors = { path = "crates/storage-errors" }
+arb-errors = { path = "crates/errors" }
+arb-evm = { path = "crates/evm" }
+arb-inbox = { path = "crates/inbox" }
+arb-da = { path = "crates/da" }
+arb-precompiles = { path = "crates/precompiles" }
+arb-node = { path = "crates/node" }
+arb-payload = { path = "crates/payload" }
+arb-chain-state = { path = "crates/chain-state" }
+arb-rpc = { path = "crates/rpc" }
+arb-txpool = { path = "crates/txpool" }
+arb-wavmio = { path = "crates/wavmio" }
 
-arb-stylus = { path = "nitro-reth/crates/arb-stylus" }
-arb-executor-tests = { path = "nitro-reth/crates/arb-executor-tests" }
-arb-test-utils = { path = "nitro-reth/crates/arb-test-utils" }
-arb-test-harness = { path = "nitro-reth/crates/arb-test-harness" }
-arb-spec-tests = { path = "nitro-reth/crates/arb-spec-tests" }
-arbos = { path = "nitro-reth/crates/arbos" }
-arbos-types = { path = "nitro-reth/crates/arbos-types" }
-arb-geth-freezer = { path = "nitro-reth/crates/geth-freezer" }
-mel-chain-storage = { path = "nitro-reth/crates/mel/chain-storage" }
-mel-inbox = { path = "nitro-reth/crates/mel/inbox" }
-mel-recording = { path = "nitro-reth/crates/mel/recording" }
+arb-stylus = { path = "crates/arb-stylus" }
+arb-executor-tests = { path = "crates/executor-tests" }
+arb-test-utils = { path = "crates/test-utils" }
+arb-test-harness = { path = "crates/test-harness" }
+arb-spec-tests = { path = "crates/spec-tests" }
+arbos = { package = "arb-os", path = "crates/arbos" }
+arbos-types = { package = "arb-os-types", path = "crates/arbos-types" }
+arb-geth-freezer = { path = "crates/geth-freezer" }
+mel-chain-storage = { package = "arb-mel-chain-storage", path = "crates/mel/chain-storage" }
+mel-inbox = { package = "arb-mel-inbox", path = "crates/mel/inbox" }
+mel-recording = { package = "arb-mel-recording", path = "crates/mel/recording" }
 
 # Reth SDK (official)
 reth = { git = "https://github.com/paradigmxyz/reth.git", tag = "v2.8.1", default-features = false, features = [

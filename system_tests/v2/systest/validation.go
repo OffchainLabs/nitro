@@ -254,7 +254,7 @@ func validateToHead(e *Env) error {
 	if len(bvs) == 0 {
 		return fmt.Errorf("validation requested but block validator not configured")
 	}
-	kind := e.Spec.validator.Unwrap()
+	kind := e.spec.validator.Unwrap()
 	for _, bv := range bvs {
 		for _, s := range bv.ExecutionSpawners() {
 			// A cranelift JIT spawner names itself "jit-cranelift".
@@ -267,7 +267,7 @@ func validateToHead(e *Env) error {
 	if err != nil {
 		return err
 	}
-	if e.Spec.ChainTipRecorder {
+	if e.spec.ChainTipRecorder {
 		for _, h := range validating {
 			exec := h.gethExec()
 			recorder, ok := exec.Recorder.(*gethexec.ChainTipBlockRecorder)

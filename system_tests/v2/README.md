@@ -247,8 +247,8 @@ receipt. `env.WaitFor` covers any condition that no other wait does.
 `Config(f)` to `WithSequencer` or `WithFollower`.
 
 Once a run builds its nodes, it can't add a node or change a node's config. To
-test a second config, restart the node with `WithRestartableNode()` and a
-`RestartWith*Config` option, or register one test per config.
+test a second config, register the test with `WithRestartableNode()` and pass
+`Restart` a hook of the type `Config` takes, or register one test per config.
 
 ### Reaching a node's components
 

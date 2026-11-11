@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -23,7 +24,7 @@ const (
 	testBaseFee     = 100
 )
 
-func makeTestQueueItem(t *testing.T, nonce uint64, gasFeeCap int64) (txQueueItem, chan error) {
+func makeTestQueueItem(t *testing.T, nonce uint64, gasFeeCap int64) (txQueueItem, <-chan submissionResult) {
 	t.Helper()
 	tx := types.NewTx(&types.DynamicFeeTx{
 		Nonce:     nonce,
@@ -31,8 +32,8 @@ func makeTestQueueItem(t *testing.T, nonce uint64, gasFeeCap int64) (txQueueItem
 		GasTipCap: big.NewInt(0),
 		Gas:       21000,
 	})
-	resultChan := make(chan error, 1)
-	item := newRegularTxQueueItem(context.Background(), tx, nil, resultChan, false, 0)
+	resultChan := make(chan submissionResult, 2)
+	item := newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, resultChan, false, 0)
 	return item, resultChan
 }
 
@@ -268,16 +269,16 @@ func TestDrainAndValidateQueueItemsReturnsResultOnRejection(t *testing.T) {
 		t.Fatalf("drained items = %v, want only the valid item", items)
 	}
 	select {
-	case err := <-rejectedResultChan:
-		if !errors.Is(err, txpool.ErrOversizedData) {
-			t.Errorf("rejected item got %v, want %v", err, txpool.ErrOversizedData)
+	case res := <-rejectedResultChan:
+		if !errors.Is(res.Err, txpool.ErrOversizedData) {
+			t.Errorf("rejected item got %v, want %v", res.Err, txpool.ErrOversizedData)
 		}
 	default:
 		t.Error("rejected item never received a result")
 	}
 	select {
-	case err := <-validResultChan:
-		t.Errorf("valid item got early result %v", err)
+	case res := <-validResultChan:
+		t.Errorf("valid item got early result %v", res.Err)
 	default:
 	}
 }

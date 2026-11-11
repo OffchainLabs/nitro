@@ -3,7 +3,7 @@
 
 // Package melstandin is the recorder side of nitro-reth's MEL exit-early
 // replay. TEMPORARY (NIT-5968): delete it together with
-// nitro-reth/bin/arb-replay/src/exit_early.rs once the real MEL driver lands.
+// bin/arb-replay/src/exit_early.rs once the real MEL driver lands.
 //
 //	served target parent-chain block hash = keccak256(targetParentChainBlockHash ‖ keccak256(endGlobalState))   // 64-byte stand-in payload
 //	endGlobalState                        = blockHash ‖ sendRoot ‖ batch ‖ posInBatch                           // 32 + 32 + 8 + 8 bytes

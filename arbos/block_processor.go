@@ -123,6 +123,10 @@ type groupCheckpoint struct {
 	txCheckpoint         txCheckpoint
 }
 
+func (s *blockBuildState) hasActiveGroupCheckpoint() bool {
+	return s.activeGroupCP != nil
+}
+
 // saveGroupCheckpoint snapshots the loop state so the entire tx group can be
 // rolled back if a descendant redeem is filtered. header is passed separately
 // because only GasUsed is checkpointed; the rest of the header is immutable
@@ -179,6 +183,15 @@ func (s *blockBuildState) rollbackToGroupCheckpoint(header *types.Header, gasPoo
 
 func (s *blockBuildState) clearGroupCheckpoint() {
 	s.activeGroupCP = nil
+}
+
+// The L1 block number must come from ArbOS state: the header's copy is stale until FinalizeBlock.
+func (s *blockBuildState) txExecution(header *types.Header, tx *types.Transaction, receipt *types.Receipt) TxExecution {
+	l1BlockNumber, err := s.arbState.Blockhashes().L1BlockNumber()
+	if err != nil {
+		log.Error("failed to read the L1 block number from ArbOS state", "err", err, "block", header.Number)
+	}
+	return TxExecution{Header: header, Tx: tx, Receipt: receipt, L1BlockNumber: l1BlockNumber}
 }
 
 type L1Info struct {
@@ -263,8 +276,10 @@ type SequencingHooks interface {
 	// SupportsGroupRollback returns whether the hooks support checkpointing and
 	// rolling back a group of transactions (user tx + its scheduled redeems).
 	SupportsGroupRollback() bool
-	// TxSucceeded records that the last user tx from NextTxToSequence executed successfully.
-	TxSucceeded()
+	// TxSucceeded records that the last user tx from NextTxToSequence executed successfully
+	// (for a tx with scheduled redeems: once its whole group did). exec points at live block
+	// state and must not be retained past the call.
+	TxSucceeded(exec TxExecution)
 	// TxFailed records an error for the last user tx from NextTxToSequence.
 	TxFailed(error)
 	// TxAccepted is called for each transaction appended to the block under construction
@@ -303,7 +318,7 @@ func (n *NoopSequencingHooks) BlockFilter(header *types.Header, db *state.StateD
 	return nil
 }
 
-func (n *NoopSequencingHooks) TxSucceeded() {}
+func (n *NoopSequencingHooks) TxSucceeded(TxExecution) {}
 
 func (n *NoopSequencingHooks) TxFailed(error) {}
 
@@ -412,15 +427,21 @@ func ProduceBlockAdvanced(
 	}
 
 	emitGroupAccepted := func() {
-		if buildState.activeGroupCP == nil {
+		if !buildState.hasActiveGroupCheckpoint() {
 			log.Warn("emitGroupAccepted was called with no active group checkpoint")
 			return
 		}
+		sequencingHooks.TxSucceeded(buildState.txExecution(
+			header,
+			buildState.activeGroupCP.userTx,
+			buildState.receipts[buildState.activeGroupCP.receiptsLen],
+		))
 		// activeGroupCP.completeLen is the index in complete of the group's
 		// first tx
 		for i := buildState.activeGroupCP.completeLen; i < len(buildState.complete); i++ {
 			sequencingHooks.TxAccepted(header, buildState.complete[i], buildState.receipts[i])
 		}
+		buildState.clearGroupCheckpoint()
 	}
 
 	for {
@@ -447,11 +468,9 @@ func ProduceBlockAdvanced(
 			}
 		} else {
 			// Previous group (if any) completed successfully
-			if buildState.activeGroupCP != nil {
-				sequencingHooks.TxSucceeded()
+			if buildState.hasActiveGroupCheckpoint() {
 				emitGroupAccepted()
 			}
-			buildState.clearGroupCheckpoint()
 			var conditionalOptions *arbitrum_types.ConditionalOptions
 			tx, conditionalOptions, err = sequencingHooks.NextTxToSequence(header, buildState.statedb, buildState.blockGasLeft)
 			if err != nil {
@@ -619,7 +638,7 @@ func ProduceBlockAdvanced(
 			// If a redeem was rejected by the address filter and we have an
 			// active group checkpoint, roll back the entire group (user tx + all
 			// redeems) to the pre-group state.
-			if !isUserTx && buildState.activeGroupCP != nil && errors.Is(err, state.ErrSeqFilter) {
+			if !isUserTx && buildState.hasActiveGroupCheckpoint() && errors.Is(err, state.ErrSeqFilter) {
 				// Capture everything before rollback — addressCheckerStateß
 				cp := buildState.activeGroupCP
 				_, filteredAddresses := buildState.statedb.IsAddressFiltered()
@@ -751,18 +770,16 @@ func ProduceBlockAdvanced(
 		buildState.receipts = append(buildState.receipts, receipt)
 
 		if isUserTx {
-			if buildState.activeGroupCP == nil {
-				sequencingHooks.TxSucceeded()
+			if !buildState.hasActiveGroupCheckpoint() {
+				sequencingHooks.TxSucceeded(buildState.txExecution(header, tx, receipt))
 				sequencingHooks.TxAccepted(header, tx, receipt)
 			}
 
 			buildState.userTxsProcessed++
 		} else if tx.Type() == types.ArbitrumInternalTxType {
 			sequencingHooks.TxAccepted(header, tx, receipt)
-		} else if buildState.activeGroupCP != nil && len(buildState.redeems) == 0 {
-			sequencingHooks.TxSucceeded()
+		} else if buildState.hasActiveGroupCheckpoint() && len(buildState.redeems) == 0 {
 			emitGroupAccepted()
-			buildState.clearGroupCheckpoint()
 		}
 	}
 

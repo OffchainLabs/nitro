@@ -109,7 +109,7 @@ struct Layers {
 
 /// A Merkle tree with a fixed number of layers
 ///
-/// https://en.wikipedia.org/wiki/Merkle_tree
+/// <https://en.wikipedia.org/wiki/Merkle_tree>
 ///
 /// Each instance's leaves contain the hashes of a specific [MerkleType].
 /// The tree does not grow in height, but it can be initialized with fewer

@@ -73,7 +73,7 @@ func (e *Env) startPreBuilds(ctx context.Context, preBuilds []preBuilder, l2Info
 	if len(preBuilds) == 0 {
 		return
 	}
-	s := PreBuildEnv{T: e.afterNodes, Ctx: ctx, Spec: e.Spec, L1: e.L1, L2Info: l2Info}
+	s := PreBuildEnv{T: e.afterNodes, Ctx: ctx, Spec: e.spec, L1: e.L1, L2Info: l2Info}
 	t := s.T
 	preBuilt := make(map[any]any, len(preBuilds))
 	defer func() {

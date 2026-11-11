@@ -144,7 +144,7 @@ func buildFollower(r *buildRun, fp followerParams) {
 	if r.e.L1 != nil {
 		parentInfo, rollup = r.e.L1.Info, r.e.L1.rollup
 	}
-	h := buildFollowerNode(r.t, r.ctx, r.e.Spec, r.o, r.e, parentInfo, r.e.L2, rollup, fp)
+	h := buildFollowerNode(r.t, r.ctx, r.e.spec, r.o, r.e, parentInfo, r.e.L2, rollup, fp)
 	r.e.L2Followers = append(r.e.L2Followers, h)
 	r.onStop(h.stopNode)
 }
@@ -152,7 +152,7 @@ func buildFollower(r *buildRun, fp followerParams) {
 // buildL3Follower builds an L3 follower. `WithNodeConfig` hooks don't apply to it.
 func buildL3Follower(r *buildRun, fp followerParams) {
 	r.t.Helper()
-	h := buildFollowerNode(r.t, r.ctx, r.e.Spec, overrides{}, r.e, r.e.L2.Info, r.e.L3, r.e.L3.boot.addresses, fp)
+	h := buildFollowerNode(r.t, r.ctx, r.e.spec, overrides{}, r.e, r.e.L2.Info, r.e.L3, r.e.L3.boot.addresses, fp)
 	r.e.L3Followers = append(r.e.L3Followers, h)
 	r.onStop(h.stopNode)
 }

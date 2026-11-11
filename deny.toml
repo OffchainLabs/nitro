@@ -80,7 +80,7 @@ crate = "arb-stylus"
 
 [[licenses.exceptions]]
 allow = ["BUSL-1.1"]
-crate = "arbos"
+crate = "arb-os"
 
 [[licenses.exceptions]]
 allow = ["BUSL-1.1"]
