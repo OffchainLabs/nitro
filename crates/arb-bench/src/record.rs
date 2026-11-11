@@ -8,7 +8,9 @@ use chrono::{SecondsFormat, Utc};
 use eyre::ensure;
 use serde::{Deserialize, Serialize};
 
-use crate::{report::json::read_json, runner::bench::BenchResult};
+use crate::{
+    metrics::definitions::MetricDefinitions, report::json::read_json, runner::bench::BenchResult,
+};
 
 pub const RECORD_VERSION: u32 = 1;
 
@@ -38,7 +40,36 @@ pub struct StageRun {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum BenchStage {
-    Synthetic { corpus: String, digest: String },
+    Synthetic {
+        corpus: String,
+        digest: String,
+    },
+    HistoricalReplay {
+        chain: String,
+        from: u64,
+        count: u64,
+    },
+}
+
+impl BenchStage {
+    pub fn metric_definitions(&self) -> eyre::Result<MetricDefinitions> {
+        let json = match self {
+            Self::Synthetic { .. } => include_str!("../metrics/synthetic.json"),
+            Self::HistoricalReplay { .. } => {
+                include_str!("../metrics/historical_replay.json")
+            }
+        };
+        Ok(serde_json::from_str(json)?)
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Self::Synthetic { corpus, .. } => corpus.clone(),
+            Self::HistoricalReplay { chain, from, count } => {
+                format!("{chain} {}..{}", from + 1, from + count)
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -93,10 +124,39 @@ mod tests {
                     "samples": [{ "gas_per_second": 1.0 }, { "gas_per_second": 3.0 }],
                     "metrics": { "gas_per_second": { "median": 2.0, "min": 1.0, "max": 3.0 } }
                 }
+            }, {
+                "stage": "historical_replay",
+                "chain": "robinhood-mainnet",
+                "from": 8000000,
+                "count": 100000,
+                "command": "arb-reth node --chain genesis/robinhood-mainnet.json --datadir <datadir>",
+                "result": { "samples": [{ "gas_per_second": 1.0 }], "metrics": { "gas_per_second": { "median": 1.0, "min": 1.0, "max": 1.0 } } }
             }]
         });
         let record: BenchRecord = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(&record).unwrap(), json);
+        assert_eq!(
+            record.runs[1].stage.name(),
+            "robinhood-mainnet 8000001..8100000"
+        );
+    }
+
+    #[test]
+    fn every_stage_has_metric_definitions() {
+        let stages = [
+            BenchStage::Synthetic {
+                corpus: String::new(),
+                digest: String::new(),
+            },
+            BenchStage::HistoricalReplay {
+                chain: String::new(),
+                from: 0,
+                count: 0,
+            },
+        ];
+        for stage in stages {
+            assert!(!stage.metric_definitions().unwrap().metrics.is_empty());
+        }
     }
 
     #[test]
