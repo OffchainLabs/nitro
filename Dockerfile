@@ -59,6 +59,17 @@ COPY solgen/generations.json solgen/
 COPY Makefile .
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-solidity
 
+FROM debian:bookworm-slim AS go-version
+COPY go.mod ./
+RUN awk '/^go /{g="go"$2} /^toolchain /{t=$2} END{print (t ? t : g)}' go.mod > /go-version
+
+# Copying only the version file keeps the download cached until the toolchain changes,
+# rather than on every go.mod edit.
+FROM debian:bookworm-slim AS go-installer
+RUN apt-get update && apt-get install -y curl ca-certificates
+COPY --from=go-version /go-version /go-version
+RUN curl -fL --retry 3 https://golang.org/dl/$(cat /go-version).linux-$(dpkg --print-architecture).tar.gz | tar -C /usr/local -xzf -
+
 FROM debian:bookworm-20231218 AS wasm-base
 WORKDIR /workspace
 RUN apt-get update && apt-get install -y curl build-essential=12.9
@@ -87,8 +98,7 @@ COPY --from=wasm-libs-builder /workspace/ /
 
 FROM wasm-base AS wasm-bin-builder
 RUN apt update && apt install -y wabt
-# The Makefile's GOTOOLCHAIN compiles replay.wasm. This Go only downloads that toolchain.
-RUN curl -fL --retry 3 https://golang.org/dl/go1.25.9.linux-`dpkg --print-architecture`.tar.gz | tar -C /usr/local -xzf -
+COPY --from=go-installer /usr/local/go /usr/local/go
 COPY ./Makefile ./go.mod ./go.sum ./
 COPY ./arbcompress ./arbcompress
 COPY ./arbos ./arbos
