@@ -46,6 +46,9 @@ pub struct EvmResponse {
 /// on baremetal, where a trap leaves through [`Suspend::Unwind`] instead of returning.
 pub type EntrypointResult = Result<u32, RuntimeError>;
 
+/// What one resume of a stylus program did: suspended with a [`Suspend`], or ran out.
+pub type ProgramResult = CoroutineResult<Suspend, EntrypointResult>;
+
 /// A stylus user program hosted in its own coroutine: one per program call.
 pub struct StylusCoroutine {
     coroutine: Coroutine<Option<EvmResponse>, Suspend, EntrypointResult>,
@@ -100,10 +103,7 @@ impl StylusCoroutine {
 
     /// Runs the program until it suspends or returns. `response` answers the [`EvmRequest`]
     /// the coroutine suspended with, and is `None` on the first resume.
-    pub fn resume(
-        &mut self,
-        response: Option<EvmResponse>,
-    ) -> CoroutineResult<Suspend, EntrypointResult> {
+    pub fn resume(&mut self, response: Option<EvmResponse>) -> ProgramResult {
         assert!(
             !self.trapped,
             "resuming a trapped stylus program would return from wasmer's unwinder"
