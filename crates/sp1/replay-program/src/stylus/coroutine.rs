@@ -3,22 +3,17 @@
 
 //! A stylus user program parked in its own coroutine, resumable by replay's event loop.
 
-use arbutil::evm::{
-    EvmData,
-    api::{Gas, Ink},
-    req::EvmApiRequestor,
-    user::UserOutcomeKind,
-};
+use arbutil::evm::{EvmData, api::Gas, req::EvmApiRequestor, user::UserOutcomeKind};
 use bytes::Bytes;
 use corosensei::{Coroutine, CoroutineResult, stack::DefaultStack};
 use prover::programs::{
     STYLUS_ENTRY_POINT,
     config::{CompileConfig, StylusConfig},
-    depth::STYLUS_STACK_LEFT,
-    meter::{MeterData, STYLUS_INK_LEFT, STYLUS_INK_STATUS},
+    depth::{DepthCheckedMachine, STYLUS_STACK_LEFT},
+    meter::{GasMeteredMachine, MeterData, STYLUS_INK_LEFT, STYLUS_INK_STATUS},
 };
 use wasmer::{
-    AsStoreMut, Engine, FunctionEnv, Instance, Module, RuntimeError, Store, StoreObjects,
+    AsStoreMut, Engine, FunctionEnv, Global, Instance, Module, RuntimeError, Store, StoreObjects,
     sys::NativeEngineExt,
 };
 use wasmer_vm::{UnwindReason, VMExtern, install_unwinder};
@@ -122,51 +117,67 @@ impl StylusCoroutine {
         result
     }
 
+    /// What the resume leaves the program waiting on: the call it made, or the terminal
+    /// request its result takes the shape of.
+    pub fn pending_request(&mut self, result: ProgramResult) -> EvmRequest {
+        match result {
+            ProgramResult::Yield(Suspend::EvmRequest(request)) => request,
+            ProgramResult::Yield(Suspend::Unwind(_)) => self.done_request(UserOutcomeKind::Failure),
+            ProgramResult::Return(Ok(status)) => self.done_request(outcome_of_status(status)),
+            ProgramResult::Return(Err(err)) => {
+                unreachable!("a trapped program suspends rather than returning: {err}")
+            }
+        }
+    }
+
     /// The program's result, shaped as the request replay's loop ends on: the outcome kind as
     /// the request type, and gas left followed by the program's output as the data. `status`
     /// is what the program's way out implies; an `exit_early` status and the resource globals
     /// override it, exactly as wavm's `program_internal__set_done` does.
-    pub fn done_request(&mut self, status: UserOutcomeKind) -> EvmRequest {
+    fn done_request(&mut self, status: UserOutcomeKind) -> EvmRequest {
+        let stack_left = self.instance.stack_left();
         let StylusInstance {
             store,
-            instance,
             function_env,
+            ..
         } = &mut *self.instance;
 
-        let stack_left: u32 = instance
-            .exports
-            .get_global(STYLUS_STACK_LEFT)
-            .unwrap_or_else(|_| panic!("global {STYLUS_STACK_LEFT} does not exist"))
-            .get(store)
-            .try_into()
-            .expect("the stack-left global is an i32");
-
         let env = function_env.as_mut(store);
-        let meter = env.meter.as_ref().expect("the meter is wired at launch");
         let mut status = env.early_exit.unwrap_or(status);
-        let mut ink_left = meter.ink();
         let mut outs = env.outs.as_slice();
 
         // A program stopped by its own instrumentation reports nothing: the output it had
         // written is not a result, and the resource it ran out of names the outcome.
-        if meter.status() != 0 {
-            status = UserOutcomeKind::OutOfInk;
-            ink_left = Ink(0);
-            outs = &[];
-        }
+        let mut gas_left = match env.gas_left() {
+            Ok(gas_left) => gas_left,
+            Err(_) => {
+                status = UserOutcomeKind::OutOfInk;
+                outs = &[];
+                Gas(0)
+            }
+        };
         if stack_left == 0 {
             status = UserOutcomeKind::OutOfStack;
-            ink_left = Ink(0);
+            gas_left = Gas(0);
             outs = &[];
         }
 
         let mut req_data = Vec::with_capacity(size_of::<u64>() + outs.len());
-        req_data.extend(env.config.pricing.ink_to_gas(ink_left).to_be_bytes());
+        req_data.extend(gas_left.to_be_bytes());
         req_data.extend(outs);
         EvmRequest {
             req_type: status as u32,
             req_data,
         }
+    }
+}
+
+/// What a stylus status code says about the program's outcome, as both the entrypoint's
+/// return value and `exit_early`'s argument are read.
+pub(super) fn outcome_of_status(status: u32) -> UserOutcomeKind {
+    match status {
+        0 => UserOutcomeKind::Success,
+        _ => UserOutcomeKind::Revert,
     }
 }
 
@@ -257,13 +268,29 @@ impl StylusInstance {
     /// Sets the stack-depth global to the configured limit.
     fn set_stack_limit(&mut self) {
         let max_depth = self.function_env.as_mut(&mut self.store).config.max_depth;
-        let global = self
-            .instance
+        self.set_stack(max_depth);
+    }
+
+    fn stack_global(&self) -> Global {
+        self.instance
             .exports
             .get_global(STYLUS_STACK_LEFT)
-            .unwrap_or_else(|_| panic!("global {STYLUS_STACK_LEFT} does not exist"));
-        global
-            .set(&mut self.store, max_depth.into())
+            .unwrap_or_else(|_| panic!("global {STYLUS_STACK_LEFT} does not exist"))
+            .clone()
+    }
+}
+
+impl DepthCheckedMachine for StylusInstance {
+    fn stack_left(&mut self) -> u32 {
+        self.stack_global()
+            .get(&mut self.store)
+            .try_into()
+            .expect("the stack-left global is an i32")
+    }
+
+    fn set_stack(&mut self, size: u32) {
+        self.stack_global()
+            .set(&mut self.store, size.into())
             .expect("set stack left");
     }
 }

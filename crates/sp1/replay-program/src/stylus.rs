@@ -13,8 +13,6 @@ mod env;
 mod host;
 mod requestor;
 
-pub use coroutine::{
-    EntrypointResult, EvmRequest, EvmResponse, ProgramResult, StylusCoroutine, Suspend,
-};
+pub use coroutine::{EvmRequest, EvmResponse, ProgramResult, StylusCoroutine, Suspend};
 pub use env::{InstanceView, StylusEnv};
 pub use requestor::ReplayRequestor;

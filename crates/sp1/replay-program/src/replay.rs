@@ -25,11 +25,6 @@ pub struct RunLastProgram {
     pub response: Option<EvmResponse>,
 }
 
-// SAFETY: not truly `Send` (it carries a pointer into replay's env), but it travels through a
-// `Yielder` that wasmer's `FunctionEnv` payload requires to be. SP1 is single-threaded, so the
-// claim is never exercised.
-unsafe impl Send for RunLastProgram {}
-
 /// Parks replay.wasm in a coroutine ready to run to completion when first resumed. It never
 /// returns: the guest always halts inside a hostio (`proc_exit`, or the bootload sentinel
 /// read), and a trap aborts without returning.

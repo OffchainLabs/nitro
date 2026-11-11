@@ -4,7 +4,7 @@
 //! SP1's share of the `programs` host API. Activation is validator-independent and lives in
 //! `caller_env::stylus_activation`; preparation is per-validator policy and is answered here,
 //! as is launching: `new_program` parks a program in its coroutine on the env's stack, where
-//! the driving hostios will find it.
+//! the driving hostios below find it.
 
 #![allow(clippy::too_many_arguments)]
 

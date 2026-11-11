@@ -32,6 +32,28 @@ pub struct StylusEnv {
     pub early_exit: Option<UserOutcomeKind>,
 }
 
+impl MeteredMachine for StylusEnv {
+    fn ink_left(&self) -> MachineMeter {
+        let meter = self.meter.as_ref().expect("not metered");
+        match meter.status() {
+            0 => MachineMeter::Ready(meter.ink()),
+            _ => MachineMeter::Exhausted,
+        }
+    }
+
+    fn set_meter(&mut self, meter: MachineMeter) {
+        let vm = self.meter.as_mut().expect("not metered");
+        vm.set_ink(meter.ink());
+        vm.set_status(meter.status());
+    }
+}
+
+impl GasMeteredMachine for StylusEnv {
+    fn pricing(&self) -> PricingParams {
+        self.config.pricing
+    }
+}
+
 impl StylusEnv {
     pub(super) fn new(
         args: Vec<u8>,
@@ -91,22 +113,16 @@ impl DerefMut for InstanceView<'_> {
 
 impl MeteredMachine for InstanceView<'_> {
     fn ink_left(&self) -> MachineMeter {
-        let vm = self.env.meter.as_ref().expect("not metered");
-        match vm.status() {
-            0 => MachineMeter::Ready(vm.ink()),
-            _ => MachineMeter::Exhausted,
-        }
+        self.env.ink_left()
     }
 
     fn set_meter(&mut self, meter: MachineMeter) {
-        let vm = self.env.meter.as_mut().expect("not metered");
-        vm.set_ink(meter.ink());
-        vm.set_status(meter.status());
+        self.env.set_meter(meter);
     }
 }
 
 impl GasMeteredMachine for InstanceView<'_> {
     fn pricing(&self) -> PricingParams {
-        self.env.config.pricing
+        self.env.pricing()
     }
 }

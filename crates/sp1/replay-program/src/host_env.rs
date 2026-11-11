@@ -2,7 +2,6 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use std::collections::BTreeMap;
 
-use arbutil::evm::user::UserOutcomeKind;
 use bytes::Bytes;
 use caller_env::{ExecEnv, GoRuntimeState, wasmer_traits::HasMemory, wavmio::HasInput};
 use once_cell::unsync::Lazy;
@@ -14,7 +13,7 @@ use wasmer::Memory;
 use crate::{
     Escape, platform,
     replay::RunLastProgram,
-    stylus::{EvmRequest, EvmResponse, ProgramResult, StylusCoroutine, Suspend},
+    stylus::{EvmRequest, EvmResponse, ProgramResult, StylusCoroutine},
     yielder::Yielder,
 };
 
@@ -92,7 +91,6 @@ impl HostEnv {
             .expect("replay pops only programs it launched");
     }
 
-    /// Enters the program `module` names, up to its first request, and names that request.
     pub fn start_program(&mut self, module: u32) -> u32 {
         assert_eq!(
             module,
@@ -102,8 +100,6 @@ impl HostEnv {
         self.run_last_program(None)
     }
 
-    /// Hands the program the response replay set for request `request_id` and runs it on to
-    /// the next one, which the returned id names.
     pub fn answer_last_program(&mut self, request_id: u32) -> u32 {
         let response = self
             .program_awaiting(request_id)
@@ -118,13 +114,8 @@ impl HostEnv {
     }
 
     /// What the last-launched program is waiting on, or the result it ended with.
-    pub fn last_request(&self, request_id: u32) -> &EvmRequest {
-        let program = self
-            .programs
-            .last()
-            .expect("replay reads requests only while a program is launched");
-        assert_eq!(request_id, program.request_id, "stale request id");
-        program
+    pub fn last_request(&mut self, request_id: u32) -> &EvmRequest {
+        self.program_awaiting(request_id)
             .request
             .as_ref()
             .expect("replay reads a request only after running the program")
@@ -148,19 +139,7 @@ impl HostEnv {
             })
             .expect("the event loop resumes replay with what the program did");
 
-        program.request = Some(match result {
-            ProgramResult::Yield(Suspend::EvmRequest(request)) => request,
-            ProgramResult::Yield(Suspend::Unwind(_)) => {
-                program.coroutine.done_request(UserOutcomeKind::Failure)
-            }
-            ProgramResult::Return(Ok(status)) => program.coroutine.done_request(match status {
-                0 => UserOutcomeKind::Success,
-                _ => UserOutcomeKind::Revert,
-            }),
-            ProgramResult::Return(Err(err)) => {
-                unreachable!("a trapped program suspends rather than returning: {err}")
-            }
-        });
+        program.request = Some(program.coroutine.pending_request(result));
         program.request_id = request_id;
         request_id
     }
