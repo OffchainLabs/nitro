@@ -139,8 +139,9 @@ fn v60_internal_tx_start_block_writes_canonical_slots() {
         harness.state(),
         HISTORY_STORAGE_ADDRESS,
         HISTORY_STORAGE_CODE_ARBITRUM.clone(),
-    );
-    set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1);
+    )
+    .expect("set account code");
+    set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1).expect("set account nonce");
     write_storage_at(
         harness.state(),
         HISTORY_STORAGE_ADDRESS,

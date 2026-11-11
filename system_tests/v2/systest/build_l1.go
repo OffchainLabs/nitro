@@ -86,7 +86,7 @@ func sequencerCredentials(ctx context.Context, parentInfo *arbtest.BlockchainTes
 
 func startL1(r *buildRun) {
 	r.t.Helper()
-	l1 := createL1Chain(r.t, r.ctx, r.e.Spec)
+	l1 := createL1Chain(r.t, r.ctx, r.e.spec)
 	r.l1 = &l1
 	r.onStop(l1.close)
 }
@@ -96,11 +96,11 @@ func startL1(r *buildRun) {
 func deployL2Rollup(r *buildRun) {
 	t, ctx, e := r.t, r.ctx, r.e
 	t.Helper()
-	r.wasmRoot = moduleRootFor(t, e.Spec)
+	r.wasmRoot = moduleRootFor(t, e.spec)
 	if r.wasmRoot == (common.Hash{}) {
 		t.Fatalf("no wasm module root found under target/machines; run `make build-replay-env`")
 	}
-	deployParams := rollupDeployParamsFor(t, ctx, e.Spec, r.l1.info, r.l1.client)
+	deployParams := rollupDeployParamsFor(t, ctx, e.spec, r.l1.info, r.l1.client)
 	l1, chainConfig, wasmRoot, rollupConfig := r.l1, r.chainConfig, r.wasmRoot, r.o.RollupConfig
 	addresses, initMsg := deployRollup(t, ctx, l1.info, l1.client, chainConfig, wasmRoot, deployParams, true, rollupConfig)
 	registerRollup(l1.info, addresses)

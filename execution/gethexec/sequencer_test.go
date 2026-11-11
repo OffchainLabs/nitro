@@ -10,13 +10,16 @@ import (
 	"math/big"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
@@ -216,7 +219,7 @@ func TestEndSequencingTracksDataLimitedBlockStreak(t *testing.T) {
 		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
 			hooks: &FullSequencingHooks{
 				ordererStatus: status,
-				sequencedTxs:  []sequencedTx{{queueItem: txQueueItem{resultChan: make(chan error, 1), returnedResult: &atomic.Bool{}}, err: txErr}},
+				sequencedTxs:  []sequencedTx{{queueItem: txQueueItem{resultChan: make(chan submissionResult, 2), returnedResult: &atomic.Bool{}}, err: txErr}},
 			},
 		}
 		seq.EndSequencing(context.Background(), errWhileSequencing)
@@ -263,14 +266,14 @@ func TestEndSequencingTracksDataLimitedBlockStreak(t *testing.T) {
 }
 
 func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
-	newSeqWithStagedItem := func(t *testing.T) (*Sequencer, chan error) {
+	newSeqWithStagedItem := func(t *testing.T) (*Sequencer, <-chan submissionResult) {
 		engine := &ExecutionEngine{}
 		configFetcher := func() *SequencerConfig { c := DefaultSequencerConfig; return &c }
 		seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resultChan := make(chan error, 1)
+		resultChan := make(chan submissionResult, 2)
 		seq.pendingQueueItemsResults = &pendingQueueItemsResults{
 			hooks: &FullSequencingHooks{
 				sequencedTxs: []sequencedTx{{queueItem: txQueueItem{resultChan: resultChan, returnedResult: &atomic.Bool{}}}},
@@ -288,8 +291,8 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 			t.Fatalf("staged item should be re-queued for retry, txRetryQueue len = %d", seq.txRetryQueue.Len())
 		}
 		select {
-		case err := <-resultChan:
-			t.Errorf("item should be retried, not returned to submitter; got result %v", err)
+		case res := <-resultChan:
+			t.Errorf("item should be retried, not returned to submitter; got result %v", res.Err)
 		default:
 		}
 	})
@@ -304,8 +307,8 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 			t.Fatalf("staged item should be re-queued for the backgroundForwarder, txRetryQueue len = %d", seq.txRetryQueue.Len())
 		}
 		select {
-		case err := <-resultChan:
-			t.Errorf("item should be retried, not returned to submitter; got result %v", err)
+		case res := <-resultChan:
+			t.Errorf("item should be retried, not returned to submitter; got result %v", res.Err)
 		default:
 		}
 	})
@@ -320,9 +323,9 @@ func TestEndSequencingRoutesStagedQueueItems(t *testing.T) {
 			t.Errorf("item should be returned to submitter, not re-queued; txRetryQueue len = %d", seq.txRetryQueue.Len())
 		}
 		select {
-		case err := <-resultChan:
-			if !errors.Is(err, wantErr) {
-				t.Errorf("submitter got %v, want %v", err, wantErr)
+		case res := <-resultChan:
+			if !errors.Is(res.Err, wantErr) {
+				t.Errorf("submitter got %v, want %v", res.Err, wantErr)
 			}
 		default:
 			t.Error("submitter never received a result")
@@ -346,8 +349,8 @@ func TestEndSequencingReturnsNonceTooLow(t *testing.T) {
 
 	select {
 	case res := <-resultChan:
-		if !errors.Is(res, core.ErrNonceTooLow) {
-			t.Errorf("nonce-too-low tx got %v, want ErrNonceTooLow", res)
+		if !errors.Is(res.Err, core.ErrNonceTooLow) {
+			t.Errorf("nonce-too-low tx got %v, want ErrNonceTooLow", res.Err)
 		}
 	default:
 		t.Error("nonce-too-low tx was never resolved")
@@ -427,7 +430,7 @@ func TestCreateBlockRequeuesNeverAttemptedTxs(t *testing.T) {
 	}
 	select {
 	case res := <-resultChan:
-		t.Errorf("never-attempted tx was resolved with %v; it should only be re-queued", res)
+		t.Errorf("never-attempted tx was resolved with %v; it should only be re-queued", res.Err)
 	default:
 	}
 }
@@ -470,8 +473,8 @@ func TestCreateBlockPanicFailsTxsInsteadOfRequeueing(t *testing.T) {
 	}
 	select {
 	case res := <-resultChan:
-		if !errors.Is(res, sequencerInternalError) {
-			t.Errorf("tx got %v, want sequencerInternalError", res)
+		if !errors.Is(res.Err, sequencerInternalError) {
+			t.Errorf("tx got %v, want sequencerInternalError", res.Err)
 		}
 	default:
 		t.Error("tx from the panicked block was never resolved")
@@ -514,10 +517,10 @@ func TestBackgroundForwarderDrainsQueuesWhileInactive(t *testing.T) {
 	if n := seq.txRetryQueue.Len(); n != 3 {
 		t.Errorf("txRetryQueue.Len() = %d, want 3", n)
 	}
-	for name, ch := range map[string]chan error{"queued": queuedChan, "retried": retriedChan, "parked": parkedChan} {
+	for name, ch := range map[string]<-chan submissionResult{"queued": queuedChan, "retried": retriedChan, "parked": parkedChan} {
 		select {
 		case res := <-ch:
-			t.Errorf("%s tx was resolved with %v; it should only be re-queued", name, res)
+			t.Errorf("%s tx was resolved with %v; it should only be re-queued", name, res.Err)
 		default:
 		}
 	}
@@ -532,7 +535,7 @@ func TestBackgroundForwarderExpiresNonceFailuresWhileInactive(t *testing.T) {
 	}
 
 	nonceErr := errors.New("nonce too high")
-	resultChan := make(chan error, 1)
+	resultChan := make(chan submissionResult, 2)
 	seq.nonceFailures.cache.Add(
 		addressAndNonce{nonce: 7},
 		&nonceFailure{
@@ -550,8 +553,8 @@ func TestBackgroundForwarderExpiresNonceFailuresWhileInactive(t *testing.T) {
 
 	select {
 	case res := <-resultChan:
-		if !errors.Is(res, nonceErr) {
-			t.Errorf("parked tx got %v, want the original nonce error", res)
+		if !errors.Is(res.Err, nonceErr) {
+			t.Errorf("parked tx got %v, want the original nonce error", res.Err)
 		}
 	default:
 		t.Error("expired nonce failure was not returned to the client")
@@ -571,11 +574,11 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pendingChan := make(chan error, 1)
+	pendingChan := make(chan submissionResult, 2)
 	tx := types.NewTx(&types.DynamicFeeTx{Gas: 21000})
-	seq.txQueue <- newRegularTxQueueItem(context.Background(), tx, nil, pendingChan, false, 0)
+	seq.txQueue <- newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, pendingChan, false, 0)
 
-	parkedChan := make(chan error, 1)
+	parkedChan := make(chan submissionResult, 2)
 	seq.nonceFailures.cache.Add(
 		addressAndNonce{nonce: 7},
 		&nonceFailure{
@@ -589,11 +592,11 @@ func TestFailQueuedItemsResolvesAllQueues(t *testing.T) {
 
 	seq.failQueuedItems()
 
-	for name, resultChan := range map[string]chan error{"pending tx": pendingChan, "parked nonce failure": parkedChan} {
+	for name, resultChan := range map[string]<-chan submissionResult{"pending tx": pendingChan, "parked nonce failure": parkedChan} {
 		select {
 		case res := <-resultChan:
-			if !errors.Is(res, ErrNoSequencer) {
-				t.Errorf("%s got %v, want ErrNoSequencer", name, res)
+			if !errors.Is(res.Err, ErrNoSequencer) {
+				t.Errorf("%s got %v, want ErrNoSequencer", name, res.Err)
 			}
 		default:
 			t.Errorf("%s was never resolved", name)
@@ -783,6 +786,28 @@ func awaitResult(t *testing.T, resultChan chan error, label string) error {
 	}
 }
 
+func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transaction) error {
+	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted})
+	return err
+}
+
+func publishForReceipt(seq *Sequencer, ctx context.Context, tx *types.Transaction, timeout time.Duration) error {
+	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{Timeout: timeout, WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
+	return err
+}
+
+func assertSyncTimeout(t *testing.T, err error, tx *types.Transaction) {
+	t.Helper()
+	var coded rpc.Error
+	var data rpc.DataError
+	if !errors.As(err, &coded) || coded.ErrorCode() != txSyncTimeoutErrorCode || !errors.As(err, &data) || data.ErrorData() != tx.Hash().Hex() {
+		t.Fatalf("expected the code %d sync timeout with data %s, got %v", txSyncTimeoutErrorCode, tx.Hash().Hex(), err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sync timeout %v does not unwrap to context.DeadlineExceeded", err)
+	}
+}
+
 func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	ctx := context.Background()
 	engine := newTestRecorderEngine(t, 0)
@@ -809,26 +834,26 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 
 	first := sign(10, 100)
 	firstResult := make(chan error, 1)
-	go func() { firstResult <- seq.PublishTransaction(ctx, first, nil) }()
+	go func() { firstResult <- publishForCompletion(seq, ctx, first) }()
 	waitForQueuedTxCount(t, seq, 1)
 
-	if err := seq.PublishTransaction(ctx, first, nil); !errors.Is(err, txpool.ErrAlreadyKnown) {
+	if err := publishForCompletion(seq, ctx, first); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the same tx = %v, want ErrAlreadyKnown", err)
 	}
 	bumped := sign(11, 110)
 	seq.orderingStrategy.Store(orderingStrategyFIFO)
-	if err := seq.PublishTransaction(ctx, bumped, nil); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
-		t.Errorf("same nonce under FIFO = %v, want ErrReplaceUnderpriced", err)
+	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
+		t.Errorf("same nonce under FIFO = %v, want ErrNonceTooLow", err)
 	}
 
 	seq.orderingStrategy.Store(orderingStrategyPGA)
-	if err := seq.PublishTransaction(ctx, sign(10, 109), nil); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
+	if err := publishForCompletion(seq, ctx, sign(10, 109)); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
 		t.Errorf("same nonce without fee bump under PGA = %v, want ErrReplaceUnderpriced", err)
 	}
 	bumpedResult := make(chan error, 1)
-	go func() { bumpedResult <- seq.PublishTransaction(ctx, bumped, nil) }()
+	go func() { bumpedResult <- publishForCompletion(seq, ctx, bumped) }()
 	waitForQueuedTxCount(t, seq, 2)
-	if err := seq.PublishTransaction(ctx, bumped, nil); !errors.Is(err, txpool.ErrAlreadyKnown) {
+	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the replacement = %v, want ErrAlreadyKnown", err)
 	}
 	if n := seq.pendingTxs.len(); n != 1 {
@@ -850,7 +875,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	if n := seq.pendingTxs.len(); n != 1 {
 		t.Errorf("pendingTxs.len() = %d, want 1 while the replacement is pending", n)
 	}
-	if err := seq.PublishTransaction(ctx, bumped, nil); !errors.Is(err, txpool.ErrAlreadyKnown) {
+	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the replacement after the replaced tx returned = %v, want ErrAlreadyKnown", err)
 	}
 	drain(bumped)
@@ -889,11 +914,11 @@ func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
 
 	first := newTx()
 	firstResult := make(chan error, 1)
-	go func() { firstResult <- seq.PublishTransaction(ctx, first, nil) }()
+	go func() { firstResult <- publishForCompletion(seq, ctx, first) }()
 	waitForQueuedTxCount(t, seq, 1)
 
 	start := time.Now()
-	if err := seq.PublishTransaction(ctx, newTx(), nil); !errors.Is(err, ErrQueueFull) {
+	if err := publishForCompletion(seq, ctx, newTx()); !errors.Is(err, ErrQueueFull) {
 		t.Errorf("publishing into a full queue = %v, want ErrQueueFull", err)
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -918,7 +943,7 @@ func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
 
 	third := newTx()
 	thirdResult := make(chan error, 1)
-	go func() { thirdResult <- seq.PublishTransaction(ctx, third, nil) }()
+	go func() { thirdResult <- publishForCompletion(seq, ctx, third) }()
 	waitForQueuedTxCount(t, seq, 1)
 	drain(third)
 	if res := awaitResult(t, thirdResult, "submission after the queue drained"); res != nil {
@@ -948,7 +973,7 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	firstResult := make(chan error, 1)
-	go func() { firstResult <- seq.PublishTransaction(ctx, tx, nil) }()
+	go func() { firstResult <- publishForCompletion(seq, ctx, tx) }()
 	waitForQueuedTxCount(t, seq, 1)
 	cancel()
 	if res := awaitResult(t, firstResult, "canceled submission"); !errors.Is(res, context.Canceled) {
@@ -958,17 +983,28 @@ func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
 		t.Errorf("pendingTxs.len() = %d, want 0 after the submission returned", n)
 	}
 	stale := <-seq.txQueue
-	if stale.ctx.Err() == nil {
-		t.Error("the stale queue item ctx is not canceled")
+	if err := stale.ctx.Err(); err != nil {
+		t.Errorf("the queue item outlives its canceled submitter, but its ctx err = %v", err)
 	}
 
 	secondResult := make(chan error, 1)
-	go func() { secondResult <- seq.PublishTransaction(context.Background(), tx, nil) }()
+	go func() { secondResult <- publishForCompletion(seq, context.Background(), tx) }()
 	waitForQueuedTxCount(t, seq, 1)
 	item := <-seq.txQueue
 	item.returnResult(nil)
 	if res := awaitResult(t, secondResult, "resubmission"); res != nil {
 		t.Errorf("resubmission = %v, want nil", res)
+	}
+
+	timedOutResult := make(chan error, 1)
+	go func() { timedOutResult <- publishForReceipt(seq, context.Background(), tx, 50*time.Millisecond) }()
+	assertSyncTimeout(t, awaitResult(t, timedOutResult, "timed out submission"), tx)
+	if n := seq.pendingTxs.len(); n != 0 {
+		t.Errorf("pendingTxs.len() = %d, want 0 after the timed out submission returned", n)
+	}
+	timedOut := <-seq.txQueue
+	if err := timedOut.ctx.Err(); err != nil {
+		t.Errorf("the queue item outlives its timed out submitter, but its ctx err = %v", err)
 	}
 }
 
@@ -996,7 +1032,7 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { results <- seq.PublishTransaction(ctx, tx, nil) }()
+		go func() { results <- publishForCompletion(seq, ctx, tx) }()
 	}
 	waitForQueuedTxCount(t, seq, 2)
 	if n := seq.pendingTxs.len(); n != 0 {
@@ -1010,6 +1046,253 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		if res := awaitResult(t, results, "submission"); res != nil {
 			t.Errorf("submission = %v, want nil", res)
 		}
+	}
+
+	syncResult := make(chan error, 1)
+	go func() { syncResult <- publishForReceipt(seq, ctx, tx, 10*time.Second) }()
+	plainResult := make(chan error, 1)
+	go func() { plainResult <- publishForCompletion(seq, ctx, tx) }()
+	waitForQueuedTxCount(t, seq, 2)
+	for range 2 {
+		item := <-seq.txQueue
+		item.returnResult(context.DeadlineExceeded)
+	}
+	for _, submission := range []struct {
+		label  string
+		result chan error
+	}{{"sync submission", syncResult}, {"plain submission", plainResult}} {
+		if res := awaitResult(t, submission.result, submission.label); res != context.DeadlineExceeded { //nolint:errorlint // the bare deadline, not one wrapped in a coded answer
+			t.Errorf("%s = %v, want the bare context.DeadlineExceeded", submission.label, res)
+		}
+	}
+}
+
+type SequencerConfigBuilder struct {
+	config SequencerConfig
+}
+
+func newSequencerConfigBuilder() *SequencerConfigBuilder {
+	return &SequencerConfigBuilder{
+		config: DefaultSequencerConfig,
+	}
+}
+
+func (b *SequencerConfigBuilder) WithQueueTimeout(timeout time.Duration) *SequencerConfigBuilder {
+	b.config.QueueTimeout = timeout
+	return b
+}
+
+func (b *SequencerConfigBuilder) WithTimeboostExpressLaneAdvantage(advantage time.Duration) *SequencerConfigBuilder {
+	b.config.Timeboost.ExpressLaneAdvantage = advantage
+	return b
+}
+
+func (b *SequencerConfigBuilder) Build() SequencerConfig {
+	return b.config
+}
+
+type SeqTest struct {
+	engine *ExecutionEngine
+	seq    *Sequencer
+	tx     *types.Transaction
+}
+
+func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
+	t.Helper()
+	engine := newTestRecorderEngine(t, 0)
+	configFetcher := func() *SequencerConfig { cfg := configBuilder.Build(); return &cfg }
+	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := types.MustSignNewTx(key, types.LatestSigner(engine.bc.Config()), &types.DynamicFeeTx{
+		ChainID:   engine.bc.Config().ChainID,
+		Nonce:     0,
+		GasTipCap: big.NewInt(10),
+		GasFeeCap: big.NewInt(100),
+		Gas:       21000,
+	})
+	return &SeqTest{
+		engine: engine,
+		seq:    seq,
+		tx:     tx,
+	}
+}
+
+func assertPublishError(err error) func(t *testing.T, gotErr error, _ *types.Transaction) {
+	return func(t *testing.T, gotErr error, _ *types.Transaction) {
+		t.Helper()
+		if !errors.Is(gotErr, err) {
+			t.Fatalf("expected error %v, got %v", err, gotErr)
+		}
+	}
+}
+func assertError(err error) func(t *testing.T, gotErr error) {
+	return func(t *testing.T, gotErr error) {
+		t.Helper()
+		if !errors.Is(gotErr, err) {
+			t.Fatalf("expected error %v, got %v", err, gotErr)
+		}
+	}
+}
+
+func answerWith(result submissionResult) func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+		item.answer(result)
+	}
+}
+
+func cancelRequest() func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+		cancelRequestCtx()
+	}
+}
+
+func closeChannel() func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+		close(item.resultChan)
+	}
+}
+
+// A sync submitter whose own wait ends first gets the EIP-7966 code 4 answer. One still waiting
+// when the queue drops the tx gets the bare deadline, as a plain submitter does: the tx is gone.
+func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
+	var validReceipt = arbitrum_types.TxReceipt{}
+	var customError = errors.New("custom error")
+	for _, tc := range []struct {
+		name               string
+		requestTimeout     time.Duration
+		queueTimeout       time.Duration
+		elAdvantage        time.Duration
+		reactAt            time.Duration
+		reactWith          func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+		assertPublishErr   func(t *testing.T, err error, tx *types.Transaction)
+		assertQueueItemErr func(t *testing.T, err error)
+	}{
+		// demonstrates we handle the answer correctly
+		{
+			name:               "channel is closed",
+			queueTimeout:       5 * time.Second,
+			reactWith:          closeChannel(),
+			assertPublishErr:   assertPublishError(sequencerInternalError),
+			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+		},
+		{
+			name:               "answer missing receipt",
+			queueTimeout:       5 * time.Second,
+			reactWith:          answerWith(submissionResult{}),
+			assertPublishErr:   assertPublishError(sequencerInternalError),
+			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+		},
+		// demonstrates we configure the timeout correctly
+		{
+			name:               "immediate answer",
+			queueTimeout:       5 * time.Second,
+			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:   assertPublishError(nil),
+			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+		},
+		{
+			name:               "late answer",
+			queueTimeout:       5 * time.Second,
+			reactAt:            5*time.Second - 1*time.Microsecond,
+			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:   assertPublishError(nil),
+			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+		},
+		{
+			name:               "queue item expires",
+			queueTimeout:       5 * time.Second,
+			reactAt:            5 * time.Second,
+			reactWith:          answerWith(submissionResult{Err: context.DeadlineExceeded}),
+			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErr: assertError(context.DeadlineExceeded), // => queue item should be expired
+		},
+		{
+			name:               "late answer with timeboost",
+			queueTimeout:       5 * time.Second,
+			elAdvantage:        1 * time.Second,
+			reactAt:            6*time.Second - 1*time.Microsecond,
+			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:   assertPublishError(nil),
+			assertQueueItemErr: assertError(nil),
+		}, {
+			name:               "queue item expires with timeboost",
+			queueTimeout:       5 * time.Second,
+			elAdvantage:        1 * time.Second,
+			reactAt:            6 * time.Second,
+			reactWith:          answerWith(submissionResult{Err: context.DeadlineExceeded}),
+			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErr: assertError(context.DeadlineExceeded),
+		},
+		// demonstrates we have give up at some point if there is no answer in time
+		{
+			name:               "no answer from sequencer",
+			queueTimeout:       10 * time.Second,
+			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErr: assertError(context.DeadlineExceeded),
+		},
+		// demonstrates behavior when request timeout interacts with queue timeout
+		{
+			name:               "request timeout ends first",
+			requestTimeout:     2 * time.Second,
+			queueTimeout:       5 * time.Second,
+			reactAt:            2 * time.Second,
+			reactWith:          answerWith(submissionResult{Err: customError}), // the result should be ignored as it's too late
+			assertPublishErr:   assertSyncTimeout,
+			assertQueueItemErr: assertError(nil), // => queue item should not expire despite request handler ending
+		},
+		{
+			name:               "request timeout exceeds queue timeout",
+			requestTimeout:     7 * time.Second,
+			queueTimeout:       5 * time.Second,
+			reactAt:            5 * time.Second,
+			reactWith:          answerWith(submissionResult{Err: customError}),
+			assertPublishErr:   assertPublishError(customError),
+			assertQueueItemErr: assertError(context.DeadlineExceeded), // => queue item expired
+		},
+		// demostrates request hang-up does not affect the queue item expiration
+		{
+			name:               "request hang-up does not affect queue item expiration or handler lifetime",
+			queueTimeout:       5 * time.Second,
+			reactAt:            2 * time.Second,
+			reactWith:          cancelRequest(),
+			assertPublishErr:   assertPublishError(context.Canceled),
+			assertQueueItemErr: assertError(nil), // => queue item should not expire despite request handler ending
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(tc.queueTimeout).WithTimeboostExpressLaneAdvantage(tc.elAdvantage))
+				seq := f.seq
+				tx := f.tx
+
+				answers := make(chan error, 1)
+				cancelRequestCtx, cancelRequest := context.WithCancel(context.Background())
+				defer cancelRequest()
+				go func() { answers <- publishForReceipt(seq, cancelRequestCtx, tx, tc.requestTimeout) }()
+
+				item, ok := <-seq.txQueue
+				if !ok {
+					t.Fatalf("expected channel to be open, got closed instead")
+				}
+				if tc.reactWith != nil {
+					time.Sleep(tc.reactAt)
+					synctest.Wait() // ensures all go routines have reacted to time changes
+					tc.assertQueueItemErr(t, item.ctx.Err())
+					tc.reactWith(cancelRequest, &item)
+					synctest.Wait()                          // ensures request handler reacts to the action
+					tc.assertQueueItemErr(t, item.ctx.Err()) // => ensure the queue item error is checked after reacting
+				}
+
+				err := <-answers
+				tc.assertPublishErr(t, err, tx)
+			})
+		})
 	}
 }
 

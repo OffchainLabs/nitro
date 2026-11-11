@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use eyre::WrapErr;
 
 use crate::{
-    metrics::definitions::MetricDefinitions,
     record::{BenchStage, StageRun},
     runner::{
         RunnerConfig, Workload,
@@ -16,8 +15,6 @@ use crate::{
     },
 };
 
-pub const METRIC_DEFINITIONS: &str = "crates/arb-bench/metrics/synthetic.json";
-
 pub struct SyntheticStage {
     pub workload: Workload,
     pub genesis: PathBuf,
@@ -25,13 +22,13 @@ pub struct SyntheticStage {
 
 impl SyntheticStage {
     pub fn run(&self, config: &BenchConfig) -> eyre::Result<StageRun> {
-        let definitions = MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS))?;
         let genesis = std::fs::read(&self.genesis)
             .wrap_err_with(|| format!("read genesis {}", self.genesis.display()))?;
         let stage = BenchStage::Synthetic {
             corpus: self.workload.manifest_name.clone(),
             digest: self.workload.digest(&genesis),
         };
+        let definitions = stage.metric_definitions()?;
         let subprocess = |data_dir: &Path| {
             let mut subprocess = SubprocessConfig::new(
                 config.arbreth_binary.clone(),
@@ -39,10 +36,12 @@ impl SyntheticStage {
                 data_dir.to_path_buf(),
             );
             subprocess.metrics_port = Some(METRICS_PORT);
-            subprocess.arbos_version = self.workload.arbos_version;
+            subprocess.arbos_version = Some(self.workload.arbos_version);
             subprocess
         };
-        let command = subprocess(&config.work_dir).command_line();
+        let mut command = subprocess(&config.work_dir);
+        command.genesis = config.work_dir.join("genesis.json");
+        let command = command.command_line();
         let result = run_bench(config, &definitions, |data_dir| {
             let result = SubprocessRunner::new(RunnerConfig::default(), subprocess(data_dir))
                 .run(self.workload.clone())?;
