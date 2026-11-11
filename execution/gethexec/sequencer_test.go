@@ -20,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/stretchr/testify/require"
 
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/util/changefeed/changefeedtest"
@@ -1082,6 +1083,11 @@ func (b *SequencerConfigBuilder) WithQueueTimeout(timeout time.Duration) *Sequen
 	return b
 }
 
+func (b *SequencerConfigBuilder) WithQueueSize(size int) *SequencerConfigBuilder {
+	b.config.QueueSize = size
+	return b
+}
+
 func (b *SequencerConfigBuilder) WithTimeboostExpressLaneAdvantage(advantage time.Duration) *SequencerConfigBuilder {
 	b.config.Timeboost.ExpressLaneAdvantage = advantage
 	return b
@@ -1094,7 +1100,6 @@ func (b *SequencerConfigBuilder) Build() SequencerConfig {
 type SeqTest struct {
 	engine *ExecutionEngine
 	seq    *Sequencer
-	tx     *types.Transaction
 }
 
 func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
@@ -1105,22 +1110,27 @@ func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f := &SeqTest{
+		engine: engine,
+		seq:    seq,
+	}
+	return f
+}
+
+// newTx signs with a fresh key so each tx has its own sender and passes the nonce admission check.
+func (f *SeqTest) newTx(t *testing.T) *types.Transaction {
+	t.Helper()
 	key, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := types.MustSignNewTx(key, types.LatestSigner(engine.bc.Config()), &types.DynamicFeeTx{
-		ChainID:   engine.bc.Config().ChainID,
+	return types.MustSignNewTx(key, types.LatestSigner(f.engine.bc.Config()), &types.DynamicFeeTx{
+		ChainID:   f.engine.bc.Config().ChainID,
 		Nonce:     0,
 		GasTipCap: big.NewInt(10),
 		GasFeeCap: big.NewInt(100),
 		Gas:       21000,
 	})
-	return &SeqTest{
-		engine: engine,
-		seq:    seq,
-		tx:     tx,
-	}
 }
 
 func assertPublishError(err error) func(t *testing.T, gotErr error, _ *types.Transaction) {
@@ -1268,15 +1278,14 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(tc.queueTimeout).WithTimeboostExpressLaneAdvantage(tc.elAdvantage))
-				seq := f.seq
-				tx := f.tx
+				tx := f.newTx(t)
 
 				answers := make(chan error, 1)
 				cancelRequestCtx, cancelRequest := context.WithCancel(context.Background())
 				defer cancelRequest()
-				go func() { answers <- publishForReceipt(seq, cancelRequestCtx, tx, tc.requestTimeout) }()
+				go func() { answers <- publishForReceipt(f.seq, cancelRequestCtx, tx, tc.requestTimeout) }()
 
-				item, ok := <-seq.txQueue
+				item, ok := <-f.seq.txQueue
 				if !ok {
 					t.Fatalf("expected channel to be open, got closed instead")
 				}
@@ -1294,6 +1303,45 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPublishTransaction_NoReceiptAtAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second))
+		params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtAdmission}
+
+		_, err := f.seq.PublishTransaction(context.Background(), f.newTx(t), params)
+		// on error it would timeout immediately under fake time because it's a synctest
+
+		require.NoError(t, err)
+		item, ok := <-f.seq.txQueue
+		if !ok {
+			t.Fatalf("expected channel to be open, got closed instead")
+		}
+		require.NotNil(t, item)
+		require.NoError(t, item.ctx.Err()) // queue item is still alive despite PublishTransaction exit
+	})
+}
+
+func TestPublishTransaction_NoReceiptAtAdmission_QueueFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second).WithQueueSize(1))
+		params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtAdmission}
+		tx1 := f.newTx(t)
+		tx2 := f.newTx(t)
+		require.NotEqual(t, tx1.Hash(), tx2.Hash())
+
+		// The sequencer loop is not started, so nothing drains the single slot.
+		_, err := f.seq.PublishTransaction(context.Background(), tx1, params)
+		require.NoError(t, err)
+
+		_, err = f.seq.PublishTransaction(context.Background(), tx2, params)
+		// on error it would timeout immediately under fake time because it's a synctest
+
+		require.EqualError(t, err, ErrQueueFull.Error())
+		require.Len(t, f.seq.txQueue, 1)
+		require.Equal(t, tx1.Hash(), (<-f.seq.txQueue).tx.Hash())
+	})
 }
 
 func TestPauseReturnsBeforeEndSequencing(t *testing.T) {
