@@ -102,7 +102,7 @@ func TestGetWasmFromRootStylusRequiresMaxFragmentReadReserve(t *testing.T) {
 	charger, err := newFragmentReadCharger(burner, gethParams.DefaultMaxCodeSize)
 	require.NoError(t, err)
 
-	wasm, err := getWasmFromRootStylus(statedb, rootCode, 1<<20, 1, charger)
+	wasm, err := getWasmFromRootStylus(statedb, rootCode, 1<<20, 1, gethParams.ArbosVersion_70, charger)
 	require.Nil(t, wasm)
 	require.ErrorIs(t, err, vm.ErrOutOfGas)
 	require.Equal(t, actualCost, burner.Burned())
@@ -123,7 +123,7 @@ func TestGetWasmFromRootStylusBurnsActualFragmentReadCostAfterPreflight(t *testi
 	require.NoError(t, err)
 
 	// #nosec G115
-	wasm, err := getWasmFromRootStylus(statedb, rootCode, uint32(len(expectedWasm)), 1, charger)
+	wasm, err := getWasmFromRootStylus(statedb, rootCode, uint32(len(expectedWasm)), 1, gethParams.ArbosVersion_70, charger)
 	require.NoError(t, err)
 	require.Equal(t, expectedWasm, wasm)
 	require.Equal(t, actualCost, burner.Burned())
@@ -146,10 +146,39 @@ func TestGetWasmFromRootStylusUsesWarmFragmentReadCostWhenAddressIsWarm(t *testi
 	require.NoError(t, err)
 
 	// #nosec G115
-	wasm, err := getWasmFromRootStylus(statedb, rootCode, uint32(len(expectedWasm)), 1, charger)
+	wasm, err := getWasmFromRootStylus(statedb, rootCode, uint32(len(expectedWasm)), 1, gethParams.ArbosVersion_70, charger)
 	require.NoError(t, err)
 	require.Equal(t, expectedWasm, wasm)
 	require.Equal(t, actualCost, burner.Burned())
 	require.Equal(t, maxCost-actualCost, burner.GasLeft())
 	require.True(t, statedb.AddressInAccessList(fragmentAddr))
+}
+
+func TestGetWasmFromRootStylusSelfDestructedFragment(t *testing.T) {
+	statedb, rootCode, expectedWasm, fragmentAddr, fragmentCode := makeFragmentedRootForTest(t)
+	statedb.SelfDestruct(fragmentAddr)
+	// #nosec G115
+	maxSize := uint32(len(expectedWasm))
+
+	actualCost, err := fragmentReadGasCost(false, uint64(len(fragmentCode)))
+	require.NoError(t, err)
+	maxCost, err := fragmentReadGasCost(false, gethParams.DefaultMaxCodeSize)
+	require.NoError(t, err)
+	burner := newTestBurner(maxCost)
+	charger, err := newFragmentReadCharger(burner, gethParams.DefaultMaxCodeSize)
+	require.NoError(t, err)
+	wasm, err := getWasmFromRootStylus(statedb, rootCode, maxSize, 1, gethParams.ArbosVersion_70, charger)
+	require.NoError(t, err)
+	require.Empty(t, wasm)
+	require.Equal(t, actualCost, burner.Burned())
+
+	charger, err = newFragmentReadCharger(newTestBurner(maxCost), gethParams.DefaultMaxCodeSize)
+	require.NoError(t, err)
+	wasm, err = getWasmFromRootStylus(statedb, rootCode, maxSize, 1, gethParams.ArbosVersion_70-1, charger)
+	require.NoError(t, err)
+	require.Equal(t, expectedWasm, wasm)
+
+	wasm, err = getWasmFromRootStylus(statedb, rootCode, maxSize, 1, gethParams.ArbosVersion_70, nil)
+	require.NoError(t, err)
+	require.Equal(t, expectedWasm, wasm)
 }
