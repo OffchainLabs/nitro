@@ -6,6 +6,7 @@ package arbosState
 import (
 	"bytes"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -14,10 +15,12 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/arbos/filteredTransactions"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/util/colors"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func TestStorageOpenFromEmpty(t *testing.T) {
@@ -194,5 +197,73 @@ func TestStorageSlots(t *testing.T) {
 		println("offset 255\t", colors.Red, c.String(), colors.Clear)
 		println("offset 256\t", colors.Red, d.String(), colors.Clear)
 		Fail(t, "page offset mismatch")
+	}
+}
+
+func BenchmarkOpenArbosStateParallel(b *testing.B) {
+	_, statedb := NewArbosMemoryBackedArbOSState()
+	if _, err := OpenArbosState(statedb, burn.NewSystemBurner(nil, false)); err != nil {
+		b.Fatal(err)
+	}
+	b.SetParallelism(16)
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		db := statedb.Copy()
+		burner := burn.NewSystemBurner(nil, false)
+		for pb.Next() {
+			if _, err := OpenArbosState(db, burner); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+}
+
+func TestHashCacheDoesNotGrowWithDynamicKeys(t *testing.T) {
+	_, statedb := NewArbosMemoryBackedArbOSState()
+	burner := burn.NewSystemBurner(nil, false)
+	filtered := filteredTransactions.Open(statedb, burner)
+	blockNumber := uint64(0)
+	exercise := func(iterations int) {
+		for range iterations {
+			state, err := OpenArbosState(statedb, burner)
+			Require(t, err)
+			ticketID, address := testhelpers.RandomHash(), testhelpers.RandomAddress()
+			_, err = state.RetryableState().CreateRetryable(ticketID, 100, address, &address, big.NewInt(1), address, testhelpers.RandomSlice(100))
+			Require(t, err)
+			retryable, err := state.RetryableState().OpenRetryable(ticketID, 0)
+			Require(t, err)
+			_, err = retryable.CalculateTimeout()
+			Require(t, err)
+			Require(t, filtered.Add(ticketID))
+			filtered.IsFilteredFree(testhelpers.RandomHash())
+			_, err = state.AddressTable().Register(address)
+			Require(t, err)
+			_, err = state.ChainOwners().IsMember(testhelpers.RandomAddress())
+			Require(t, err)
+			_, err = state.Programs().ProgramCached(testhelpers.RandomHash())
+			Require(t, err)
+			_, err = state.Programs().Params()
+			Require(t, err)
+			_, err = state.L1PricingState().BatchPosterTable().AddPoster(address, address)
+			Require(t, err)
+			Require(t, state.ChainOwners().Add(address))
+			_, err = state.SendMerkleAccumulator().Append(testhelpers.RandomHash())
+			Require(t, err)
+			Require(t, state.L2PricingState().AddGasConstraint(1, 1, 0))
+			blockNumber++
+			Require(t, state.Blockhashes().RecordNewL1Block(blockNumber, testhelpers.RandomHash(), state.ArbOSVersion()))
+		}
+	}
+	exercise(300)
+	warm := storage.HashCacheSize()
+	exercise(300)
+	if got := storage.HashCacheSize(); got != warm {
+		Fail(t, "hash cache grew from", warm, "to", got, "entries")
+	}
+	const staticKeyBudget = 128
+	if warm > staticKeyBudget {
+		Fail(t, "hash cache holds", warm, "entries, want at most", staticKeyBudget)
 	}
 }
