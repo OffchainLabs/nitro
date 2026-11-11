@@ -21,10 +21,10 @@ pub struct RunLastProgram;
 /// Parks replay.wasm in a coroutine ready to run to completion when first resumed. It never
 /// returns: the guest always halts inside a hostio (`proc_exit`, or the bootload sentinel
 /// read), and a trap aborts without returning.
-pub fn coroutine(wasmu: &'static [u8]) -> Coroutine<(), RunLastProgram, ()> {
+pub fn coroutine(wasmu: &'static [u8]) -> Coroutine<Option<ProgramResult>, RunLastProgram, ()> {
     Coroutine::with_stack(
         DefaultStack::new(STACK_SIZE).expect("create default stack"),
-        move |yielder: &Yielder<(), RunLastProgram>, ()| {
+        move |yielder: &Yielder<Option<ProgramResult>, RunLastProgram>, _| {
             WasmModule::instantiate(wasmu, yielder).run();
         },
     )
@@ -38,11 +38,14 @@ struct WasmModule {
 
 impl WasmModule {
     /// Deserializes the AOT-compiled replay.wasm and instantiates it against the host API.
-    fn instantiate(wasmu: &'static [u8], yielder: &Yielder<(), RunLastProgram>) -> Self {
+    fn instantiate(
+        wasmu: &'static [u8],
+        yielder: &Yielder<Option<ProgramResult>, RunLastProgram>,
+    ) -> Self {
         let mut store = Store::new(Engine::headless());
         let wasmu = bytes::Bytes::from_static(wasmu);
         let module = unsafe { Module::deserialize(&store, wasmu) }.expect("deserialize wasmu");
-        let (imports, func_env) = build_imports(&mut store, &module, yielder);
+        let (imports, func_env) = build_imports(&mut store, yielder);
         let instance = Instance::new(&mut store, &module, &imports).expect("instantiate wasmu");
 
         // Imports are built before the memory exists; backfill it from the instance's exports.
@@ -66,12 +69,11 @@ impl WasmModule {
     }
 }
 
-/// Builds the host API for replay.wasm. Not-yet-implemented imports get stubs that trap when
-/// called, so instantiation succeeds and a run fails lazily, naming the first missing hostio.
+/// Builds the host API for replay.wasm. Every import it declares is answered here, so an
+/// unanswered one is an instantiation error rather than a trap at the call that needs it.
 fn build_imports(
     store: &mut Store,
-    module: &Module,
-    yielder: &Yielder<(), RunLastProgram>,
+    yielder: &Yielder<Option<ProgramResult>, RunLastProgram>,
 ) -> (Imports, FunctionEnv<HostEnv>) {
     let func_env = FunctionEnv::new(store, HostEnv::new(yielder));
     macro_rules! func {
@@ -98,6 +100,11 @@ fn build_imports(
             "create_evm_data_v3" => func!(programs::create_evm_data_v3),
             "new_program" => func!(programs::new_program),
             "pop" => func!(programs::pop),
+            "start_program" => func!(programs::start_program),
+            "send_response" => func!(programs::send_response),
+            "set_response" => func!(programs::set_response),
+            "get_request" => func!(programs::get_request),
+            "get_request_data" => func!(programs::get_request_data),
         },
         "hooks" => {
             "beforeFirstIO" => func!(dump_elf),
@@ -118,22 +125,6 @@ fn build_imports(
     let mut wasi_ns = wasi::exports(store, &func_env);
     wasi_ns.insert("proc_exit", func!(proc_exit));
     imports.register_namespace("wasi_snapshot_preview1", wasi_ns);
-
-    for import in module.imports() {
-        if imports.exists(import.module(), import.name()) {
-            continue;
-        }
-        let ExternType::Function(func_ty) = import.ty() else {
-            panic!("unsupported non-function import: {import:?}");
-        };
-        let name = format!("{}::{}", import.module(), import.name());
-        let stub = Function::new(store, func_ty, move |_args| {
-            Err(RuntimeError::new(format!(
-                "unexpected call to stub import {name}"
-            )))
-        });
-        imports.define(import.module(), import.name(), stub);
-    }
 
     (imports, func_env)
 }

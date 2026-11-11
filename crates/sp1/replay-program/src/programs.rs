@@ -8,7 +8,10 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use arbutil::{evm::EvmData, heapify};
+use arbutil::{
+    evm::{EvmData, api::Gas},
+    heapify,
+};
 use caller_env::{
     GuestPtr, MemAccess,
     wasmer_traits::{HasMemory, WasmerMem},
@@ -17,7 +20,11 @@ use eyre::eyre;
 use prover::programs::config::{CompileConfig, StylusConfig};
 use wasmer::FunctionEnvMut;
 
-use crate::{Escape, MaybeEscape, host_env::HostEnv, stylus::StylusCoroutine};
+use crate::{
+    Escape, MaybeEscape,
+    host_env::HostEnv,
+    stylus::{EvmResponse, StylusCoroutine},
+};
 
 struct ProgramConfig {
     compile: CompileConfig,
@@ -136,6 +143,57 @@ pub fn new_program(
 /// Retires the last-launched program once its call completes.
 pub fn pop(mut ctx: FunctionEnvMut<HostEnv>) {
     ctx.data_mut().pop_program();
+}
+
+/// Runs the program `module` names until it makes its first request, and names that request.
+pub fn start_program(mut ctx: FunctionEnvMut<HostEnv>, module: u32) -> u32 {
+    ctx.data_mut().start_program(module)
+}
+
+/// Answers the pending request and runs the program on to its next one, which is named by
+/// the id returned here.
+pub fn send_response(mut ctx: FunctionEnvMut<HostEnv>, request_id: u32) -> u32 {
+    ctx.data_mut().answer_last_program(request_id)
+}
+
+/// The pending request's type, writing its length to `len_ptr`. A type below
+/// `EVM_API_METHOD_REQ_OFFSET` is not an EVM API call but the program's own result, which is
+/// how replay's loop learns the program is done.
+pub fn get_request(mut ctx: FunctionEnvMut<HostEnv>, request_id: u32, len_ptr: GuestPtr) -> u32 {
+    let (mut memory, env) = memory_and_env(&mut ctx);
+    let request = env.last_request(request_id);
+    let len = u32::try_from(request.req_data.len()).expect("a request fits in guest memory");
+    memory.write_u32(len_ptr, len);
+    request.req_type
+}
+
+/// Copies the pending request's data to `data_ptr`, which replay sized from [`get_request`].
+pub fn get_request_data(mut ctx: FunctionEnvMut<HostEnv>, request_id: u32, data_ptr: GuestPtr) {
+    let (mut memory, env) = memory_and_env(&mut ctx);
+    memory.write_slice(data_ptr, &env.last_request(request_id).req_data);
+}
+
+/// Stores replay's answer to the pending request, which [`send_response`] then delivers.
+pub fn set_response(
+    mut ctx: FunctionEnvMut<HostEnv>,
+    request_id: u32,
+    gas: u64,
+    result_ptr: GuestPtr,
+    result_len: u32,
+    raw_data_ptr: GuestPtr,
+    raw_data_len: u32,
+) {
+    let (memory, env) = memory_and_env(&mut ctx);
+    let result = memory.read_slice(result_ptr, result_len as usize);
+    let raw_data = memory.read_slice(raw_data_ptr, raw_data_len as usize);
+    env.set_response(
+        request_id,
+        EvmResponse {
+            result,
+            raw_data,
+            cost: Gas(gas),
+        },
+    );
 }
 
 /// Whether the program must be prepared (compiled to the native target) before it can start.
