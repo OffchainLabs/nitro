@@ -308,7 +308,7 @@ WORKDIR /home/user
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     ca-certificates \
     wabt \
     sysstat && \
@@ -352,7 +352,7 @@ COPY --from=nitro-legacy      /home/user/target/machines  /home/user/nitro-legac
 RUN rm -rf /workspace/target/legacy-machines/latest
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     curl procps jq rsync \
     node-ws vim-tiny python3 \
     dnsutils && \
@@ -390,7 +390,7 @@ FROM nitro-node AS nitro-node-rust-validator
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y xxd curl netcat-traditional && \
+    apt-get install -y --no-install-recommends xxd curl netcat-traditional && \
     rm -rf /var/lib/apt/lists/* /usr/share/doc/* /var/cache/ldconfig/aux-cache /usr/lib/python3.9/__pycache__/ /usr/lib/python3.9/*/__pycache__/ /var/log/*
 COPY --from=prover-export /bin/validator /usr/local/bin/
 COPY scripts/rust-val-entry.sh /usr/local/bin/
@@ -405,7 +405,7 @@ FROM nitro-node AS nitro-node-validator
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y xxd netcat-traditional && \
+    apt-get install -y --no-install-recommends xxd netcat-traditional && \
     rm -rf /var/lib/apt/lists/* /usr/share/doc/* /var/cache/ldconfig/aux-cache /usr/lib/python3.9/__pycache__/ /usr/lib/python3.9/*/__pycache__/ /var/log/*
 COPY scripts/split-val-entry.sh /usr/local/bin
 ENTRYPOINT [ "/usr/local/bin/split-val-entry.sh" ]
@@ -433,7 +433,7 @@ COPY --from=module-root-calc /workspace/target/machines/latest/user_host.wasm /h
 COPY --from=module-root-calc /workspace/target/machines/latest/wasi_stub.wasm /home/user/target/machines/latest/
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     sudo && \
     chmod -R 555 /home/user/target/machines && \
     adduser user sudo && \
