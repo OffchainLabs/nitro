@@ -49,6 +49,8 @@ pub trait GuestMemory {
 
 impl GuestMemory for MemoryView<'_> {
     fn read_slice(&self, ptr: GuestPtr, len: u32) -> Result<Vec<u8>, MemoryAccessError> {
+        // Checked before reserving, not left to the read: `len` is the guest's, and reserving
+        // first would let it demand gigabytes of heap for a read that must fail anyway.
         if u64::from(ptr).saturating_add(u64::from(len)) > self.data_size() {
             return Err(MemoryAccessError::HeapOutOfBounds);
         }

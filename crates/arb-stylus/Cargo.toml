@@ -22,6 +22,7 @@ tracing = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 brotli = { workspace = true, features = ["link"] }
+caller-env = { workspace = true, features = ["wasmer_traits"] }
 prover = { workspace = true, features = ["native"] }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }
 

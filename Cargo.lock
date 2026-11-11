@@ -1909,6 +1909,7 @@ version = "0.1.5"
 dependencies = [
  "alloy-primitives",
  "arb-brotli",
+ "arb-caller-env",
  "arb-chainspec",
  "arb-context",
  "arb-os",
