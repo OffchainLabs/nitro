@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/eth/gasestimator"
 	"github.com/ethereum/go-ethereum/eth/tracers"
@@ -25,6 +26,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos/burn"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/retryables"
+	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
@@ -41,6 +43,12 @@ func init() {
 		systest.WithL1(), systest.WithoutExternalFollower(),
 		systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName })))
 	systest.Test(testRunDebugAPI)
+	systest.Test(testRunStorageRangeAtRegeneratedState, systest.WithStateScheme(systest.StateSchemeHash),
+		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
+			cfg.Exec.Caching.Archive = false
+			cfg.Exec.Caching.BlockCount = 1
+			cfg.Exec.Caching.BlockAge = 0
+		}))
 	systest.Test(testRunPrestateTracingSimple)
 	systest.Test(testRunArbTxTypesTracingPrestateTracerAndCallTracer, systest.WithL1())
 	// Below ArbOS 20 the brotli level is 0, which matches every zero-valued slot the check reads.
@@ -193,6 +201,64 @@ func testRunDebugAPI(env *systest.Env) {
 		}
 	}
 	env.True(found, "balanceChanges in tracing via js tracer didn't register withdrawal of funds to L1: %+v", jsTrace)
+
+	var firstPage eth.StorageRangeResult
+	env.Require(l2rpc.CallContext(env.Ctx, &firstPage, "debug_storageRangeAt", receipt.BlockHash, 0, types.ArbosStateAddress, hexutil.Bytes{}, 2))
+	env.Len(firstPage.Storage, 2, "debug_storageRangeAt first page")
+	env.NotNil(firstPage.NextKey, "debug_storageRangeAt next key")
+	var secondPage eth.StorageRangeResult
+	env.Require(l2rpc.CallContext(env.Ctx, &secondPage, "debug_storageRangeAt", receipt.BlockHash, 0, types.ArbosStateAddress, hexutil.Bytes(firstPage.NextKey.Bytes()), 1))
+	env.Len(secondPage.Storage, 1, "debug_storageRangeAt second page")
+	_, ok := secondPage.Storage[*firstPage.NextKey]
+	env.True(ok, "debug_storageRangeAt second page %+v does not start at next key %v", secondPage.Storage, firstPage.NextKey)
+
+	auth = env.L2.TransactOpts("Owner")
+	simpleAddress, tx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
+	env.L2.Succeeds(tx, err)
+	tx, err = simple.Increment(&auth)
+	env.L2.Succeeds(tx, err)
+	tx, err = simple.Increment(&auth)
+	receipt = env.L2.Succeeds(tx, err)
+	var preState eth.StorageRangeResult
+	env.Require(l2rpc.CallContext(env.Ctx, &preState, "debug_storageRangeAt", receipt.BlockHash, 0, simpleAddress, hexutil.Bytes{}, 1))
+	counterKey := crypto.Keccak256Hash(common.Hash{}.Bytes())
+	env.Equal(common.BigToHash(common.Big1), preState.Storage[counterKey].Value, "counter before the second increment")
+	var latest, pending eth.StorageRangeResult
+	env.Require(l2rpc.CallContext(env.Ctx, &latest, "debug_storageRangeAt", rpc.LatestBlockNumber, 0, simpleAddress, hexutil.Bytes{}, 1))
+	env.Require(l2rpc.CallContext(env.Ctx, &pending, "debug_storageRangeAt", rpc.PendingBlockNumber, 0, simpleAddress, hexutil.Bytes{}, 1))
+	env.Equal(latest, pending, "debug_storageRangeAt at pending and latest")
+
+	var txpoolStatus map[string]hexutil.Uint
+	env.Require(l2rpc.CallContext(env.Ctx, &txpoolStatus, "txpool_status"))
+	env.Equal(map[string]hexutil.Uint{"pending": 0, "queued": 0}, txpoolStatus, "txpool_status")
+	var txpoolInspect map[string]map[string]map[string]string
+	env.Require(l2rpc.CallContext(env.Ctx, &txpoolInspect, "txpool_inspect"))
+	var txpoolContentFrom map[string]map[string]json.RawMessage
+	env.Require(l2rpc.CallContext(env.Ctx, &txpoolContentFrom, "txpool_contentFrom", env.L2.Info.GetAddress("Owner")))
+
+	err = l2rpc.CallContext(env.Ctx, nil, "debug_clearTxpool")
+	env.ErrorContains(err, "transaction pool is not available")
+	err = l2rpc.CallContext(env.Ctx, nil, "debug_setHead", hexutil.Uint64(0))
+	env.ErrorContains(err, "setting the head is not supported")
+}
+
+func testRunStorageRangeAtRegeneratedState(env *systest.Env) {
+	auth := env.L2.TransactOpts("Owner")
+	simpleAddress, tx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
+	env.L2.Succeeds(tx, err)
+	tx, err = simple.Increment(&auth)
+	env.L2.Succeeds(tx, err)
+	tx, err = simple.Increment(&auth)
+	target := env.L2.Succeeds(tx, err)
+	for range 8 {
+		tx, err = simple.Increment(&auth)
+		env.L2.Succeeds(tx, err)
+	}
+
+	var result eth.StorageRangeResult
+	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &result, "debug_storageRangeAt", target.BlockHash, 0, simpleAddress, hexutil.Bytes{}, 1))
+	counterKey := crypto.Keccak256Hash(common.Hash{}.Bytes())
+	env.Equal(common.BigToHash(common.Big1), result.Storage[counterKey].Value, "counter before the second increment")
 }
 
 func testRunPrestateTracingSimple(env *systest.Env) {
