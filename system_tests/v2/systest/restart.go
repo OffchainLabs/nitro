@@ -8,48 +8,38 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/ethereum/go-ethereum/node"
-
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
-// RestartOption changes a node's config before Restart starts it again. The
-// change carries over to later restarts.
-type RestartOption func(*nodeBoot)
-
-// RestartWithNodeConfig changes the restarted node's consensus config.
-func RestartWithNodeConfig(f func(*arbnode.Config)) RestartOption {
-	return func(b *nodeBoot) { f(b.nodeCfg) }
-}
-
-// RestartWithExecConfig changes the restarted node's execution config.
-func RestartWithExecConfig(f func(*gethexec.Config)) RestartOption {
-	return func(b *nodeBoot) { f(b.execCfg) }
-}
-
-// RestartWithStackConfig changes the restarted node's geth stack config.
-func RestartWithStackConfig(f func(*node.Config)) RestartOption {
-	return func(b *nodeBoot) { f(b.stackCfg) }
-}
-
 // Restart stops the node if it is running and starts it again on the same data
 // directory, replacing h's clients and nodes in place. Call it from the scenario
-// goroutine only. A contract bound to the old Client stops working.
+// goroutine only. A contract bound to the old Client stops working. Each change
+// carries over to later restarts. A change to a switch the node's roles set fails
+// the scenario, as the same change in a Config hook fails the build.
 //
 // The node needs an on-disk database, which WithRestartableNode provides.
 // Before the scenario returns, restart any node it stopped, or the validation,
 // staking, and follower-sync checks that run afterward fail.
-func (h *L2Handle) Restart(opts ...RestartOption) {
+func (h *L2Handle) Restart(changes ...func(*NodeConfig, *Env)) {
 	h.e.t.Helper()
 	h.e.Require(h.restartable())
 	h.Stop()
-	for _, o := range opts {
-		o(h.boot)
-	}
+	h.e.Require(h.applyRestartChanges(changes))
 	h.e.Require(h.restartable())
 	bootNode(h)
+}
+
+func (h *L2Handle) applyRestartChanges(changes []func(*NodeConfig, *Env)) error {
+	c := h.Config()
+	check := pinCheck(&c, h.name, h.boot.pins)
+	for _, f := range changes {
+		f(&c, h.e)
+	}
+	if err := check("a Restart hook"); err != nil {
+		return err
+	}
+	h.boot.setConfig(&c)
+	return nil
 }
 
 // Start boots a StartsLater follower. Call it once, from the scenario goroutine only.

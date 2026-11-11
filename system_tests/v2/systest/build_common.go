@@ -96,11 +96,10 @@ func buildSequencer(r *buildRun) {
 	}
 	cfg, addressFilter := configureSequencer(t, e, spec, r.o, newBase(), rollup)
 	boot := &nodeBoot{
-		t: t, ctx: ctx,
-		nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: r.chainConfig, arbOSInit: spec.arbOSInit,
-		initData:         r.l2Info.ArbInitData,
-		trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
+		t: t, ctx: ctx, chainCfg: r.chainConfig, arbOSInit: spec.arbOSInit, initData: r.l2Info.ArbInitData,
+		pins: sequencerPins(spec, r.o),
 	}
+	boot.setConfig(cfg)
 	if r.l1 == nil {
 		boot.wasmRoot = moduleRootFor(t, spec)
 	} else {
@@ -109,7 +108,7 @@ func buildSequencer(r *buildRun) {
 		if r.l1.fork >= forks.Amsterdam && cfg.Node.BatchPoster.ParentChainEip7623 == "auto" {
 			cfg.Node.BatchPoster.ParentChainEip7623 = "yes"
 		}
-		boot.initMsg, boot.l1Client, boot.addresses, boot.blobReader, boot.wasmRoot = r.initMsg, r.l1.client, cfg.Rollup, r.l1.blobReader, r.wasmRoot
+		boot.initMsg, boot.l1Client, boot.blobReader, boot.wasmRoot = r.initMsg, r.l1.client, r.l1.blobReader, r.wasmRoot
 		boot.posterTxOpts, boot.dataSigner = sequencerCredentials(ctx, r.l1.info)
 		if r.o.Sequencer.stakes {
 			boot.validatorTxOpts = stakerTxOpts(ctx, r.l1.info, 0)
@@ -161,6 +160,19 @@ type nodeBoot struct {
 
 	trieNoAsyncFlush    bool
 	noHistoryIndexDelay bool
+
+	pins []pin
+}
+
+// config returns b's config without copying it.
+func (b *nodeBoot) config() *NodeConfig {
+	return &NodeConfig{Node: b.nodeCfg, Exec: b.execCfg, Stack: b.stackCfg, Rollup: b.addresses,
+		TrieNoAsyncFlush: b.trieNoAsyncFlush, NoHistoryIndexDelay: b.noHistoryIndexDelay}
+}
+
+func (b *nodeBoot) setConfig(c *NodeConfig) {
+	b.nodeCfg, b.execCfg, b.stackCfg, b.addresses = c.Node, c.Exec, c.Stack, c.Rollup
+	b.trieNoAsyncFlush, b.noHistoryIndexDelay = c.TrieNoAsyncFlush, c.NoHistoryIndexDelay
 }
 
 // bootNode opens h's databases and starts its nodes from h.boot, closing what it
