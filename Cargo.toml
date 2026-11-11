@@ -120,6 +120,7 @@ lazy_static = { version = "1.4.0" }
 libc = { version = "0.2.132" }
 libfuzzer-sys = { version = "0.4" }
 lru = { version = "0.16.3" }
+metrics-process = { version = "2.4.3", features = ["use-gauge-on-cpu-seconds-total"] }
 nom = { version = "7.0.0" }
 num = { version = "0.4" }
 num-bigint = { version = "0.4.4" }

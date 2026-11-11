@@ -1761,6 +1761,7 @@ dependencies = [
  "arb-primitives",
  "clap",
  "eyre",
+ "metrics-process",
  "reth",
  "reth-chainspec",
  "reth-cli",
