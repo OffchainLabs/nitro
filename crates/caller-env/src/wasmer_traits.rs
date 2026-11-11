@@ -2,9 +2,10 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 use alloc::vec::Vec;
+use core::mem::{self, MaybeUninit};
 
 use arbutil::{Bytes20, Bytes32};
-use wasmer::{FromToNativeWasmType, Memory, MemoryView, StoreMut, WasmPtr};
+use wasmer::{FromToNativeWasmType, Memory, MemoryAccessError, MemoryView, StoreMut, WasmPtr};
 
 use crate::{Errno, GuestPtr, MemAccess};
 
@@ -35,6 +36,42 @@ unsafe impl FromToNativeWasmType for Errno {
 impl<T> From<GuestPtr> for WasmPtr<T> {
     fn from(value: GuestPtr) -> Self {
         WasmPtr::new(value.into())
+    }
+}
+
+/// Fallible access to a guest's linear memory, for hosts that answer a guest whose pointers
+/// and lengths are its own: every call bounds-checks before it reserves or copies.
+pub trait GuestMemory {
+    fn read_slice(&self, ptr: GuestPtr, len: u32) -> Result<Vec<u8>, MemoryAccessError>;
+    fn read_fixed<const N: usize>(&self, ptr: GuestPtr) -> Result<[u8; N], MemoryAccessError>;
+    fn write_slice(&self, ptr: GuestPtr, data: &[u8]) -> Result<(), MemoryAccessError>;
+}
+
+impl GuestMemory for MemoryView<'_> {
+    fn read_slice(&self, ptr: GuestPtr, len: u32) -> Result<Vec<u8>, MemoryAccessError> {
+        if u64::from(ptr).saturating_add(u64::from(len)) > self.data_size() {
+            return Err(MemoryAccessError::HeapOutOfBounds);
+        }
+
+        let len = len as usize;
+        let mut data: Vec<MaybeUninit<u8>> = Vec::with_capacity(len);
+        // SAFETY: a successful `read_uninit` initializes the whole slice it is given.
+        unsafe {
+            data.set_len(len);
+            self.read_uninit(ptr.into(), &mut data)?;
+            Ok(mem::transmute::<Vec<MaybeUninit<u8>>, Vec<u8>>(data))
+        }
+    }
+
+    fn read_fixed<const N: usize>(&self, ptr: GuestPtr) -> Result<[u8; N], MemoryAccessError> {
+        let mut data = [MaybeUninit::uninit(); N];
+        self.read_uninit(ptr.into(), &mut data)?;
+        // SAFETY: as above.
+        Ok(data.map(|byte| unsafe { byte.assume_init() }))
+    }
+
+    fn write_slice(&self, ptr: GuestPtr, data: &[u8]) -> Result<(), MemoryAccessError> {
+        self.write(ptr.into(), data)
     }
 }
 
@@ -93,21 +130,16 @@ impl MemAccess for WasmerMem<'_> {
     }
 
     fn read_slice(&self, ptr: GuestPtr, len: usize) -> Vec<u8> {
-        let mut data = vec![0u8; len];
-        self.view().read(ptr.into(), &mut data).expect("read slice");
-        data
+        let len = u32::try_from(len).expect("a guest reads at most a wasm memory's worth");
+        GuestMemory::read_slice(&self.view(), ptr, len).expect("read slice")
     }
 
     fn read_fixed<const N: usize>(&self, ptr: GuestPtr) -> [u8; N] {
-        let mut buf = [0u8; N];
-        self.view()
-            .read(ptr.into(), &mut buf)
-            .expect("read fixed bytes");
-        buf
+        GuestMemory::read_fixed(&self.view(), ptr).expect("read fixed bytes")
     }
 
     fn write_slice(&mut self, ptr: GuestPtr, data: &[u8]) {
-        self.view().write(ptr.into(), data).expect("write slice");
+        GuestMemory::write_slice(&self.view(), ptr, data).expect("write slice");
     }
 }
 
