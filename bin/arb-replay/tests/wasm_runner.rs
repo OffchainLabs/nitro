@@ -98,6 +98,9 @@ impl Default for RunnerEnv {
     }
 }
 
+/// The fixture chains use the built-in chain config, which allows debug precompiles.
+const FIXTURE_CHAIN_DEBUG: u32 = 1;
+
 /// The `programs` imports Go declares (`arbos/programs/wasm.go`, `wasm_api.go`).
 const GO_PROGRAMS_IMPORTS: [&str; 12] = [
     "activate_v2",
@@ -578,7 +581,7 @@ fn replay_wasm_activates_a_stylus_program() {
             codehash: codehash(&wasm),
             wasm,
             arbos_version: ARBOS_VERSION_30,
-            debug: 0,
+            debug: FIXTURE_CHAIN_DEBUG,
             err_buf_len: 1024,
             ..*activation
         },
@@ -657,7 +660,7 @@ fn replay_wasm_runs_the_stylus_request_loop() {
         .expect("guest created no stylus config");
     assert_eq!(
         (config.version, config.debug),
-        (host.activations[0].stylus_version, 0),
+        (host.activations[0].stylus_version, FIXTURE_CHAIN_DEBUG),
         "guest passed unexpected create_stylus_config arguments"
     );
     let evm_data = host
