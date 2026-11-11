@@ -10,13 +10,22 @@ use crate::replay::{self, RunLastProgram};
 /// Runs replay.wasm to completion and halts.
 pub fn run(wasmu: &'static [u8]) -> ! {
     let mut replay = replay::coroutine(wasmu);
+    let mut result = None;
 
-    match replay.resume(()) {
-        CoroutineResult::Yield(RunLastProgram) => {
-            unreachable!("nothing launches stylus programs yet")
-        }
-        CoroutineResult::Return(()) => {
-            unreachable!("replay's coroutine never returns (see `replay::coroutine`)")
+    loop {
+        match replay.resume(result) {
+            CoroutineResult::Yield(RunLastProgram {
+                coroutine,
+                response,
+            }) => {
+                // SAFETY: the program sits on the launched-program stack in replay's `HostEnv`,
+                // which replay cannot touch while suspended here, and which only grows under a
+                // hostio that replay reaches by returning from this resume.
+                result = Some(unsafe { &mut *coroutine }.resume(response));
+            }
+            CoroutineResult::Return(()) => {
+                unreachable!("replay's coroutine never returns (see `replay::coroutine`)")
+            }
         }
     }
 }

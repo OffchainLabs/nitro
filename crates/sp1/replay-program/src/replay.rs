@@ -9,14 +9,26 @@ use caller_env::{
 };
 use corosensei::{Coroutine, Yielder, stack::DefaultStack};
 use wasmer::{
-    Engine, ExternType, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module,
-    RuntimeError, Store, imports, sys::NativeEngineExt,
+    Engine, Function, FunctionEnv, FunctionEnvMut, Imports, Instance, Module, Store, imports,
+    sys::NativeEngineExt,
 };
 
-use crate::{STACK_SIZE, host_env::HostEnv, platform, programs};
+use crate::{
+    STACK_SIZE,
+    host_env::HostEnv,
+    platform, programs,
+    stylus::{EvmResponse, ProgramResult, StylusCoroutine},
+};
 
-/// Replay's sole request when suspending: run the last-launched stylus program.
-pub struct RunLastProgram;
+pub struct RunLastProgram {
+    pub coroutine: *mut StylusCoroutine,
+    pub response: Option<EvmResponse>,
+}
+
+// SAFETY: not truly `Send` (it carries a pointer into replay's env), but it travels through a
+// `Yielder` that wasmer's `FunctionEnv` payload requires to be. SP1 is single-threaded, so the
+// claim is never exercised.
+unsafe impl Send for RunLastProgram {}
 
 /// Parks replay.wasm in a coroutine ready to run to completion when first resumed. It never
 /// returns: the guest always halts inside a hostio (`proc_exit`, or the bootload sentinel
