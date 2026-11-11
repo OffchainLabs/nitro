@@ -756,7 +756,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		releaseNonce()
 		return nil, err
 	}
-	defer func() { go waitForQueueItem(queueItemCtx, resultChan, releaseNonce) }()
+	if queueTimeout > 0 {
+		// The item frees the nonce when it returns; this frees it for an item that never does, by
+		// when the item has been sequenced or dropped.
+		time.AfterFunc(2*queueTimeout, releaseNonce)
+	}
 	if params.WaitMode == arbitrum_types.NoReceiptAtAdmission {
 		return nil, nil
 	}
@@ -804,22 +808,6 @@ func (s *Sequencer) claimSenderAndNonce(config *SequencerConfig, tx *types.Trans
 		return nil, err
 	}
 	return s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
-}
-
-func waitForQueueItem(ctx context.Context, resultChan <-chan submissionResult, done func()) {
-	defer done()
-	for {
-		select {
-		case _, isChannelOpen := <-resultChan:
-			if isChannelOpen {
-				continue
-			} else {
-				return
-			}
-		case <-ctx.Done():
-			return
-		}
-	}
 }
 
 func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {
