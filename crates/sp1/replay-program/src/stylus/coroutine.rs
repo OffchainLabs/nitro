@@ -172,15 +172,6 @@ impl StylusCoroutine {
     }
 }
 
-/// What a stylus status code says about the program's outcome, as both the entrypoint's
-/// return value and `exit_early`'s argument are read.
-pub(super) fn outcome_of_status(status: u32) -> UserOutcomeKind {
-    match status {
-        0 => UserOutcomeKind::Success,
-        _ => UserOutcomeKind::Revert,
-    }
-}
-
 /// A suspended coroutine cannot be dropped: corosensei's `Drop` force-unwinds the stack,
 /// and that unwind cannot cross wasmer's `extern "C"` trap frames, so the guest would
 /// abort. Abandon the stack without running destructors instead.
@@ -193,6 +184,15 @@ impl Drop for StylusCoroutine {
             // empty while a program is parked or trapped. Everything else only leaks.
             unsafe { self.coroutine.force_reset() };
         }
+    }
+}
+
+/// What a stylus status code says about the program's outcome, as both the entrypoint's
+/// return value and `exit_early`'s argument are read.
+pub(super) fn outcome_of_status(status: u32) -> UserOutcomeKind {
+    match status {
+        0 => UserOutcomeKind::Success,
+        _ => UserOutcomeKind::Revert,
     }
 }
 
