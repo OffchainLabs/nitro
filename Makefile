@@ -554,12 +554,13 @@ $(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard bin/arb-replay/Cargo.toml bin/ar
 	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@
 	./scripts/remove_reference_types.sh $@
 
-$(reth_replay_wasm): $(DEP_PREDICATE) $(wildcard bin/arb-replay/Cargo.toml bin/arb-replay/src/*.rs crates/wavmio/src/*.rs bin/arb-replay-abi/src/*.rs)
+$(reth_replay_wasm): $(DEP_PREDICATE) FORCE
 	mkdir -p `dirname $@`
 	cargo build -p arb-replay --release --target wasm32-wasip1
-	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@
-	./scripts/remove_reference_types.sh $@
-	rm -f $@.wat
+	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@.new
+	./scripts/remove_reference_types.sh $@.new
+	rm -f $@.new.wat
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 
 $(output_root)/machines/reth/%.wasm: $(output_latest)/%.wasm
 	mkdir -p `dirname $@`
