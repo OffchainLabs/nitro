@@ -12,7 +12,7 @@
     "params": {
       "block_count": 2000,
       "calldata_bytes": 32768,
-      "txs_per_block": 8
+      "txs_per_block": 7
     }
   },
   "metrics": {
