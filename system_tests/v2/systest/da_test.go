@@ -44,7 +44,7 @@ func TestAnyTrustWriterFollowsTheFinalBatchPosterSetting(t *testing.T) {
 	runOne(t, preBuildItem(func(env *Env) {
 		env.L2.Info.GenerateAccount("User2")
 		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
-		env.L2.Restart(RestartWithNodeConfig(func(c *arbnode.Config) { c.BatchPoster.Enable = true }))
+		env.L2.Restart(func(c *NodeConfig, _ *Env) { c.Node.BatchPoster.Enable = true })
 		env.L2.WaitForBatchCount(2)
 		batch, _, err := env.L2.consensus.InboxReader.GetSequencerMessageBytes(env.Ctx, 1)
 		env.Require(err, "read batch 1")

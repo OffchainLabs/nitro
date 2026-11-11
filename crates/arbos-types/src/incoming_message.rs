@@ -34,6 +34,18 @@ pub const MAX_L2_MESSAGE_SIZE: usize = 256 * 1024;
 /// Default initial L1 base fee (used when chain config doesn't specify one).
 pub const DEFAULT_INITIAL_L1_BASE_FEE: u64 = 50_000_000_000; // 50 Gwei
 
+const SSTORE_SET_GAS_EIP2200: u64 = 20_000;
+const STORAGE_CREATION_SIZE: u64 = 64;
+const COST_PER_STATE_BYTE: u64 = 1530;
+const STORAGE_WRITE_AMSTERDAM: u64 = 10_000;
+
+pub const GLAMSTERDAM_STORAGE_SET_GAS: u64 =
+    STORAGE_CREATION_SIZE * COST_PER_STATE_BYTE + STORAGE_WRITE_AMSTERDAM;
+
+/// Every batch writes two new slots, the inbox accumulator and the batch posting report.
+pub const GLAMSTERDAM_BATCH_POSTING_GAS_INCREASE: u64 =
+    2 * (GLAMSTERDAM_STORAGE_SET_GAS - SSTORE_SET_GAS_EIP2200);
+
 /// Header of an L1 incoming message.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct L1IncomingMessageHeader {
@@ -376,14 +388,24 @@ pub fn get_data_stats(data: &[u8]) -> BatchDataStats {
 }
 
 /// Estimates L1 gas cost using legacy pricing model.
+///
+/// The result is stored in messages, so this can't change.
 pub fn legacy_cost_for_stats(stats: &BatchDataStats) -> u64 {
+    cost_for_stats(stats, SSTORE_SET_GAS_EIP2200)
+}
+
+pub fn glamsterdam_cost_for_stats(stats: &BatchDataStats) -> u64 {
+    cost_for_stats(stats, GLAMSTERDAM_STORAGE_SET_GAS)
+}
+
+fn cost_for_stats(stats: &BatchDataStats, storage_set_gas: u64) -> u64 {
     let zeros = stats.length.saturating_sub(stats.non_zeros);
     // Calldata gas: 4 gas per zero byte, 16 gas per non-zero byte.
     let mut gas = zeros * 4 + stats.non_zeros * 16;
     // Poster also pays to keccak the batch and write a batch posting report.
     let keccak_words = stats.length.div_ceil(32);
     gas += 30 + keccak_words * 6; // Keccak256Gas + words * Keccak256WordGas
-    gas += 2 * 20_000; // 2 × SstoreSetGasEIP2200
+    gas += 2 * storage_set_gas;
     gas
 }
 
@@ -546,5 +568,18 @@ mod tests {
         let recomputed = legacy_cost_for_stats(&stats);
         assert_ne!(recomputed, 42);
         assert_eq!(msg.legacy_batch_gas_cost, Some(recomputed));
+    }
+
+    #[test]
+    fn glamsterdam_cost_for_stats_adds_the_storage_increase() {
+        assert_eq!(GLAMSTERDAM_STORAGE_SET_GAS, 107_920);
+        for (length, non_zeros) in [(0, 0), (137, 130), (100_000, 99_000)] {
+            let stats = BatchDataStats { length, non_zeros };
+            assert_eq!(
+                glamsterdam_cost_for_stats(&stats) - legacy_cost_for_stats(&stats),
+                GLAMSTERDAM_BATCH_POSTING_GAS_INCREASE,
+                "length {length}, non-zeros {non_zeros}"
+            );
+        }
     }
 }

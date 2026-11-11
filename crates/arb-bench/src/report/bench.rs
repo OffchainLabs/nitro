@@ -26,9 +26,9 @@ struct Section {
     notes: Vec<String>,
 }
 
-pub fn render_record(record: &BenchRecord, definitions: &MetricDefinitions) -> String {
+pub fn render_record(record: &BenchRecord) -> eyre::Result<String> {
     let sections = record.runs.iter().map(|run| {
-        let BenchStage::Synthetic { corpus, .. } = &run.stage;
+        let definitions = run.stage.metric_definitions()?;
         let (zero, measured): (Vec<_>, Vec<_>) = run
             .result
             .metrics
@@ -41,20 +41,21 @@ pub fn render_record(record: &BenchRecord, definitions: &MetricDefinitions) -> S
             let names: Vec<_> = zero.into_iter().map(|(name, _)| name.as_str()).collect();
             format!("- zero: {}", names.join(", "))
         });
-        Section {
-            title: format!("<code>{corpus}</code> · {} runs", run.result.samples.len()),
+        Ok(Section {
+            title: format!(
+                "<code>{}</code> · {} runs",
+                run.stage.name(),
+                run.result.samples.len()
+            ),
             table: markdown_table(&["Metric", "median"], rows),
             notes: zero_note.into_iter().collect(),
-        }
+        })
     });
-    render(None, sections, vec![], &[NOISE_LEGEND])
+    let sections = sections.collect::<eyre::Result<Vec<_>>>()?;
+    Ok(render(None, sections, vec![], &[NOISE_LEGEND]))
 }
 
-pub fn render_comparison(
-    comparison: &BenchComparison,
-    definitions: &MetricDefinitions,
-    labels: [&str; 2],
-) -> String {
+pub fn render_comparison(comparison: &BenchComparison, labels: [&str; 2]) -> eyre::Result<String> {
     let (first, second) = (&comparison.first, &comparison.second);
     let [first_label, second_label] = labels;
     let header = format!(
@@ -64,16 +65,18 @@ pub fn render_comparison(
     let mut sections = vec![];
     let mut only_in_first = BTreeMap::new();
     let mut only_in_second = BTreeMap::new();
+    let mut only_in = vec![];
     for stage in &comparison.stages {
         match stage {
             StageComparison::Compared {
-                stage: BenchStage::Synthetic { corpus, .. },
+                stage,
                 first_repetitions,
                 second_repetitions,
                 first_command,
                 second_command,
                 metrics,
             } => {
+                let definitions = stage.metric_definitions()?;
                 let rows = metrics.iter().filter_map(|(name, metric)| match metric {
                     MetricComparison::Compared { first, second } => Some(vec![
                         name.clone(),
@@ -87,12 +90,13 @@ pub fn render_comparison(
                     (first_command != second_command).then(|| "- node command differs".to_string());
                 sections.push(Section {
                     title: format!(
-                        "<code>{corpus}</code> · {first_repetitions} vs {second_repetitions} runs"
+                        "<code>{}</code> · {first_repetitions} vs {second_repetitions} runs",
+                        stage.name()
                     ),
                     table: markdown_table(&["Metric", first_label, second_label, "delta"], rows),
                     notes: command_note
                         .into_iter()
-                        .chain(metric_notes(metrics, definitions, labels))
+                        .chain(metric_notes(metrics, &definitions, labels))
                         .collect(),
                 });
             }
@@ -106,6 +110,12 @@ pub fn render_comparison(
             } => {
                 only_in_second.insert(corpus, digest);
             }
+            StageComparison::OnlyInFirst { stage } => {
+                only_in.push(format!("- `{}` only in {first_label}", stage.name()));
+            }
+            StageComparison::OnlyInSecond { stage } => {
+                only_in.push(format!("- `{}` only in {second_label}", stage.name()));
+            }
         }
     }
     let mut trailer = vec![];
@@ -113,12 +123,13 @@ pub fn render_comparison(
         trailer.push("No stage in common, nothing compared.".into());
     }
     trailer.extend(stage_notes(only_in_first, only_in_second, labels));
+    trailer.extend(only_in);
     let legend: &[&str] = if sections.is_empty() {
         &[]
     } else {
         &[NOISE_LEGEND, MARKS_LEGEND]
     };
-    render(Some(header), sections, trailer, legend)
+    Ok(render(Some(header), sections, trailer, legend))
 }
 
 fn render(
@@ -279,7 +290,6 @@ fn format_compact(value: f64, unit: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{from_value, json};
 
     use super::*;
     use crate::{
@@ -334,11 +344,6 @@ mod tests {
 
     #[test]
     fn notes_and_command_diff() {
-        let definitions: MetricDefinitions = from_value(json!({
-            "threshold": 0.1,
-            "metrics": [{ "kind": "series", "name": "cpu", "unit": "s" }]
-        }))
-        .unwrap();
         let provenance = |commit: &str| Provenance {
             commit: commit.into(),
             setup: "local".into(),
@@ -360,7 +365,7 @@ mod tests {
                     second_command: "arb-reth node --flag".into(),
                     metrics: BTreeMap::from([
                         (
-                            "cpu".to_string(),
+                            "reth_process_cpu_seconds_total".to_string(),
                             MetricComparison::OnlyInFirst {
                                 statistic: statistic(2.0, 0.0),
                             },
@@ -385,11 +390,11 @@ mod tests {
                 },
             ],
         };
-        let report = render_comparison(&comparison, &definitions, ["baseline", "current"]);
+        let report = render_comparison(&comparison, ["baseline", "current"]).unwrap();
         for line in [
             "baseline `aaaaaaaaaa` 2026-11-03 · current `bbbbbbbbbb` 2026-11-03 · setup `local`",
             "<summary><code>synthetic/x/short</code> · 3 vs 1 runs</summary>",
-            "- node command differs\n- `cpu` only in baseline: 2.00 s\n- `rss` missing in some runs: baseline 1, current 3",
+            "- node command differs\n- `reth_process_cpu_seconds_total` only in baseline: 2.00 s\n- `rss` missing in some runs: baseline 1, current 3",
             "- `synthetic/y/short` inputs changed: `keccak256:1` vs `keccak256:2`\n- `synthetic/z/short` only in baseline",
             MARKS_LEGEND,
         ] {
@@ -411,9 +416,7 @@ mod tests {
             ]),
         };
         let record = BenchRecord::new("aaaaaaaaaaaa".into(), "local".into(), vec![run]);
-        let definitions: MetricDefinitions =
-            from_value(json!({ "threshold": 0.1, "metrics": [] })).unwrap();
-        let report = render_record(&record, &definitions);
+        let report = render_record(&record).unwrap();
         for line in [
             "<summary><code>synthetic/x/short</code> · 2 runs</summary>",
             "| gas ",
@@ -424,6 +427,32 @@ mod tests {
             assert!(report.contains(line), "missing {line:?} in:\n{report}");
         }
         assert!(!report.contains("| stall"), "{report}");
+    }
+
+    #[test]
+    fn historical_replay_stage_only_in_one_record() {
+        let provenance = Provenance {
+            commit: "a".into(),
+            setup: "local".into(),
+            date: "2026-11-06".into(),
+        };
+        let comparison = BenchComparison {
+            first: provenance.clone(),
+            second: provenance,
+            stages: vec![StageComparison::OnlyInFirst {
+                stage: BenchStage::HistoricalReplay {
+                    chain: "robinhood-mainnet".into(),
+                    from: 8_000_000,
+                    count: 100_000,
+                },
+            }],
+        };
+        let report = render_comparison(&comparison, ["baseline", "current"]).unwrap();
+        assert!(
+            report.contains("- `robinhood-mainnet 8000001..8100000` only in baseline"),
+            "{report}"
+        );
+        assert!(!report.contains("inputs changed"), "{report}");
     }
 
     #[test]
@@ -446,9 +475,7 @@ mod tests {
                 },
             }],
         };
-        let definitions: MetricDefinitions =
-            from_value(json!({ "threshold": 0.1, "metrics": [] })).unwrap();
-        let report = render_comparison(&comparison, &definitions, ["baseline", "current"]);
+        let report = render_comparison(&comparison, ["baseline", "current"]).unwrap();
         assert!(
             report.contains("No stage in common, nothing compared."),
             "{report}"

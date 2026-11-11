@@ -109,13 +109,13 @@ fn seed_prestate(state: &mut State<EmptyDb>, snapshot: &BTreeMap<String, Account
         if let Some(code) = acct.code.as_deref() {
             let bytes = parse_hex_bytes(code);
             if !bytes.is_empty() {
-                set_account_code(state, addr, Bytes::from(bytes));
+                set_account_code(state, addr, Bytes::from(bytes)).expect("set account code");
             }
         }
         if let Some(nonce) = acct.nonce
             && nonce > 0
         {
-            set_account_nonce(state, addr, nonce);
+            set_account_nonce(state, addr, nonce).expect("set account nonce");
         }
         for (slot, value) in &acct.storage {
             write_storage_at(state, addr, parse_hex_u256(slot), parse_hex_u256(value))

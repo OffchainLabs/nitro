@@ -189,10 +189,10 @@ fn read_balance(state: &mut State<EmptyDb>, a: Address) -> U256 {
 
 fn seed_stylus_contracts(state: &mut State<EmptyDb>) {
     let program_code = decode_hex_fixture(PROGRAM_HEX);
-    set_account_code(state, PROGRAM, Bytes::from(program_code.clone()));
+    set_account_code(state, PROGRAM, Bytes::from(program_code.clone())).expect("set account code");
     activate_and_seed_program(state, &program_code, 3);
     let caller_code = decode_hex_fixture(CALLER_HEX);
-    set_account_code(state, CALLER, Bytes::from(caller_code.clone()));
+    set_account_code(state, CALLER, Bytes::from(caller_code.clone())).expect("set account code");
     activate_and_seed_program(state, &caller_code, 3);
     deploy_contract(
         state,

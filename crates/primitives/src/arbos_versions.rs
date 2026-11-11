@@ -10,6 +10,14 @@ pub const HISTORY_STORAGE_CODE_ARBITRUM: Bytes = bytes!(
     "3373fffffffffffffffffffffffffffffffffffffffe1460605760203603605c575f3563a3b1b31d5f5260205f6004601c60645afa15605c575f51600181038211605c57816205ffd0910311605c576205ffd09006545f5260205ff35b5f5ffd5b5f356205ffd0600163a3b1b31d5f5260205f6004601c60645afa15605c575f5103065500"
 );
 
+/// EIP-7997 deterministic CREATE2 factory.
+pub const DETERMINISTIC_FACTORY_ADDRESS: Address =
+    address!("4e59b44847b379578588920cA78FbF26c0B4956C");
+
+pub const DETERMINISTIC_FACTORY_CODE: Bytes = bytes!(
+    "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3"
+);
+
 /// Precompile addresses and the ArbOS version that introduced them.
 ///
 /// During version upgrades, newly introduced precompiles get their code

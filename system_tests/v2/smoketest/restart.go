@@ -9,7 +9,6 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/node"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
@@ -102,9 +101,7 @@ func testRunRestartFollower(env *systest.Env) {
 func testRunRestartWithExecConfig(env *systest.Env) {
 	env.L2.Info.GenerateAccount("User2")
 
-	env.L2.Restart(systest.RestartWithExecConfig(func(c *gethexec.Config) {
-		c.RPC.RPCTxFeeCap = 1e-12
-	}))
+	env.L2.Restart(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.RPC.RPCTxFeeCap = 1e-12 })
 
 	tx := env.L2.Info.PrepareTx("Owner", "User2", env.L2.Info.TransferGas, big.NewInt(1e12), nil)
 	env.ErrorContains(env.L2.Client.SendTransaction(env.Ctx, tx), "exceeds the configured cap")
