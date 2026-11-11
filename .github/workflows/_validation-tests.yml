@@ -53,6 +53,12 @@ jobs:
           JIT_HASH=$(grep -oP 'hash \K(0x)?[a-f0-9]+' /tmp/jit_output.txt)
           echo "jit_hash=$JIT_HASH" >> $GITHUB_OUTPUT
 
+      - name: Run arbitrator prover with nitro-reth's replay on block input json
+        run: |
+          target/bin/prover target/machines/reth/machine.v2.wavm.br -b \
+            --json-inputs="${{ env.INPUT_FILE }}" | tee /tmp/reth_prover_output.txt
+          grep -q "Computed state matches the expected one" /tmp/reth_prover_output.txt
+
       - name: Run jit with nitro-reth's replay on block input json
         run: |
           target/bin/jit --machine-dir target/machines/reth --require-success --debug \
