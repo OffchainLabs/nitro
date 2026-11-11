@@ -724,7 +724,7 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 
 // PublishTransaction forwards while on standby. Returning never withdraws the queued tx. A sync
 // submitter gets code 4 when params.Timeout ends; any submitter gets the bare deadline when the
-// queue drops the tx. The sender and nonce stay claimed until the queued item returns.
+// queue drops the tx. The tx stays pending until its queued item returns.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -735,7 +735,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 
 	config := s.config()
-	releaseNonce, err := s.claimSenderAndNonce(config, tx)
+	releaseNonce, err := s.admitPending(config, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -789,7 +789,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 }
 
-func (s *Sequencer) claimSenderAndNonce(config *SequencerConfig, tx *types.Transaction) (func(), error) {
+func (s *Sequencer) admitPending(config *SequencerConfig, tx *types.Transaction) (func(), error) {
 	if !config.RejectNoopReplacements {
 		return func() {}, nil
 	}
