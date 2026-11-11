@@ -19,6 +19,7 @@ use arbutil::{
         EvmData,
         api::{Gas, Ink, VecReader},
         req::EvmApiRequestor,
+        user::UserOutcomeKind,
     },
 };
 use caller_env::GuestPtr;
@@ -175,6 +176,10 @@ hostios! {
 
 fn exit_early(mut env: WasmEnvMut, status: u32) -> MaybeEscape {
     hostio!(env, exit_early(status))?;
+    env.data_mut().early_exit = Some(match status {
+        0 => UserOutcomeKind::Success,
+        _ => UserOutcomeKind::Revert,
+    });
     Err(Escape::Exit(status))
 }
 

@@ -7,7 +7,7 @@ use std::ops::{Deref, DerefMut};
 
 use arbutil::{
     benchmark::Benchmark,
-    evm::{EvmData, api::VecReader, req::EvmApiRequestor},
+    evm::{EvmData, api::VecReader, req::EvmApiRequestor, user::UserOutcomeKind},
 };
 use prover::programs::{
     config::{CompileConfig, PricingParams, StylusConfig},
@@ -29,6 +29,7 @@ pub struct StylusEnv {
     /// `None` until the coroutine's first resume creates the yielder it suspends through.
     pub evm_api: Option<EvmApiRequestor<VecReader, ReplayRequestor>>,
     pub benchmark: Benchmark,
+    pub early_exit: Option<UserOutcomeKind>,
 }
 
 impl StylusEnv {
@@ -48,6 +49,7 @@ impl StylusEnv {
             evm_api: None,
             evm_data,
             benchmark: Benchmark::default(),
+            early_exit: None,
         }
     }
 }
