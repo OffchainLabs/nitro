@@ -93,13 +93,13 @@ fn seed_prestate(state: &mut State<EmptyDb>, snap: &BTreeMap<String, AccountSnap
         if let Some(c) = acct.code.as_deref() {
             let by = hb(c);
             if !by.is_empty() {
-                set_account_code(state, ad, Bytes::from(by));
+                set_account_code(state, ad, Bytes::from(by)).expect("set account code");
             }
         }
         if let Some(n) = acct.nonce
             && n > 0
         {
-            set_account_nonce(state, ad, n);
+            set_account_nonce(state, ad, n).expect("set account nonce");
         }
         for (slot, val) in &acct.storage {
             write_storage_at(state, ad, hu(slot), hu(val)).unwrap();

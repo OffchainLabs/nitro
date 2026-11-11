@@ -1,11 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, Bytes, U256};
 use arb_storage_errors::{DatabaseError, StorageError};
-use revm::Database;
+use revm::{Database, database::State};
 
 use crate::{
-    state_ops::{read_storage_at, write_storage_at},
+    state_ops::{
+        db_read_error, read_storage_at, set_account_code, set_account_nonce, write_storage_at,
+    },
     storage::Storage,
 };
 
@@ -54,7 +56,7 @@ pub trait SystemStateBackend {
     fn sload_system(&mut self, account: Address, slot: U256) -> Result<U256, Self::Error>;
 }
 
-impl<D: Database> StorageBackend for revm::database::State<D> {
+impl<D: Database> StorageBackend for State<D> {
     fn sload(&mut self, account: Address, slot: U256) -> Result<U256, StorageError> {
         read_storage_at(self, account, slot)
     }
@@ -64,11 +66,34 @@ impl<D: Database> StorageBackend for revm::database::State<D> {
     }
 }
 
-impl<D: Database> SystemStateBackend for revm::database::State<D> {
+impl<D: Database> SystemStateBackend for State<D> {
     type Error = StorageError;
 
     fn sload_system(&mut self, account: Address, slot: U256) -> Result<U256, Self::Error> {
         read_storage_at(self, account, slot)
+    }
+}
+
+/// Account reads and writes that ArbOS upgrades make outside storage, such as deploying system
+/// contracts.
+pub trait AccountBackend {
+    fn has_code(&mut self, address: Address) -> Result<bool, StorageError>;
+    fn set_code(&mut self, address: Address, code: Bytes) -> Result<(), StorageError>;
+    fn set_nonce(&mut self, address: Address, nonce: u64) -> Result<(), StorageError>;
+}
+
+impl<D: Database> AccountBackend for State<D> {
+    fn has_code(&mut self, address: Address) -> Result<bool, StorageError> {
+        let account = Database::basic(self, address).map_err(db_read_error)?;
+        Ok(account.is_some_and(|info| !info.is_empty_code_hash()))
+    }
+
+    fn set_code(&mut self, address: Address, code: Bytes) -> Result<(), StorageError> {
+        set_account_code(self, address, code)
+    }
+
+    fn set_nonce(&mut self, address: Address, nonce: u64) -> Result<(), StorageError> {
+        set_account_nonce(self, address, nonce)
     }
 }
 
@@ -122,5 +147,89 @@ impl<D: Database> SystemStateBackend for Storage<'_, D> {
         // SAFETY: see `Storage` struct-level invariant.
         let state = unsafe { self.state_mut() };
         read_storage_at(state, account, slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt;
+
+    use alloy_primitives::{B256, keccak256};
+    use revm::database::{CacheDB, EmptyDB};
+    use revm_database_interface::DBErrorMarker;
+    use revm_state::{AccountInfo, Bytecode};
+
+    use super::*;
+
+    const FACTORY: Address = Address::repeat_byte(0x4e);
+
+    #[derive(Debug)]
+    struct ReadError;
+
+    impl fmt::Display for ReadError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("account read failed")
+        }
+    }
+
+    impl std::error::Error for ReadError {}
+    impl DBErrorMarker for ReadError {}
+
+    struct FailingDb;
+
+    impl Database for FailingDb {
+        type Error = ReadError;
+
+        fn basic(&mut self, _address: Address) -> Result<Option<AccountInfo>, Self::Error> {
+            Err(ReadError)
+        }
+
+        fn code_by_hash(&mut self, _code_hash: B256) -> Result<Bytecode, Self::Error> {
+            Err(ReadError)
+        }
+
+        fn storage(&mut self, _address: Address, _index: U256) -> Result<U256, Self::Error> {
+            Err(ReadError)
+        }
+
+        fn block_hash(&mut self, _number: u64) -> Result<B256, Self::Error> {
+            Err(ReadError)
+        }
+    }
+
+    #[test]
+    fn has_code_reads_code_from_the_database() {
+        let code = Bytes::from_static(&[0x60, 0x00, 0x60, 0x00, 0xf3]);
+        let mut database = CacheDB::new(EmptyDB::default());
+        database.insert_account_info(
+            FACTORY,
+            AccountInfo {
+                nonce: 7,
+                code_hash: keccak256(&code),
+                code: Some(Bytecode::new_raw(code)),
+                ..Default::default()
+            },
+        );
+        let mut state = State::builder().with_database(database).build();
+
+        assert!(state.has_code(FACTORY).expect("read factory"));
+        assert!(
+            !state
+                .has_code(Address::repeat_byte(0x01))
+                .expect("read missing account")
+        );
+    }
+
+    #[test]
+    fn account_backend_reports_database_errors() {
+        let mut state = State::builder().with_database(FailingDb).build();
+
+        assert!(state.has_code(FACTORY).is_err());
+        assert!(state.set_nonce(FACTORY, 1).is_err());
+        assert!(
+            state
+                .set_code(FACTORY, Bytes::from_static(&[0x00]))
+                .is_err()
+        );
     }
 }

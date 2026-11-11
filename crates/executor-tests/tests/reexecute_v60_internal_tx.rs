@@ -92,8 +92,9 @@ fn reexecute_v60_start_block_persists_writes_to_bundle() {
         harness.state(),
         HISTORY_STORAGE_ADDRESS,
         HISTORY_STORAGE_CODE_ARBITRUM.clone(),
-    );
-    set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1);
+    )
+    .expect("set account code");
+    set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1).expect("set account nonce");
     write_storage_at(
         harness.state(),
         ARBOS_STATE_ADDRESS,

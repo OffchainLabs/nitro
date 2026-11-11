@@ -125,13 +125,13 @@ fn seed_prestate(state: &mut State<EmptyDb>, snapshot: &BTreeMap<String, Account
         if let Some(code) = acct.code.as_deref() {
             let bytes = parse_hex_bytes(code);
             if !bytes.is_empty() {
-                set_account_code(state, addr, Bytes::from(bytes));
+                set_account_code(state, addr, Bytes::from(bytes)).expect("set account code");
             }
         }
         if let Some(nonce) = acct.nonce
             && nonce > 0
         {
-            set_account_nonce(state, addr, nonce);
+            set_account_nonce(state, addr, nonce).expect("set account nonce");
         }
         for (slot, value) in &acct.storage {
             let slot_u = parse_hex_u256(slot);
@@ -239,8 +239,10 @@ fn v60_user_call_matches_canonical_post_state() {
         harness.state(),
         HISTORY_STORAGE_ADDRESS,
         HISTORY_STORAGE_CODE_ARBITRUM.clone(),
-    );
-    arb_storage::set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1);
+    )
+    .expect("set account code");
+    arb_storage::set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1)
+        .expect("set account nonce");
 
     let prestate: BTreeMap<String, AccountSnapshot> =
         serde_json::from_str(PRESTATE_JSON).expect("parse block-start prestate JSON");
