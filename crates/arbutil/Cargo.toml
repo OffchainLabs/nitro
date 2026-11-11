@@ -1,5 +1,5 @@
 [package]
-name = "arbutil"
+name = "arb-util"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -9,6 +9,9 @@ publish.workspace = true
 repository.workspace = true
 # SP1 builds this crate with its Rust 1.93 toolchain.
 rust-version = "1.93"
+
+[lib]
+name = "arbutil"
 
 [dependencies]
 digest = { workspace = true }

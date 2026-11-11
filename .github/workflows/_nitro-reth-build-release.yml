@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --quiet --no-tags --depth=1 origin "$GITHUB_SHA"
-          inputs_hash=$(git rev-parse HEAD:nitro-reth HEAD:crates HEAD:brotli HEAD:contracts \
+          inputs_hash=$(git rev-parse HEAD:bin HEAD:crates HEAD:genesis HEAD:brotli HEAD:contracts \
             HEAD:contracts-local/src/precompiles HEAD:cmd/chaininfo/arbitrum_chain_info.json \
             HEAD:Cargo.toml HEAD:Cargo.lock HEAD:.cargo HEAD:rust-toolchain.toml \
             HEAD:scripts/build-brotli.sh HEAD:.github/actions/nitro-reth-setup \
@@ -76,14 +76,8 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          # A base branch from before the workspace merge builds nitro-reth as its own workspace.
-          # Remove this once master has the merged workspace.
-          if [[ -f nitro-reth/Cargo.toml ]]; then
-            export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
-            cd nitro-reth
-          fi
           if [[ "${{ inputs.workspace }}" == "true" ]]; then
-            cargo build --locked --release -p 'arb-*' -p 'arbos*' -p 'mel-*'
+            cargo build --locked --release --workspace
           else
             cargo build --locked --release -p arb-reth --bin arb-reth
             if [[ "${{ inputs.include-bench-driver }}" == "true" ]]; then

@@ -57,7 +57,7 @@ jobs:
             --bootstrap-iters 10000 \
             --baseline-bin "$PWD/target/release-baseline/arb-reth" \
             --feature-bin "$PWD/target/release-feature/arb-reth" \
-            --genesis "$PWD/nitro-reth/genesis/arbitrum-sepolia.json" \
+            --genesis "$PWD/genesis/arbitrum-sepolia.json" \
             --out target/bench/abba \
             --markdown-out target/bench/abba/summary.md
       - name: Surface regression verdict as a warning

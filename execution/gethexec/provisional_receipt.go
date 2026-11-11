@@ -1,0 +1,82 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+package gethexec
+
+import (
+	"bytes"
+	"math/big"
+	"slices"
+
+	"github.com/ethereum/go-ethereum/arbitrum_types"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
+
+	"github.com/offchainlabs/nitro/arbos"
+)
+
+// The result has a zero blockHash and "provisional": true, and shares no memory with exec.
+func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.TxReceipt {
+	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
+	from, _ := types.Sender(signer, tx)
+	txIndex := hexutil.Uint64(receipt.TransactionIndex)
+
+	logs := make([]map[string]interface{}, 0, len(receipt.Logs))
+	for _, l := range receipt.Logs {
+		if l == nil {
+			continue
+		}
+		logs = append(logs, map[string]interface{}{
+			"address":          l.Address,
+			"topics":           slices.Clone(l.Topics),
+			"data":             hexutil.Bytes(bytes.Clone(l.Data)),
+			"blockHash":        common.Hash{},
+			"blockNumber":      hexutil.Uint64(l.BlockNumber),
+			"blockTimestamp":   hexutil.Uint64(l.BlockTimestamp),
+			"transactionHash":  tx.Hash(),
+			"transactionIndex": txIndex,
+			"logIndex":         hexutil.Uint64(l.Index),
+			"removed":          false,
+		})
+	}
+
+	fields := arbitrum_types.TxReceipt{
+		"provisional":       true,
+		"blockHash":         common.Hash{},
+		"blockNumber":       hexutil.Uint64(header.Number.Uint64()),
+		"transactionHash":   tx.Hash(),
+		"transactionIndex":  txIndex,
+		"from":              from,
+		"to":                tx.To(),
+		"gasUsed":           hexutil.Uint64(receipt.GasUsed),
+		"cumulativeGasUsed": hexutil.Uint64(receipt.CumulativeGasUsed),
+		"contractAddress":   nil,
+		"logs":              logs,
+		"logsBloom":         receipt.Bloom,
+		"type":              hexutil.Uint(tx.Type()),
+		"effectiveGasPrice": (*hexutil.Big)(cloneBig(receipt.EffectiveGasPrice)),
+		"gasUsedForL1":      hexutil.Uint64(receipt.GasUsedForL1),
+		"l1BlockNumber":     hexutil.Uint64(exec.L1BlockNumber),
+		"timeboosted":       exec.Timeboosted,
+	}
+	if len(receipt.PostState) > 0 && tx.Type() != types.ArbitrumLegacyTxType {
+		fields["root"] = hexutil.Bytes(bytes.Clone(receipt.PostState))
+	} else {
+		fields["status"] = hexutil.Uint(receipt.Status)
+	}
+	if receipt.ContractAddress != (common.Address{}) {
+		fields["contractAddress"] = receipt.ContractAddress
+	}
+	if pgaRound != 0 {
+		fields["pgaRound"] = hexutil.Uint64(pgaRound)
+	}
+	return fields
+}
+
+func cloneBig(b *big.Int) *big.Int {
+	if b == nil {
+		return nil
+	}
+	return new(big.Int).Set(b)
+}

@@ -41,13 +41,13 @@ tracing = { version = "0.1.44" }
 wasm-encoder = { version = "0.245.0" }
 wasmparser = { version = "0.245.0" }
 
-arbutil = { path = "../arbutil" }
-caller-env = { path = "../caller-env", default-features = false }
-prover = { path = "../prover", default-features = false }
+arbutil = { package = "arb-util", path = "../arbutil" }
+caller-env = { package = "arb-caller-env", path = "../caller-env", default-features = false }
+prover = { package = "arb-prover", path = "../prover", default-features = false }
 replay-io = { path = "replay-io" }
-validation = { path = "../validation", default-features = false }
+validation = { package = "arb-validation", path = "../validation", default-features = false }
 stylus-compiler-program = { path = "stylus-compiler-program" }
-user-host-trait = { path = "../wasm-libraries/user-host-trait" }
+user-host-trait = { package = "arb-user-host-trait", path = "../wasm-libraries/user-host-trait" }
 
 # wasmer
 wasmer = { path = "../tools/wasmer/lib/api" }

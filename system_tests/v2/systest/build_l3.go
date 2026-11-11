@@ -18,7 +18,7 @@ const l3ChainID = 333333
 func buildL3(r *buildRun) {
 	t, ctx, env := r.t, r.ctx, r.e
 	t.Helper()
-	spec := env.Spec
+	spec := env.spec
 
 	env.L2.parentOfL3 = true
 	fundL3ParentAccounts(env.L2)
@@ -42,11 +42,11 @@ func buildL3(r *buildRun) {
 		ChainHandle: ChainHandle{Info: l3Info, e: env, name: "l3"},
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: chainConfig,
-			initData: l3Info.ArbInitData, initMsg: initMsg, l1Client: parentClient, addresses: cfg.Rollup,
+			chainCfg: chainConfig, initData: l3Info.ArbInitData, initMsg: initMsg, l1Client: parentClient,
 			posterTxOpts: seqTxOpts, dataSigner: dataSigner, wasmRoot: wasmModuleRoot,
 		},
 	}
+	h.boot.setConfig(cfg)
 	bootNode(h)
 	env.L3 = h
 	r.onStop(h.stopNode)

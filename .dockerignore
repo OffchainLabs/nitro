@@ -23,13 +23,10 @@ brotli/buildfiles/**/*
 
 # these are used by environment outside the docker:
 nitro-testnode/**/*
-nitro-reth/arbitrum-reth-data/
-nitro-reth/nitro-data/
-nitro-reth/arbreth-data/
-nitro-reth/.env
-nitro-reth/.env.*
-nitro-reth/.idea/
-nitro-reth/.claude/
+docs/nitro-reth/arbitrum-reth-data/
+docs/nitro-reth/nitro-data/
+docs/nitro-reth/arbreth-data/
+docs/nitro-reth/.env
 
 # Arbitrator ignores
 crates/tools/module_roots
@@ -41,7 +38,6 @@ crates/stylus/tests/target/
 crates/wasm-testsuite/target/
 crates/wasm-libraries/target/
 crates/tools/wasmer/target/
-nitro-reth/**/target/
 crates/tools/wasm-tools/
 crates/tools/pricers/
 crates/tools/module_roots/

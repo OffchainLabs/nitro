@@ -1,0 +1,9 @@
+# Docs build output
+docs/dist/
+node_modules/
+
+# Docker Compose settings and data volumes
+.env
+arbitrum-reth-data/
+nitro-data/
+arbreth-data/

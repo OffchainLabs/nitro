@@ -352,11 +352,18 @@ func (o orderingStrategy) String() string {
 	}
 }
 
+// submissionResult is the answer to a submission: the execution answer of a
+// ProvisionalReceiptAtExecution submission, or the terminal result of any submission.
+type submissionResult struct {
+	Receipt arbitrum_types.TxReceipt
+	Err     error
+}
+
 type txQueueItem struct {
 	tx                  *types.Transaction
 	txSize              int // size in bytes of the marshalled transaction
-	options             *arbitrum_types.ConditionalOptions
-	resultChan          chan<- error
+	params              arbitrum_types.PublishTxnRequestParams
+	resultChan          chan<- submissionResult
 	returnedResult      *atomic.Bool
 	ctx                 context.Context
 	firstAppearance     time.Time
@@ -373,18 +380,19 @@ func newBaseTxQueueItem(tx *types.Transaction) txQueueItem {
 		tx:             tx,
 		PGAState:       &pga.PGAState{},
 		returnedResult: &atomic.Bool{},
+		resultChan:     make(chan submissionResult, 2),
 	}
 }
 
 func newTxQueueItem(
 	ctx context.Context,
 	tx *types.Transaction,
-	options *arbitrum_types.ConditionalOptions,
-	resultChan chan<- error,
+	params arbitrum_types.PublishTxnRequestParams,
+	resultChan chan<- submissionResult,
 ) txQueueItem {
 	item := newBaseTxQueueItem(tx)
 	item.txSize = int(tx.Size()) // #nosec G115
-	item.options = options
+	item.params = params
 	item.resultChan = resultChan
 	item.ctx = ctx
 	item.firstAppearance = time.Now()
@@ -395,12 +403,12 @@ func newTxQueueItem(
 func newRegularTxQueueItem(
 	ctx context.Context,
 	tx *types.Transaction,
-	options *arbitrum_types.ConditionalOptions,
-	resultChan chan<- error,
+	params arbitrum_types.PublishTxnRequestParams,
+	resultChan chan<- submissionResult,
 	isTimeboosted bool,
 	blockStamp uint64,
 ) txQueueItem {
-	item := newTxQueueItem(ctx, tx, options, resultChan)
+	item := newTxQueueItem(ctx, tx, params, resultChan)
 	item.isTimeboosted = isTimeboosted
 	item.blockStamp = blockStamp
 	return item
@@ -410,11 +418,30 @@ func newRegularTxQueueItem(
 // Nothing reads its result, so it gets a throwaway buffered channel, and no submitter can
 // abandon it, so its ctx is context.Background.
 func newAuctionResolutionTxQueueItem(tx *types.Transaction) txQueueItem {
-	item := newTxQueueItem(context.Background(), tx, nil, make(chan error, 1))
+	item := newTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, make(chan submissionResult, 2))
 	item.isAuctionResolution = true
 	return item
 }
 
+// send never blocks: it drops res when the channel is full. The channel needs capacity two, for
+// an execution answer and the terminal result.
+func (i *txQueueItem) send(res submissionResult) {
+	select {
+	case i.resultChan <- res:
+	default:
+	}
+}
+
+// answer is dropped once the terminal result has closed the channel.
+func (i *txQueueItem) answer(res submissionResult) {
+	if i.returnedResult.Load() {
+		return
+	}
+	i.send(res)
+}
+
+// returnResultMaybeLog reports the terminal result once; a second call is a bug, logged when
+// outputLog is set.
 func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	if i.returnedResult.Swap(true) {
 		if outputLog {
@@ -427,7 +454,7 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	} else if errors.Is(err, context.Canceled) {
 		txDroppedCanceledCounter.Inc(1)
 	}
-	i.resultChan <- err
+	i.send(submissionResult{Err: err})
 	close(i.resultChan)
 }
 
@@ -695,12 +722,15 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
-	forwarder := s.getForwarder()
-	if forwarder != nil {
-		err := forwarder.PublishTransaction(parentCtx, tx, options)
+// PublishTransaction forwards while on standby. Returning never withdraws the queued tx. A sync
+// submitter gets code 4 when params.Timeout ends; any submitter gets the bare deadline when the
+// queue drops the tx.
+func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
+	if forwarder := s.getForwarder(); forwarder != nil {
+		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
+		// ErrNoSequencer means the tx was not sent, so it may be queued here.
 		if !errors.Is(err, ErrNoSequencer) {
-			return err
+			return receipt, err
 		}
 	}
 
@@ -708,60 +738,59 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	if config.RejectNoopReplacements {
 		sender, err := types.Sender(s.currentSigner(), tx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		release, err := s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
 		if err != nil {
-			return err
+			return nil, err
 		}
-		// Keep this defer above the cancelFunc defer. The item ctx must be canceled before the
-		// nonce is released, or a new submission can be admitted while the drain still sees
-		// the old copy as live.
+		// Released when this call returns, while the queued item may still be live: a
+		// resubmission of the same nonce is then admitted next to it.
 		defer release()
 	}
 
 	queueTimeout := config.QueueTimeout
-	queueCtx, cancelFunc := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout+config.Timeboost.ExpressLaneAdvantage) // Include timeboost delay in ctx timeout
-	defer cancelFunc()
+	// Must not derive from parentCtx: the item outlives this call and ends at its own deadline.
+	queueItemCtx, _ := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage) //nolint:govet // lostcancel: the item ends at its own deadline
 
-	resultChan := make(chan error, 1)
-	err := s.publishTransactionToQueue(queueCtx, tx, options, resultChan, false /* delay tx if express lane is active */)
+	resultChan := make(chan submissionResult, 2)
+	err := s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	now := time.Now()
 	// Just to be safe, make sure we don't run over twice the queue timeout
-	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout*2)
+	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout*2)
 	defer cancel()
+	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(context.Background(), params.Timeout)
+	defer cancelWait()
 
 	select {
-	case res := <-resultChan:
-		return res
+	case res, ok := <-resultChan:
+		if !ok {
+			log.Error("transaction's result channel closed without an answer", "txHash", tx.Hash())
+			return nil, sequencerInternalError
+		}
+		if res.Err != nil || !params.WaitMode.ReturnsReceipt() {
+			return nil, res.Err
+		}
+		if res.Receipt == nil {
+			log.Error("transaction completed without an execution answer for its sync submitter", "txHash", tx.Hash())
+			return nil, sequencerInternalError
+		}
+		return res.Receipt, nil
+	case <-waitCtx.Done():
+		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
+	case <-parentCtx.Done():
+		return nil, parentCtx.Err()
 	case <-abortCtx.Done():
-		// We use abortCtx here and not queueCtx, because the QueueTimeout only applies to the background queue.
+		// We use abortCtx here and not queueItemCtx, because the QueueTimeout only applies to the background queue.
 		// We want to give the background queue as much time as possible to make a response.
 		err := abortCtx.Err()
-		if parentCtx.Err() == nil {
-			// If we've hit the abort deadline (as opposed to parentCtx being canceled), something went wrong.
-			log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
-		}
-		return err
+		log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
+		return nil, err
 	}
-}
-
-// PublishTransactionWithReceipt forwards while this sequencer is on standby. The active sequencer
-// sequences the tx as PublishTransaction does and returns (nil, nil), so geth waits for its block
-// locally; it returns the receipt itself from NIT-6062.
-func (s *Sequencer) PublishTransactionWithReceipt(ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (map[string]interface{}, error) {
-	if forwarder := s.getForwarder(); forwarder != nil {
-		receipt, err := forwarder.PublishTransactionWithReceipt(ctx, tx, params)
-		// ErrNoSequencer: the forwarder was disabled before sending, so the tx is not sent yet.
-		if !errors.Is(err, ErrNoSequencer) {
-			return receipt, err
-		}
-	}
-	return nil, s.PublishTransaction(ctx, tx, nil)
 }
 
 func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {
@@ -837,9 +866,11 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 	return s.expressLaneService.SequenceExpressLaneSubmission(msg)
 }
 
+// PublishTimeboostedTransaction returns once tx is queued. queueCtx bounds the queued tx's life.
 func (s *Sequencer) PublishTimeboostedTransaction(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
-	resultChan := make(chan error, 1)
-	return s.publishTransactionToQueue(queueCtx, tx, options, resultChan, true)
+	resultChan := make(chan submissionResult, 2)
+	params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted, Conditional: options}
+	return s.publishTransactionToQueue(queueCtx, tx, params, resultChan, true)
 }
 
 // Must build the same signer as TxPreChecker.PublishTransaction.
@@ -855,7 +886,7 @@ func (s *Sequencer) nextBlockSigner(latestHeader *types.Header) types.Signer {
 	return types.MakeSigner(s.execEngine.bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
 }
 
-func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, resultChan chan error, isExpressLaneController bool) error {
+func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- submissionResult, isExpressLaneController bool) error {
 	config := s.config()
 	// Only try to acquire Rlock and check for hard threshold if l1reader is not nil
 	// And hard threshold was enabled, this prevents spamming of read locks when not needed
@@ -901,7 +932,7 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 	if s.Stopped() {
 		return ErrNoSequencer
 	}
-	queueItem := newRegularTxQueueItem(queueCtx, tx, options, resultChan, isExpressLaneController, blockStamp)
+	queueItem := newRegularTxQueueItem(queueCtx, tx, params, resultChan, isExpressLaneController, blockStamp)
 	select {
 	case s.txQueue <- queueItem:
 	case <-queueCtx.Done():
@@ -1095,6 +1126,24 @@ func (queueFullError) ErrorCode() int { return queueFullErrorCode }
 
 var ErrQueueFull error = queueFullError{}
 
+// txSyncTimeoutErrorCode is the EIP-7966 timeout code; its error data carries the tx hash.
+const txSyncTimeoutErrorCode = 4
+
+// txSyncTimeoutError must reach the RPC server unwrapped: it reads the code and data through
+// type assertions, not errors.As.
+type txSyncTimeoutError struct {
+	timeout time.Duration
+	hash    common.Hash
+}
+
+func (e txSyncTimeoutError) Error() string {
+	return fmt.Sprintf("the transaction was submitted but did not execute within %v", e.timeout)
+}
+func (e txSyncTimeoutError) ErrorCode() int         { return txSyncTimeoutErrorCode }
+func (e txSyncTimeoutError) ErrorData() interface{} { return e.hash.Hex() }
+
+func (e txSyncTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout
 // deadline has passed: it is no longer the chosen sequencer and commits would
 // be rejected until the coordinator pauses it or it reacquires the lockout.
@@ -1154,13 +1203,17 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 		return false
 	}
 	var err error
+	var receipt arbitrum_types.TxReceipt
 	if item.isAuctionResolution {
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {
-		err = forwarder.PublishTransaction(item.ctx, item.tx, item.options)
+		receipt, err = forwarder.PublishTransaction(item.ctx, item.tx, item.params)
 	}
 	if errors.Is(err, ErrNoSequencer) {
 		return true
+	}
+	if item.params.WaitMode.ReturnsReceipt() {
+		item.answer(submissionResult{Receipt: receipt, Err: err})
 	}
 	if err != nil {
 		log.Warn("failed to forward transaction", "txHash", item.tx.Hash(), "err", err)
@@ -1382,10 +1435,8 @@ func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrde
 				}
 			}
 			for _, item := range items {
-				// This can race, but that's alright, worst case is a log line in returnResult
-				if !item.returnedResult.Load() {
-					item.returnResult(sequencerInternalError)
-				}
+				// This can race, but that's alright: returnResult drops a second terminal result.
+				item.returnResult(sequencerInternalError)
 			}
 			s.pendingQueueItemsResults = nil
 			// Wait for the MaxBlockSpeed until attempting to create a block again
@@ -1936,6 +1987,11 @@ func (s *Sequencer) QuiescentForTesting() bool {
 	defer s.createBlockMutex.Unlock()
 	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs() &&
 		!s.forwardingPass.Load()
+}
+
+// L1BlockNumberForTesting returns the parent-chain block number the next block is built on.
+func (s *Sequencer) L1BlockNumberForTesting() uint64 {
+	return s.l1BlockNumber.Load()
 }
 
 // PendingRegularTxCountForTesting returns how many regular txs wait in the incoming, retry, and
