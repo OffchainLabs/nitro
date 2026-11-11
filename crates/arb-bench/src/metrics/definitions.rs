@@ -2,8 +2,6 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 //! How each recorded metric is produced from the node's series, from `bench/metrics/<stage>.json`.
 
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,13 +63,6 @@ impl MetricDefinition {
 }
 
 impl MetricDefinitions {
-    pub fn from_path(path: &Path) -> eyre::Result<Self> {
-        let bytes = std::fs::read(path)
-            .map_err(|e| eyre::eyre!("read metric definitions {}: {e}", path.display()))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| eyre::eyre!("parse metric definitions {}: {e}", path.display()))
-    }
-
     pub fn threshold(&self, metric: &str) -> f64 {
         self.metrics
             .iter()

@@ -4,15 +4,16 @@
 
 use std::{
     fs,
-    num::NonZeroUsize,
-    path::{Path, PathBuf},
+    num::{NonZeroU64, NonZeroUsize},
+    path::PathBuf,
 };
 
+use alloy_primitives::B256;
 use arb_bench::{
     capture::synthetic::generate,
     compare::BenchComparison,
     corpus::manifest::{Manifest, MessageSource},
-    metrics::{RunResult, definitions::MetricDefinitions},
+    metrics::RunResult,
     record::BenchRecord,
     report::{
         self,
@@ -26,11 +27,12 @@ use arb_bench::{
         abba::{AbbaConfig, AbbaResult, run_abba},
         bench::BenchConfig,
         in_process::InProcessRunner,
-        subprocess::{SubprocessConfig, SubprocessRunner},
+        subprocess::{SubprocessConfig, SubprocessRunner, install_interrupt_handler},
     },
-    stage::synthetic::{METRIC_DEFINITIONS, SyntheticStage},
+    stage::{historical_replay::HistoricalReplayStage, synthetic::SyntheticStage},
 };
-use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use arb_node::chainspec::BuiltinChain;
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use eyre::{bail, eyre};
 use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -171,8 +173,10 @@ struct BenchCommand {
     #[arg(long)]
     setup: String,
     /// Synthetic manifest file or directory; repeatable.
-    #[arg(long = "synthetic", required = true)]
+    #[arg(long = "synthetic", required_unless_present = "HistoricalReplayArgs")]
     synthetic: Vec<PathBuf>,
+    #[command(flatten)]
+    historical_replay: Option<HistoricalReplayArgs>,
     #[arg(short = 'k', long, default_value_t = NonZeroUsize::MIN)]
     repetitions: NonZeroUsize,
     #[arg(long, default_value = "target/release/arb-reth")]
@@ -183,6 +187,28 @@ struct BenchCommand {
     out: PathBuf,
     #[arg(long)]
     report: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct HistoricalReplayArgs {
+    /// Chain to replay from a snapshot datadir; a consensus node must already be feeding it.
+    #[arg(
+        long = "historical-replay",
+        required = false,
+        requires_all = ["from", "count", "end_hash", "datadir"],
+    )]
+    chain: BuiltinChain,
+    /// Block to unwind the datadir to.
+    #[arg(long, required = false, requires = "chain")]
+    from: u64,
+    /// Blocks to replay; the consensus node's sync-till-block must be `from + count`.
+    #[arg(long, required = false, requires = "chain")]
+    count: NonZeroU64,
+    /// Hash of block `from + count` on the chain.
+    #[arg(long, required = false, requires = "chain")]
+    end_hash: B256,
+    #[arg(long, required = false, requires = "chain")]
+    datadir: PathBuf,
 }
 
 #[derive(Parser, Debug)]
@@ -469,7 +495,7 @@ fn profile_cmd(cmd: ProfileCommand) -> eyre::Result<()> {
 
 fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
     let manifests = expand_manifests(&cmd.synthetic)?;
-    if manifests.is_empty() {
+    if manifests.is_empty() && !cmd.synthetic.is_empty() {
         bail!("no manifests found");
     }
     // Build every workload before the first node run so a bad manifest fails fast.
@@ -488,17 +514,33 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
         arbreth_binary: cmd.arbreth_binary,
         work_dir: work_dir.path().to_path_buf(),
     };
-    let mut runs = Vec::with_capacity(stages.len());
+    let mut runs = Vec::new();
     for stage in &stages {
         info!(manifest = stage.workload.manifest_name, "bench");
+        runs.push(stage.run(&config)?);
+    }
+    if let Some(args) = cmd.historical_replay {
+        install_interrupt_handler();
+        let stage = HistoricalReplayStage {
+            chain: args.chain,
+            from: args.from,
+            count: args.count.get(),
+            end_hash: args.end_hash,
+            datadir: args.datadir,
+        };
+        info!(
+            chain = <&str>::from(stage.chain),
+            from = stage.from,
+            count = stage.count,
+            "bench"
+        );
         runs.push(stage.run(&config)?);
     }
     let record = BenchRecord::new(cmd.commit, cmd.setup, runs);
     write_json(&record, &cmd.out)?;
     println!("{}", cmd.out.display());
     if let Some(report) = cmd.report {
-        let definitions = MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS))?;
-        fs::write(&report, render_record(&record, &definitions))?;
+        fs::write(&report, render_record(&record)?)?;
         println!("{}", report.display());
     }
     Ok(())
@@ -507,20 +549,12 @@ fn bench_cmd(cmd: BenchCommand) -> eyre::Result<()> {
 fn bench_compare_cmd(cmd: BenchCompareCommand) -> eyre::Result<()> {
     let first = BenchRecord::read(&cmd.first)?;
     let second = BenchRecord::read(&cmd.second)?;
-    let definitions = cmd
-        .report
-        .as_ref()
-        .map(|_| MetricDefinitions::from_path(Path::new(METRIC_DEFINITIONS)))
-        .transpose()?;
     let comparison = BenchComparison::new(&first, &second)?;
     write_json(&comparison, &cmd.out)?;
     println!("{}", cmd.out.display());
-    if let (Some(report), Some(definitions)) = (cmd.report, definitions) {
+    if let Some(report) = cmd.report {
         let labels = [cmd.labels[0].as_str(), cmd.labels[1].as_str()];
-        fs::write(
-            &report,
-            render_comparison(&comparison, &definitions, labels),
-        )?;
+        fs::write(&report, render_comparison(&comparison, labels)?)?;
         println!("{}", report.display());
     }
     Ok(())
@@ -593,6 +627,19 @@ mod tests {
         assert!(Cli::try_parse_from(base).is_err());
         let with_stage = base.into_iter().chain(["--synthetic", "bench/corpus"]);
         assert!(Cli::try_parse_from(with_stage).is_ok());
+        let partial =
+            base.into_iter()
+                .chain(["--historical-replay", "robinhood", "--from", "8000000"]);
+        assert!(Cli::try_parse_from(partial.clone()).is_err());
+        let complete = partial.chain([
+            "--count",
+            "100000",
+            "--end-hash",
+            "f552daa0e02ad75fe09723e27f524d2cc1c6aa6e50c5f4757bda25f61549bbf8",
+            "--datadir",
+            "/mnt/nvme2/rh/reth",
+        ]);
+        assert!(Cli::try_parse_from(complete).is_ok());
     }
 
     #[test]
