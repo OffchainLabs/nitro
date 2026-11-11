@@ -185,6 +185,15 @@ func (s *blockBuildState) clearGroupCheckpoint() {
 	s.activeGroupCP = nil
 }
 
+// The L1 block number must come from ArbOS state: the header's copy is stale until FinalizeBlock.
+func (s *blockBuildState) txExecution(header *types.Header, tx *types.Transaction, receipt *types.Receipt) TxExecution {
+	l1BlockNumber, err := s.arbState.Blockhashes().L1BlockNumber()
+	if err != nil {
+		log.Error("failed to read the L1 block number from ArbOS state", "err", err, "block", header.Number)
+	}
+	return TxExecution{Header: header, Tx: tx, Receipt: receipt, L1BlockNumber: l1BlockNumber}
+}
+
 type L1Info struct {
 	poster        common.Address
 	l1BlockNumber uint64
@@ -422,11 +431,11 @@ func ProduceBlockAdvanced(
 			log.Warn("emitGroupAccepted was called with no active group checkpoint")
 			return
 		}
-		sequencingHooks.TxSucceeded(TxExecution{
-			Header:  header,
-			Tx:      buildState.activeGroupCP.userTx,
-			Receipt: buildState.receipts[buildState.activeGroupCP.receiptsLen],
-		})
+		sequencingHooks.TxSucceeded(buildState.txExecution(
+			header,
+			buildState.activeGroupCP.userTx,
+			buildState.receipts[buildState.activeGroupCP.receiptsLen],
+		))
 		// activeGroupCP.completeLen is the index in complete of the group's
 		// first tx
 		for i := buildState.activeGroupCP.completeLen; i < len(buildState.complete); i++ {
@@ -762,7 +771,7 @@ func ProduceBlockAdvanced(
 
 		if isUserTx {
 			if !buildState.hasActiveGroupCheckpoint() {
-				sequencingHooks.TxSucceeded(TxExecution{Header: header, Tx: tx, Receipt: receipt})
+				sequencingHooks.TxSucceeded(buildState.txExecution(header, tx, receipt))
 				sequencingHooks.TxAccepted(header, tx, receipt)
 			}
 

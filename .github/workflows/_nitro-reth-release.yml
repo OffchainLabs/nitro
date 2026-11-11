@@ -43,6 +43,7 @@ jobs:
     with:
       artifact-name: arb-reth-baseline
       ref: ${{ github.base_ref }}
+      cache-binary: true
 
   spec-tests:
     needs: build

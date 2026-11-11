@@ -103,6 +103,7 @@ func programActivateTwice(archs []string) systest.Scenario {
 		keccakA := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
 		keccakB := env.L2.DeployUnactivatedWasm("Owner", systest.RustProgram("keccak"))
 		multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
+		env.L2.AllowActivation(multicall)
 		requireWasmStore(env, archs, 1)
 
 		keccakArgs := append([]byte{0x01}, []byte("it's time to du-du-du-du d-d-d-d-d-d-d de-duplicate")...)
@@ -119,16 +120,16 @@ func programActivateTwice(archs []string) systest.Scenario {
 		mockAddress, _ := deployProgramTest(env)
 
 		// A revert after the activation undoes it.
-		args := argsForMulticall(vm.CALL, types.ArbWasmAddress, nil, pack(activateProgram(keccakA)))
-		args = multicallAppend(args, vm.CALL, types.ArbDebugAddress, pack(legacyError()))
+		args := systest.ArgsForMulticall(vm.CALL, types.ArbWasmAddress, nil, pack(activateProgram(keccakA)))
+		args = systest.MulticallAppend(args, vm.CALL, types.ArbDebugAddress, pack(legacyError()))
 		tx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, oneEth, args)
 		env.L2.Reverts(tx, env.L2.TrySend(tx))
 		requireCall(env, keccakA, keccakArgs, "ProgramNotActivated")
 		requireWasmStore(env, archs, 1)
 
 		// Activating A activates B, which has the same codehash.
-		args = argsForMulticall(vm.CALL, types.ArbWasmAddress, oneEth, pack(activateProgram(keccakA)))
-		args = multicallAppend(args, vm.CALL, mockAddress, pack(callKeccak(keccakB, keccakArgs)))
+		args = systest.ArgsForMulticall(vm.CALL, types.ArbWasmAddress, oneEth, pack(activateProgram(keccakA)))
+		args = systest.MulticallAppend(args, vm.CALL, mockAddress, pack(callKeccak(keccakB, keccakArgs)))
 		tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, oneEth, args)
 		env.L2.Send(tx)
 		requireWasmStore(env, archs, 2)
@@ -300,6 +301,7 @@ func testRunProgramCacheManager(env *systest.Env) {
 	deny(mock.CacheProgram(&user, testhelpers.RandomAddress()))
 	env.L2.Succeeds(mock.EvictProgram(&user, testhelpers.RandomAddress()))
 
+	env.L2.AllowActivation(user.From)
 	env.L2.ActivateWasm("Anyone", program)
 	env.L2.Succeeds(mock.CacheProgram(&user, program))
 	cached, err := arbWasmCache.CodehashIsCached(env.L2.CallOpts(), codehash)

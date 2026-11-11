@@ -50,7 +50,7 @@ func coordinatorTestThread(ctx context.Context, coord *SeqCoordinator, data *Coo
 		var execError error
 		for {
 			messageCount := data.messageCount.Load()
-			if messageCount >= messagesPerRound {
+			if messageCount >= uint64(len(sequenced)) {
 				break
 			}
 			asIndex := arbutil.MessageIndex(messageCount)

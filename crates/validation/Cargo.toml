@@ -1,5 +1,5 @@
 [package]
-name = "validation"
+name = "arb-validation"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -7,11 +7,15 @@ homepage.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# SP1 builds this crate with its Rust 1.93 toolchain.
+rust-version = "1.93"
+
+[lib]
+name = "validation"
 
 [dependencies]
 arbutil = { workspace = true, optional = true }
-brotli = { workspace = true, optional = true }
+brotli = { workspace = true, default-features = true, optional = true }
 rkyv = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

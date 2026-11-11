@@ -16,11 +16,9 @@ import (
 	"github.com/offchainlabs/nitro/arbos"
 )
 
-// marshalProvisionalReceipt renders the receipt as eth_getTransactionReceipt does, with a zero
-// blockHash and "provisional": true, copying everything it embeds from the live receipt.
-func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.JsonReceipt {
+// The result has a zero blockHash and "provisional": true, and shares no memory with exec.
+func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pgaRound uint64) arbitrum_types.TxReceipt {
 	tx, receipt, header := exec.Tx, exec.Receipt, exec.Header
-	headerInfo := types.DeserializeHeaderExtraInformation(header)
 	from, _ := types.Sender(signer, tx)
 	txIndex := hexutil.Uint64(receipt.TransactionIndex)
 
@@ -43,7 +41,7 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pga
 		})
 	}
 
-	fields := arbitrum_types.JsonReceipt{
+	fields := arbitrum_types.TxReceipt{
 		"provisional":       true,
 		"blockHash":         common.Hash{},
 		"blockNumber":       hexutil.Uint64(header.Number.Uint64()),
@@ -59,7 +57,7 @@ func marshalProvisionalReceipt(exec *arbos.TxExecution, signer types.Signer, pga
 		"type":              hexutil.Uint(tx.Type()),
 		"effectiveGasPrice": (*hexutil.Big)(cloneBig(receipt.EffectiveGasPrice)),
 		"gasUsedForL1":      hexutil.Uint64(receipt.GasUsedForL1),
-		"l1BlockNumber":     hexutil.Uint64(headerInfo.L1BlockNumber),
+		"l1BlockNumber":     hexutil.Uint64(exec.L1BlockNumber),
 		"timeboosted":       exec.Timeboosted,
 	}
 	if len(receipt.PostState) > 0 && tx.Type() != types.ArbitrumLegacyTxType {

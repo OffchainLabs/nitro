@@ -12,6 +12,7 @@ libfuzzer-sys = "0.4"
 hex = "0.4.3"
 
 [dependencies.brotli]
+package = "arb-brotli"
 path = ".."
 
 [[bin]]

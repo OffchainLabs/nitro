@@ -20,7 +20,11 @@ use derivative::Derivative;
 use eyre::Result;
 use fnv::FnvHashMap as HashMap;
 use parking_lot::RwLock;
+#[cfg(feature = "native")]
+use wasmer_types::RawValue;
 use wasmer_types::{GlobalIndex, GlobalInit, LocalFunctionIndex, SignatureIndex, Type};
+#[cfg(feature = "native")]
+use wasmer_vm::VMGlobalDefinition;
 use wasmparser::{BlockType, Operator};
 
 use super::config::OpCosts;
@@ -336,6 +340,40 @@ pub trait GasMeteredMachine: MeteredMachine {
     }
 }
 
+/// Pointers into a wasmer instance's ink globals, which the metering middleware updates.
+#[cfg(feature = "native")]
+#[derive(Clone, Copy, Debug)]
+pub struct MeterData {
+    /// The amount of ink left.
+    pub ink_left: core::ptr::NonNull<VMGlobalDefinition>,
+    /// Whether the instance has run out of ink.
+    pub ink_status: core::ptr::NonNull<VMGlobalDefinition>,
+}
+
+#[cfg(feature = "native")]
+impl MeterData {
+    pub fn ink(&self) -> Ink {
+        Ink(unsafe { self.ink_left.as_ref().val.u64 })
+    }
+
+    pub fn status(&self) -> u32 {
+        unsafe { self.ink_status.as_ref().val.u32 }
+    }
+
+    pub fn set_ink(&mut self, ink: Ink) {
+        unsafe { self.ink_left.as_mut().val = RawValue { u64: ink.0 } }
+    }
+
+    pub fn set_status(&mut self, status: u32) {
+        unsafe { self.ink_status.as_mut().val = RawValue { u32: status } }
+    }
+}
+
+/// The data we're pointing to is owned by the instance, whose lifetime covers all uses.
+/// Stylus is also single-threaded.
+#[cfg(feature = "native")]
+unsafe impl Send for MeterData {}
+
 #[cfg(feature = "native")]
 impl MeteredMachine for Machine {
     fn ink_left(&self) -> MachineMeter {
@@ -527,4 +565,30 @@ pub fn pricing_v1(op: &Operator, tys: &HashMap<SignatureIndex, FunctionType>) ->
         _ => u64::MAX,
     };
     ink
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use std::ptr::NonNull;
+
+    use arbutil::evm::api::Ink;
+    use wasmer_vm::VMGlobalDefinition;
+
+    use super::MeterData;
+
+    fn leaked_global() -> NonNull<VMGlobalDefinition> {
+        NonNull::from(Box::leak(Box::new(VMGlobalDefinition::new())))
+    }
+
+    #[test]
+    fn meter_data_round_trips_ink_and_status() {
+        let mut meter = MeterData {
+            ink_left: leaked_global(),
+            ink_status: leaked_global(),
+        };
+        meter.set_ink(Ink(123_456));
+        meter.set_status(1);
+        assert_eq!(meter.ink(), Ink(123_456));
+        assert_eq!(meter.status(), 1);
+    }
 }

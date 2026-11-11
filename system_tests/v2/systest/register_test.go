@@ -34,7 +34,7 @@ func TestScheduleDoesNotMutateRegistry(t *testing.T) {
 	stubRegistry(t, b)
 
 	out := schedule(scheduleParams{FollowerExec: "arb-reth"})
-	if len(out) != 1 || out[0].Spec.FollowerExec != "arb-reth" || out[0].Spec.Topology != TopologyMultiNode {
+	if len(out) != 1 || out[0].Spec.FollowerExec != "arb-reth" || out[0].Spec.followers != 1 {
 		t.Fatalf("scheduled copy not upgraded: %+v", out)
 	}
 	if b.sequencer.validates || b.followerExec != "" || len(b.checks) != 0 || b.topology() != TopologyL1L2 {
@@ -123,12 +123,13 @@ func TestScheduleSortsLightestFirst(t *testing.T) {
 	light1.name = "Light1"
 	heavy := newBuilder()
 	heavy.name = "Heavy"
-	WithMultiNode()(heavy)
+	WithL1()(heavy)
+	WithFollower()(heavy)
 	light2 := newBuilder()
 	light2.name = "Light2"
 	stakingValidation := newBuilder()
 	stakingValidation.name = "Max"
-	WithStakingValidation()(stakingValidation)
+	WithFollower(Stakes())(stakingValidation)
 	stubRegistry(t, light1, heavy, light2, stakingValidation)
 
 	out := schedule(scheduleParams{})
@@ -154,7 +155,7 @@ func TestScheduleSortsExclusiveLast(t *testing.T) {
 	WithExclusive()(exclusive)
 	stakingValidation := newBuilder()
 	stakingValidation.name = "Max"
-	WithStakingValidation()(stakingValidation)
+	WithFollower(Stakes())(stakingValidation)
 	light := newBuilder()
 	light.name = "Light"
 	stubRegistry(t, exclusive, stakingValidation, light)
@@ -240,13 +241,12 @@ func TestCategoryEnabled(t *testing.T) {
 }
 
 func TestResolvedSchemePrecedence(t *testing.T) {
-	p := scheduleParams{StateScheme: containers.Some(StateSchemeHash), DefaultStateScheme: containers.Some(StateSchemePath)}
-	if got := p.resolvedScheme(); got.UnwrapOr("") != StateSchemeHash {
-		t.Fatalf("resolvedScheme = %q, want explicit pin %q over env default", got.UnwrapOr(""), StateSchemeHash)
+	p := scheduleParams{StateScheme: containers.Some(StateSchemePath)}
+	if got := p.resolvedScheme(); got != StateSchemePath {
+		t.Fatalf("resolvedScheme = %q, want pin %q over the hash default", got, StateSchemePath)
 	}
-	p = scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}
-	if got := p.resolvedScheme(); got.UnwrapOr("") != StateSchemePath {
-		t.Fatalf("resolvedScheme = %q, want env default %q", got.UnwrapOr(""), StateSchemePath)
+	if got := (scheduleParams{}).resolvedScheme(); got != StateSchemeHash {
+		t.Fatalf("resolvedScheme = %q, want default %q", got, StateSchemeHash)
 	}
 }
 

@@ -22,12 +22,12 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 )
 
-// forkSpec mirrors one entry of l1-forks.json, the single source for the
-// tested fork presets. The file is an ordered list; its first entry is the
-// default preset. The geth pin is also read by the Makefile and the nightly
-// pin-freshness check; the harness uses the fork schedule the pinned geth's
-// developer genesis is expected to carry and the fork-time overrides to apply
-// on top of it.
+// forkSpec mirrors one entry of l1-forks.json, which defines the fork
+// presets. The file is an ordered list; its first entry is the local default
+// preset. CI workflows name the presets they run. The geth pin is also read by
+// the Makefile and the nightly pin-freshness check; the harness uses the fork
+// schedule the pinned geth's developer genesis is expected to carry and the
+// fork-time overrides to apply on top of it.
 type forkSpec struct {
 	Name                    string   `json:"name"`
 	GethPin                 string   `json:"gethPin"`

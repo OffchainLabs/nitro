@@ -12,12 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 
-	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
@@ -215,11 +212,6 @@ func MatrixValidatorKind(ks ...ValidatorKind) TestOption {
 	}
 }
 
-// MatrixValidator is MatrixValidatorKind under its older name.
-//
-// Deprecated: Use MatrixValidatorKind.
-func MatrixValidator(ks ...ValidatorKind) TestOption { return MatrixValidatorKind(ks...) }
-
 // WithDA declares where the batch poster stores batch data, and every node reads it from there.
 // It implies a parent chain. Panics if m is invalid, if applied twice, or if combined with MatrixDA.
 func WithDA(m DAMode) TestOption {
@@ -385,10 +377,10 @@ func WithExclusive() TestOption {
 }
 
 // WithLogCapture records log output at level or above from before the node build
-// until after teardown, for Env.WaitForLog and Env.RequireNotLogged, which any
-// goroutine may call. The level sets what's captured, not what's printed. The
-// test runs alone, as with WithExclusive, because a record carries no scenario
-// identity. Panics if applied twice.
+// until after teardown, for Env.WaitForLog, Env.RequireNotLogged, and
+// Env.LogCursor, which any goroutine may call. The level sets what's captured,
+// not what's printed. The test runs alone, as with WithExclusive, because a
+// record carries no scenario identity. Panics if applied twice.
 func WithLogCapture(level slog.Level) TestOption {
 	return func(b *builder) {
 		if b.logCapture.IsSome() {
@@ -424,17 +416,10 @@ func WithCheck(f func(*Env)) TestOption {
 	return func(b *builder) { b.checks = append(b.checks, func(e *Env) error { f(e); return nil }) }
 }
 
-// WithPostHook is WithCheck for a hook that returns its failure as an error.
-//
-// Deprecated: Use WithCheck, whose function fails through the Env as a scenario does.
-func WithPostHook(h Hook) TestOption {
-	return WithCheck(func(e *Env) { reportCheckErr(e.t, e, h(e)) })
-}
-
 // WithPreBuild runs p's start once per run, after the rollup deploys on the L1
 // of a test that has one, and before the first L2 node is configured. Every
 // matrix cell and Named registration gets its own resource. The scenario and the
-// nodes' Config hooks read the result with p.Get.
+// WithNodeConfig and Config hooks read the result with p.Get.
 //
 // Cleanups registered on PreBuildEnv.T run after the nodes stop. A start that
 // fails through T, panics, or returns after the time limit fails the run before
@@ -457,7 +442,7 @@ func WithPreBuild[T any](p *PreBuild[T]) TestOption {
 func WithPrestateTracerChecks() TestOption {
 	return func(b *builder) {
 		b.checks = append(b.checks, func(e *Env) error {
-			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.execNode.Backend.BlockChain(), e.L2.Client.Client())
+			return arbtest.CheckPrestateTracer(e.Ctx, e.L2.gethExec().Backend.BlockChain(), e.L2.Client.Client())
 		})
 	}
 }
@@ -489,16 +474,9 @@ func WithGenesisAccount(name string, balance *big.Int) TestOption {
 	}
 }
 
-// WithExecConfigOverride mutates the execution config of every L2 node. It's
-// shorthand for a WithNodeConfig hook that changes c.Exec.
-//
-// Deprecated: Use WithNodeConfig.
-func WithExecConfigOverride(f func(*gethexec.Config)) TestOption {
-	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Exec) })
-}
-
-// WithoutExternalFollower opts the scenario out of -systest.follower-exec, as a
-// scenario that stops or restarts a node needs.
+// WithoutExternalFollower overrides `-systest.follower-exec` and keeps the follower on
+// in-process geth. Use it to stop or restart a node, or to change `Exec` in a follower's
+// `Config` hook.
 func WithoutExternalFollower() TestOption {
 	return func(b *builder) { b.skipExternalFollower = true }
 }
@@ -507,22 +485,6 @@ func WithoutExternalFollower() TestOption {
 // as Restart needs. Combining the option with WithDBEngine or MatrixDBEngine panics at init.
 func WithRestartableNode() TestOption {
 	return Compose(WithDBEngine(DBEnginePebble), WithoutExternalFollower())
-}
-
-// WithNodeConfigOverride mutates the consensus config of every L2 node. It's
-// shorthand for a WithNodeConfig hook that changes c.Node.
-//
-// Deprecated: Use WithNodeConfig.
-func WithNodeConfigOverride(f func(*arbnode.Config)) TestOption {
-	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Node) })
-}
-
-// WithStackConfigOverride mutates the geth stack config of every L2 node. It's
-// shorthand for a WithNodeConfig hook that changes c.Stack.
-//
-// Deprecated: Use WithNodeConfig.
-func WithStackConfigOverride(f func(*node.Config)) TestOption {
-	return WithNodeConfig(func(c *NodeConfig, _ *Env) { f(c.Stack) })
 }
 
 // WithChainConfigOverride mutates the L2 chain config (ArbOS chain params,
@@ -595,20 +557,6 @@ func RequireFork(fork forks.Fork) L1Option {
 	}
 }
 
-// WithL1GenesisOverrides is WithL1(GenesisOverrides(overrides)) under its older name.
-//
-// Deprecated: Use WithL1(GenesisOverrides(overrides)).
-func WithL1GenesisOverrides(overrides map[string]any) TestOption {
-	return WithL1(GenesisOverrides(overrides))
-}
-
-// WithL1HTTP is WithL1(OverHTTP()) under its older name.
-//
-// Deprecated: Use WithL1(OverHTTP()).
-func WithL1HTTP() TestOption {
-	return WithL1(OverHTTP())
-}
-
 // WithModuleRoot deploys the rollup on the machine in target/machines/<machine>, which every
 // validating node then validates on. The machine has to be built before the test binary starts.
 // Panics if empty or applied twice. Implies WithL1.
@@ -624,26 +572,13 @@ func WithModuleRoot(machine string) TestOption {
 	}
 }
 
-// RequireL1Fork is WithL1(RequireFork(fork)) under its older name.
-//
-// Deprecated: Use WithL1(RequireFork(fork)).
-func RequireL1Fork(fork forks.Fork) TestOption {
-	return WithL1(RequireFork(fork))
-}
-
-// WithMultiNode adds a follower configured by opts, the same as WithL1() plus
-// WithFollower(opts...).
-//
-// Deprecated: Use WithL1 and WithFollower.
-func WithMultiNode(opts ...FollowerOption) TestOption {
-	return Compose(WithL1(), WithFollower(opts...))
-}
-
 // WithL3 builds an L3 sequencer (env.L3) whose parent chain is the L2, and funds
-// whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. L3
-// nodes never validate. Of the L2's settings, they use only the ArbOS version,
-// state scheme, DB engine, and WithRPCEndpoints. Requires WithL1, WithMultiNode,
-// or WithStakingValidation.
+// whichever of RollupOwner, Sequencer, Validator, and User env.L2.Info lacks. The
+// L3 nodes read the L2 through env.L2's HTTP endpoint, so env.L2's
+// Stack.HTTPModules decides which methods they can call. A hook that changes
+// env.L2's Stack.HTTPHost fails the build. L3 nodes never validate. Of the L2's
+// settings, they use only the ArbOS version, state scheme, DB engine, and
+// WithRPCEndpoints. Requires an L1, which WithL1 adds.
 func WithL3() TestOption {
 	return func(b *builder) {
 		if b.l3 {
@@ -665,52 +600,11 @@ func WithL3Follower(opts ...NodeOption) TestOption {
 	}
 }
 
-// FollowerOption is NodeOption under its older name.
-//
-// Deprecated: Use NodeOption.
-type FollowerOption = NodeOption
-
-// FollowerNodeConfig is shorthand for a Config hook that changes c.Node.
-//
-// Deprecated: Use Config.
-func FollowerNodeConfig(f func(*arbnode.Config, *Env)) FollowerOption {
-	return Config(func(c *NodeConfig, e *Env) { f(c.Node, e) })
+// WithL3RollupConfigOverride mutates the L3 rollup's deploy config, as `WithRollupConfigOverride`
+// does the L2's. Concurrent runs each call `f` once, so keep it stateless. Panics without `WithL3`.
+func WithL3RollupConfigOverride(f func(*rollupgen.Config)) TestOption {
+	return func(b *builder) { b.l3RollupConfig = append(b.l3RollupConfig, f) }
 }
-
-// FollowerExecConfig is shorthand for a Config hook that changes c.Exec.
-//
-// Deprecated: Use Config.
-func FollowerExecConfig(f func(*gethexec.Config, *Env)) FollowerOption {
-	return Config(func(c *NodeConfig, e *Env) { f(c.Exec, e) })
-}
-
-// FollowerStackConfig is shorthand for a Config hook that changes c.Stack.
-//
-// Deprecated: Use Config.
-func FollowerStackConfig(f func(*node.Config, *Env)) FollowerOption {
-	return Config(func(c *NodeConfig, e *Env) { f(c.Stack, e) })
-}
-
-// FollowerExecutionClientOnly is ExecutionClientOnly under its older name.
-//
-// Deprecated: Use ExecutionClientOnly.
-func FollowerExecutionClientOnly() FollowerOption { return ExecutionClientOnly() }
-
-// FollowerSequences is Sequences under its older name.
-//
-// Deprecated: Use Sequences.
-func FollowerSequences() FollowerOption { return Sequences() }
-
-// FollowerValidates is Validates under its older name.
-//
-// Deprecated: Use Validates.
-func FollowerValidates() FollowerOption { return Validates() }
-
-// WithValidation runs a block validator on the sequencer, the same as
-// WithSequencer(Validates()).
-//
-// Deprecated: Use WithSequencer(Validates()).
-func WithValidation() TestOption { return WithSequencer(Validates()) }
 
 // WithValidatorKind declares the validator every validating node in this test runs. Panics
 // unless the test validates, if applied twice, or if combined with MatrixValidatorKind.
@@ -729,48 +623,15 @@ func WithValidatorKind(k ValidatorKind) TestOption {
 	}
 }
 
-// WithValidator is WithValidatorKind under its older name.
-//
-// Deprecated: Use WithValidatorKind.
-func WithValidator(k ValidatorKind) TestOption { return WithValidatorKind(k) }
-
-// WithChainTipBlockRecorder validates this test's hash cells on the chain-tip block recorder,
-// which its path cells always use. Without it, hash cells use the legacy recorder.
-//
-// Deprecated: The harness picks the block recorder from the state scheme.
-func WithChainTipBlockRecorder() TestOption {
-	return func(b *builder) {
-		if b.chainTipRecorder {
-			panic("systest: WithChainTipBlockRecorder applied twice")
-		}
-		b.chainTipRecorder = true
-	}
-}
-
-// WithStakingValidation adds a staking follower.
-//
-// Deprecated: Use WithFollower(Stakes()).
-func WithStakingValidation() TestOption {
-	return WithFollower(Stakes())
-}
-
 // WithFastConfirmation deploys the rollup with by as its AnyTrustFastConfirmer and
 // the confirmation period out of reach, so only fast confirmation can move the
-// confirmed assertion. Panics unless a node stakes. The no-argument form is the
-// old one and means ValidatorConfirms, until by becomes a single parameter.
-func WithFastConfirmation(by ...FastConfirmer) TestOption {
-	if len(by) > 1 {
-		panic("systest: WithFastConfirmation takes one FastConfirmer")
-	}
-	confirmer := ValidatorConfirms()
-	if len(by) == 1 {
-		confirmer = by[0]
-	}
+// confirmed assertion. Panics unless a node stakes.
+func WithFastConfirmation(by FastConfirmer) TestOption {
 	return func(b *builder) {
 		if b.fastConfirm.IsSome() {
 			panic("systest: fast confirmation given twice")
 		}
-		b.fastConfirm = containers.Some(confirmer)
+		b.fastConfirm = containers.Some(by)
 	}
 }
 
@@ -794,24 +655,6 @@ func SafeConfirms(extraOwners int) FastConfirmer {
 		panic(fmt.Sprintf("systest: SafeConfirms(%d) needs zero or more extra owners", extraOwners))
 	}
 	return FastConfirmer{safe: true, extraOwners: extraOwners}
-}
-
-// WithSafeFastConfirmation makes a Safe of two staking followers the fast
-// confirmer. It adds the second follower, which only resolves assertions. Another
-// staking node has to post them.
-//
-// Deprecated: Use WithFastConfirmation(SafeConfirms(0)), and declare the second
-// staker with WithFollower(Stakes()).
-func WithSafeFastConfirmation() TestOption {
-	return Compose(WithFastConfirmation(SafeConfirms(0)), WithFollower(Stakes(), Config(resolveNodes)))
-}
-
-// WithSafeFastConfirmationWithoutQuorum makes the fast confirmer a Safe with one
-// owner more than the staking nodes.
-//
-// Deprecated: Use WithFastConfirmation(SafeConfirms(1)).
-func WithSafeFastConfirmationWithoutQuorum() TestOption {
-	return WithFastConfirmation(SafeConfirms(1))
 }
 
 // Compose collapses multiple TestOptions into one — used to define presets:

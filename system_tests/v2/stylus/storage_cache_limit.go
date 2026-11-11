@@ -32,7 +32,7 @@ func testRunStylusStorageCacheLimit(env *systest.Env) {
 	revertMessage := []byte(programs.ErrStorageCacheLimitExceeded.Error())
 	revertCode := program.New().Mstore(revertMessage, 0).Push(len(revertMessage)).Push(0).Op(vm.REVERT).Bytes()
 	reverter := env.L2.DeployCode("Owner", revertCode)
-	revertArgs := multicallAppend(multicallEmptyArgs(), vm.CALL, reverter, nil)
+	revertArgs := systest.MulticallAppend(systest.MulticallEmptyArgs(), vm.CALL, reverter, nil)
 
 	_, err := env.L2.Client.CallContract(env.Ctx, ethereum.CallMsg{To: &multicall, Gas: 1e9, Data: revertArgs}, nil)
 	env.ErrorContains(err, "execution reverted")
@@ -40,9 +40,9 @@ func testRunStylusStorageCacheLimit(env *systest.Env) {
 	revertTx := env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, revertArgs)
 	env.L2.Reverts(revertTx, env.L2.TrySend(revertTx))
 
-	storeArgs := multicallEmptyArgs()
-	storeArgs = multicallAppendStore(storeArgs, common.HexToHash("0x01"), common.HexToHash("0x11"), false, true)
-	storeArgs = multicallAppendStore(storeArgs, common.HexToHash("0x02"), common.HexToHash("0x22"), false, true)
+	storeArgs := systest.MulticallEmptyArgs()
+	storeArgs = systest.MulticallAppendStore(storeArgs, common.HexToHash("0x01"), common.HexToHash("0x11"), false, true)
+	storeArgs = systest.MulticallAppendStore(storeArgs, common.HexToHash("0x02"), common.HexToHash("0x22"), false, true)
 
 	_, err = env.L2.Client.CallContract(env.Ctx, ethereum.CallMsg{To: &multicall, Gas: 1e9, Data: storeArgs}, nil)
 	env.ErrorContains(err, programs.ErrStorageCacheLimitExceeded.Error())

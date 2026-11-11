@@ -58,17 +58,17 @@ func testRunProgramTransientStorage(env *systest.Env) {
 		return args
 	}
 	var keys, values, stored []common.Hash
-	args := argsForMulticall(vm.CALL, storage, nil, transient(argsForStorageWrite(common.Hash{}, common.Hash{})))
+	args := systest.ArgsForMulticall(vm.CALL, storage, nil, transient(argsForStorageWrite(common.Hash{}, common.Hash{})))
 	for i := range 8 {
 		key, value := testhelpers.RandomHash(), testhelpers.RandomHash()
 		keys, values = append(keys, key), append(values, value)
 		if i%2 == 0 {
-			args = multicallAppend(args, vm.CALL, storage, argsForStorageWrite(key, value))
-			args = multicallAppend(args, vm.CALL, storage, argsForStorageRead(key))
+			args = systest.MulticallAppend(args, vm.CALL, storage, argsForStorageWrite(key, value))
+			args = systest.MulticallAppend(args, vm.CALL, storage, argsForStorageRead(key))
 			stored = append(stored, value)
 		} else {
-			args = multicallAppend(args, vm.CALL, storage, transient(argsForStorageWrite(key, value)))
-			args = multicallAppend(args, vm.CALL, storage, transient(argsForStorageRead(key)))
+			args = systest.MulticallAppend(args, vm.CALL, storage, transient(argsForStorageWrite(key, value)))
+			args = systest.MulticallAppend(args, vm.CALL, storage, transient(argsForStorageRead(key)))
 			stored = append(stored, common.Hash{})
 		}
 	}
@@ -78,8 +78,8 @@ func testRunProgramTransientStorage(env *systest.Env) {
 	reads := env.L2.CallContract(ethereum.CallMsg{To: &multicall, Data: args}, nil)
 	for i, key := range keys {
 		env.Equal(values[i], common.BytesToHash(reads[i*32:(i+1)*32]), "read %d", i)
-		requireStorageAt(env, storage, key, stored[i])
-		requireStorageAt(env, multicall, key, common.Hash{})
+		env.L2.RequireStorageAt(storage, key, stored[i])
+		env.L2.RequireStorageAt(multicall, key, common.Hash{})
 	}
 }
 
@@ -120,7 +120,7 @@ func testRunProgramLogs(env *systest.Env) {
 		return trace.Logs
 	}
 	encode := func(topics []common.Hash, data []byte) []byte {
-		args := []byte{byte(len(topics))}
+		args := []byte{byte(len(topics))} // #nosec G115
 		for _, topic := range topics {
 			args = append(args, topic[:]...)
 		}
@@ -149,7 +149,7 @@ func testRunProgramLogs(env *systest.Env) {
 	tx := env.L2.Info.PrepareTxTo("Owner", &logger, 1e9, nil, encode(make([]common.Hash, 5), nil))
 	env.L2.Reverts(tx, env.L2.TrySend(tx))
 
-	tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, argsForMulticall(vm.DELEGATECALL, logger, nil, []byte{0x00}))
+	tx = env.L2.Info.PrepareTxTo("Owner", &multicall, 1e9, nil, systest.ArgsForMulticall(vm.DELEGATECALL, logger, nil, []byte{0x00}))
 	env.Equal(multicall, env.L2.Send(tx).Logs[0].Address, "delegated log's address")
 }
 
@@ -169,6 +169,7 @@ func testRunProgramMemory(env *systest.Env) {
 	memory := env.L2.DeployWasm("Owner", systest.WatProgram("memory"))
 	multicall := env.L2.DeployWasm("Owner", systest.RustProgram("multicall"))
 	growCall := env.L2.DeployWasm("Owner", systest.WatProgram("grow/grow-and-call"))
+	env.L2.AllowActivation(growCall)
 	growFixed := env.L2.DeployWasm("Owner", systest.WatProgram("grow/fixed"))
 	memWrite := env.L2.DeployWasm("Owner", systest.WatProgram("grow/mem-write"))
 	send := func(to common.Address, value *big.Int, data []byte) *types.Receipt {
@@ -187,8 +188,8 @@ func testRunProgramMemory(env *systest.Env) {
 
 	// The two calls expand memory to 128 pages, retract, and expand to 128 again, because
 	// multicall opens one page to start and one more at runtime.
-	args := argsForMulticall(vm.CALL, memory, nil, []byte{127, 50})
-	args = multicallAppend(args, vm.CALL, memory, []byte{126, 80})
+	args := systest.ArgsForMulticall(vm.CALL, memory, nil, []byte{127, 50})
+	args = systest.MulticallAppend(args, vm.CALL, memory, []byte{126, 80})
 	gasCost := send(multicall, nil, args).GasUsedForL2()
 	memCost := model.GasCost(128, 0, 0) + model.GasCost(126, 2, 128)
 	logical := uint64(32_000_000 + 126*programs.InitialPageGas)
@@ -368,10 +369,4 @@ func testRunProgramEvmData(env *systest.Env) {
 	for _, hostio := range []string{"user_entrypoint", "read_args", "write_result", "user_returned"} {
 		env.True(strings.Contains(string(trace), hostio), "trace is missing hostio %s: %s", hostio, trace)
 	}
-}
-
-func requireStorageAt(env *systest.Env, contract common.Address, key, want common.Hash) {
-	got, err := env.L2.Client.StorageAt(env.Ctx, contract, key, nil)
-	env.Require(err)
-	env.Equal(want, common.BytesToHash(got), "slot %v of %v", key, contract)
 }

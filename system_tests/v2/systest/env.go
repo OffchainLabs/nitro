@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -34,7 +35,7 @@ import (
 // newEnv seeds the runtime Env for a node build.
 func newEnv(t testing.TB, ctx context.Context, spec Spec) *Env {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Env{t: t, Ctx: ctx, cancel: cancel, Spec: spec, afterNodes: newPreBuildT(t, spec.Name)}
+	return &Env{t: t, Ctx: ctx, cancel: cancel, spec: spec, afterNodes: newPreBuildT(t, spec.Name)}
 }
 
 // Env is the runtime handle passed to a Scenario. A failed assertion ends only
@@ -51,7 +52,7 @@ type Env struct {
 	// Faucet, both funded at genesis. Owner is a chain owner unless the test uses
 	// WithoutChainOwner.
 	L2 *L2Handle
-	// L2Followers are the follower handles. Empty unless TopologyMultiNode.
+	// L2Followers are the follower handles. Empty unless the test declares a follower.
 	// Without a parent chain, each follower syncs from the sequencer's feed.
 	L2Followers []*L2Handle
 	// L1 is the parent chain handle. Nil without a parent chain. L1.Info
@@ -63,12 +64,7 @@ type Env struct {
 	L3 *L2Handle
 	// L3Followers are the WithL3Follower handles.
 	L3Followers []*L2Handle
-	// Spec holds the settings this run uses. Its ArbOSVersion and DBEngine are None
-	// unless the test, a flag, a matrix cell, or a MaxArbOS below the default sets them,
-	// and None means the default.
-	//
-	// Deprecated: Use InitialArbOSVersion, StateScheme, or ValidatorKind, which report defaults too.
-	Spec Spec
+	spec        Spec
 
 	goWG sync.WaitGroup
 	// running counts in-flight goroutines from env.Go and env.Group alike,
@@ -94,6 +90,10 @@ type Env struct {
 	preBuilt map[any]any
 	// logs is nil unless the test uses WithLogCapture.
 	logs *logCapture
+	// coordinator is nil unless the test uses `WithSeqCoordinator`.
+	coordinator *coordinatorSpec
+	// coordinatorDir holds the coordinator members' IPC sockets.
+	coordinatorDir string
 
 	// checking makes a failed assertion leave Ctx live, so the checks after it still run.
 	checking bool
@@ -109,6 +109,12 @@ func (e *Env) setChecking(c bool) {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	e.checking = c
+}
+
+func (e *Env) isBuilding() bool {
+	e.asyncMu.Lock()
+	defer e.asyncMu.Unlock()
+	return e.building
 }
 
 func (e *Env) setBuilding(b bool) {
@@ -198,9 +204,8 @@ func (e *Env) Fail(msgAndArgs ...any) {
 	e.guarded(func() { require.Fail(e.t, "scenario failed", msgAndArgs...) })
 }
 
-// RevertedWith fails the scenario unless err reads exactly "execution reverted: "
-// plus reason, or the bare "execution reverted" when reason is empty. A node also
-// answers bare for revert data it can't decode. Check a mined revert with Reverts.
+// RevertedWith fails the scenario unless `err` is a revert with `reason`. Pass an empty `reason`
+// for revert data that the node can't decode, such as a custom error from a deployed contract.
 func (e *Env) RevertedWith(err error, reason string, msgAndArgs ...any) {
 	e.t.Helper()
 	want := vm.ErrExecutionReverted.Error()
@@ -315,11 +320,15 @@ func (e *Env) Followers() []*L2Handle {
 
 // InitialArbOSVersion returns the ArbOS version the chain started on, defaults included.
 func (e *Env) InitialArbOSVersion() uint64 {
+	e.t.Helper()
+	e.requireL2()
 	return e.L2.boot.chainCfg.ArbitrumChainParams.InitialArbOSVersion
 }
 
 // StateScheme returns the state scheme the sequencer runs on, defaults included.
 func (e *Env) StateScheme() StateScheme {
+	e.t.Helper()
+	e.requireL2()
 	return StateScheme(e.L2.boot.execCfg.Caching.StateScheme)
 }
 
@@ -327,48 +336,79 @@ func (e *Env) StateScheme() StateScheme {
 // fails the scenario when no node validates.
 func (e *Env) ValidatorKind() ValidatorKind {
 	e.t.Helper()
-	e.True(e.Spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates() or systest.ValidatesOnRequest()")
-	return e.Spec.validator.Unwrap()
+	e.True(e.spec.validator.IsSome(), "ValidatorKind called on a run where no node validates; give a node systest.Validates() or systest.ValidatesOnRequest()")
+	return e.spec.validator.Unwrap()
 }
 
 // ChainConfig returns a copy of the L2 chain config the run built.
 func (e *Env) ChainConfig() *params.ChainConfig {
+	e.t.Helper()
+	e.requireL2()
 	return cloneConfig(e.L2.boot.chainCfg)
 }
 
-// WaitForFollowersSync blocks until every follower catches up to the sequencer.
-// Fails the test if there is no follower.
+// WaitForFollowersSync blocks until each L2 follower catches up to `env.L2` and each L3
+// follower to `env.L3`. Calling it in a test without an L2 or L3 follower fails the scenario.
 func (e *Env) WaitForFollowersSync() {
 	e.t.Helper()
-	e.requireFollower()
-	e.Require(e.waitFollowersSynced())
+	e.True(len(e.L2Followers)+len(e.L3Followers) > 0,
+		"WaitForFollowersSync called on a scenario without followers; register one with systest.WithFollower() or systest.WithL3Follower()")
+	e.Require(e.waitFollowersReach(false))
 }
 
 // requireFollower fails the scenario if it has no follower node.
 func (e *Env) requireFollower() {
 	e.t.Helper()
-	e.NotEmpty(e.L2Followers, "follower helper called on a scenario without followers; register it with systest.WithFollower()")
+	msg := "follower helper called on a scenario without followers; register it with systest.WithFollower()"
+	if e.isBuilding() && e.spec.followers > 0 {
+		msg = "follower isn't built yet. " + hookScope
+	}
+	e.NotEmpty(e.L2Followers, msg)
 }
 
-// waitFollowersSynced blocks until every follower executes the sequencer's
-// reachable message count and agrees on the header at that height, mining an
-// L1 block while behind so batches post and heads advance.
+// waitFollowersSynced is the check after the scenario. It waits for a ParentChainOnly follower only
+// up to the last posted batch, because a scenario can leave messages unposted.
 func (e *Env) waitFollowersSynced() error {
+	return e.waitFollowersReach(true)
+}
+
+// waitFollowersReach blocks until every follower executes its sequencer's reachable message count
+// and agrees with it on the header there, mining parent-chain blocks while behind so batches post.
+func (e *Env) waitFollowersReach(parentChainOnlyToPosted bool) error {
 	if err := e.requireRunning(); err != nil {
 		return err
 	}
-	target, err := e.L2.consensus.TxStreamer.GetMessageCount()
+	// Syncing an L3 follower sends L2 transactions, so the L2 followers sync last.
+	if err := e.waitSynced(e.L3, e.L3Followers, parentChainOnlyToPosted); err != nil {
+		return err
+	}
+	return e.waitSynced(e.L2, e.L2Followers, parentChainOnlyToPosted)
+}
+
+func (e *Env) waitSynced(seq *L2Handle, followers []*L2Handle, parentChainOnlyToPosted bool) error {
+	if len(followers) == 0 {
+		return nil
+	}
+	seqTarget, err := seq.consensus.TxStreamer.GetMessageCount()
 	if err != nil {
 		return err
 	}
-	target, err = e.reachableTarget(target)
+	seqTarget, err = reachableTarget(seq, seqTarget)
 	if err != nil {
 		return err
 	}
-	for _, f := range e.L2Followers {
+	postedTarget := sync.OnceValues(func() (arbutil.MessageIndex, error) { return e.postedTarget(seqTarget) })
+	for _, f := range followers {
+		target := seqTarget
+		if f.parentChainOnly && parentChainOnlyToPosted {
+			if target, err = postedTarget(); err != nil {
+				return err
+			}
+		}
 		// Subscribe before the first read, so a change in between wakes the
 		// wait rather than being missed.
-		ingested, unsubscribe := f.consensus.TxStreamer.SubscribeMessageCount()
+		heads, unsubscribeHeads := f.subscribeHeads(e.Ctx)
+		ingested, unsubscribeIngested := f.consensus.TxStreamer.SubscribeMessageCount()
 		behind := false
 		// An external follower reads its head over RPC, so a failed read is
 		// reported at the deadline rather than failing the wait.
@@ -379,7 +419,7 @@ func (e *Env) waitFollowersSynced() error {
 		err := e.await(waitSpec{
 			node:    f.name,
 			desc:    fmt.Sprintf("to execute %d sequencer messages", target),
-			signals: []<-chan struct{}{ingested},
+			signals: []<-chan struct{}{heads, ingested},
 			check: func() (bool, string, error) {
 				behind = false
 				var ingestedCount, processed arbutil.MessageIndex
@@ -409,19 +449,20 @@ func (e *Env) waitFollowersSynced() error {
 					// The follower syncs from the sequencer's feed, which needs no nudge.
 					return nil
 				}
-				// The follower has no sequencer feed: it syncs from the L1 inbox,
-				// and the simulated L1 only mines on demand.
-				return e.L1.commitEmptyBlock(ctx)
+				// The follower syncs from its parent chain's inbox, and the test's
+				// parent chains make blocks only on demand.
+				return f.advanceParent(ctx)
 			},
 		})
-		unsubscribe()
+		unsubscribeIngested()
+		unsubscribeHeads()
 		if err != nil && readErr != nil {
 			return fmt.Errorf("%w (last read error: %w)", err, readErr)
 		}
 		if err != nil {
 			return err
 		}
-		if err := e.checkHeaderAtTarget(f, target); err != nil {
+		if err := e.checkHeaderAtTarget(seq, f, target); err != nil {
 			return err
 		}
 	}
@@ -440,13 +481,13 @@ func readFollowerCounts(ctx context.Context, f *L2Handle) (ingested, processed a
 // checkHeaderAtTarget returns an error unless the follower's header at the
 // target height has the sequencer's hash. Equal counts show the same height,
 // not the same state.
-func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) error {
+func (e *Env) checkHeaderAtTarget(seq, f *L2Handle, target arbutil.MessageIndex) error {
 	if target == 0 {
 		return nil
 	}
 	lastMsgIdx := target - 1
-	blockNum := new(big.Int).SetUint64(e.L2.execNode.ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
-	seqHeader, err := e.L2.Client.HeaderByNumber(e.Ctx, blockNum)
+	blockNum := new(big.Int).SetUint64(seq.gethExec().ExecEngine.MessageIndexToBlockNumber(lastMsgIdx))
+	seqHeader, err := seq.Client.HeaderByNumber(e.Ctx, blockNum)
 	if err != nil {
 		return fmt.Errorf("sequencer header at block %v: %w", blockNum, err)
 	}
@@ -460,12 +501,30 @@ func (e *Env) checkHeaderAtTarget(f *L2Handle, target arbutil.MessageIndex) erro
 	return nil
 }
 
+// postedTarget is the message count of the parent chain's last batch, once the sequencer reads it,
+// capped at `seqTarget` so a batch posted after the sequencer's count was read can't raise it.
+func (e *Env) postedTarget(seqTarget arbutil.MessageIndex) (arbutil.MessageIndex, error) {
+	count, err := e.L1.SequencerInbox().BatchCount(&bind.CallOpts{Context: e.Ctx})
+	if err != nil || count.Sign() == 0 {
+		return 0, err
+	}
+	batches := count.Uint64()
+	if err := e.L2.waitForBatchCount(batches); err != nil {
+		return 0, err
+	}
+	posted, err := e.L2.consensus.InboxTracker.GetBatchMessageCount(batches - 1)
+	if err != nil {
+		return 0, err
+	}
+	return min(seqTarget, posted), nil
+}
+
 // reachableTarget drops trailing batch-posting reports, which the poster leaves
 // unbatched by default. The wait polls for got >= target, so a low target only
 // ever finishes early, while one the poster never reaches hangs.
-func (e *Env) reachableTarget(target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
+func reachableTarget(seq *L2Handle, target arbutil.MessageIndex) (arbutil.MessageIndex, error) {
 	for target > 0 {
-		msg, err := e.L2.consensus.TxStreamer.GetMessage(target - 1)
+		msg, err := seq.consensus.TxStreamer.GetMessage(target - 1)
 		if err != nil {
 			return 0, err
 		}
@@ -551,6 +610,19 @@ func (e *Env) LookupL2Tx(l1Receipt *types.Receipt) *types.Transaction {
 	}
 	e.Len(submissionTxs, 1, "LookupL2Tx: expected exactly 1 submission tx")
 	return submissionTxs[0]
+}
+
+const hookScope = "A node's Config and WithNodeConfig hooks run before it starts and see only the nodes built before it: env.L1, env.L2, each follower in WithFollower order, then env.L3 and its followers."
+
+// requireL2 fails the scenario when `env.L2` isn't built yet. Calling it from the sequencer's
+// own hooks always fails, because they run before `env.L2` is set.
+func (e *Env) requireL2() {
+	e.t.Helper()
+	// `e.NotNil` isn't used because it would stop the goroutine on a dead env even when it
+	// passes.
+	if e.L2 == nil {
+		e.Fail("env.L2 isn't built yet. " + hookScope)
+	}
 }
 
 // requireL1 fails the scenario with a clear message if it lacks a parent chain.
@@ -656,8 +728,8 @@ func (e *Env) guarded(fn func()) {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	if e.dead {
-		if e.Spec.Name != "" {
-			log.Printf("systest: %q: dropped a test write after teardown (leaked goroutine)", e.Spec.Name)
+		if e.spec.Name != "" {
+			log.Printf("systest: %q: dropped a test write after teardown (leaked goroutine)", e.spec.Name)
 		}
 		runtime.Goexit()
 	}
@@ -686,7 +758,7 @@ func (e *Env) reportFatal(err error) {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	if e.abandoned {
-		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.Spec.Name, err)
+		log.Printf("systest: %q: fatal error from consensus node after its teardown was abandoned: %v", e.spec.Name, err)
 		return
 	}
 	e.t.Errorf("fatal error from consensus node: %v", testhelpers.WithStaleMachineHint(err))
@@ -814,10 +886,10 @@ func (e *Env) recoverCleanup() {
 	e.asyncMu.Lock()
 	defer e.asyncMu.Unlock()
 	if e.dead {
-		log.Printf("systest: %q: env.Cleanup panicked after its teardown was abandoned: %v\n%s", e.Spec.Name, r, debug.Stack())
+		log.Printf("systest: %q: env.Cleanup panicked after its teardown was abandoned: %v\n%s", e.spec.Name, r, debug.Stack())
 		return
 	}
-	e.t.Errorf("env.Cleanup for %q panicked: %v\n%s", e.Spec.Name, r, debug.Stack())
+	e.t.Errorf("env.Cleanup for %q panicked: %v\n%s", e.spec.Name, r, debug.Stack())
 }
 
 func (e *Env) popCleanup() (func(), bool) {
@@ -852,7 +924,7 @@ func (e *Env) Group() *Group {
 		// Same guard as guarded(), inlined because we already hold asyncMu.
 		// Registering now would append past reportUnreportedGroupErrors and let Go
 		// call Add on a goWG whose Wait has already returned.
-		log.Printf("systest: %q: dropped an env.Group created after teardown (leaked goroutine)", e.Spec.Name)
+		log.Printf("systest: %q: dropped an env.Group created after teardown (leaked goroutine)", e.spec.Name)
 		runtime.Goexit()
 	}
 	e.groups = append(e.groups, g)

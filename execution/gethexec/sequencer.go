@@ -45,6 +45,7 @@ import (
 	"github.com/offchainlabs/nitro/timeboost"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/ctxhelper"
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
@@ -63,7 +64,6 @@ var (
 	blockTxSizeHistogram                    = metrics.NewRegisteredHistogram("arb/sequencer/block/txsize", nil, metrics.NewBoundedHistogramSample())
 	txSizeHistogram                         = metrics.NewRegisteredHistogram("arb/sequencer/transactions/txsize", nil, metrics.NewBoundedHistogramSample())
 	txDroppedQueueTimeoutCounter            = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/queuetimeout", nil)
-	txDroppedClientTimeoutCounter           = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/clienttimeout/counter", nil)
 	txDroppedCanceledCounter                = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/canceled", nil)
 	txRejectedQueueFullCounter              = metrics.NewRegisteredCounter("arb/sequencer/transactions/rejected/queuefull/counter", nil)
 	conditionalTxRejectedBySequencerCounter = metrics.NewRegisteredCounter("arb/sequencer/conditionaltx/rejected", nil)
@@ -243,7 +243,7 @@ var DefaultSequencerConfig = SequencerConfig{
 	PollInterval:                10 * time.Millisecond,
 	SenderWhitelist:             []string{},
 	Forwarder:                   DefaultSequencerForwarderConfig,
-	QueueSize:                   100_000,
+	QueueSize:                   10_000,
 	QueueTimeout:                time.Second * 12,
 	MaxBlockTxCandidates:        3000,
 	NonceCacheSize:              1024,
@@ -355,7 +355,7 @@ func (o orderingStrategy) String() string {
 // submissionResult is the answer to a submission: the execution answer of a
 // ProvisionalReceiptAtExecution submission, or the terminal result of any submission.
 type submissionResult struct {
-	Receipt arbitrum_types.JsonReceipt
+	Receipt arbitrum_types.TxReceipt
 	Err     error
 }
 
@@ -423,8 +423,8 @@ func newAuctionResolutionTxQueueItem(tx *types.Transaction) txQueueItem {
 	return item
 }
 
-// send drops res when the channel is full, so the sequencer never blocks. The channel has
-// capacity two: an execution answer and the terminal result.
+// send never blocks: it drops res when the channel is full. The channel needs capacity two, for
+// an execution answer and the terminal result.
 func (i *txQueueItem) send(res submissionResult) {
 	select {
 	case i.resultChan <- res:
@@ -432,8 +432,7 @@ func (i *txQueueItem) send(res submissionResult) {
 	}
 }
 
-// answer sends an execution answer. The terminal result is always the last message and closes
-// the channel, so an answer after it is dropped.
+// answer is dropped once the terminal result has closed the channel.
 func (i *txQueueItem) answer(res submissionResult) {
 	if i.returnedResult.Load() {
 		return
@@ -451,11 +450,7 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 		return
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		if errors.Is(context.Cause(i.ctx), errClientTimeout) {
-			txDroppedClientTimeoutCounter.Inc(1)
-		} else {
-			txDroppedQueueTimeoutCounter.Inc(1)
-		}
+		txDroppedQueueTimeoutCounter.Inc(1)
 	} else if errors.Is(err, context.Canceled) {
 		txDroppedCanceledCounter.Inc(1)
 	}
@@ -626,6 +621,7 @@ type Sequencer struct {
 	// it while background readers (e.g. the filter-set reporting loop) run.
 	addressFilterService     atomic.Pointer[addressfilter.FilterService]
 	pendingFilteredTxReports []addressfilter.FilteredTxReport
+	filterSetReportTicks     atomic.Uint64
 
 	// sequencingState tracks turn alternation between regular tx and delayed
 	// message sequencing.
@@ -726,23 +722,13 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-// The queue item's deadline carries which timeout set it, so the dropped-tx counters can tell
-// the client's timeout from the sequencer's.
-var (
-	errQueueTimeout  = errors.New("queue timeout")
-	errClientTimeout = errors.New("client timeout")
-)
-
-// PublishTransaction forwards while this sequencer is on standby. Hanging up the call does not
-// withdraw the tx, as with eth_sendRawTransaction: the queued tx lives until it is sequenced,
-// dropped, or its deadline passes, the smaller of params.Timeout and the queue timeout, and its
-// nonce stays reserved for as long. A zero params.Timeout leaves the queue timeout and the abort
-// deadline.
-func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.JsonReceipt, error) {
+// PublishTransaction forwards while on standby. Returning never withdraws the queued tx. A sync
+// submitter gets code 4 when params.Timeout ends; any submitter gets the bare deadline when the
+// queue drops the tx. The sender and nonce stay claimed until the queued item returns.
+func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
-		// Detached from parentCtx so that hanging up withdraws nothing; the forwarder bounds the
-		// call with its own timeout.
-		receipt, err := forwarder.PublishTransaction(context.Background(), tx, params)
+		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
+		// ErrNoSequencer means the tx was not sent, so it may be queued here.
 		if !errors.Is(err, ErrNoSequencer) {
 			return receipt, err
 		}
@@ -754,39 +740,31 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		return nil, err
 	}
 
-	// The error is to correctly attribute the cause of the timeout in metrics and logging.
 	queueTimeout := config.QueueTimeout
-	itemTimeout, cause := queueTimeout, errQueueTimeout
-	if params.Timeout > 0 && params.Timeout < queueTimeout {
-		itemTimeout, cause = params.Timeout, errClientTimeout
-	}
+	// Must not derive from parentCtx: the item outlives this call and ends at its own deadline.
+	queueItemCtx, cancelQueueItem := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage)
 
-	// The abort deadline is to ensure that the call does not hang indefinitely if the sequencer becomes unresponsive.
-	abortCtx, cancelAbort := context.WithTimeout(context.Background(), queueTimeout*2)
-	defer cancelAbort()
-
-	// The item's ctx is detached from the call because it needs to outlive it in cases we don't wait for its result.
-	queueItemCtx, cancelQueueItem := context.WithTimeoutCause(context.Background(), itemTimeout+config.Timeboost.ExpressLaneAdvantage, cause) // Include timeboost delay in ctx timeout
 	resultChan := make(chan submissionResult, 2)
-
+	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
+	if err != nil {
+		cancelQueueItem()
+		releaseNonce()
+		return nil, err
+	}
 	defer func() {
 		go waitForQueueItem(queueItemCtx, resultChan, func() {
 			releaseNonce()
 			cancelQueueItem()
 		})
 	}()
-	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
-	if err != nil {
-		return nil, err
-	}
 
-	// The timeout is included in the `queueItemCtx` but this handler will be notified only when block creation picks up the transaction,
-	// which may be significantly later than the client timeout. We respect the client's timeout and return immediately when it elapses.
 	now := time.Now()
-	var clientTimeout <-chan time.Time // nil, so never selected, when the client set no timeout
-	if params.Timeout > 0 {
-		clientTimeout = time.After(params.Timeout)
-	}
+	// Just to be safe, make sure we don't run over twice the queue timeout
+	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout*2)
+	defer cancel()
+	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(context.Background(), params.Timeout)
+	defer cancelWait()
+
 	select {
 	case res, ok := <-resultChan:
 		if !ok {
@@ -797,21 +775,19 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 			return nil, res.Err
 		}
 		if res.Receipt == nil {
-			log.Error("transaction completed without a required execution answer", "txHash", tx.Hash())
+			log.Error("transaction completed without an execution answer for its sync submitter", "txHash", tx.Hash())
 			return nil, sequencerInternalError
 		}
 		return res.Receipt, nil
-	case <-clientTimeout:
-		return nil, context.DeadlineExceeded
+	case <-waitCtx.Done():
+		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
 	case <-parentCtx.Done():
 		return nil, parentCtx.Err()
 	case <-abortCtx.Done():
-		// The item's own deadline is not waited on: a tx drained just before it still gets
-		// sequenced and answers here. Only the abort deadline means the sequencer went silent.
+		// We use abortCtx here and not queueItemCtx, because the QueueTimeout only applies to the background queue.
+		// We want to give the background queue as much time as possible to make a response.
 		err := abortCtx.Err()
-		if parentCtx.Err() == nil {
-			log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
-		}
+		log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
 		return nil, err
 	}
 }
@@ -917,8 +893,7 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 	return s.expressLaneService.SequenceExpressLaneSubmission(msg)
 }
 
-// PublishTimeboostedTransaction returns once tx is queued; nothing reads its result, and
-// queueCtx bounds the queued tx's life.
+// PublishTimeboostedTransaction returns once tx is queued. queueCtx bounds the queued tx's life.
 func (s *Sequencer) PublishTimeboostedTransaction(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	resultChan := make(chan submissionResult, 2)
 	params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted, Conditional: options}
@@ -1178,6 +1153,24 @@ func (queueFullError) ErrorCode() int { return queueFullErrorCode }
 
 var ErrQueueFull error = queueFullError{}
 
+// txSyncTimeoutErrorCode is the EIP-7966 timeout code; its error data carries the tx hash.
+const txSyncTimeoutErrorCode = 4
+
+// txSyncTimeoutError must reach the RPC server unwrapped: it reads the code and data through
+// type assertions, not errors.As.
+type txSyncTimeoutError struct {
+	timeout time.Duration
+	hash    common.Hash
+}
+
+func (e txSyncTimeoutError) Error() string {
+	return fmt.Sprintf("the transaction was submitted but did not execute within %v", e.timeout)
+}
+func (e txSyncTimeoutError) ErrorCode() int         { return txSyncTimeoutErrorCode }
+func (e txSyncTimeoutError) ErrorData() interface{} { return e.hash.Hex() }
+
+func (e txSyncTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+
 // ErrNotChosenSequencer reports an active sequencer whose consensus lockout
 // deadline has passed: it is no longer the chosen sequencer and commits would
 // be rejected until the coordinator pauses it or it reacquires the lockout.
@@ -1237,7 +1230,7 @@ func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) b
 		return false
 	}
 	var err error
-	var receipt arbitrum_types.JsonReceipt
+	var receipt arbitrum_types.TxReceipt
 	if item.isAuctionResolution {
 		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
 	} else {
@@ -1985,6 +1978,7 @@ func (s *Sequencer) startFilterSetReporting() {
 	}
 	interval := s.config().FilterSetReportingInterval
 	s.CallIteratively(func(ctx context.Context) time.Duration {
+		defer s.filterSetReportTicks.Add(1)
 		if !s.IsActive() {
 			return interval
 		}
@@ -2006,6 +2000,12 @@ func (s *Sequencer) QueuedTxCount() int {
 	return len(s.txQueue)
 }
 
+// FilterSetReportTicksForTesting returns how many filter-set reporting ticks have finished,
+// including any report call, so a test can wait for a tick's report to go out.
+func (s *Sequencer) FilterSetReportTicksForTesting() uint64 {
+	return s.filterSetReportTicks.Load()
+}
+
 // QuiescentForTesting reports whether no regular tx is queued or being forwarded, and no sequencing
 // turn is running or waiting for EndSequencing. Parked nonce failures wait for their predecessor
 // and don't count.
@@ -2014,6 +2014,11 @@ func (s *Sequencer) QuiescentForTesting() bool {
 	defer s.createBlockMutex.Unlock()
 	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs() &&
 		!s.forwardingPass.Load()
+}
+
+// L1BlockNumberForTesting returns the parent-chain block number the next block is built on.
+func (s *Sequencer) L1BlockNumberForTesting() uint64 {
+	return s.l1BlockNumber.Load()
 }
 
 // PendingRegularTxCountForTesting returns how many regular txs wait in the incoming, retry, and

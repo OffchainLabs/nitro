@@ -44,7 +44,7 @@ func TestAnyTrustWriterFollowsTheFinalBatchPosterSetting(t *testing.T) {
 	runOne(t, preBuildItem(func(env *Env) {
 		env.L2.Info.GenerateAccount("User2")
 		env.L2.TransferBalance("Owner", "User2", big.NewInt(1e12))
-		env.L2.Restart(RestartWithNodeConfig(func(c *arbnode.Config) { c.BatchPoster.Enable = true }))
+		env.L2.Restart(func(c *NodeConfig, _ *Env) { c.Node.BatchPoster.Enable = true })
 		env.L2.WaitForBatchCount(2)
 		batch, _, err := env.L2.consensus.InboxReader.GetSequencerMessageBytes(env.Ctx, 1)
 		env.Require(err, "read batch 1")
@@ -65,6 +65,17 @@ func TestMatrixDACellsRegisterTheirBackend(t *testing.T) {
 			if got, want := slices.Contains(cell.overrides.preBuilds, backend), cell.Spec.DA == mode; got != want {
 				t.Errorf("%s: %s pre-build registered = %v, want %v", cell.Spec.Name, mode, got, want)
 			}
+		}
+		env := &Env{t: t, preBuilt: map[any]any{anyTrustCommittee: &anyTrustServer{restURL: "http://rest"}, referenceDAProvider: "http://dap"}}
+		c := arbnode.ConfigDefaultL1Test()
+		for _, f := range cell.overrides.NodeConfig {
+			f(&NodeConfig{Node: c}, env)
+		}
+		if got := c.DA.AnyTrust.Enable; got != anyTrust {
+			t.Errorf("%s: DA.AnyTrust.Enable = %v, want %v", cell.Spec.Name, got, anyTrust)
+		}
+		if got, want := c.DA.ExternalProvider.Enable, cell.Spec.DA == DAReferenceDA; got != want {
+			t.Errorf("%s: DA.ExternalProvider.Enable = %v, want %v", cell.Spec.Name, got, want)
 		}
 	}
 }

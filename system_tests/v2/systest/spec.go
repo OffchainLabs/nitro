@@ -15,34 +15,23 @@ import (
 // Scenario is a test function. Fails the test via env assertions.
 type Scenario func(*Env)
 
-// Hook runs after the scenario completed without a fatal assertion (runtime.Goexit).
+// checkFunc runs after the scenario completed without a fatal assertion (runtime.Goexit).
 // Returns an error which the runner reports via t.Errorf, so siblings still
 // attempt and failures aggregate at the end of the run. Scenario failures
-// (Goexit) skip all hooks. Distinct from Scenario: the type system
-// prevents passing a Scenario where a Hook is expected (and vice versa).
-type Hook func(*Env) error
+// (Goexit) skip all checks. Distinct from Scenario: the type system
+// prevents passing a Scenario where a checkFunc is expected (and vice versa).
+type checkFunc func(*Env) error
 
 // weight is how many scheduler slots a scenario consumes, derived from its
-// topology and capabilities (see specWeight). Never set directly.
+// nodes and capabilities (see `builder.weight`). Never set directly.
 type weight int
 
 const (
-	weightLight  weight = iota + 1 // L2-only, single node
-	weightMedium                   // L1 + L2
-	weightHeavy                    // multi-node
-	weightMax                      // any validating run, or more than one follower
+	weightLight weight = iota + 1
+	weightMedium
+	weightHeavy
+	weightMax
 )
-
-// specWeight projects a topology onto a scheduler-slot cost.
-func specWeight(topology Topology) weight {
-	switch topology {
-	case TopologyL1L2:
-		return weightMedium
-	case TopologyMultiNode:
-		return weightHeavy
-	}
-	return weightLight
-}
 
 // StateScheme is the geth trie storage backend.
 type StateScheme string
@@ -97,17 +86,8 @@ func (m DAMode) Valid() bool {
 	return false
 }
 
-// Topology selects which node layout buildNode constructs.
-type Topology int
-
-const (
-	TopologyL2Only    Topology = iota // L2-only sequencer, no parent chain
-	TopologyL1L2                      // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                 // sequencer L2 + follower L2, plus L1 when the test has a parent chain
-)
-
-// Spec is the resolved per-variant config. Scenarios receive it by value on
-// Env.Spec, so any mutation is local to that scenario and affects nothing else.
+// Spec is the resolved per-variant config. Its `ArbOSVersion` and `DBEngine` are None, meaning the
+// default, unless the test, a flag, a matrix cell, or a `MaxArbOS` below the default sets them.
 type Spec struct {
 	Name         string
 	Weight       weight
@@ -116,7 +96,6 @@ type Spec struct {
 	DBEngine     containers.Option[DBEngine]
 	DA           DAMode
 	Category     string
-	Topology     Topology
 	// L3 builds an L3 sequencer on the L2 (WithL3).
 	L3 bool
 	// Timeout is the per-scenario wall-clock backstop. 0 = use the runner default.
@@ -155,6 +134,8 @@ type Spec struct {
 	// stakers counts the declared staking nodes, which post from Validator,
 	// Validator2, and on.
 	stakers int
+	// followers counts the L2 followers, including the one `-systest.follower-exec` adds.
+	followers int
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string

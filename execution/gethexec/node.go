@@ -175,6 +175,9 @@ func (c *Config) Validate() error {
 	if err := c.Sequencer.Validate(); err != nil {
 		return err
 	}
+	if err := c.TxPreChecker.Validate(); err != nil {
+		return err
+	}
 	if !c.Sequencer.Enable && c.ForwardingTarget == "" {
 		return errors.New("ForwardingTarget not set and not sequencer (can use \"null\")")
 	}
@@ -484,7 +487,8 @@ func CreateExecutionNode(
 	if config.TransactionFiltering.EnableETHCallFilter {
 		backendTxFilterer = &txFilterer{execEngine: execEngine, eventFilter: eventFilter}
 	}
-	backend, filterSystem, err := arbitrum.NewBackend(stack, &config.RPC, executionDB, arbInterface, filterConfig, config.Caching.StateScheme, backendTxFilterer)
+	scheme := l2BlockChain.TrieDB().Scheme()
+	backend, filterSystem, err := arbitrum.NewBackend(stack, &config.RPC, executionDB, arbInterface, filterConfig, scheme, backendTxFilterer)
 	if err != nil {
 		return nil, err
 	}
