@@ -1126,7 +1126,7 @@ func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
 func assertPublishError(err error) func(t *testing.T, gotErr error, _ *types.Transaction) {
 	return func(t *testing.T, gotErr error, _ *types.Transaction) {
 		t.Helper()
-		if gotErr != err {
+		if !errors.Is(gotErr, err) {
 			t.Fatalf("expected error %v, got %v", err, gotErr)
 		}
 	}
@@ -1134,7 +1134,7 @@ func assertPublishError(err error) func(t *testing.T, gotErr error, _ *types.Tra
 func assertError(err error) func(t *testing.T, gotErr error) {
 	return func(t *testing.T, gotErr error) {
 		t.Helper()
-		if gotErr != err {
+		if !errors.Is(gotErr, err) {
 			t.Fatalf("expected error %v, got %v", err, gotErr)
 		}
 	}
