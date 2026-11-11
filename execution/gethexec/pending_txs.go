@@ -43,8 +43,7 @@ func newPendingTxs(priceBump uint64) *pendingTxs {
 	}
 }
 
-// The release func must run once per admitted tx, when its queue item has returned its result or
-// its submitter gave up on it; the RPC call returning is neither.
+// The release func must run once per admitted tx, when its (sender, nonce) no longer needs protecting.
 func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strategy orderingStrategy) (func(), error) {
 	key := addressAndNonce{sender, tx.Nonce()}
 	// The first Hash call encodes and hashes the whole tx, so it must run before taking the lock.
