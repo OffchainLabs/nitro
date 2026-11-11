@@ -11,11 +11,9 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -45,25 +43,6 @@ func TestDoublePinPanics(t *testing.T) {
 					o(b)
 				}
 			})
-		})
-	}
-}
-
-func TestSpecWeightDerivation(t *testing.T) {
-	tests := []struct {
-		name     string
-		topology Topology
-		want     weight
-	}{
-		{"L2-only", TopologyL2Only, weightLight},
-		{"L1L2", TopologyL1L2, weightMedium},
-		{"multi-node", TopologyMultiNode, weightHeavy},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := specWeight(tt.topology); got != tt.want {
-				t.Fatalf("specWeight(%v) = %d, want %d", tt.topology, got, tt.want)
-			}
 		})
 	}
 }
@@ -271,7 +250,6 @@ func TestOptionValueValidation(t *testing.T) {
 }
 
 func TestWithL1(t *testing.T) {
-	// Default builder is L2-only and freezes to TopologyL2Only.
 	base := newBuilder()
 	if base.topology() != TopologyL2Only {
 		t.Fatalf("default topology = %v, want TopologyL2Only", base.topology())
@@ -282,11 +260,11 @@ func TestWithL1(t *testing.T) {
 	if b.topology() != TopologyL1L2 {
 		t.Fatalf("topology = %v, want TopologyL1L2", b.topology())
 	}
-	if w := specWeight(b.topology()); w != weightMedium {
+	if w := b.weight(); w != weightMedium {
 		t.Fatalf("weight = %d, want weightMedium (%d)", w, weightMedium)
 	}
-	if spec := b.freeze(""); spec.Topology != TopologyL1L2 {
-		t.Fatalf("frozen Spec.Topology = %v, want TopologyL1L2", spec.Topology)
+	if !b.freeze("").parentChain {
+		t.Fatal("frozen Spec has no parent chain")
 	}
 }
 
@@ -297,10 +275,10 @@ func TestTopologyOptionsCombine(t *testing.T) {
 		want Topology
 	}{
 		{"WithL1 twice", []TestOption{WithL1(), WithL1()}, TopologyL1L2},
-		{"WithL1 then WithMultiNode", []TestOption{WithL1(), WithMultiNode()}, TopologyMultiNode},
-		{"WithMultiNode then WithL1", []TestOption{WithMultiNode(), WithL1()}, TopologyMultiNode},
-		{"WithStakingValidation then WithL1", []TestOption{WithStakingValidation(), WithL1()}, TopologyMultiNode},
-		{"WithL1 then WithStakingValidation", []TestOption{WithL1(), WithStakingValidation()}, TopologyMultiNode},
+		{"WithL1 then WithFollower", []TestOption{WithL1(), WithFollower()}, TopologyMultiNode},
+		{"WithFollower then WithL1", []TestOption{WithFollower(), WithL1()}, TopologyMultiNode},
+		{"a staking follower then WithL1", []TestOption{WithFollower(Stakes()), WithL1()}, TopologyMultiNode},
+		{"WithL1 then a staking follower", []TestOption{WithL1(), WithFollower(Stakes())}, TopologyMultiNode},
 		{"a staking sequencer", []TestOption{WithSequencer(Stakes())}, TopologyL1L2},
 	}
 	for _, c := range cases {
@@ -324,7 +302,7 @@ func TestParentChainOptionsAddTheParentChain(t *testing.T) {
 	}{
 		{"WithModuleRoot", WithModuleRoot("mel")},
 		{"WithRollupConfigOverride", WithRollupConfigOverride(func(*rollupgen.Config) {})},
-		{"WithValidation", WithValidation()},
+		{"a validating sequencer", WithSequencer(Validates())},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -338,14 +316,14 @@ func TestParentChainOptionsAddTheParentChain(t *testing.T) {
 	}
 }
 
-func TestExpandMatrixCarriesTopology(t *testing.T) {
+func TestExpandMatrixCarriesNodes(t *testing.T) {
 	for _, tc := range []struct {
-		opt  TestOption
-		want Topology
+		opt           TestOption
+		wantFollowers int
 	}{
-		{WithL1(), TopologyL1L2},
-		{WithMultiNode(), TopologyMultiNode},
-		{WithStakingValidation(), TopologyMultiNode},
+		{WithL1(), 0},
+		{Compose(WithL1(), WithFollower()), 1},
+		{WithFollower(Stakes()), 1},
 	} {
 		b := newBuilder()
 		b.name = "X"
@@ -356,21 +334,22 @@ func TestExpandMatrixCarriesTopology(t *testing.T) {
 			t.Fatalf("got %d cells, want 2", len(out))
 		}
 		for _, e := range out {
-			if e.Spec.Topology != tc.want {
-				t.Fatalf("cell %q topology = %v, want %v", e.Spec.Name, e.Spec.Topology, tc.want)
+			if !e.Spec.parentChain || e.Spec.followers != tc.wantFollowers {
+				t.Fatalf("cell %q parentChain = %v, followers = %d, want true and %d", e.Spec.Name, e.Spec.parentChain, e.Spec.followers, tc.wantFollowers)
 			}
 		}
 	}
 }
 
-func TestWithMultiNodeDeclaresEachFollower(t *testing.T) {
+func TestWithFollowerDeclaresEachFollower(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
-	WithMultiNode(FollowerNodeConfig(func(*arbnode.Config, *Env) {}))(b)
+	WithL1()(b)
+	WithFollower(Config(func(*NodeConfig, *Env) {}))(b)
 	if b.weight() != weightHeavy {
 		t.Fatalf("one follower weighs %d, want weightHeavy (%d)", b.weight(), weightHeavy)
 	}
-	WithMultiNode(FollowerStackConfig(func(*node.Config, *Env) {}))(b)
+	WithFollower(Config(func(*NodeConfig, *Env) {}))(b)
 	if b.weight() != weightMax {
 		t.Fatalf("two followers weigh %d, want weightMax (%d)", b.weight(), weightMax)
 	}
@@ -445,8 +424,31 @@ func TestWithL3WeighsEachL3Node(t *testing.T) {
 	}{
 		{"L1L2 and L3", []TestOption{WithL1(), WithL3()}, weightHeavy},
 		{"L1L2, L3, and an L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower()}, weightMax},
-		{"multi-node and L3", []TestOption{WithMultiNode(), WithL3()}, weightMax},
+		{"multi-node and L3", []TestOption{WithL1(), WithFollower(), WithL3()}, weightMax},
 		{"L3 and two L3 followers", []TestOption{WithL1(), WithL3(), WithL3Follower(), WithL3Follower()}, weightMax},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range c.opts {
+				o(b)
+			}
+			if got := b.weight(); got != c.want {
+				t.Fatalf("weight = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestFollowerWeighsMoreWithParentChain(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []TestOption
+		want weight
+	}{
+		{"L2-only and a follower", []TestOption{WithFollower()}, weightMedium},
+		{"L1L2 and a follower", []TestOption{WithL1(), WithFollower()}, weightHeavy},
+		{"L2-only and two followers", []TestOption{WithFollower(), WithFollower()}, weightMax},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -466,7 +468,7 @@ func TestWithL3FollowerReachesOverrides(t *testing.T) {
 	b.name = "X"
 	WithL1()(b)
 	WithL3()(b)
-	WithL3Follower(FollowerNodeConfig(func(*arbnode.Config, *Env) {}))(b)
+	WithL3Follower(Config(func(*NodeConfig, *Env) {}))(b)
 	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 1 {
 		t.Fatalf("got %d cells, want 1", len(out))
@@ -482,6 +484,18 @@ func TestWithL3FollowerReachesOverrides(t *testing.T) {
 	}
 }
 
+func TestWithL3RollupConfigOverrideReachesOnlyTheL3Rollup(t *testing.T) {
+	b := newBuilder()
+	b.name = "X"
+	WithL1()(b)
+	WithL3()(b)
+	WithL3RollupConfigOverride(func(*rollupgen.Config) {})(b)
+	o := expandMatrix(b, scheduleParams{})[0].overrides
+	if len(o.L3RollupConfig) != 1 || len(o.RollupConfig) != 0 {
+		t.Fatalf("got %d L3 and %d L2 rollup overrides, want 1 and 0", len(o.L3RollupConfig), len(o.RollupConfig))
+	}
+}
+
 func TestWithL3Panics(t *testing.T) {
 	cases := []struct {
 		name string
@@ -489,11 +503,12 @@ func TestWithL3Panics(t *testing.T) {
 		want string
 	}{
 		{"WithL3 twice", []TestOption{WithL1(), WithL3(), WithL3()}, "WithL3 applied twice"},
-		{"no parent chain", []TestOption{WithL3()}, "WithL3 requires WithL1, WithMultiNode, or WithStakingValidation"},
+		{"no parent chain", []TestOption{WithL3()}, "WithL3 requires a parent chain"},
 		{"follower without WithL3", []TestOption{WithL1(), WithL3Follower()}, "WithL3Follower requires WithL3"},
-		{"validating L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(FollowerValidates())}, "WithL3Follower takes only"},
-		{"sequencing L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(FollowerSequences())}, "WithL3Follower takes only"},
-		{"execution-client-only L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(FollowerExecutionClientOnly())}, "WithL3Follower takes only"},
+		{"L3 rollup override without WithL3", []TestOption{WithL1(), WithL3RollupConfigOverride(func(*rollupgen.Config) {})}, "WithL3RollupConfigOverride requires WithL3"},
+		{"validating L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(Validates())}, "WithL3Follower takes only"},
+		{"sequencing L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(Sequences())}, "WithL3Follower takes only"},
+		{"execution-client-only L3 follower", []TestOption{WithL1(), WithL3(), WithL3Follower(ExecutionClientOnly())}, "WithL3Follower takes only"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -514,8 +529,8 @@ func TestDAImpliesParentChain(t *testing.T) {
 		b.name = "X"
 		opt(b)
 		for _, cell := range expandMatrix(b, scheduleParams{}) {
-			if cell.Spec.Topology != TopologyL1L2 {
-				t.Errorf("%s: %s topology = %v, want TopologyL1L2", name, cell.Spec.Name, cell.Spec.Topology)
+			if !cell.Spec.parentChain {
+				t.Errorf("%s: %s has no parent chain", name, cell.Spec.Name)
 			}
 		}
 	}

@@ -35,6 +35,8 @@ type Programs struct {
 	dataPricer     *DataPricer
 	cacheManagers  *addressSet.AddressSet
 	activationGas  storage.StorageBackedUint64
+	activators     *addressSet.AddressSet
+	deactivators   *addressSet.AddressSet
 }
 
 type Program struct {
@@ -56,6 +58,8 @@ var moduleHashesKey = []byte{2}
 var dataPricerKey = []byte{3}
 var cacheManagersKey = []byte{4}
 var activationGasKey = []byte{5}
+var activatorsKey = []byte{6}
+var deactivatorsKey = []byte{7}
 
 var ErrProgramActivation = errors.New("program activation failed")
 var ErrNativeStackOverflow = errors.New("native stack overflow")
@@ -84,6 +88,8 @@ func Open(arbosVersion uint64, sto *storage.Storage) *Programs {
 		dataPricer:     openDataPricer(sto.OpenCachedSubStorage(dataPricerKey)),
 		cacheManagers:  addressSet.OpenAddressSet(sto.OpenCachedSubStorage(cacheManagersKey)),
 		activationGas:  sto.OpenSubStorage(activationGasKey).OpenStorageBackedUint64(0),
+		activators:     addressSet.OpenAddressSet(sto.OpenCachedSubStorage(activatorsKey)),
+		deactivators:   addressSet.OpenAddressSet(sto.OpenCachedSubStorage(deactivatorsKey)),
 	}
 }
 
@@ -106,6 +112,29 @@ func (p Programs) DataPricer() *DataPricer {
 
 func (p Programs) CacheManagers() *addressSet.AddressSet {
 	return p.cacheManagers
+}
+
+func (p Programs) Activators() *addressSet.AddressSet {
+	return p.activators
+}
+
+func (p Programs) Deactivators() *addressSet.AddressSet {
+	return p.deactivators
+}
+
+func (p Programs) ActivationPermitted(caller common.Address, codeHash common.Hash, time uint64) (bool, error) {
+	params, err := p.Params()
+	if err != nil {
+		return false, err
+	}
+	version, expired, _, err := p.programExists(codeHash, time, params)
+	if err != nil {
+		return false, err
+	}
+	if version != 0 && !expired {
+		return true, nil
+	}
+	return p.activators.IsMember(caller)
 }
 
 func (p Programs) ActivateProgram(evm *vm.EVM, address common.Address, runCtx *core.MessageRunContext, debugMode bool) (
@@ -410,7 +439,7 @@ func getWasmFromContractCode(statedb vm.StateDB, prefixedWasm []byte, params *St
 
 	if params.arbosVersion >= gethParams.ArbosVersion_StylusContractLimit {
 		if state.IsStylusRootProgramPrefix(prefixedWasm) {
-			return getWasmFromRootStylus(statedb, prefixedWasm, params.MaxWasmSize, params.MaxFragmentCount, charger)
+			return getWasmFromRootStylus(statedb, prefixedWasm, params.MaxWasmSize, params.MaxFragmentCount, params.arbosVersion, charger)
 		}
 
 		if state.IsStylusFragmentPrefix(prefixedWasm) {
@@ -439,7 +468,7 @@ func getWasmFromClassicStylus(data []byte, maxSize uint32) ([]byte, error) {
 
 // charger is used to charge gas for reading fragments. If it is present activation is assumed, and activation checks are enforced.
 // Only pass a charger if activating the program.
-func getWasmFromRootStylus(statedb vm.StateDB, data []byte, maxSize uint32, maxFragments uint8, charger *fragmentReadCharger) ([]byte, error) {
+func getWasmFromRootStylus(statedb vm.StateDB, data []byte, maxSize uint32, maxFragments uint8, arbosVersion uint64, charger *fragmentReadCharger) ([]byte, error) {
 	root, err := state.NewStylusRoot(data)
 	if err != nil {
 		return nil, err
@@ -469,6 +498,9 @@ func getWasmFromRootStylus(statedb vm.StateDB, data []byte, maxSize uint32, maxF
 		fragCode := statedb.GetCode(addr)
 		if err := charger.chargeForReadingFragment(statedb, addr, uint64(len(fragCode))); err != nil {
 			return nil, err
+		}
+		if charger != nil && arbosVersion >= gethParams.ArbosVersion_70 && statedb.HasSelfDestructed(addr) {
+			return []byte{}, nil
 		}
 
 		payload, err := state.StripStylusFragmentPrefix(fragCode)
@@ -669,6 +701,43 @@ func (p Programs) SetProgramCached(
 	}
 	program.cached = cache
 	return p.setProgram(codeHash, program)
+}
+
+func (p Programs) DeactivateProgram(
+	emitEvent func() error,
+	db vm.StateDB,
+	codeHash common.Hash,
+	time uint64,
+	runCtx *core.MessageRunContext,
+	debug bool,
+) error {
+	program, err := p.getProgram(codeHash, time)
+	if err != nil {
+		return err
+	}
+	if program.version == 0 {
+		return ProgramNotActivatedError()
+	}
+	if err := emitEvent(); err != nil {
+		return err
+	}
+	moduleHash, err := p.moduleHashes.Get(codeHash)
+	if err != nil {
+		return err
+	}
+	if err := p.moduleHashes.Clear(codeHash); err != nil {
+		return err
+	}
+	if err := p.programs.Clear(codeHash); err != nil {
+		return err
+	}
+	if program.cached {
+		if err := p.programs.Burner().Burn(uint64(program.initCost)); err != nil {
+			return err
+		}
+		evictProgram(db, moduleHash, program.version, debug, runCtx, false)
+	}
+	return nil
 }
 
 func (p Programs) CodehashVersion(codeHash common.Hash, time uint64, params *StylusParams) (uint16, error) {

@@ -13,12 +13,11 @@ import (
 )
 
 // firstBatchMismatchOptions turns off the sequencer's own batch poster, because the scenario
-// builds one after the bad batch lands. An in-process follower reads only L1, unlike an external one.
+// builds one after the bad batch lands.
 func firstBatchMismatchOptions() []systest.TestOption {
 	return []systest.TestOption{
 		systest.WithL1(),
-		systest.WithFollower(),
-		systest.WithoutExternalFollower(),
+		systest.WithFollower(systest.ParentChainOnly()),
 		systest.WithoutChainOwner(),
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }),
 	}

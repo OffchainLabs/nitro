@@ -117,7 +117,7 @@ func RunPackage(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("IDE entry point: covered by TestRunner on CI")
 	}
-	sp := scheduleParams{AllCategories: true, DefaultStateScheme: envDefaultScheme()}
+	sp := scheduleParams{AllCategories: true}
 	runPackage(t, callerPackage(), schedule(sp), runOne)
 }
 
@@ -149,7 +149,7 @@ func poolCapacity(base int, items []scheduledTest) int {
 	return max(base, int(maxWeight(items)))
 }
 
-// buildFunc constructs the node layout for env.Spec into env and returns the
+// buildFunc constructs the node layout for `env.spec` into `env` and returns the
 // node cleanup. buildNode in production; a stub in unit tests so runOneWith's
 // teardown/recover logic is exercisable without spinning a real node. A buildFunc
 // calls env.startPreBuilds before configuring the first L2 node.
@@ -433,7 +433,7 @@ func goroutineStack(stacks []byte, id uint64) string {
 }
 
 // runCheck runs h in its own goroutine, so a failed assertion's Goexit ends only h.
-func runCheck(t testing.TB, env *Env, h Hook) {
+func runCheck(t testing.TB, env *Env, h checkFunc) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,19 +24,13 @@ func pollLogMessagesFromJSONFile(t *testing.T, path string, expected []string) (
 	t.Helper()
 	var msgs []string
 	var err error
-Retry:
 	for i := 0; i < 30; i++ {
 		time.Sleep(20 * time.Millisecond)
 		msgs, err = readLogMessagesFromJSONFile(t, path)
 		if err != nil {
 			continue
 		}
-		if len(msgs) == len(expected) {
-			for i, m := range msgs {
-				if m != expected[i] {
-					continue Retry
-				}
-			}
+		if slices.Equal(msgs, expected) {
 			return msgs, nil
 		}
 	}
@@ -180,7 +175,8 @@ func TestCrashOutputWrittenToLogFile(t *testing.T) {
 	}
 
 	logFile := filepath.Join(t.TempDir(), "node.log")
-	testBinary := os.Args[0]
+	testBinary, err := os.Executable()
+	testhelpers.RequireImpl(t, err)
 	cmd := exec.Command(testBinary, "-test.run=^TestCrashOutputWrittenToLogFile$")
 	cmd.Env = append(os.Environ(), "TEST_CRASH_LOG_FILE="+logFile)
 	output, err := cmd.CombinedOutput()
@@ -245,7 +241,8 @@ func TestCrashOutputReloadRearmsCrashFile(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	testBinary := os.Args[0]
+	testBinary, err := os.Executable()
+	testhelpers.RequireImpl(t, err)
 	cmd := exec.Command(testBinary, "-test.run=^TestCrashOutputReloadRearmsCrashFile$")
 	cmd.Env = append(os.Environ(), "TEST_REARM_DIR="+dir)
 	output, err := cmd.CombinedOutput()

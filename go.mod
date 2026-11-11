@@ -2,7 +2,7 @@ module github.com/offchainlabs/nitro
 
 go 1.25.0
 
-toolchain go1.25.12
+toolchain go1.27.3
 
 replace github.com/ethereum/go-ethereum => ./go-ethereum
 

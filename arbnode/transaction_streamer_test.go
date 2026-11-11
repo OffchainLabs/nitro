@@ -99,7 +99,7 @@ func TestGetProcessedMessageCountReturnsWhenCallerStops(t *testing.T) {
 	case <-time.After(processedMessageCountTestTimeout):
 		execClient.releaseHeadRequest()
 		select {
-		case <-result:
+		case <-result: //nolint:errcheck
 		case <-time.After(processedMessageCountTestTimeout):
 		}
 		t.Fatal("GetProcessedMessageCount remained blocked after its caller stopped")

@@ -546,6 +546,27 @@ func (state *ArbosState) UpgradeArbosVersion(
 				stateDB.SetNonce(params.DeterministicFactoryAddress, 1, tracing.NonceChangeUnspecified)
 				stateDB.SetCode(params.DeterministicFactoryAddress, params.DeterministicFactoryCode, tracing.CodeChangeUnspecified)
 			}
+			if firstTime {
+				ensure(state.l1PricingState.SetPerBatchGasCost(l1pricing.InitialPerBatchGasCostV70))
+			} else {
+				// chains raised their per batch charge before the fork to cover Glamsterdam storage costs
+				// that GlamsterdamCostForStats now charges itself so remove them here to avoid charging twice
+				increase := int64(arbostypes.GlamsterdamBatchPostingGasIncrease)
+				perBatchGasCost, err := state.l1PricingState.PerBatchGasCost()
+				ensure(err)
+				if perBatchGasCost > increase {
+					perBatchGasCost -= increase
+				} else {
+					perBatchGasCost = 0
+				}
+				ensure(state.l1PricingState.SetPerBatchGasCost(perBatchGasCost))
+			}
+			// the floor now counts tokens the EIP-7976 way so a chain still at the EIP-7623 price moves to the EIP-7976 price
+			gasFloorPerToken, err := state.l1PricingState.ParentGasFloorPerToken()
+			ensure(err)
+			if gasFloorPerToken == params.TxCostFloorPerToken {
+				ensure(state.l1PricingState.SetParentGasFloorPerToken(params.TxCostFloorPerToken7976))
+			}
 
 		default:
 			return fmt.Errorf(

@@ -62,6 +62,7 @@ func (l CompressionLevelStepList) Validate() error {
 	if l[0].Backlog != 0 {
 		return errors.New("first compression-levels entry must have backlog: 0")
 	}
+	var prev *CompressionLevelStep
 	for i, step := range l {
 		if step.Level < 0 || step.Level > 11 {
 			return fmt.Errorf("compression-levels[%d].level must be 0-11, got %d", i, step.Level)
@@ -72,17 +73,18 @@ func (l CompressionLevelStepList) Validate() error {
 		if step.RecompressionLevel < step.Level {
 			return fmt.Errorf("compression-levels[%d].recompression-level (%d) must be >= level (%d)", i, step.RecompressionLevel, step.Level)
 		}
-		if i > 0 {
-			if step.Backlog <= l[i-1].Backlog {
+		if prev != nil {
+			if step.Backlog <= prev.Backlog {
 				return fmt.Errorf("compression-levels[%d].backlog must be > compression-levels[%d].backlog", i, i-1)
 			}
-			if step.Level > l[i-1].Level {
+			if step.Level > prev.Level {
 				return fmt.Errorf("compression-levels[%d].level must be <= compression-levels[%d].level (weakly descending)", i, i-1)
 			}
-			if step.RecompressionLevel > l[i-1].RecompressionLevel {
+			if step.RecompressionLevel > prev.RecompressionLevel {
 				return fmt.Errorf("compression-levels[%d].recompression-level must be <= compression-levels[%d].recompression-level (weakly descending)", i, i-1)
 			}
 		}
+		prev = &step
 	}
 	return nil
 }

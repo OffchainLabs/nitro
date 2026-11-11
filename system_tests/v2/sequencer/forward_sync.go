@@ -35,12 +35,12 @@ func init() {
 var txSyncForward = systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.RPC.TxSyncForward = true })
 
 func forwardingFollower(txSyncForward bool) systest.TestOption {
-	return systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
+	return systest.Compose(systest.WithoutExternalFollower(), systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
 		c.Exec.ForwardingTarget = env.L2.HTTPEndpoint()
 		c.Exec.RPC.TxSyncForward = txSyncForward
 		// Leave rejections to the sequencer, so its errors are what the follower relays.
 		c.Exec.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
-	}))
+	})))
 }
 
 func testRunSendRawTransactionSyncForwardReturnsSequencerReceipt(env *systest.Env) {

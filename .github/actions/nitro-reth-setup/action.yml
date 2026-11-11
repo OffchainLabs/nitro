@@ -11,8 +11,8 @@ inputs:
     description: GitHub App private key for submodule access
     required: true
   toolchain:
-    description: Rust toolchain to install
-    default: "1.95"
+    description: Rust toolchain to install (empty means the channel rust-toolchain.toml pins)
+    default: ""
   components:
     description: Extra toolchain components (comma-separated)
     default: ""
@@ -36,16 +36,29 @@ runs:
     - name: Install build deps
       shell: bash
       run: '"${{ github.action_path }}/../../workflows/ci-apt-install.sh" build-essential clang libclang-dev cmake'
-    - name: Build brotli static libs
-      if: inputs.brotli == 'true'
+    - name: Read the Rust channel
+      id: toolchain
       shell: bash
-      run: ./scripts/build-brotli.sh -l
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+      run: |
+        channel=${TOOLCHAIN:-$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$GITHUB_WORKSPACE/rust-toolchain.toml")}
+        if [[ -z "$channel" ]]; then
+          echo "::error file=rust-toolchain.toml::Cannot read the channel"
+          exit 1
+        fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
     - uses: dtolnay/rust-toolchain@master
       with:
-        toolchain: ${{ inputs.toolchain }}
+        toolchain: ${{ steps.toolchain.outputs.channel }}
         components: ${{ inputs.components }}
         targets: ${{ inputs.targets }}
     - uses: Swatinem/rust-cache@v2
       with:
-        workspaces: nitro-reth
+        workspaces: .
         shared-key: ${{ inputs.cache-shared-key }}
+    # After the cache restore, which cleans everything in target that is not Cargo output.
+    - name: Build brotli static libs
+      if: inputs.brotli == 'true'
+      shell: bash
+      run: ./scripts/build-brotli.sh -l

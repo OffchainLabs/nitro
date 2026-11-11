@@ -71,13 +71,15 @@ func TestCanonicalVersionPrereleaseOrdering(t *testing.T) {
 		"v3.12.0-rc.2",
 		"v3.12.0",
 	}
-	for i, value := range ordered {
+	prev := ""
+	for _, value := range ordered {
 		if _, err := ParseCanonicalVersion(value); err != nil {
 			t.Fatalf("ParseCanonicalVersion(%q) error = %v", value, err)
 		}
-		if i > 0 && semver.Compare(ordered[i-1], value) >= 0 {
-			t.Errorf("semver.Compare(%q, %q) = %d, want less than zero", ordered[i-1], value, semver.Compare(ordered[i-1], value))
+		if prev != "" && semver.Compare(prev, value) >= 0 {
+			t.Errorf("semver.Compare(%q, %q) = %d, want less than zero", prev, value, semver.Compare(prev, value))
 		}
+		prev = value
 	}
 }
 

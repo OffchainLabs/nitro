@@ -15,9 +15,6 @@ jobs:
     name: llvm-cov
     runs-on: ocl-16cpu-64ram
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/nitro-reth-setup
@@ -30,11 +27,14 @@ jobs:
         with:
           tool: cargo-llvm-cov,cargo-nextest
       - name: Generate coverage report
-        run: cargo llvm-cov nextest --workspace --lcov --output-path lcov.info
+        # The excluded crates' tests need the wasm build, so _rust-tests.yml runs them.
+        run: >-
+          cargo llvm-cov nextest --workspace --lcov --output-path lcov.info
+          --exclude arb-jit --exclude arb-prover --exclude arb-stylus-native --exclude arb-util --exclude arb-validation --exclude arb-validator
       - name: Upload to Codecov
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v7.0.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: nitro-reth/lcov.info
+          files: lcov.info
           flags: nitro-reth
           fail_ci_if_error: false

@@ -94,6 +94,12 @@ type logCapture struct {
 	feed    changefeed.Feed
 }
 
+func (c *logCapture) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.records)
+}
+
 func (c *logCapture) add(r slog.Record) {
 	c.mu.Lock()
 	c.records = append(c.records, r)
@@ -116,16 +122,48 @@ func (c *logCapture) find(re *regexp.Regexp, from int) (slog.Record, int, bool) 
 	return slog.Record{}, from + len(recs), false
 }
 
+// LogCursor scopes log assertions to the records captured after Env.LogCursor
+// returned it, so a scenario can check one phase at a time.
+type LogCursor struct {
+	env  *Env
+	from int
+}
+
+// LogCursor returns a cursor past every record captured so far. Requires
+// WithLogCapture.
+func (e *Env) LogCursor() LogCursor {
+	e.t.Helper()
+	e.requireLogCapture()
+	return LogCursor{env: e, from: e.logs.len()}
+}
+
 // WaitForLog blocks until a captured record's message matches the regular
 // expression pattern, and returns the earliest match. It has no deadline of its
 // own and fails the scenario when env.Ctx ends. Requires WithLogCapture.
 func (e *Env) WaitForLog(pattern string) slog.Record {
 	e.t.Helper()
+	return LogCursor{env: e}.WaitForLog(pattern)
+}
+
+// RequireNotLogged fails the scenario if a record captured so far matches
+// pattern, including records from the shared validation node or a leaked
+// goroutine. A record below the capture level can never match. Wait first for
+// whatever follows an asynchronous log line.
+func (e *Env) RequireNotLogged(pattern string) {
+	e.t.Helper()
+	LogCursor{env: e}.RequireNotLogged(pattern)
+}
+
+// WaitForLog is Env.WaitForLog over the records captured after Env.LogCursor
+// returned c.
+func (c LogCursor) WaitForLog(pattern string) slog.Record {
+	e := c.env
+	e.t.Helper()
 	re := e.logPattern(pattern)
 	wake, unsubscribe := e.logs.feed.Subscribe()
 	defer unsubscribe()
 	var rec slog.Record
-	next := 0
+	next := c.from
 	desc := fmt.Sprintf("a log matching %q at %s or above", pattern, log.LevelString(e.logs.level))
 	e.Require(e.await(waitSpec{
 		desc:    desc,
@@ -139,20 +177,43 @@ func (e *Env) WaitForLog(pattern string) slog.Record {
 	return rec.Clone()
 }
 
-// RequireNotLogged fails the scenario if a record captured so far matches
-// pattern, including records from the shared validation node or a leaked
-// goroutine. A record below the capture level can never match. Wait first for
-// whatever follows an asynchronous log line.
-func (e *Env) RequireNotLogged(pattern string) {
+// RequireNotLogged is Env.RequireNotLogged over the records captured after
+// Env.LogCursor returned c.
+func (c LogCursor) RequireNotLogged(pattern string) {
+	e := c.env
 	e.t.Helper()
 	re := e.logPattern(pattern)
-	rec, _, found := e.logs.find(re, 0)
+	rec, _, found := e.logs.find(re, c.from)
 	e.True(!found, "logged %q at %v, matching %q", rec.Message, rec.Level, pattern)
+}
+
+// RequireLoggedAt fails the scenario unless a record captured after
+// Env.LogCursor returned c matches pattern and every match is exactly at level.
+// It checks only records already captured. Wait first for an asynchronous line.
+func (c LogCursor) RequireLoggedAt(level slog.Level, pattern string) {
+	e := c.env
+	e.t.Helper()
+	re := e.logPattern(pattern)
+	found := false
+	for from := c.from; ; {
+		rec, next, ok := e.logs.find(re, from)
+		if !ok {
+			break
+		}
+		e.True(rec.Level == level, "logged %q at %v, want %v", rec.Message, rec.Level, level)
+		found, from = true, next
+	}
+	e.True(found, "nothing logged matching %q at %v, capturing %v and above", pattern, level, e.logs.level)
+}
+
+func (e *Env) requireLogCapture() {
+	e.t.Helper()
+	e.NotNil(e.logs, "log assertion on a scenario without log capture; register it with systest.WithLogCapture(level)")
 }
 
 func (e *Env) logPattern(pattern string) *regexp.Regexp {
 	e.t.Helper()
-	e.NotNil(e.logs, "log assertion on a scenario without log capture; register it with systest.WithLogCapture(level)")
+	e.requireLogCapture()
 	re, err := regexp.Compile(pattern)
 	e.Require(err, "log pattern")
 	return re

@@ -93,7 +93,7 @@ func (ep *Producer[T]) Start(ctx context.Context) {
 func (ep *Producer[T]) Subscribe() *Subscription[T] {
 	ep.Lock()
 	defer ep.Unlock()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background()) // #nosec G118 -- Next calls cancel once its caller's ctx is done
 	sub := &Subscription[T]{
 		id:     ep.nextId, // Assign a stable, monotonically increasing ID
 		events: make(chan T),

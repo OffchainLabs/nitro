@@ -1,0 +1,30 @@
+[package]
+name = "arb-mel-chain-storage"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+name = "mel_chain_storage"
+
+[features]
+# The Bridge fixture, and `arb-chain-state`'s builders and walker behind it.
+test-utils = ["arb-chain-state/test-utils"]
+
+[dependencies]
+arb-chain-state = { workspace = true }
+# `L1IncomingMessage`, to serialize a delayed message as nitro does.
+arbos-types = { workspace = true }
+
+alloy-consensus = { workspace = true }
+alloy-primitives = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+arb-chain-state = { workspace = true, features = ["test-utils"] }
+
+[lints]
+workspace = true
