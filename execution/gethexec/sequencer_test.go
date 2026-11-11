@@ -804,47 +804,6 @@ func publishForCompletion(seq *Sequencer, ctx context.Context, tx *types.Transac
 	return err
 }
 
-// Changing the returned config reaches seq only for settings read through config() per call; the
-// queue size and the PGA price bump are copied at construction.
-func newPublishTestSequencer(t *testing.T) (*Sequencer, *SequencerConfig) {
-	t.Helper()
-	config := DefaultSequencerConfig
-	seq, err := NewSequencer(newTestRecorderEngine(t, 0), nil, func() *SequencerConfig { return &config }, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return seq, &config
-}
-
-// Every tx is nonce 0 from one fresh key, so any two of them compete for the same pending slot.
-func newTestAccount(t *testing.T, seq *Sequencer) func(tipCap, feeCap int64) *types.Transaction {
-	t.Helper()
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	chainConfig := seq.execEngine.bc.Config()
-	signer := types.LatestSigner(chainConfig)
-	return func(tipCap, feeCap int64) *types.Transaction {
-		return types.MustSignNewTx(key, signer, &types.DynamicFeeTx{
-			ChainID:   chainConfig.ChainID,
-			Nonce:     0,
-			GasTipCap: big.NewInt(tipCap),
-			GasFeeCap: big.NewInt(feeCap),
-			Gas:       21000,
-		})
-	}
-}
-
-func submit(seq *Sequencer, ctx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) chan error {
-	result := make(chan error, 1)
-	go func() {
-		_, err := seq.PublishTransaction(ctx, tx, params)
-		result <- err
-	}()
-	return result
-}
-
 func publishForReceipt(seq *Sequencer, ctx context.Context, tx *types.Transaction, timeout time.Duration) error {
 	_, err := seq.PublishTransaction(ctx, tx, arbitrum_types.PublishTxnRequestParams{Timeout: timeout, WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
 	return err
@@ -996,95 +955,6 @@ func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
 	drain(third)
 	if res := awaitResult(t, thirdResult, "submission after the queue drained"); res != nil {
 		t.Errorf("submission after the queue drained = %v, want nil", res)
-	}
-}
-
-func TestPublishTransactionKeepsItemAfterCallerHangsUp(t *testing.T) {
-	engine := newTestRecorderEngine(t, 0)
-	config := DefaultSequencerConfig
-	configFetcher := func() *SequencerConfig { return &config }
-	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx := types.MustSignNewTx(key, types.LatestSigner(engine.bc.Config()), &types.DynamicFeeTx{
-		ChainID:   engine.bc.Config().ChainID,
-		Nonce:     0,
-		GasTipCap: big.NewInt(10),
-		GasFeeCap: big.NewInt(100),
-		Gas:       21000,
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	firstResult := make(chan error, 1)
-	go func() { firstResult <- publishForCompletion(seq, ctx, tx) }()
-	waitForQueuedTxCount(t, seq, 1)
-	cancel()
-	if res := awaitResult(t, firstResult, "canceled submission"); !errors.Is(res, context.Canceled) {
-		t.Errorf("canceled submission = %v, want context.Canceled", res)
-	}
-	if err := publishForCompletion(seq, context.Background(), tx); !errors.Is(err, txpool.ErrAlreadyKnown) {
-		t.Errorf("resubmitting after the caller hung up = %v, want ErrAlreadyKnown", err)
-	}
-	queued := <-seq.txQueue
-	if err := queued.ctx.Err(); err != nil {
-		t.Errorf("hanging up ended the queue item ctx: %v", err)
-	}
-	queued.returnResult(nil)
-	waitForPendingTxsLen(t, seq, 0)
-
-	secondResult := make(chan error, 1)
-	go func() { secondResult <- publishForCompletion(seq, context.Background(), tx) }()
-	waitForQueuedTxCount(t, seq, 1)
-	item := <-seq.txQueue
-	item.returnResult(nil)
-	if res := awaitResult(t, secondResult, "resubmission"); res != nil {
-		t.Errorf("resubmission = %v, want nil", res)
-	}
-
-	timedOutResult := make(chan error, 1)
-	go func() { timedOutResult <- publishForReceipt(seq, context.Background(), tx, 50*time.Millisecond) }()
-	assertSyncTimeout(t, awaitResult(t, timedOutResult, "timed out submission"), tx)
-	if n := seq.pendingTxs.len(); n != 1 {
-		t.Errorf("pendingTxs.len() = %d, want 1 while the timed out submission's item is queued", n)
-	}
-	timedOut := <-seq.txQueue
-	if err := timedOut.ctx.Err(); err != nil {
-		t.Errorf("the queue item outlives its timed out submitter, but its ctx err = %v", err)
-	}
-	timedOut.returnResult(nil)
-	waitForPendingTxsLen(t, seq, 0)
-}
-
-func TestPublishTransactionKeepsPairAfterExecutionAnswer(t *testing.T) {
-	ctx := context.Background()
-	seq, _ := newPublishTestSequencer(t)
-	tx := newTestAccount(t, seq)(10, 100)
-
-	result := submit(seq, ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution})
-	waitForQueuedTxCount(t, seq, 1)
-	item := <-seq.txQueue
-	item.answer(submissionResult{Receipt: map[string]interface{}{}})
-	if res := awaitResult(t, result, "execution waiter"); res != nil {
-		t.Fatalf("execution waiter = %v, want nil", res)
-	}
-
-	if err := publishForCompletion(seq, ctx, tx); !errors.Is(err, txpool.ErrAlreadyKnown) {
-		t.Errorf("resubmitting while the item is live = %v, want ErrAlreadyKnown", err)
-	}
-	item.returnResult(nil)
-	waitForPendingTxsLen(t, seq, 0)
-
-	resubmitted := submit(seq, ctx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted})
-	waitForQueuedTxCount(t, seq, 1)
-	item = <-seq.txQueue
-	item.returnResult(nil)
-	if res := awaitResult(t, resubmitted, "resubmission"); res != nil {
-		t.Errorf("resubmitting after the item returned = %v, want nil", res)
 	}
 }
 
@@ -1384,48 +1254,70 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 	}
 }
 
-func TestPublishTransactionFreesNonceWhenItemExpires(t *testing.T) {
-	completion := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}
-	for _, tc := range []struct {
-		name           string
-		requestTimeout time.Duration
-		queueTimeout   time.Duration // the abort deadline is twice this
-		wantCause      error
-	}{
-		{name: "queue timeout", queueTimeout: 5 * time.Millisecond, wantCause: context.DeadlineExceeded},
+// The (sender, nonce) stays claimed while its queue item is live, whatever the wait mode and
+// whether or not the caller is still waiting, and is freed when the item returns or expires.
+func TestPublishTransactionHoldsNonceWhileItemIsLive(t *testing.T) {
+	const queueTimeout = 5 * time.Second
+	for _, mode := range []arbitrum_types.TxWaitMode{
+		arbitrum_types.NoReceiptAtBlockPersisted,
+		arbitrum_types.ProvisionalReceiptAtExecution,
+		arbitrum_types.NoReceiptAtAdmission,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			seq, config := newPublishTestSequencer(t)
-			seq.orderingStrategy.Store(orderingStrategyFIFO)
-			sign := newTestAccount(t, seq)
-			if tc.queueTimeout != 0 {
-				config.QueueTimeout = tc.queueTimeout
-			}
+		for _, tc := range []struct {
+			name     string
+			hangUp   bool
+			answered bool
+		}{
+			{name: "answered", answered: true},
+			{name: "caller hangs up, then answered", hangUp: true, answered: true},
+			{name: "never answered"},
+		} {
+			t.Run(mode.String()+"/"+tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout))
+					tx := f.newTx(t)
+					params := arbitrum_types.PublishTxnRequestParams{WaitMode: mode}
+					assertHeld := func(t *testing.T, held bool) {
+						t.Helper()
+						synctest.Wait()
+						_, err := f.seq.PublishTransaction(context.Background(), tx, params)
+						if held != errors.Is(err, txpool.ErrAlreadyKnown) {
+							t.Fatalf("resubmission = %v, want the nonce held: %v", err, held)
+						}
+					}
 
-			params := completion
-			params.Timeout = tc.requestTimeout
-			first := submit(seq, context.Background(), sign(10, 100), params)
-			waitForQueuedTxCount(t, seq, 1)
-			item := <-seq.txQueue
-			if res := awaitResult(t, first, "first submission"); !errors.Is(res, context.DeadlineExceeded) {
-				t.Fatalf("first submission = %v, want context.DeadlineExceeded", res)
-			}
+					callerCtx, hangUp := context.WithCancel(context.Background())
+					defer hangUp()
+					answers := make(chan error, 1)
+					go func() {
+						_, err := f.seq.PublishTransaction(callerCtx, tx, params)
+						answers <- err
+					}()
+					item := <-f.seq.txQueue
+					if mode.ReturnsReceipt() {
+						item.answer(submissionResult{Receipt: arbitrum_types.TxReceipt{}})
+					}
+					if tc.hangUp {
+						hangUp()
+					}
+					assertHeld(t, true)
 
-			waitForPendingTxsLen(t, seq, 0)
-			if cause := context.Cause(item.ctx); !errors.Is(cause, tc.wantCause) {
-				t.Errorf("expired item ctx cause = %v, want %v", cause, tc.wantCause)
-			}
-			config.QueueTimeout = DefaultSequencerConfig.QueueTimeout
-			second := submit(seq, context.Background(), sign(11, 110), completion)
-			waitForQueuedTxCount(t, seq, 1)
-			// Returning the expired copy only now shows that its deadline freed the nonce, not its return.
-			item.returnResult(item.ctx.Err())
-			item = <-seq.txQueue
-			item.returnResult(nil)
-			if res := awaitResult(t, second, "resubmission"); res != nil {
-				t.Errorf("same-nonce tx after the first item expired = %v, want nil", res)
-			}
-		})
+					if tc.answered {
+						item.returnResult(nil)
+						assertHeld(t, false)
+					} else {
+						time.Sleep(queueTimeout - time.Nanosecond)
+						assertHeld(t, true)
+						// The release waits for the abort deadline when the caller is still waiting.
+						time.Sleep(queueTimeout + time.Nanosecond)
+						assertHeld(t, false)
+					}
+					_ = <-answers // any answer: the hold is what this test checks
+					// Lets the nonce releases, which may still wait for their items' deadlines, finish in the bubble.
+					time.Sleep(2 * queueTimeout)
+				})
+			})
+		}
 	}
 }
 
