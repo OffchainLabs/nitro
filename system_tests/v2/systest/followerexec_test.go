@@ -6,7 +6,6 @@ package systest
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math/big"
 	"os/exec"
 	"strings"
@@ -288,11 +287,10 @@ func TestCheckTrieRootIsGenesis(t *testing.T) {
 		genesisRoot common.Hash
 		proof       []string
 		wantErr     string
-		leftState   bool
 	}{
-		{"root matches genesis", crypto.Keccak256Hash(rootNode), []string{hexutil.Encode(rootNode)}, "", false},
-		{"root differs from genesis", common.HexToHash("0x01"), []string{hexutil.Encode(rootNode)}, "want genesis root", true},
-		{"empty proof", crypto.Keccak256Hash(rootNode), []string{}, "no trie nodes", false},
+		{"root matches genesis", crypto.Keccak256Hash(rootNode), []string{hexutil.Encode(rootNode)}, ""},
+		{"root differs from genesis", common.HexToHash("0x01"), []string{hexutil.Encode(rootNode)}, "want genesis root"},
+		{"empty proof", crypto.Keccak256Hash(rootNode), []string{}, "no trie nodes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -309,9 +307,6 @@ func TestCheckTrieRootIsGenesis(t *testing.T) {
 			}
 			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
 				t.Fatalf("checkTrieRootIsGenesis error = %v, want one containing %q", err, tt.wantErr)
-			}
-			if errors.Is(err, errResetLeftState) != tt.leftState {
-				t.Fatalf("errors.Is(%v, errResetLeftState) = %v, want %v", err, !tt.leftState, tt.leftState)
 			}
 		})
 	}

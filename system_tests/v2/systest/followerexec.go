@@ -115,37 +115,22 @@ func (p *followerExecPool) acquire(t *testing.T, ctx context.Context, binPath st
 		p.proc.stop()
 		p.proc = nil
 	}
-	if p.proc != nil {
-		err := p.proc.reset(ctx, initMsg)
-		if err == nil {
-			return p.proc, release
+	if p.proc == nil {
+		proc, err := spawnFollowerExec(t, ctx, binPath, chainSpec)
+		if err != nil {
+			t.Fatalf("systest: %v", err)
 		}
-		if !errors.Is(err, errResetLeftState) {
-			p.failReset(t, err)
-		}
-		t.Logf("systest: restarting the external exec client: %v", err)
+		p.proc = proc
+	}
+	if err := p.proc.reset(ctx, initMsg); err != nil {
+		err = fmt.Errorf("%w; log tail:\n%s", err, p.proc.logTail())
+		// Retire the instance: a reset that failed leaves it in an unknown state,
+		// and every later test would fail the same way on the same process.
 		p.proc.stop()
 		p.proc = nil
-	}
-	proc, err := spawnFollowerExec(t, ctx, binPath, chainSpec)
-	if err != nil {
-		t.Fatalf("systest: %v", err)
-	}
-	p.proc = proc
-	if err := p.proc.reset(ctx, initMsg); err != nil {
-		p.failReset(t, err)
+		t.Fatalf("systest: reset external exec client: %v", err)
 	}
 	return p.proc, release
-}
-
-func (p *followerExecPool) failReset(t *testing.T, err error) {
-	t.Helper()
-	err = fmt.Errorf("%w; log tail:\n%s", err, p.proc.logTail())
-	// Retire the instance: a reset that failed leaves it in an unknown state,
-	// and every later test would fail the same way on the same process.
-	p.proc.stop()
-	p.proc = nil
-	t.Fatalf("systest: reset external exec client: %v", err)
 }
 
 func (p *followerExecPool) shutdown() {
@@ -432,12 +417,8 @@ func (p *followerExecProc) reset(ctx context.Context, initMsg *arbostypes.Messag
 	return checkTrieRootIsGenesis(ctx, p.rpc)
 }
 
-// errResetLeftState marks the one reset failure that a fresh process clears, so `acquire`
-// restarts arb-reth for it and fails the test on any other.
-var errResetLeftState = errors.New("state trie isn't at genesis after reset")
-
-// checkTrieRootIsGenesis catches leftover state that the head check in `reset` misses, because a
-// reorg to genesis can leave an account in arb-reth's trie after the head is back at block 0.
+// checkTrieRootIsGenesis catches leftover state that the head check in `reset` can't see, such as
+// an account left in arb-reth's trie after a reorg has put the head back at block 0.
 func checkTrieRootIsGenesis(ctx context.Context, client *rpc.Client) error {
 	genesis, err := ethclient.NewClient(client).HeaderByNumber(ctx, common.Big0)
 	if err != nil {
@@ -455,7 +436,7 @@ func checkTrieRootIsGenesis(ctx context.Context, client *rpc.Client) error {
 		return fmt.Errorf("state proof root node: %w", err)
 	}
 	if root := crypto.Keccak256Hash(rootNode); root != genesis.Root {
-		return fmt.Errorf("%w: state trie root %s, want genesis root %s", errResetLeftState, root, genesis.Root)
+		return fmt.Errorf("state trie root %s after reset, want genesis root %s", root, genesis.Root)
 	}
 	return nil
 }
