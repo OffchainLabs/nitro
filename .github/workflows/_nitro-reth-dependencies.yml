@@ -11,8 +11,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  deny-and-audit:
-    name: cargo deny & audit
+  deny:
+    name: cargo deny
     runs-on: ocl-8cpu-32ram
     timeout-minutes: 45
     steps:
@@ -23,10 +23,9 @@ jobs:
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
       - uses: taiki-e/install-action@0abfcd587b70a713fdaa7fb502c885e2112acb15  # v2.75.7
         with:
-          tool: cargo-deny,cargo-audit
-      # Advisories are checked separately below via cargo audit, so this
-      # only runs the categories cargo-deny uniquely covers.
+          tool: cargo-deny
+      # A pull request is gated on what it can introduce: a banned, wrongly
+      # licensed, or wrongly sourced dependency. Advisories are published
+      # against lockfiles nobody touched, so the nightly workflow checks them
+      # instead of failing whichever pull request happens to run next.
       - run: cargo deny check bans licenses sources
-      # cargo audit reads its ignore list only from .cargo/audit.toml in the working
-      # directory. It scans the whole lockfile, Nitro crates included.
-      - run: cargo audit
