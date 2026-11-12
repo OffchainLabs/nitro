@@ -7,6 +7,7 @@ use alloy_evm::{
     precompiles::PrecompilesMap,
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
+use arb_chainspec::arbos_version::ARBOS_VERSION_60;
 use arb_precompiles::register_arb_precompiles;
 #[cfg(not(target_family = "wasm"))]
 use arb_stylus::config::StylusConfig;
@@ -39,7 +40,7 @@ use revm::{
     },
     primitives::{AddressSet, hardfork::SpecId},
 };
-use arb_chainspec::arbos_version::ARBOS_VERSION_60;
+
 use crate::transaction::ArbTransaction;
 
 /// BLOBBASEFEE opcode (0x4a).

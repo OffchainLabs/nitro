@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use alloy_primitives::{Address, B256, U256, address, b256};
-use arb_context::{ArbPrecompileCtx, BlockCtx, RecentWasms, TxCtx};
+use arb_context::{ArbPrecompileCtx, BlockCtx, TxCtx};
 
 // ── BlockCtx: L1/L2 block number and L2 block hash caches ───────────
 
@@ -38,74 +38,6 @@ fn cached_l2_block_hash_round_trips() {
 
     assert_eq!(block.cached_l2_block_hash(42), Some(hash));
     assert_eq!(block.cached_l2_block_hash(43), None);
-}
-
-// ── BlockCtx: RecentWasms LRU ────────────────────────────────────────
-
-#[test]
-fn insert_recent_wasm_reports_first_insertion_as_new() {
-    let block = BlockCtx::default();
-    let h = b256!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-
-    assert!(!block.insert_recent_wasm(h, 4)); // not previously present
-    assert!(block.insert_recent_wasm(h, 4)); // re-insertion is a hit
-}
-
-#[test]
-fn reset_recent_wasms_forgets_entries_and_size() {
-    let block = BlockCtx::default();
-    for i in 0..6u8 {
-        block.insert_recent_wasm(B256::repeat_byte(i), 8);
-    }
-    block.reset_recent_wasms();
-    // The next insert sizes the cache afresh, here to two entries.
-    let h0 = b256!("0000000000000000000000000000000000000000000000000000000000000000");
-    let h1 = b256!("0000000000000000000000000000000000000000000000000000000000000001");
-    let h2 = b256!("0000000000000000000000000000000000000000000000000000000000000002");
-    assert!(!block.insert_recent_wasm(h0, 2));
-    assert!(!block.insert_recent_wasm(h1, 2));
-    assert!(!block.insert_recent_wasm(h2, 2));
-    assert!(!block.insert_recent_wasm(h0, 2), "h0 was evicted by h2");
-}
-
-#[test]
-fn recent_wasms_evicts_oldest_when_capacity_exceeded() {
-    let mut wasms = RecentWasms::default();
-    let a = b256!("000000000000000000000000000000000000000000000000000000000000000a");
-    let b = b256!("000000000000000000000000000000000000000000000000000000000000000b");
-    let c = b256!("000000000000000000000000000000000000000000000000000000000000000c");
-
-    assert!(!wasms.insert(a, 2));
-    assert!(!wasms.insert(b, 2));
-    // `c` evicts `a` (capacity 2).
-    assert!(!wasms.insert(c, 2));
-    // `a` is gone, so it goes in as new and evicts `b`.
-    assert!(!wasms.insert(a, 2));
-    assert!(wasms.insert(c, 2));
-}
-
-#[test]
-fn recent_wasms_size_is_fixed_by_the_first_insert() {
-    let mut wasms = RecentWasms::default();
-    let a = b256!("000000000000000000000000000000000000000000000000000000000000000a");
-    let b = b256!("000000000000000000000000000000000000000000000000000000000000000b");
-
-    assert!(!wasms.insert(a, 1));
-    // A later insert cannot grow the cache: `b` evicts `a`.
-    assert!(!wasms.insert(b, 8));
-    assert!(!wasms.insert(a, 8));
-}
-
-#[test]
-fn recent_wasms_zero_size_keeps_one_entry() {
-    let mut wasms = RecentWasms::default();
-    let a = b256!("000000000000000000000000000000000000000000000000000000000000000a");
-    let b = b256!("000000000000000000000000000000000000000000000000000000000000000b");
-
-    assert!(!wasms.insert(a, 0));
-    assert!(wasms.insert(a, 0));
-    assert!(!wasms.insert(b, 0));
-    assert!(!wasms.insert(a, 0), "a was evicted by b");
 }
 
 // ── BlockCtx::new ───────────────────────────────────────────────────

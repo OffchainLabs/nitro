@@ -488,4 +488,67 @@ mod tests {
         a.cache_l2_block_hash(1, B256::repeat_byte(0x01));
         assert!(b.cached_l2_block_hash(1).is_none());
     }
+
+    #[test]
+    fn recent_wasms_reports_a_repeat_insert_as_a_hit() {
+        let mut wasms = RecentWasms::default();
+        let a = B256::repeat_byte(0xa);
+
+        assert!(!wasms.insert(a, 4));
+        assert!(wasms.insert(a, 4));
+    }
+
+    #[test]
+    fn recent_wasms_evicts_the_least_recently_used() {
+        let mut wasms = RecentWasms::default();
+        let (a, b, c) = (
+            B256::repeat_byte(0xa),
+            B256::repeat_byte(0xb),
+            B256::repeat_byte(0xc),
+        );
+        wasms.insert(a, 2);
+        wasms.insert(b, 2);
+
+        // The hit on `a` leaves `b` as the oldest, so `c` evicts `b`.
+        assert!(wasms.insert(a, 2));
+        assert!(!wasms.insert(c, 2));
+        assert!(wasms.insert(a, 2));
+        assert!(!wasms.insert(b, 2));
+    }
+
+    #[test]
+    fn recent_wasms_size_is_fixed_by_the_first_insert() {
+        let mut wasms = RecentWasms::default();
+        let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
+        wasms.insert(a, 1);
+
+        // A later insert cannot grow the cache: `b` evicts `a`.
+        assert!(!wasms.insert(b, 8));
+        assert!(!wasms.insert(a, 8));
+    }
+
+    #[test]
+    fn recent_wasms_zero_size_keeps_one_entry() {
+        let mut wasms = RecentWasms::default();
+        let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
+
+        assert!(!wasms.insert(a, 0));
+        assert!(wasms.insert(a, 0));
+        assert!(!wasms.insert(b, 0));
+        assert!(!wasms.insert(a, 0));
+    }
+
+    #[test]
+    fn recent_wasms_reset_forgets_entries_and_size() {
+        let mut wasms = RecentWasms::default();
+        let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
+        wasms.insert(a, 8);
+        wasms.insert(b, 8);
+        wasms.reset();
+
+        assert!(!wasms.insert(a, 1));
+        // Sized afresh to one entry, so `b` evicts `a`.
+        assert!(!wasms.insert(b, 1));
+        assert!(!wasms.insert(a, 1));
+    }
 }

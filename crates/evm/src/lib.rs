@@ -28,7 +28,7 @@ pub use build::{
 pub use config::ArbEvmConfig;
 pub use context::{
     ActivatedWasm, ArbBlockExecutionCtx, ArbNextBlockEnvCtx, ArbitrumExtraData,
-    InconsistentWasmTargets, RecentWasms,
+    InconsistentWasmTargets,
 };
 pub use evm::{ArbEvm, ArbEvmFactory};
 pub use hooks::ArbOsHooks;
