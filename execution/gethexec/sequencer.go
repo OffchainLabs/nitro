@@ -370,8 +370,6 @@ type txQueueItem struct {
 	isTimeboosted       bool
 	isAuctionResolution bool
 	blockStamp          uint64 // block number at which timeboosted tx was added to the txQueue
-	// Runs before the terminal result is sent, so a submitter that gets the result can resubmit at once.
-	onReturn func()
 	// Must be a pointer: queue items get copied around, so mutations would otherwise hit a copy.
 	// Must be non-nil: bare literals nil-panic in GetPriority.
 	*pga.PGAState
@@ -450,9 +448,6 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 			log.Error("attempting to return result to already finished queue item", "err", err)
 		}
 		return
-	}
-	if i.onReturn != nil {
-		i.onReturn()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		txDroppedQueueTimeoutCounter.Inc(1)
@@ -740,18 +735,17 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}
 
 	config := s.config()
-	release, err := s.claimSenderAndNonce(config, tx)
+	releaseNonce, err := s.claimSenderAndNonce(config, tx)
 	if err != nil {
 		return nil, err
 	}
-	releaseNonce := sync.OnceFunc(release)
 
 	queueTimeout := config.QueueTimeout
 	// Must not derive from parentCtx: the item outlives this call and ends at its own deadline.
 	queueItemCtx, _ := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage) //nolint:govet // lostcancel: the item ends at its own deadline
 
 	resultChan := make(chan submissionResult, 2)
-	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */, releaseNonce)
+	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
 		releaseNonce()
 		return nil, err
@@ -899,7 +893,7 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 func (s *Sequencer) PublishTimeboostedTransaction(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
 	resultChan := make(chan submissionResult, 2)
 	params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted, Conditional: options}
-	return s.publishTransactionToQueue(queueCtx, tx, params, resultChan, true, nil)
+	return s.publishTransactionToQueue(queueCtx, tx, params, resultChan, true)
 }
 
 // Must build the same signer as TxPreChecker.PublishTransaction.
@@ -915,7 +909,7 @@ func (s *Sequencer) nextBlockSigner(latestHeader *types.Header) types.Signer {
 	return types.MakeSigner(s.execEngine.bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
 }
 
-func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- submissionResult, isExpressLaneController bool, onReturn func()) error {
+func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- submissionResult, isExpressLaneController bool) error {
 	config := s.config()
 	// Only try to acquire Rlock and check for hard threshold if l1reader is not nil
 	// And hard threshold was enabled, this prevents spamming of read locks when not needed
@@ -962,7 +956,6 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 		return ErrNoSequencer
 	}
 	queueItem := newRegularTxQueueItem(queueCtx, tx, params, resultChan, isExpressLaneController, blockStamp)
-	queueItem.onReturn = onReturn
 	select {
 	case s.txQueue <- queueItem:
 	case <-queueCtx.Done():
