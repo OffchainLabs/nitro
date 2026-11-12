@@ -742,15 +742,21 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 
 	queueTimeout := config.QueueTimeout
 	// Must not derive from parentCtx: the item outlives this call and ends at its own deadline.
-	queueItemCtx, _ := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage) //nolint:govet // lostcancel: the item ends at its own deadline
+	queueItemCtx, cancelQueueItem := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage)
 
 	resultChan := make(chan submissionResult, 2)
 	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
 		releaseNonce()
+		cancelQueueItem()
 		return nil, err
 	}
-	defer func() { go waitForQueueItem(queueItemCtx, resultChan, releaseNonce) }()
+	defer func() {
+		go waitForQueueItem(queueItemCtx, resultChan, func() {
+			releaseNonce()
+			cancelQueueItem()
+		})
+	}()
 	if params.WaitMode == arbitrum_types.NoReceiptAtAdmission {
 		return nil, nil
 	}

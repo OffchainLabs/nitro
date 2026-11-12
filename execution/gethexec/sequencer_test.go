@@ -1129,14 +1129,17 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 		reactWith          func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
 		assertPublishErr   func(t *testing.T, err error, tx *types.Transaction)
 		assertQueueItemErr func(t *testing.T, err error)
+		// Defaults to assertQueueItemErr.
+		assertQueueItemErrAfterReaction func(t *testing.T, err error)
 	}{
 		// demonstrates we handle the answer correctly
 		{
-			name:               "channel is closed",
-			queueTimeout:       5 * time.Second,
-			reactWith:          closeChannel(),
-			assertPublishErr:   assertPublishError(sequencerInternalError),
-			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+			name:                            "channel is closed",
+			queueTimeout:                    5 * time.Second,
+			reactWith:                       closeChannel(),
+			assertPublishErr:                assertPublishError(sequencerInternalError),
+			assertQueueItemErr:              assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction: assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		{
 			name:               "answer missing receipt",
@@ -1241,8 +1244,12 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 					synctest.Wait() // ensures all go routines have reacted to time changes
 					tc.assertQueueItemErr(t, item.ctx.Err())
 					tc.reactWith(cancelRequest, &item)
-					synctest.Wait()                          // ensures request handler reacts to the action
-					tc.assertQueueItemErr(t, item.ctx.Err()) // => ensure the queue item error is checked after reacting
+					synctest.Wait() // ensures request handler reacts to the action
+					assertAfter := tc.assertQueueItemErr
+					if tc.assertQueueItemErrAfterReaction != nil {
+						assertAfter = tc.assertQueueItemErrAfterReaction
+					}
+					assertAfter(t, item.ctx.Err()) // => ensure the queue item error is checked after reacting
 				}
 
 				err := <-answers
