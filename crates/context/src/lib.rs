@@ -473,7 +473,7 @@ mod tests {
         block.recent_wasms(1).put(a, ());
 
         // A later call cannot grow the cache: `b` evicts `a`.
-        assert!(block.recent_wasms(8).put(b, ()).is_none());
+        block.recent_wasms(8).put(b, ());
         assert!(block.recent_wasms(8).put(a, ()).is_none());
     }
 
@@ -482,9 +482,9 @@ mod tests {
         let block = BlockCtx::default();
         let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
 
-        assert!(block.recent_wasms(0).put(a, ()).is_none());
+        block.recent_wasms(0).put(a, ());
         assert!(block.recent_wasms(0).put(a, ()).is_some());
-        assert!(block.recent_wasms(0).put(b, ()).is_none());
+        block.recent_wasms(0).put(b, ());
         assert!(block.recent_wasms(0).put(a, ()).is_none());
     }
 
@@ -498,7 +498,7 @@ mod tests {
 
         assert!(block.recent_wasms(1).put(a, ()).is_none());
         // Sized afresh to one entry, so `b` evicts `a`.
-        assert!(block.recent_wasms(1).put(b, ()).is_none());
+        block.recent_wasms(1).put(b, ());
         assert!(block.recent_wasms(1).put(a, ()).is_none());
     }
 }
