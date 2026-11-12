@@ -40,7 +40,7 @@ func InitializeRetryableState(sto *storage.Storage) error {
 
 func OpenRetryableState(sto *storage.Storage, statedb vm.StateDB, arbosVersion uint64) *RetryableState {
 	return &RetryableState{
-		retryables:   sto,
+		retryables:   sto.WithoutCache(),
 		TimeoutQueue: storage.OpenQueue(sto.OpenCachedSubStorage(timeoutQueueKey)),
 		ArbosVersion: arbosVersion,
 	}
