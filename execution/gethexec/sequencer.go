@@ -751,7 +751,14 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		cancelQueueItem()
 		return nil, err
 	}
+	itemReturned := false
 	defer func() {
+		// Freed before the caller gets the result, so a resubmission right after it is admitted.
+		if itemReturned {
+			releaseNonce()
+			cancelQueueItem()
+			return
+		}
 		go waitForQueueItem(queueItemCtx, resultChan, func() {
 			releaseNonce()
 			cancelQueueItem()
@@ -770,6 +777,8 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 
 	select {
 	case res, ok := <-resultChan:
+		// ProvisionalReceiptAtExecution answers at execution, while its item can still be live.
+		itemReturned = !ok || !params.WaitMode.ReturnsReceipt()
 		if !ok {
 			log.Error("transaction's result channel closed without an answer", "txHash", tx.Hash())
 			return nil, sequencerInternalError
