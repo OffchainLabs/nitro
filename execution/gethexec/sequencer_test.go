@@ -1247,6 +1247,8 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 
 				err := <-answers
 				tc.assertPublishErr(t, err, tx)
+				// Lets the nonce release, which waits for the item to return or expire, finish in the bubble.
+				time.Sleep(tc.queueTimeout + tc.elAdvantage)
 			})
 		})
 	}
@@ -1304,12 +1306,15 @@ func TestPublishTransactionHoldsNonceWhileItemIsLive(t *testing.T) {
 						item.returnResult(nil)
 						assertHeld(t, false)
 					} else {
-						time.Sleep(2*queueTimeout - time.Nanosecond)
+						time.Sleep(queueTimeout - time.Nanosecond)
 						assertHeld(t, true)
-						time.Sleep(time.Nanosecond)
+						// The release waits for the abort deadline when the caller is still waiting.
+						time.Sleep(queueTimeout + time.Nanosecond)
 						assertHeld(t, false)
 					}
 					_ = <-answers // any answer: the hold is what this test checks
+					// Lets the nonce releases, which may still wait for their items' deadlines, finish in the bubble.
+					time.Sleep(2 * queueTimeout)
 				})
 			})
 		}
@@ -1331,6 +1336,7 @@ func TestPublishTransaction_NoReceiptAtAdmission(t *testing.T) {
 		}
 		require.NotNil(t, item)
 		require.NoError(t, item.ctx.Err()) // queue item is still alive despite PublishTransaction exit
+		time.Sleep(6 * time.Second)        // past the item deadline, so the nonce release finishes in the bubble
 	})
 }
 
@@ -1352,6 +1358,7 @@ func TestPublishTransaction_NoReceiptAtAdmission_QueueFull(t *testing.T) {
 		require.EqualError(t, err, ErrQueueFull.Error())
 		require.Len(t, f.seq.txQueue, 1)
 		require.Equal(t, tx1.Hash(), (<-f.seq.txQueue).tx.Hash())
+		time.Sleep(6 * time.Second) // past the item deadline, so the nonce release finishes in the bubble
 	})
 }
 
