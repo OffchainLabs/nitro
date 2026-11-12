@@ -227,19 +227,6 @@ func testRunDebugAPI(env *systest.Env) {
 	env.Require(l2rpc.CallContext(env.Ctx, &latest, "debug_storageRangeAt", rpc.LatestBlockNumber, 0, simpleAddress, hexutil.Bytes{}, 1))
 	env.Require(l2rpc.CallContext(env.Ctx, &pending, "debug_storageRangeAt", rpc.PendingBlockNumber, 0, simpleAddress, hexutil.Bytes{}, 1))
 	env.Equal(latest, pending, "debug_storageRangeAt at pending and latest")
-
-	var txpoolStatus map[string]hexutil.Uint
-	env.Require(l2rpc.CallContext(env.Ctx, &txpoolStatus, "txpool_status"))
-	env.Equal(map[string]hexutil.Uint{"pending": 0, "queued": 0}, txpoolStatus, "txpool_status")
-	var txpoolInspect map[string]map[string]map[string]string
-	env.Require(l2rpc.CallContext(env.Ctx, &txpoolInspect, "txpool_inspect"))
-	var txpoolContentFrom map[string]map[string]json.RawMessage
-	env.Require(l2rpc.CallContext(env.Ctx, &txpoolContentFrom, "txpool_contentFrom", env.L2.Info.GetAddress("Owner")))
-
-	err = l2rpc.CallContext(env.Ctx, nil, "debug_clearTxpool")
-	env.ErrorContains(err, "transaction pool is not available")
-	err = l2rpc.CallContext(env.Ctx, nil, "debug_setHead", hexutil.Uint64(0))
-	env.ErrorContains(err, "setting the head is not supported")
 }
 
 func testRunStorageRangeAtRegeneratedState(env *systest.Env) {

@@ -1,2 +1,2 @@
 ### Fixed
-- Fix `debug_storageRangeAt` and other debug and txpool RPC methods crashing
+- Fix `debug_storageRangeAt` crashing and failing with missing trie nodes
