@@ -11,11 +11,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/offchainlabs/nitro/solgen/go/mel0/rollupgen"
+	"github.com/offchainlabs/nitro/util/testhelpers/fakecontract"
 )
 
 func TestReadConfig_PreMel(t *testing.T) {
@@ -47,14 +47,14 @@ func TestReadConfig_Versions_Unknown(t *testing.T) {
 
 func TestReadConfig_MelConfigUnset(t *testing.T) {
 	caller := melChain(t, 0)
-	caller.results[rollupCall(t, "melConfig")] = addressOut(common.Address{})
+	caller.Answer(rollupAddr, rollupgen.RollupUserLogicMetaData, "melConfig", common.Address{})
 	_, err := ReadConfig(context.Background(), rollupAddr, caller)
 	require.ErrorIs(t, err, ErrMelConfigUnset)
 }
 
 func TestReadConfig_BridgeMismatch(t *testing.T) {
 	caller := melChain(t, 0)
-	caller.results[melConfigCall(t, "bridge")] = addressOut(common.HexToAddress("0x4"))
+	caller.Answer(melConfigAddr, rollupgen.MelConfigMetaData, "bridge", otherBridgeAddr)
 	_, err := ReadConfig(context.Background(), rollupAddr, caller)
 	require.ErrorIs(t, err, ErrMelConfigBridgeMismatch)
 }
@@ -62,17 +62,19 @@ func TestReadConfig_BridgeMismatch(t *testing.T) {
 func TestReadConfig_TransientError(t *testing.T) {
 	transient := errors.New("connection refused")
 	for _, tc := range []struct {
-		name   string
-		failed call
+		name     string
+		contract common.Address
+		meta     *bind.MetaData
+		method   string
 	}{
-		{"rollup.melConfig", rollupCall(t, "melConfig")},
-		{"melConfig.version", melConfigCall(t, "version")},
-		{"melConfig.bridge", melConfigCall(t, "bridge")},
-		{"rollup.bridge", rollupCall(t, "bridge")},
+		{"rollup.melConfig", rollupAddr, rollupgen.RollupUserLogicMetaData, "melConfig"},
+		{"melConfig.version", melConfigAddr, rollupgen.MelConfigMetaData, "version"},
+		{"melConfig.bridge", melConfigAddr, rollupgen.MelConfigMetaData, "bridge"},
+		{"rollup.bridge", rollupAddr, rollupgen.RollupUserLogicMetaData, "bridge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caller := melChain(t, 0)
-			caller.results[tc.failed] = failing(transient)
+			caller.Fail(tc.contract, tc.meta, tc.method, transient)
 			_, err := ReadConfig(context.Background(), rollupAddr, caller)
 			require.ErrorIs(t, err, transient)
 			for _, sentinel := range []error{ErrMelConfigUnset, ErrMelConfigBridgeMismatch, ErrUnknownMelVersion, ErrUnsupportedMelVersion} {
@@ -102,85 +104,29 @@ func TestCheckSupported_RejectsMel1(t *testing.T) {
 // Test fixtures
 
 var (
-	rollupAddr    = common.HexToAddress("0x1")
-	melConfigAddr = common.HexToAddress("0x2")
-	bridgeAddr    = common.HexToAddress("0x3")
+	rollupAddr      = common.HexToAddress("0x1")
+	melConfigAddr   = common.HexToAddress("0x2")
+	bridgeAddr      = common.HexToAddress("0x3")
+	otherBridgeAddr = common.HexToAddress("0x4")
 )
-
-type call struct {
-	to       common.Address
-	selector [4]byte
-}
-
-type result struct {
-	out []byte
-	err error
-}
-
-// fakeCaller answers eth_calls by callee and selector and fails the test on
-// any call it was not given, so a test also proves which calls are not made.
-type fakeCaller struct {
-	t       *testing.T
-	results map[call]result
-}
-
-func (c *fakeCaller) CodeAt(context.Context, common.Address, *big.Int) ([]byte, error) {
-	// A one-byte placeholder: the bindings only check that code is non-empty, and
-	// only when a call returns no data
-	return []byte{0x60}, nil
-}
-
-func (c *fakeCaller) CallContract(_ context.Context, msg ethereum.CallMsg, _ *big.Int) ([]byte, error) {
-	require.NotNil(c.t, msg.To)
-	require.Len(c.t, msg.Data, 4)
-	r, ok := c.results[call{to: *msg.To, selector: [4]byte(msg.Data)}]
-	require.True(c.t, ok, "unexpected call to %v with selector %x", msg.To, msg.Data)
-	return r.out, r.err
-}
-
-func selector(t *testing.T, md *bind.MetaData, method string) [4]byte {
-	parsed, err := md.GetAbi()
-	require.NoError(t, err)
-	m, ok := parsed.Methods[method]
-	require.True(t, ok, method)
-	return [4]byte(m.ID)
-}
-
-func rollupCall(t *testing.T, method string) call {
-	return call{to: rollupAddr, selector: selector(t, rollupgen.RollupUserLogicMetaData, method)}
-}
-
-func melConfigCall(t *testing.T, method string) call {
-	return call{to: melConfigAddr, selector: selector(t, rollupgen.MelConfigMetaData, method)}
-}
-
-func addressOut(a common.Address) result {
-	return result{out: common.LeftPadBytes(a.Bytes(), 32)}
-}
-
-func uintOut(v uint64) result {
-	return result{out: common.LeftPadBytes(new(big.Int).SetUint64(v).Bytes(), 32)}
-}
-
-func failing(err error) result {
-	return result{err: err}
-}
 
 // melChain is a MEL rollup whose MelConfig reports version and the rollup's
 // own bridge.
-func melChain(t *testing.T, version uint64) *fakeCaller {
-	return &fakeCaller{t: t, results: map[call]result{
-		rollupCall(t, "melConfig"):  addressOut(melConfigAddr),
-		rollupCall(t, "bridge"):     addressOut(bridgeAddr),
-		melConfigCall(t, "version"): uintOut(version),
-		melConfigCall(t, "bridge"):  addressOut(bridgeAddr),
-	}}
+func melChain(t *testing.T, version uint64) *fakecontract.Caller {
+	t.Helper()
+	caller := fakecontract.NewCaller(t)
+	caller.Answer(rollupAddr, rollupgen.RollupUserLogicMetaData, "melConfig", melConfigAddr)
+	caller.Answer(rollupAddr, rollupgen.RollupUserLogicMetaData, "bridge", bridgeAddr)
+	caller.Answer(melConfigAddr, rollupgen.MelConfigMetaData, "version", new(big.Int).SetUint64(version))
+	caller.Answer(melConfigAddr, rollupgen.MelConfigMetaData, "bridge", bridgeAddr)
+	return caller
 }
 
 // preMelChain is a rollup whose logic has no melConfig(); it has no MelConfig
 // entries, so any call there fails the test.
-func preMelChain(t *testing.T) *fakeCaller {
-	return &fakeCaller{t: t, results: map[call]result{
-		rollupCall(t, "melConfig"): failing(errors.New("execution reverted")),
-	}}
+func preMelChain(t *testing.T) *fakecontract.Caller {
+	t.Helper()
+	caller := fakecontract.NewCaller(t)
+	caller.Fail(rollupAddr, rollupgen.RollupUserLogicMetaData, "melConfig", errors.New("execution reverted"))
+	return caller
 }
