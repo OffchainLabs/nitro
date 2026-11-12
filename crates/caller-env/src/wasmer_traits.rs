@@ -148,3 +148,68 @@ impl MemAccess for WasmerMem<'_> {
 pub trait HasMemory {
     fn memory(&self) -> Memory;
 }
+
+#[cfg(test)]
+mod tests {
+    use wasmer::{MemoryType, Store};
+
+    use super::*;
+
+    const PAGE_SIZE: u32 = 65536;
+
+    fn one_page() -> (Store, Memory) {
+        let mut store = Store::default();
+        let memory = Memory::new(&mut store, MemoryType::new(1, Some(1), false))
+            .expect("a one-page memory fits in any engine");
+        (store, memory)
+    }
+
+    #[test]
+    fn a_read_ending_at_the_last_byte_stays_in_bounds() {
+        let (store, memory) = one_page();
+        let view = memory.view(&store);
+        let last_word = GuestPtr::new(PAGE_SIZE - 4);
+
+        view.write_slice(last_word, &[1, 2, 3, 4])
+            .expect("the memory's last word is writable");
+
+        assert_eq!(
+            view.read_slice(last_word, 4)
+                .expect("the memory's last word is readable"),
+            [1, 2, 3, 4],
+        );
+        assert_eq!(
+            view.read_fixed::<4>(last_word)
+                .expect("the memory's last word is readable"),
+            [1, 2, 3, 4],
+        );
+    }
+
+    #[test]
+    fn a_read_past_the_last_byte_is_out_of_bounds() {
+        let (store, memory) = one_page();
+        let view = memory.view(&store);
+        let last_word = GuestPtr::new(PAGE_SIZE - 4);
+
+        let err = view
+            .read_slice(last_word, 5)
+            .expect_err("the fifth byte is past the memory's end");
+        assert!(matches!(err, MemoryAccessError::HeapOutOfBounds));
+
+        let err = view
+            .read_fixed::<5>(last_word)
+            .expect_err("the fifth byte is past the memory's end");
+        assert!(matches!(err, MemoryAccessError::HeapOutOfBounds));
+    }
+
+    #[test]
+    fn a_length_that_overflows_the_pointer_is_out_of_bounds() {
+        let (store, memory) = one_page();
+        let view = memory.view(&store);
+
+        let err = view
+            .read_slice(GuestPtr::new(u32::MAX), u32::MAX)
+            .expect_err("the read runs past the end of the address space");
+        assert!(matches!(err, MemoryAccessError::HeapOutOfBounds));
+    }
+}
