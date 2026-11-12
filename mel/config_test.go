@@ -24,20 +24,24 @@ func TestReadConfig_PreMel(t *testing.T) {
 	require.Equal(t, Config{Version: PreMel}, cfg)
 }
 
-func TestReadConfig_Versions(t *testing.T) {
-	ctx := context.Background()
+func TestReadConfig_Versions_Known(t *testing.T) {
 	for _, tc := range []struct {
-		chain uint64
-		want  Version
+		configVersion uint64
+		want          Version
 	}{
 		{0, Mel0},
 		{1, Mel1},
 	} {
-		cfg, err := ReadConfig(ctx, rollupAddr, melChain(t, tc.chain))
-		require.NoError(t, err)
-		require.Equal(t, Config{Version: tc.want, Address: melConfigAddr, Bridge: bridgeAddr}, cfg)
+		t.Run(tc.want.String(), func(t *testing.T) {
+			cfg, err := ReadConfig(context.Background(), rollupAddr, melChain(t, tc.configVersion))
+			require.NoError(t, err)
+			require.Equal(t, Config{Version: tc.want, Address: melConfigAddr, Bridge: bridgeAddr}, cfg)
+		})
 	}
-	_, err := ReadConfig(ctx, rollupAddr, melChain(t, 2))
+}
+
+func TestReadConfig_Versions_Unknown(t *testing.T) {
+	_, err := ReadConfig(context.Background(), rollupAddr, melChain(t, 2))
 	require.ErrorIs(t, err, ErrUnknownMelVersion)
 }
 
@@ -56,21 +60,25 @@ func TestReadConfig_BridgeMismatch(t *testing.T) {
 }
 
 func TestReadConfig_TransientError(t *testing.T) {
-	ctx := context.Background()
 	transient := errors.New("connection refused")
-	for _, failed := range []call{
-		rollupCall(t, "melConfig"),
-		melConfigCall(t, "version"),
-		melConfigCall(t, "bridge"),
-		rollupCall(t, "bridge"),
+	for _, tc := range []struct {
+		name   string
+		failed call
+	}{
+		{"rollup.melConfig", rollupCall(t, "melConfig")},
+		{"melConfig.version", melConfigCall(t, "version")},
+		{"melConfig.bridge", melConfigCall(t, "bridge")},
+		{"rollup.bridge", rollupCall(t, "bridge")},
 	} {
-		caller := melChain(t, 0)
-		caller.results[failed] = failing(transient)
-		_, err := ReadConfig(ctx, rollupAddr, caller)
-		require.ErrorIs(t, err, transient)
-		for _, sentinel := range []error{ErrMelConfigUnset, ErrMelConfigBridgeMismatch, ErrUnknownMelVersion, ErrUnsupportedMelVersion} {
-			require.NotErrorIs(t, err, sentinel)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			caller := melChain(t, 0)
+			caller.results[tc.failed] = failing(transient)
+			_, err := ReadConfig(context.Background(), rollupAddr, caller)
+			require.ErrorIs(t, err, transient)
+			for _, sentinel := range []error{ErrMelConfigUnset, ErrMelConfigBridgeMismatch, ErrUnknownMelVersion, ErrUnsupportedMelVersion} {
+				require.NotErrorIs(t, err, sentinel)
+			}
+		})
 	}
 }
 

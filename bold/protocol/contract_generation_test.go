@@ -22,7 +22,7 @@ func TestContractGeneration_String(t *testing.T) {
 	require.Equal(t, "unknown(99)", ContractGeneration(99).String())
 }
 
-func TestContractGeneration_MelVersion(t *testing.T) {
+func TestContractGeneration_MelVersion_Known(t *testing.T) {
 	for _, tc := range []struct {
 		gen  ContractGeneration
 		want mel.Version
@@ -30,10 +30,15 @@ func TestContractGeneration_MelVersion(t *testing.T) {
 		{ContractGenerationV3_2_0, mel.PreMel},
 		{ContractGenerationMel0, mel.Mel0},
 	} {
-		got, err := tc.gen.MelVersion()
-		require.NoError(t, err)
-		require.Equal(t, tc.want, got)
+		t.Run(tc.gen.String(), func(t *testing.T) {
+			got, err := tc.gen.MelVersion()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
 	}
+}
+
+func TestContractGeneration_MelVersion_Unknown(t *testing.T) {
 	got, err := ContractGeneration(99).MelVersion()
 	require.ErrorIs(t, err, ErrUnsupportedContractGeneration)
 	require.ErrorContains(t, err, "unknown(99)")
