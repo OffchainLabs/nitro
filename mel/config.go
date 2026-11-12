@@ -55,11 +55,11 @@ func ReadConfig(ctx context.Context, rollup common.Address, caller bind.Contract
 	if err != nil {
 		return Config{}, err
 	}
-	chainVersion, err := melConfig.Version(opts)
+	configVersion, err := melConfig.Version(opts)
 	if err != nil {
 		return Config{}, fmt.Errorf("reading version of MelConfig %v: %w", address, err)
 	}
-	version, err := VersionFromChain(chainVersion)
+	version, err := VersionFromConfig(configVersion)
 	if err != nil {
 		return Config{}, fmt.Errorf("MelConfig %v: %w", address, err)
 	}

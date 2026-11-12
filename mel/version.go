@@ -12,6 +12,7 @@ import (
 
 var ErrUnknownMelVersion = errors.New("unknown MEL version")
 
+// Version values differ from MelConfig.version(); convert with VersionFromConfig.
 type Version uint8
 
 const (
@@ -36,9 +37,10 @@ func (v Version) String() string {
 	}
 }
 
-// VersionFromChain maps MelConfig.version(), which counts from 0 for MEL0, to
-// a Version.
-func VersionFromChain(v *big.Int) (Version, error) {
+// VersionFromConfig maps MelConfig.version() to a Version. The contract
+// counts from 0 for MEL0. Version puts VersionUnknown and PreMel first,
+// so Mel0 is 2.
+func VersionFromConfig(v *big.Int) (Version, error) {
 	if v != nil && v.IsUint64() {
 		switch v.Uint64() {
 		case 0:
