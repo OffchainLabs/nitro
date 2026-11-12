@@ -23,7 +23,7 @@ func TestVersion_String(t *testing.T) {
 	require.Equal(t, "unknown(99)", Version(99).String())
 }
 
-func TestVersionFromConfig(t *testing.T) {
+func TestVersionFromConfig_Known(t *testing.T) {
 	for _, tc := range []struct {
 		configVersion *big.Int
 		want          Version
@@ -31,18 +31,25 @@ func TestVersionFromConfig(t *testing.T) {
 		{big.NewInt(0), Mel0},
 		{big.NewInt(1), Mel1},
 	} {
-		got, err := VersionFromConfig(tc.configVersion)
-		require.NoError(t, err)
-		require.Equal(t, tc.want, got)
+		t.Run(tc.configVersion.String(), func(t *testing.T) {
+			got, err := VersionFromConfig(tc.configVersion)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
 	}
+}
+
+func TestVersionFromConfig_Unknown(t *testing.T) {
 	for _, configVersion := range []*big.Int{
 		big.NewInt(2),
 		big.NewInt(-1),
 		new(big.Int).Lsh(big.NewInt(1), 64),
 		nil,
 	} {
-		got, err := VersionFromConfig(configVersion)
-		require.ErrorIs(t, err, ErrUnknownMelVersion, "%v", configVersion)
-		require.Equal(t, VersionUnknown, got, "%v", configVersion)
+		t.Run(configVersion.String(), func(t *testing.T) {
+			got, err := VersionFromConfig(configVersion)
+			require.ErrorIs(t, err, ErrUnknownMelVersion)
+			require.Equal(t, VersionUnknown, got)
+		})
 	}
 }
