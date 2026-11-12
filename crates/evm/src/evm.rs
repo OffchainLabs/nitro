@@ -39,7 +39,7 @@ use revm::{
     },
     primitives::{AddressSet, hardfork::SpecId},
 };
-
+use arb_chainspec::arbos_version::ARBOS_VERSION_60;
 use crate::transaction::ArbTransaction;
 
 /// BLOBBASEFEE opcode (0x4a).
@@ -1264,8 +1264,9 @@ where
         return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
     }
 
-    let recent_wasms_hit = if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_60 {
-        ctx.block.insert_recent_wasm(code_hash)
+    let recent_wasms_hit = if arbos_version >= ARBOS_VERSION_60 {
+        ctx.block
+            .insert_recent_wasm(code_hash, params.block_cache_size as usize)
     } else {
         false
     };

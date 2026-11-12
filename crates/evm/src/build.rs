@@ -493,16 +493,7 @@ fn load_state_params<D: Database>(
         .block
         .cache_l1_block_number(arb_ctx.l2_block_number, arb_ctx.l1_block_number);
 
-    if arbos_version >= ARBOS_VERSION_60 {
-        let cap = arb_state
-            .programs
-            .params(state)
-            .map(|p| p.block_cache_size as usize)
-            .unwrap_or(0);
-        precompile_ctx.block.reset_recent_wasms(cap);
-    } else {
-        precompile_ctx.block.reset_recent_wasms(0);
-    }
+    precompile_ctx.block.reset_recent_wasms();
 
     if let Ok(addr) = arb_state.network_fee_account(state) {
         arb_ctx.network_fee_account = addr;

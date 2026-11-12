@@ -453,17 +453,16 @@ mod recent_wasms_tests {
     use arb_context::BlockCtx;
 
     #[test]
-    fn reset_clears_entries_and_sets_capacity() {
+    fn reset_clears_entries() {
         let block = BlockCtx::default();
         let h1 = B256::repeat_byte(0xa1);
         let h2 = B256::repeat_byte(0xa2);
-        block.reset_recent_wasms(8);
-        assert!(!block.insert_recent_wasm(h1));
-        assert!(!block.insert_recent_wasm(h2));
-        assert!(block.insert_recent_wasm(h1));
-        block.reset_recent_wasms(8);
+        assert!(!block.insert_recent_wasm(h1, 8));
+        assert!(!block.insert_recent_wasm(h2, 8));
+        assert!(block.insert_recent_wasm(h1, 8));
+        block.reset_recent_wasms();
         assert!(
-            !block.insert_recent_wasm(h1),
+            !block.insert_recent_wasm(h1, 8),
             "reset must wipe prior entries"
         );
     }
@@ -474,24 +473,21 @@ mod recent_wasms_tests {
         let h1 = B256::repeat_byte(0x01);
         let h2 = B256::repeat_byte(0x02);
         let h3 = B256::repeat_byte(0x03);
-        block.reset_recent_wasms(2);
-        assert!(!block.insert_recent_wasm(h1));
-        assert!(!block.insert_recent_wasm(h2));
-        assert!(!block.insert_recent_wasm(h3));
+        assert!(!block.insert_recent_wasm(h1, 2));
+        assert!(!block.insert_recent_wasm(h2, 2));
+        assert!(!block.insert_recent_wasm(h3, 2));
         assert!(
-            !block.insert_recent_wasm(h1),
+            !block.insert_recent_wasm(h1, 2),
             "h1 should be evicted after h3 push"
         );
     }
 
     #[test]
-    fn zero_capacity_is_no_op_cache() {
+    fn zero_capacity_keeps_the_last_entry() {
         let block = BlockCtx::default();
         let h = B256::repeat_byte(0xff);
-        block.reset_recent_wasms(0);
-        assert!(!block.insert_recent_wasm(h));
-        block.reset_recent_wasms(0);
-        assert!(!block.insert_recent_wasm(h));
+        assert!(!block.insert_recent_wasm(h, 0));
+        assert!(block.insert_recent_wasm(h, 0));
     }
 }
 

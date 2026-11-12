@@ -19,28 +19,24 @@ use arbos::{
 use parking_lot::Mutex;
 use revm::primitives::eip170::MAX_CODE_SIZE;
 
-/// LRU cache of recently invoked Stylus program codehashes.
+/// LRU of the Stylus programs initialized earlier in the block, so a repeat call
+/// pays the cheaper cached init cost.
 #[derive(Debug, Default)]
 pub struct RecentWasms {
     entries: Vec<B256>,
-    capacity: usize,
+    capacity: Option<usize>,
 }
 
 impl RecentWasms {
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            entries: Vec::new(),
-            capacity,
-        }
-    }
-
-    pub fn reset(&mut self, capacity: usize) {
+    pub fn reset(&mut self) {
         self.entries.clear();
-        self.capacity = capacity;
+        self.capacity = None;
     }
 
-    /// Insert a hash. Returns `true` if it was already present.
-    pub fn insert(&mut self, hash: B256) -> bool {
+    /// Insert a hash, sizing the cache to `retain` entries if this is the block's
+    /// first insert. Returns `true` if it was already present.
+    pub fn insert(&mut self, hash: B256, retain: usize) -> bool {
+        let capacity = *self.capacity.get_or_insert(retain.max(1));
         let was_present = if let Some(pos) = self.entries.iter().position(|h| *h == hash) {
             self.entries.remove(pos);
             true
@@ -48,7 +44,7 @@ impl RecentWasms {
             false
         };
         self.entries.push(hash);
-        if self.capacity > 0 && self.entries.len() > self.capacity {
+        if self.entries.len() > capacity {
             self.entries.remove(0);
         }
         was_present
@@ -211,12 +207,12 @@ impl BlockCtx {
             .copied()
     }
 
-    pub fn reset_recent_wasms(&self, capacity: usize) {
-        self.recent_wasms.lock().reset(capacity);
+    pub fn reset_recent_wasms(&self) {
+        self.recent_wasms.lock().reset();
     }
 
-    pub fn insert_recent_wasm(&self, hash: B256) -> bool {
-        self.recent_wasms.lock().insert(hash)
+    pub fn insert_recent_wasm(&self, hash: B256, retain: usize) -> bool {
+        self.recent_wasms.lock().insert(hash, retain)
     }
 }
 
