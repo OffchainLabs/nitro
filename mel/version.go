@@ -24,18 +24,19 @@ import (
 
 var ErrUnknownMelVersion = errors.New("unknown MEL version")
 
-// Version is a MEL version. The zero value is PreMel, so a chain whose rollup
-// has no MelConfig needs no mapping.
 type Version uint8
 
 const (
-	PreMel Version = iota
+	VersionUnknown Version = iota
+	PreMel
 	Mel0
 	Mel1
 )
 
 func (v Version) String() string {
 	switch v {
+	case VersionUnknown:
+		return "unknown"
 	case PreMel:
 		return "pre-mel"
 	case Mel0:
@@ -58,5 +59,5 @@ func VersionFromChain(v *big.Int) (Version, error) {
 			return Mel1, nil
 		}
 	}
-	return 0, fmt.Errorf("%w: %v", ErrUnknownMelVersion, v)
+	return VersionUnknown, fmt.Errorf("%w: %v", ErrUnknownMelVersion, v)
 }

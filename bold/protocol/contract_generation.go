@@ -50,6 +50,6 @@ func (g ContractGeneration) MelVersion() (mel.Version, error) {
 	case ContractGenerationMel0:
 		return mel.Mel0, nil
 	default:
-		return 0, fmt.Errorf("%w: %v", ErrUnsupportedContractGeneration, g)
+		return mel.VersionUnknown, fmt.Errorf("%w: %v", ErrUnsupportedContractGeneration, g)
 	}
 }

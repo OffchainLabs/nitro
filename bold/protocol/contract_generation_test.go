@@ -34,7 +34,8 @@ func TestContractGeneration_MelVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got)
 	}
-	_, err := ContractGeneration(99).MelVersion()
+	got, err := ContractGeneration(99).MelVersion()
 	require.ErrorIs(t, err, ErrUnsupportedContractGeneration)
 	require.ErrorContains(t, err, "unknown(99)")
+	require.Equal(t, mel.VersionUnknown, got)
 }

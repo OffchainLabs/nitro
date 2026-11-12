@@ -10,12 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestVersion_ZeroValue_IsPreMel(t *testing.T) {
+func TestVersion_ZeroValue_IsVersionUnknown(t *testing.T) {
 	var v Version
-	require.Equal(t, PreMel, v)
+	require.Equal(t, VersionUnknown, v)
 }
 
 func TestVersion_String(t *testing.T) {
+	require.Equal(t, "unknown", VersionUnknown.String())
 	require.Equal(t, "pre-mel", PreMel.String())
 	require.Equal(t, "mel0", Mel0.String())
 	require.Equal(t, "mel1", Mel1.String())
@@ -40,7 +41,8 @@ func TestVersionFromChain(t *testing.T) {
 		new(big.Int).Lsh(big.NewInt(1), 64),
 		nil,
 	} {
-		_, err := VersionFromChain(chain)
+		got, err := VersionFromChain(chain)
 		require.ErrorIs(t, err, ErrUnknownMelVersion, "%v", chain)
+		require.Equal(t, VersionUnknown, got, "%v", chain)
 	}
 }

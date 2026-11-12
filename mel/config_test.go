@@ -79,6 +79,12 @@ func TestCheckSupported_AcceptsPreMelAndMel0(t *testing.T) {
 	require.NoError(t, CheckSupported(Config{Version: Mel0, Address: melConfigAddr, Bridge: bridgeAddr}))
 }
 
+func TestCheckSupported_RejectsVersionUnknown(t *testing.T) {
+	err := CheckSupported(Config{})
+	require.ErrorIs(t, err, ErrUnsupportedMelVersion)
+	require.ErrorContains(t, err, "unknown")
+}
+
 func TestCheckSupported_RejectsMel1(t *testing.T) {
 	err := CheckSupported(Config{Version: Mel1, Address: melConfigAddr, Bridge: bridgeAddr})
 	require.ErrorIs(t, err, ErrUnsupportedMelVersion)
