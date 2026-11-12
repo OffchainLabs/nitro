@@ -6,7 +6,9 @@ package rpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/ethereum/go-ethereum/trie"
 
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/burn"
@@ -43,6 +46,7 @@ func init() {
 		systest.WithL1(), systest.WithoutExternalFollower(),
 		systest.WithFollower(systest.Config(func(cfg *systest.NodeConfig, _ *systest.Env) { cfg.Exec.VmTrace.TracerName = liveTracerName })))
 	systest.Test(testRunDebugAPI)
+	systest.Test(testRunStorageRangeAtTxIndex)
 	systest.Test(testRunStorageRangeAtRegeneratedState, systest.WithStateScheme(systest.StateSchemeHash),
 		systest.WithNodeConfig(func(cfg *systest.NodeConfig, _ *systest.Env) {
 			cfg.Exec.Caching.Archive = false
@@ -211,22 +215,44 @@ func testRunDebugAPI(env *systest.Env) {
 	env.Len(secondPage.Storage, 1, "debug_storageRangeAt second page")
 	_, ok := secondPage.Storage[*firstPage.NextKey]
 	env.True(ok, "debug_storageRangeAt second page %+v does not start at next key %v", secondPage.Storage, firstPage.NextKey)
+}
 
-	auth = env.L2.TransactOpts("Owner")
+func testRunStorageRangeAtTxIndex(env *systest.Env) {
+	auth := env.L2.TransactOpts("Owner")
 	simpleAddress, tx, simple, err := localgen.DeploySimple(&auth, env.L2.Client)
 	env.L2.Succeeds(tx, err)
 	tx, err = simple.Increment(&auth)
 	env.L2.Succeeds(tx, err)
-	tx, err = simple.Increment(&auth)
-	receipt = env.L2.Succeeds(tx, err)
-	var preState eth.StorageRangeResult
-	env.Require(l2rpc.CallContext(env.Ctx, &preState, "debug_storageRangeAt", receipt.BlockHash, 0, simpleAddress, hexutil.Bytes{}, 1))
+
+	nonce, err := env.L2.Client.PendingNonceAt(env.Ctx, auth.From)
+	env.Require(err)
+	auth.NoSend = true
+	var increments []*types.Transaction
+	for i := range uint64(2) {
+		auth.Nonce = new(big.Int).SetUint64(nonce + i)
+		increment, err := simple.Increment(&auth)
+		env.Require(err)
+		increments = append(increments, increment)
+	}
+	block, errs := env.L2.SequenceInOneBlock(increments...)
+	for i, err := range errs {
+		env.Require(err, "sequencing increment %d", i)
+	}
+	env.L2.Succeeds(increments[0], nil)
+	second := env.L2.Succeeds(increments[1], nil)
+
+	storageAt := func(blockNrOrHash rpc.BlockNumberOrHash, txIndex int) eth.StorageRangeResult {
+		var result eth.StorageRangeResult
+		env.Require(env.L2.Client.Client().CallContext(env.Ctx, &result, "debug_storageRangeAt", blockNrOrHash, txIndex, simpleAddress, hexutil.Bytes{}, 1000))
+		return result
+	}
+	blockHash := rpc.BlockNumberOrHashWithHash(block.Hash(), false)
 	counterKey := crypto.Keccak256Hash(common.Hash{}.Bytes())
-	env.Equal(common.BigToHash(common.Big1), preState.Storage[counterKey].Value, "counter before the second increment")
-	var latest, pending eth.StorageRangeResult
-	env.Require(l2rpc.CallContext(env.Ctx, &latest, "debug_storageRangeAt", rpc.LatestBlockNumber, 0, simpleAddress, hexutil.Bytes{}, 1))
-	env.Require(l2rpc.CallContext(env.Ctx, &pending, "debug_storageRangeAt", rpc.PendingBlockNumber, 0, simpleAddress, hexutil.Bytes{}, 1))
-	env.Equal(latest, pending, "debug_storageRangeAt at pending and latest")
+	for txIndex := range int(second.TransactionIndex) + 1 {
+		env.Equal(common.BigToHash(common.Big1), storageAt(blockHash, txIndex).Storage[counterKey].Value, "counter at tx index %d", txIndex)
+	}
+	pending := storageAt(rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber), 0)
+	env.Equal(common.BigToHash(common.Big1), pending.Storage[counterKey].Value, "counter at the pending block")
 }
 
 func testRunStorageRangeAtRegeneratedState(env *systest.Env) {
@@ -241,6 +267,17 @@ func testRunStorageRangeAtRegeneratedState(env *systest.Env) {
 		tx, err = simple.Increment(&auth)
 		env.L2.Succeeds(tx, err)
 	}
+
+	bc := env.L2.Internals().Exec.Backend.ArbInterface().BlockChain()
+	parent := bc.GetHeaderByNumber(target.BlockNumber.Uint64() - 1)
+	env.NotNil(parent, "parent of block %v", target.BlockNumber)
+	env.WaitFor("parent state to be pruned", func() bool {
+		runtime.GC()
+		_, err = bc.StateAt(parent.Root, parent.Number, parent.Time)
+		return err != nil
+	})
+	missingNode := &trie.MissingNodeError{}
+	env.True(errors.As(err, &missingNode), "StateAt failed with unexpected error: %v", err)
 
 	var result eth.StorageRangeResult
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &result, "debug_storageRangeAt", target.BlockHash, 0, simpleAddress, hexutil.Bytes{}, 1))
