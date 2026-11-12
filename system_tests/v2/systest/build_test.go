@@ -201,7 +201,7 @@ func TestApplyHooksRunsSharedHooksFirst(t *testing.T) {
 	e := newEnv(t, context.Background(), Spec{Name: "Hooked"})
 	c := newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1NonSequencerTest(), nil)
 	shared := []func(*NodeConfig, *Env){func(c *NodeConfig, got *Env) {
-		if got.Spec.Name != "Hooked" {
+		if got.spec.Name != "Hooked" {
 			t.Error("a WithNodeConfig hook got another Env")
 		}
 		c.Exec.RPC.RPCGasCap = 1
@@ -250,7 +250,7 @@ func TestRestartRejectsTheSequencerOfFeedFollowers(t *testing.T) {
 	if seq.restartable() == nil {
 		t.Fatal("Restart allowed on the sequencer that feeds followers without a parent chain")
 	}
-	e.Spec.parentChain = true
+	e.spec.parentChain = true
 	if err := seq.restartable(); err != nil {
 		t.Fatalf("Restart refused with a parent chain: %v", err)
 	}

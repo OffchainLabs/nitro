@@ -9,10 +9,12 @@
 use alloy_consensus::TxLegacy;
 use alloy_primitives::{B256, Bytes, Signature, TxKind, U256, address};
 use alloy_rpc_types_eth::TransactionInfo;
-use arb_alloy_consensus::tx::{
-    ArbContractTx, ArbDepositTx, ArbInternalTx, ArbRetryTx, ArbSubmitRetryableTx, ArbUnsignedTx,
+use arb_primitives::{
+    ArbTransactionSigned, ArbTypedTransaction,
+    tx_types::{
+        ArbContractTx, ArbDepositTx, ArbInternalTx, ArbRetryTx, ArbSubmitRetryableTx, ArbUnsignedTx,
+    },
 };
-use arb_primitives::{ArbTransactionSigned, ArbTypedTransaction};
 use arb_rpc::response::ArbRpcTxConverter;
 use reth_rpc_convert::transaction::RpcTxConverter;
 

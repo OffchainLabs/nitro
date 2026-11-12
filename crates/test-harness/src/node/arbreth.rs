@@ -114,6 +114,7 @@ impl ArbrethProcess {
             "--disable-discovery".to_string(),
             "--port=0".to_string(),
             "--db.exclusive=true".to_string(),
+            "--db.sync-mode=safe-no-sync".to_string(),
             // Tests use HTTP and WS only; disabling IPC avoids the fixed /tmp/reth.ipc
             // socket colliding when instances run concurrently.
             "--ipcdisable".to_string(),

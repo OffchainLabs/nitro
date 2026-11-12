@@ -15,7 +15,6 @@ cargo-fuzz = true
 [dependencies]
 alloy-eips = { workspace = true, default-features = true }
 alloy-primitives = { workspace = true, features = ["arbitrary"] }
-arb-alloy-consensus = { workspace = true }
 arb-primitives = { workspace = true }
 arb-test-harness = { workspace = true }
 arbitrary = { workspace = true, features = ["derive"] }

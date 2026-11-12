@@ -199,17 +199,6 @@ func (b *builder) hasParentChain() bool {
 		len(b.rollupConfigOverrides) > 0 || b.moduleRoot != "" || b.da.IsSome() || len(b.dims[axisDA]) > 0
 }
 
-// topology isn't stored, because a reth cell adds a follower after Test registers the test.
-func (b *builder) topology() Topology {
-	switch {
-	case len(b.followers) > 0:
-		return TopologyMultiNode
-	case b.hasParentChain():
-		return TopologyL1L2
-	}
-	return TopologyL2Only
-}
-
 func (b *builder) injectsParentChainFaults() bool {
 	return b.sequencer.parentChainFaults || slices.ContainsFunc(b.followers, func(f nodeSpec) bool { return f.parentChainFaults })
 }
@@ -428,7 +417,6 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		DBEngine:           b.dbEngine,
 		DA:                 b.da.UnwrapOr(DAOnchain),
 		Category:           b.category,
-		Topology:           b.topology(),
 		L3:                 b.l3,
 		Timeout:            b.timeout,
 		Exclusive:          b.exclusive || b.logCapture.IsSome(), // A capture can't tell a concurrent test's records from its own.
@@ -446,6 +434,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		ChainTipRecorder:   b.usesChainTipRecorder(),
 		fastConfirm:        b.fastConfirm,
 		stakers:            b.stakers(),
+		followers:          len(b.followers),
 		FollowerExec:       b.followerExec,
 		execClient:         b.execClient,
 	}

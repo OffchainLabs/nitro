@@ -18,12 +18,12 @@ use std::sync::Arc;
 
 use alloy_consensus::{Block, BlockBody, Header};
 use alloy_primitives::{Address, B64, B256, Bytes, Signature, U256, address};
-use arb_alloy_consensus::tx::ArbInternalTx;
 use arb_evm::config::ArbEvmConfig;
 use arb_primitives::{
     ArbTransactionSigned,
     arbos_versions::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE_ARBITRUM},
     signed_tx::ArbTypedTransaction,
+    tx_types::ArbInternalTx,
 };
 use arb_storage::{ARBOS_STATE_ADDRESS, set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::ArbosHarness;
@@ -127,8 +127,9 @@ fn reexecute_v60_multiblock_persists_each_start_block() {
         harness.state(),
         HISTORY_STORAGE_ADDRESS,
         HISTORY_STORAGE_CODE_ARBITRUM.clone(),
-    );
-    set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1);
+    )
+    .expect("set account code");
+    set_account_nonce(harness.state(), HISTORY_STORAGE_ADDRESS, 1).expect("set account nonce");
     // Recorded L1 height starts just below the first block's value.
     write_storage_at(
         harness.state(),

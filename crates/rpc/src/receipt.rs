@@ -6,7 +6,7 @@ use alloy_consensus::{Receipt, ReceiptEnvelope, ReceiptWithBloom, TxReceipt, Typ
 use alloy_primitives::{Address, Bloom, TxKind};
 use alloy_rpc_types_eth::{Log, TransactionReceipt};
 use alloy_serde::WithOtherFields;
-use arb_primitives::{ArbPrimitives, ArbReceipt};
+use arb_primitives::{ArbPrimitives, ArbReceipt, tx_types::ArbTxType};
 use arbos::header::extract_l1_block_number_from_mix_hash;
 use reth_primitives_traits::{SealedBlock, SealedHeaderFor};
 use reth_rpc_convert::transaction::{ConvertReceiptInput, ReceiptConverter};
@@ -136,14 +136,19 @@ fn convert_single_receipt(
     // formula; otherwise return the block base fee.
     let base_fee = meta.base_fee.unwrap_or(0) as u128;
     let effective_gas_price = if collect_tips {
-        match tx_type {
+        match (tx_type, ArbTxType::from_u8(tx_type)) {
             // Legacy + EIP-2930: stored gas price.
-            0x00 | 0x01 => tx.gas_price().unwrap_or(base_fee),
-            // ArbitrumDepositTx, ArbitrumInternalTx: always 0.
-            0x64 | 0x6A => 0,
-            // ArbitrumUnsignedTx, ArbitrumContractTx, ArbitrumRetryTx,
-            // ArbitrumSubmitRetryableTx: baseFee.
-            0x65 | 0x66 | 0x68 | 0x69 => base_fee,
+            (0x00 | 0x01, _) => tx.gas_price().unwrap_or(base_fee),
+            (_, Some(ArbTxType::ArbitrumDepositTx | ArbTxType::ArbitrumInternalTx)) => 0,
+            (
+                _,
+                Some(
+                    ArbTxType::ArbitrumUnsignedTx
+                    | ArbTxType::ArbitrumContractTx
+                    | ArbTxType::ArbitrumRetryTx
+                    | ArbTxType::ArbitrumSubmitRetryableTx,
+                ),
+            ) => base_fee,
             // EIP-1559, EIP-4844, EIP-7702: min(maxFeePerGas, baseFee + tipCap).
             _ => {
                 let tip = tx.max_priority_fee_per_gas().unwrap_or(0);

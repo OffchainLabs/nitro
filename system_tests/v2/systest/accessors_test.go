@@ -149,7 +149,7 @@ func TestL2HandleHTTPEndpoint(t *testing.T) {
 
 	external := &L2Handle{ChainHandle: ChainHandle{name: "follower"}, stack: stack}
 	errs := recordFailures(func(e *Env) {
-		e.Spec.ExposeRPC = true
+		e.spec.ExposeRPC = true
 		external.e = e
 		external.HTTPEndpoint()
 	})
@@ -223,7 +223,7 @@ func TestEnvNamesTheNodeAHookReadsBeforeItStarts(t *testing.T) {
 		{"Follower", func(e *Env) { e.Follower() }, "follower isn't built yet"},
 	} {
 		errs := recordFailures(func(e *Env) {
-			e.Spec.Topology = TopologyMultiNode
+			e.spec.followers = 1
 			e.setBuilding(true)
 			tc.read(e)
 		})

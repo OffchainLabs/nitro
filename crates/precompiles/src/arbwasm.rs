@@ -624,7 +624,7 @@ fn handle_activate_program(
         params.version,
         ctx.block.arbos_version,
         params.page_limit,
-        false,
+        ctx.block.allow_debug_precompiles,
         &mut gas_for_prover,
     ) {
         Ok(info) => info,

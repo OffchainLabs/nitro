@@ -13,6 +13,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/core/types"
 
+	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/transactionfeed"
 )
 
@@ -70,13 +71,13 @@ func TestFullSequencingHooksTxAcceptedReportsPGARound(t *testing.T) {
 		}
 
 		tx := pull()
-		hooks.TxSucceeded()
+		hooks.TxSucceeded(arbos.TxExecution{Receipt: receipt})
 		hooks.TxAccepted(header, tx, receipt)
 
 		// Round 1 expires: the leftover is pulled and accepted in round 2.
 		time.Sleep(testPGARoundLength + time.Millisecond)
 		tx = pull()
-		hooks.TxSucceeded()
+		hooks.TxSucceeded(arbos.TxExecution{Receipt: receipt})
 		hooks.TxAccepted(header, tx, receipt)
 
 		if len(feed.msgs) != 2 {
@@ -104,7 +105,7 @@ func TestFullSequencingHooksTxAcceptedNonPGARoundIsZero(t *testing.T) {
 	if err != nil || tx == nil {
 		t.Fatalf("NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{Receipt: receipt})
 	hooks.TxAccepted(header, tx, receipt)
 
 	if len(feed.msgs) != 1 {
@@ -136,7 +137,7 @@ func TestFullSequencingHooksNotifyFetcherOnSuccessOnly(t *testing.T) {
 	if tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64); err != nil || tx == nil {
 		t.Fatalf("first NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{})
 	if len(fetcher.inclusions) != 1 || fetcher.inclusions[0].tx.Nonce() != 0 {
 		t.Fatalf("inclusions after TxSucceeded = %v, want just the nonce-0 tx", queueItemNonces(fetcher.inclusions))
 	}
@@ -169,7 +170,7 @@ func TestFullSequencingHooksTxResultLifecycle(t *testing.T) {
 
 	failure := errors.New("intrinsic gas too low")
 	pull()
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{})
 	pull()
 	hooks.TxFailed(failure)
 	pull() // never finalized
@@ -201,7 +202,7 @@ func TestFullSequencingHooksLateFailureOverridesSuccess(t *testing.T) {
 	if tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64); err != nil || tx == nil {
 		t.Fatalf("first NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{})
 	hooks.TxFailed(rollback)
 
 	failure := errors.New("intrinsic gas too low")
@@ -209,7 +210,7 @@ func TestFullSequencingHooksLateFailureOverridesSuccess(t *testing.T) {
 		t.Fatalf("second NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
 	hooks.TxFailed(failure)
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{})
 
 	results := hooks.SequencedTxes()
 	if len(results) != 2 {
