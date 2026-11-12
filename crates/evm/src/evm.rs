@@ -1265,12 +1265,12 @@ where
         return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
     }
 
-    let recent_wasms_hit = if arbos_version >= ARBOS_VERSION_60 {
-        ctx.block
-            .insert_recent_wasm(code_hash, params.block_cache_size as usize)
-    } else {
-        false
-    };
+    let recent_wasms_hit = arbos_version >= ARBOS_VERSION_60
+        && ctx
+            .block
+            .recent_wasms(params.block_cache_size)
+            .put(code_hash, ())
+            .is_some();
     let effective_cached = program.cached || recent_wasms_hit;
     let effective_program = if effective_cached != program.cached {
         let mut p = program;

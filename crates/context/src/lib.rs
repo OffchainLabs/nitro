@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashMap,
+    num::NonZeroUsize,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicUsize},
@@ -16,40 +17,9 @@ use arbos::{
     arbos_state::{ArbosState, ArbosStateError, arbos_from_input_system},
     burn::SystemBurner,
 };
-use parking_lot::Mutex;
+use lru::LruCache;
+use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use revm::primitives::eip170::MAX_CODE_SIZE;
-
-/// LRU of the Stylus programs initialized earlier in the block, so a repeat call
-/// pays the cheaper cached init cost.
-#[derive(Debug, Default)]
-pub struct RecentWasms {
-    entries: Vec<B256>,
-    capacity: Option<usize>,
-}
-
-impl RecentWasms {
-    pub fn reset(&mut self) {
-        self.entries.clear();
-        self.capacity = None;
-    }
-
-    /// Insert a hash, sizing the cache to `retain` entries if this is the block's
-    /// first insert. Returns `true` if it was already present.
-    pub fn insert(&mut self, hash: B256, retain: usize) -> bool {
-        let capacity = *self.capacity.get_or_insert(retain.max(1));
-        let was_present = if let Some(pos) = self.entries.iter().position(|h| *h == hash) {
-            self.entries.remove(pos);
-            true
-        } else {
-            false
-        };
-        self.entries.push(hash);
-        if self.entries.len() > capacity {
-            self.entries.remove(0);
-        }
-        was_present
-    }
-}
 
 /// Caches shared across blocks via an `Arc` clone into each [`BlockCtx`].
 #[derive(Debug, Default)]
@@ -75,7 +45,9 @@ pub struct BlockCtx {
     /// pricing); the executor refreshes its cached values after the transaction.
     pub state_params_dirty: AtomicBool,
     pub chain_caches: Arc<ChainCaches>,
-    pub recent_wasms: Mutex<RecentWasms>,
+    /// The Stylus programs initialized earlier in the block, so a repeat call pays
+    /// the cheaper cached init cost. `None` until the block's first Stylus call.
+    recent_wasms: Mutex<Option<LruCache<B256, ()>>>,
     /// Per-block descriptor cache for the detached [`ArbosState`].
     arbos_state: OnceLock<Result<ArbosState<'static, Detached, SystemBurner>, ArbosStateError>>,
 }
@@ -148,7 +120,7 @@ impl BlockCtx {
             header_base_fee: 0,
             state_params_dirty: AtomicBool::new(false),
             chain_caches,
-            recent_wasms: Mutex::new(RecentWasms::default()),
+            recent_wasms: Mutex::new(None),
             arbos_state: OnceLock::new(),
         }
     }
@@ -208,11 +180,16 @@ impl BlockCtx {
     }
 
     pub fn reset_recent_wasms(&self) {
-        self.recent_wasms.lock().reset();
+        *self.recent_wasms.lock() = None;
     }
 
-    pub fn insert_recent_wasm(&self, hash: B256, retain: usize) -> bool {
-        self.recent_wasms.lock().insert(hash, retain)
+    pub fn recent_wasms(&self, block_cache_size: u16) -> MappedMutexGuard<'_, LruCache<B256, ()>> {
+        MutexGuard::map(self.recent_wasms.lock(), |cache| {
+            cache.get_or_insert_with(|| {
+                let size = NonZeroUsize::new(block_cache_size.into()).unwrap_or(NonZeroUsize::MIN);
+                LruCache::new(size)
+            })
+        })
     }
 }
 
@@ -490,65 +467,38 @@ mod tests {
     }
 
     #[test]
-    fn recent_wasms_reports_a_repeat_insert_as_a_hit() {
-        let mut wasms = RecentWasms::default();
-        let a = B256::repeat_byte(0xa);
-
-        assert!(!wasms.insert(a, 4));
-        assert!(wasms.insert(a, 4));
-    }
-
-    #[test]
-    fn recent_wasms_evicts_the_least_recently_used() {
-        let mut wasms = RecentWasms::default();
-        let (a, b, c) = (
-            B256::repeat_byte(0xa),
-            B256::repeat_byte(0xb),
-            B256::repeat_byte(0xc),
-        );
-        wasms.insert(a, 2);
-        wasms.insert(b, 2);
-
-        // The hit on `a` leaves `b` as the oldest, so `c` evicts `b`.
-        assert!(wasms.insert(a, 2));
-        assert!(!wasms.insert(c, 2));
-        assert!(wasms.insert(a, 2));
-        assert!(!wasms.insert(b, 2));
-    }
-
-    #[test]
-    fn recent_wasms_size_is_fixed_by_the_first_insert() {
-        let mut wasms = RecentWasms::default();
+    fn recent_wasms_size_is_fixed_by_the_first_call() {
+        let block = BlockCtx::default();
         let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
-        wasms.insert(a, 1);
+        block.recent_wasms(1).put(a, ());
 
-        // A later insert cannot grow the cache: `b` evicts `a`.
-        assert!(!wasms.insert(b, 8));
-        assert!(!wasms.insert(a, 8));
+        // A later call cannot grow the cache: `b` evicts `a`.
+        assert!(block.recent_wasms(8).put(b, ()).is_none());
+        assert!(block.recent_wasms(8).put(a, ()).is_none());
     }
 
     #[test]
     fn recent_wasms_zero_size_keeps_one_entry() {
-        let mut wasms = RecentWasms::default();
+        let block = BlockCtx::default();
         let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
 
-        assert!(!wasms.insert(a, 0));
-        assert!(wasms.insert(a, 0));
-        assert!(!wasms.insert(b, 0));
-        assert!(!wasms.insert(a, 0));
+        assert!(block.recent_wasms(0).put(a, ()).is_none());
+        assert!(block.recent_wasms(0).put(a, ()).is_some());
+        assert!(block.recent_wasms(0).put(b, ()).is_none());
+        assert!(block.recent_wasms(0).put(a, ()).is_none());
     }
 
     #[test]
-    fn recent_wasms_reset_forgets_entries_and_size() {
-        let mut wasms = RecentWasms::default();
+    fn reset_recent_wasms_forgets_entries_and_size() {
+        let block = BlockCtx::default();
         let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
-        wasms.insert(a, 8);
-        wasms.insert(b, 8);
-        wasms.reset();
+        block.recent_wasms(8).put(a, ());
+        block.recent_wasms(8).put(b, ());
+        block.reset_recent_wasms();
 
-        assert!(!wasms.insert(a, 1));
+        assert!(block.recent_wasms(1).put(a, ()).is_none());
         // Sized afresh to one entry, so `b` evicts `a`.
-        assert!(!wasms.insert(b, 1));
-        assert!(!wasms.insert(a, 1));
+        assert!(block.recent_wasms(1).put(b, ()).is_none());
+        assert!(block.recent_wasms(1).put(a, ()).is_none());
     }
 }
