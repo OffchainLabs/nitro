@@ -1023,26 +1023,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arb-alloy-consensus"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d6b781bc9242d4d38df01e1936b0c7af2f6a463200e2401e580727206040351"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "arb-alloy-predeploys"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94abc6fbd063269c1c16ff91e63ffcb6087ae1371b816cd49520de4dacab1338"
-dependencies = [
- "alloy-primitives",
-]
-
-[[package]]
 name = "arb-bench"
 version = "0.1.5"
 dependencies = [
@@ -1206,7 +1186,6 @@ dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "alloy-rpc-types-engine",
- "arb-alloy-consensus",
  "arb-chainspec",
  "arb-context",
  "arb-os",
@@ -1239,7 +1218,6 @@ dependencies = [
  "alloy-eips",
  "alloy-evm",
  "alloy-primitives",
- "arb-alloy-consensus",
  "arb-chain-state",
  "arb-chainspec",
  "arb-context",
@@ -1276,7 +1254,6 @@ version = "0.1.5"
 dependencies = [
  "alloy-eips",
  "alloy-primitives",
- "arb-alloy-consensus",
  "arb-os",
  "arb-primitives",
  "arb-stylus",
@@ -1524,7 +1501,6 @@ dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "alloy-rlp",
- "arb-alloy-consensus",
  "arb-brotli",
  "arb-chainspec",
  "arb-math",
@@ -1616,8 +1592,6 @@ dependencies = [
  "alloy-eips",
  "alloy-primitives",
  "alloy-rlp",
- "arb-alloy-consensus",
- "arb-alloy-predeploys",
  "bytes",
  "proptest",
  "reth-codecs",
@@ -1812,7 +1786,6 @@ dependencies = [
  "alloy-rpc-types-eth",
  "alloy-rpc-types-trace",
  "alloy-serde",
- "arb-alloy-consensus",
  "arb-chainspec",
  "arb-errors",
  "arb-evm",

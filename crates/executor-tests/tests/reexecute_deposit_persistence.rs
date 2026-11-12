@@ -9,10 +9,11 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{B256, Signature, U256, address};
-use arb_alloy_consensus::tx::ArbDepositTx;
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::ExecutorScaffold;
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, signed_tx::ArbTypedTransaction, tx_types::ArbDepositTx,
+};
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};
 use revm::{database::states::bundle_state::BundleRetention, primitives::hardfork::SpecId};

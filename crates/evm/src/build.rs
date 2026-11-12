@@ -19,7 +19,6 @@ use alloy_evm::{
 use alloy_primitives::{
     Address, B256, Bytes, Log, LogData, TxKind, U256, aliases::I512, keccak256,
 };
-use arb_alloy_consensus::tx::ArbRetryTx;
 use arb_chainspec::{
     arbos_version::{
         ARBOS_VERSION_40, ARBOS_VERSION_50, ARBOS_VERSION_60, ARBOS_VERSION_FIX_REDEEM_GAS,
@@ -29,8 +28,9 @@ use arb_chainspec::{
 };
 use arb_context::ArbPrecompileCtx;
 use arb_primitives::{
-    SetArbReceiptFields, SubmitRetryableInfo, TX_MIN_GAS, signed_tx::ArbTransactionExt,
-    tx_types::ArbTxType,
+    SetArbReceiptFields, SubmitRetryableInfo, TX_MIN_GAS,
+    signed_tx::ArbTransactionExt,
+    tx_types::{ArbRetryTx, ArbTxType},
 };
 use arb_storage::write_storage_at;
 use arbos::{
@@ -1156,7 +1156,7 @@ where
         };
 
         // Classify the transaction type.
-        let arb_tx_type = ArbTxType::from_u8(tx_type_raw).ok();
+        let arb_tx_type = ArbTxType::from_u8(tx_type_raw);
         let is_arb_internal = arb_tx_type == Some(ArbTxType::ArbitrumInternalTx);
         let is_arb_deposit = arb_tx_type == Some(ArbTxType::ArbitrumDepositTx);
         let is_submit_retryable = arb_tx_type == Some(ArbTxType::ArbitrumSubmitRetryableTx);
@@ -2356,7 +2356,7 @@ where
     ) -> Result<Self::Result, BlockExecutionError> {
         self.check_commit_error()?;
         let (tx_env, recovered) = tx.into_parts();
-        let is_user_tx = is_user_tx_type(ArbTxType::from_u8(recovered.tx().ty()).ok());
+        let is_user_tx = is_user_tx_type(ArbTxType::from_u8(recovered.tx().ty()));
         let result = self.execute_transaction_impl((tx_env, recovered));
         if result.is_err() {
             self.compute_budget.charge_failed_tx(is_user_tx);
