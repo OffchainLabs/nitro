@@ -97,7 +97,7 @@ func testRunEthConfig(env *systest.Env) {
 	arbosVersion := env.InitialArbOSVersion()
 	forkIds := map[uint64]string{
 		params.ArbosVersion_59: "0x01be853f",
-		params.ArbosVersion_70: "0xbfd35825",
+		params.ArbosVersion_70: "0x4c0d0718",
 	}
 	forkId, ok := forkIds[arbosVersion]
 	env.True(ok, "no expected fork id for ArbOS %d", arbosVersion)

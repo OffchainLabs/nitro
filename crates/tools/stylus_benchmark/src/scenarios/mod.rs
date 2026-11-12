@@ -6,6 +6,7 @@ pub mod br_if;
 pub mod br_table;
 pub mod call;
 pub mod call_indirect;
+pub mod call_with_arguments;
 pub mod convert;
 pub mod data_type;
 pub mod global_get;

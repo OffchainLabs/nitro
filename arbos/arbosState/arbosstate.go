@@ -539,6 +539,11 @@ func (state *ArbosState) UpgradeArbosVersion(
 			// these versions are left to Orbit chains for custom upgrades.
 
 		case params.ArbosVersion_70:
+			p, err := state.Programs().Params()
+			ensure(err)
+			ensure(p.UpgradeToVersion(4))
+			ensure(p.Save(true))
+
 			// EIP-7997: deploy the deterministic CREATE2 factory where the
 			// address has no code. Chains that already have it keep their
 			// existing code and nonce.

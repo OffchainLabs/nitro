@@ -570,6 +570,12 @@ impl<'a, D: Database, B: Burner> ArbosState<'a, D, B> {
                 // Left to Orbit chains for custom upgrades.
                 62..=69 => {}
                 70 => {
+                    let mut params = self.programs.params(backend)?;
+                    params.upgrade_to_version(4)?;
+                    params.save(
+                        &self.programs.backing_storage.open_sub_storage(&[0]),
+                        backend,
+                    )?;
                     if !backend.has_code(DETERMINISTIC_FACTORY_ADDRESS)? {
                         backend.set_nonce(DETERMINISTIC_FACTORY_ADDRESS, 1)?;
                         backend

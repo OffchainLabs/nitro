@@ -34,7 +34,7 @@ const ARBOS_50_MAX_STACK_DEPTH: u32 = 22000;
 const ARBOS_60_MAX_WASM_SIZE: u32 = 256 * 1024;
 
 /// Stylus configuration parameters packed into storage words.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StylusParams {
     pub arbos_version: u64,
     pub version: u16,
@@ -177,6 +177,15 @@ impl StylusParams {
                     ));
                 }
                 self.version = 3;
+                Ok(())
+            }
+            4 => {
+                if self.version != 3 {
+                    return Err(ProgramsError::InvalidParamsUpgrade(
+                        "unexpected version for upgrade to 4",
+                    ));
+                }
+                self.version = 4;
                 Ok(())
             }
             _ => Err(ProgramsError::InvalidParamsUpgrade(

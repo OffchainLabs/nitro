@@ -20,6 +20,8 @@ use crate::stylus_backend::exec_wasm;
 
 const EVM_API_METHOD_REQ_OFFSET: u32 = 0x10000000;
 
+const STYLUS_VERSION: u16 = 4;
+
 const NUMBER_OF_BENCHMARK_RUNS: u32 = 7;
 const NUMBER_OF_TOP_AND_BOTTOM_RUNS_TO_DISCARD: u32 = 2;
 
@@ -41,7 +43,7 @@ fn check_result(req_type: u32, req_data: &[u8]) {
 
 fn run(compiled_module: Vec<u8>) -> (Duration, Ink) {
     let stylus = StylusConfig {
-        version: 2,
+        version: STYLUS_VERSION,
         max_depth: 10000,
         pricing: PricingParams { ink_price: 1 },
     };
@@ -52,7 +54,7 @@ fn run(compiled_module: Vec<u8>) -> (Duration, Ink) {
     let mut program = exec_wasm(
         compiled_module.into(),
         Vec::from([0u8; 32]),
-        CompileConfig::version(2, true),
+        CompileConfig::version(STYLUS_VERSION, true),
         stylus,
         EvmData::default(),
         ink,
@@ -79,7 +81,7 @@ pub fn benchmark(wat: Vec<u8>) -> eyre::Result<()> {
 
     let compiled_module = native::compile(
         &wasm,
-        2,
+        STYLUS_VERSION,
         true,
         Target::default(),
         false,

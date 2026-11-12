@@ -18,6 +18,7 @@ use arbos::{
         INITIAL_PER_BATCH_GAS_COST_V70, TX_COST_FLOOR_PER_TOKEN_EIP7623,
         TX_COST_FLOOR_PER_TOKEN_EIP7976,
     },
+    programs::params::StylusParams,
     types::GLAMSTERDAM_BATCH_POSTING_GAS_INCREASE,
 };
 
@@ -160,6 +161,34 @@ fn upgrade_from_61_to_70_deploys_deterministic_factory() {
     let (code, nonce) = factory_code_and_nonce(&mut harness);
     assert_eq!(code, DETERMINISTIC_FACTORY_CODE);
     assert_eq!(nonce, 1);
+}
+
+#[test]
+fn upgrade_from_61_to_70_moves_stylus_to_version_4() {
+    let mut harness = ArbosHarness::new()
+        .with_arbos_version(ARBOS_VERSION_61)
+        .initialize();
+    let mut arbos_state = harness.arbos_state();
+    let before = arbos_state
+        .programs
+        .params(harness.state())
+        .expect("load Stylus params");
+    assert_eq!(before.version, 3);
+
+    arbos_state
+        .upgrade_arbos_version(harness.state(), ARBOS_VERSION_70, false)
+        .expect("upgrade to ArbOS 70");
+
+    let after = arbos_state
+        .programs
+        .params(harness.state())
+        .expect("load Stylus params");
+    let expected = StylusParams {
+        arbos_version: after.arbos_version,
+        version: 4,
+        ..before
+    };
+    assert_eq!(after, expected);
 }
 
 #[test]

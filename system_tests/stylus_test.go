@@ -462,7 +462,24 @@ func testStylusUpgrade(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)
 
 	blockSuccess3 := checkSucceeds()
 
-	validateBlockRange(t, []uint64{blockFail1, blockSuccess1, blockFail2, blockSuccess2, blockFail3, blockSuccess3}, jit, builder)
+	tx, err = arbOwner.ScheduleArbOSUpgrade(&auth, params.ArbosVersion_70, 0)
+	Require(t, err)
+	_, err = builder.L2.EnsureTxSucceeded(tx)
+	Require(t, err)
+
+	TransferBalance(t, "Owner", "Owner", big.NewInt(1), builder.L2Info, builder.L2.Client, ctx)
+	checkArbOSVersion(t, builder.L2, params.ArbosVersion_70, "after ArbOS 70 upgrade")
+	checkStylusVersion(4)
+
+	blockFail4 := checkFailWith("ProgramNeedsUpgrade")
+
+	activateWasm(t, ctx, auth, l2client, keccakAddr, "keccak")
+	checkStylusVersion(4)
+	checkProgramVersion(4)
+
+	blockSuccess4 := checkSucceeds()
+
+	validateBlockRange(t, []uint64{blockFail1, blockSuccess1, blockFail2, blockSuccess2, blockFail3, blockSuccess3, blockFail4, blockSuccess4}, jit, builder)
 }
 
 func testActivateFails(t *testing.T, jit bool, builderOpts ...func(*NodeBuilder)) {

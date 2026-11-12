@@ -34,7 +34,7 @@ func init() {
 	targetCells("ProgramKeccak", programKeccak, withStylusFloor)
 	validatedCells("ProgramActivateTwice", programActivateTwice(defaultArchs), withStylusFloor, withMinedReverts)
 	targetCells("ProgramActivateTwice", programActivateTwice, withStylusFloor, withMinedReverts)
-	validatedCells("StylusUpgrade", testRunStylusUpgrade, systest.WithArbOS(params.ArbosVersion_Stylus), withMinedReverts)
+	validatedCells("StylusUpgrade", testRunStylusUpgrade, systest.WithArbOS(params.ArbosVersion_Stylus), systest.UpgradesArbOS(params.ArbosVersion_70), withMinedReverts)
 	validatedCells("ProgramActivateFails", testRunProgramActivateFails, withStylusFloor,
 		// The failure's reason is read by replaying the activation as an eth_call.
 		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Exec.StylusTarget.AllowOffchainActivation = true }),
@@ -162,9 +162,9 @@ func testRunStylusUpgrade(env *systest.Env) {
 	requireVersions(1, 1)
 	requireCall(env, keccak, args, "")
 
-	for i, version := range []uint64{params.ArbosVersion_StylusFixes, params.ArbosVersion_59} {
+	for i, version := range []uint64{params.ArbosVersion_StylusFixes, params.ArbosVersion_59, params.ArbosVersion_70} {
 		upgradeArbOS(env, version)
-		// #nosec G115 -- i is 0 or 1
+		// #nosec G115 -- i is 0, 1 or 2
 		stylus := uint16(i + 2)
 		requireVersions(stylus, 0)
 		requireCall(env, keccak, args, "ProgramNeedsUpgrade")

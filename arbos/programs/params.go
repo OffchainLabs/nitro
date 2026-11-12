@@ -196,8 +196,14 @@ func (p *StylusParams) UpgradeToVersion(version uint16) error {
 		}
 		p.Version = 3
 		return nil
+	case 4:
+		if p.Version != 3 {
+			return fmt.Errorf("unexpected upgrade from %d to %d", p.Version, version)
+		}
+		p.Version = 4
+		return nil
 	default:
-		return fmt.Errorf("unsupported upgrade to %d. Only 2 and 3 are supported", version)
+		return fmt.Errorf("unsupported upgrade to %d. Only 2, 3 and 4 are supported", version)
 	}
 }
 
