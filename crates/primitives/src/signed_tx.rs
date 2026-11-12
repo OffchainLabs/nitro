@@ -1156,6 +1156,7 @@ mod tests {
                 ArbTransactionSigned::zero_sig(),
             );
             assert_eq!(rebuilt.encoded_2718(), bytes, "{encoding}");
+            assert_eq!(rebuilt.encode_2718_len(), bytes.len(), "{encoding}");
         }
     }
 
