@@ -37,44 +37,27 @@ type Config struct {
 // from the sentinel errors, which mean the chain cannot be run.
 func ReadConfig(ctx context.Context, rollup common.Address, caller bind.ContractCaller) (Config, error) {
 	opts := &bind.CallOpts{Context: ctx}
-	userLogic, err := rollupgen.NewRollupUserLogicCaller(rollup, caller)
+
+	// Query the rollup contract for MelConfig and Bridge addresses
+	melConfigAddr, rollupBridgeAddr, err := readRollup(opts, rollup, caller)
+	if errors.Is(err, errRollupIsPreMel) {
+		return Config{Version: PreMel}, nil
+	}
 	if err != nil {
 		return Config{}, err
 	}
-	address, err := userLogic.MelConfig(opts)
-	if err != nil {
-		if headerreader.IsExecutionReverted(err) {
-			return Config{Version: PreMel}, nil
-		}
-		return Config{}, fmt.Errorf("reading melConfig of rollup %v: %w", rollup, err)
-	}
-	if address == (common.Address{}) {
-		return Config{}, fmt.Errorf("%w: rollup %v", ErrMelConfigUnset, rollup)
-	}
-	melConfig, err := rollupgen.NewMelConfigCaller(address, caller)
+
+	// Query the MelConfig contract for the MEL version and bridge address
+	melVersion, bridgeAddr, err := readMelConfig(opts, melConfigAddr, caller)
 	if err != nil {
 		return Config{}, err
 	}
-	configVersion, err := melConfig.Version(opts)
-	if err != nil {
-		return Config{}, fmt.Errorf("reading version of MelConfig %v: %w", address, err)
+
+	if bridgeAddr != rollupBridgeAddr {
+		return Config{}, fmt.Errorf("%w: MelConfig %v names %v, rollup %v uses %v", ErrMelConfigBridgeMismatch, melConfigAddr, bridgeAddr, rollup, rollupBridgeAddr)
 	}
-	version, err := VersionFromConfig(configVersion)
-	if err != nil {
-		return Config{}, fmt.Errorf("MelConfig %v: %w", address, err)
-	}
-	bridge, err := melConfig.Bridge(opts)
-	if err != nil {
-		return Config{}, fmt.Errorf("reading bridge of MelConfig %v: %w", address, err)
-	}
-	rollupBridge, err := userLogic.Bridge(opts)
-	if err != nil {
-		return Config{}, fmt.Errorf("reading bridge of rollup %v: %w", rollup, err)
-	}
-	if bridge != rollupBridge {
-		return Config{}, fmt.Errorf("%w: MelConfig %v names %v, rollup %v uses %v", ErrMelConfigBridgeMismatch, address, bridge, rollup, rollupBridge)
-	}
-	return Config{Version: version, Address: address, Bridge: bridge}, nil
+
+	return Config{Version: melVersion, Address: melConfigAddr, Bridge: bridgeAddr}, nil
 }
 
 // CheckSupported reports whether this build can run a chain with cfg: it has
@@ -86,4 +69,57 @@ func CheckSupported(cfg Config) error {
 	default:
 		return fmt.Errorf("%w: %v", ErrUnsupportedMelVersion, cfg.Version)
 	}
+}
+
+var errRollupIsPreMel = errors.New("rollup runs pre-MEL logic")
+
+// readRollup returns the MelConfig address and bridge the rollup names.
+func readRollup(opts *bind.CallOpts, rollup common.Address, caller bind.ContractCaller) (melConfigAddr, bridgeAddr common.Address, err error) {
+	userLogic, err := rollupgen.NewRollupUserLogicCaller(rollup, caller)
+	if err != nil {
+		return common.Address{}, common.Address{}, err
+	}
+
+	melConfigAddr, err = userLogic.MelConfig(opts)
+	if err != nil {
+		// Pre-MEL rollup logic has no melConfig(), so the call reverts.
+		if headerreader.IsExecutionReverted(err) {
+			return common.Address{}, common.Address{}, errRollupIsPreMel
+		}
+		return common.Address{}, common.Address{}, fmt.Errorf("reading melConfig of rollup %v: %w", rollup, err)
+	}
+	if melConfigAddr == (common.Address{}) {
+		return common.Address{}, common.Address{}, fmt.Errorf("%w: rollup %v", ErrMelConfigUnset, rollup)
+	}
+
+	bridgeAddr, err = userLogic.Bridge(opts)
+	if err != nil {
+		return common.Address{}, common.Address{}, fmt.Errorf("reading bridge of rollup %v: %w", rollup, err)
+	}
+
+	return melConfigAddr, bridgeAddr, nil
+}
+
+// readMelConfig returns the MEL version and bridge the MelConfig names.
+func readMelConfig(opts *bind.CallOpts, melConfigAddr common.Address, caller bind.ContractCaller) (Version, common.Address, error) {
+	melConfig, err := rollupgen.NewMelConfigCaller(melConfigAddr, caller)
+	if err != nil {
+		return VersionUnknown, common.Address{}, err
+	}
+
+	configVersion, err := melConfig.Version(opts)
+	if err != nil {
+		return VersionUnknown, common.Address{}, fmt.Errorf("reading version of MelConfig %v: %w", melConfigAddr, err)
+	}
+	version, err := VersionFromConfig(configVersion)
+	if err != nil {
+		return VersionUnknown, common.Address{}, fmt.Errorf("MelConfig %v: %w", melConfigAddr, err)
+	}
+
+	bridgeAddr, err := melConfig.Bridge(opts)
+	if err != nil {
+		return VersionUnknown, common.Address{}, fmt.Errorf("reading bridge of MelConfig %v: %w", melConfigAddr, err)
+	}
+
+	return version, bridgeAddr, nil
 }
