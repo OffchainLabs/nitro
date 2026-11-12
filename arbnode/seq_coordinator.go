@@ -536,7 +536,7 @@ func (c *SeqCoordinator) wantsLockoutRelease(ctx context.Context) error {
 		delCtx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		if err := c.deleteWantsLockoutKey(delCtx, c.newRedisCoordinator.Client); err != nil {
-			log.Warn("failed to release wants lockout key on the new redis", "err", err)
+			log.Warn("failed to release wants lockout key on the new redis", "myUrl", c.config.Url(), "err", err)
 		}
 	}
 	return nil
