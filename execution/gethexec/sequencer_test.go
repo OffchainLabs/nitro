@@ -1443,6 +1443,7 @@ func TestPublishTransaction_NoReceiptAtAdmission(t *testing.T) {
 		}
 		require.NotNil(t, item)
 		require.NoError(t, item.ctx.Err()) // queue item is still alive despite PublishTransaction exit
+		time.Sleep(6 * time.Second)        // past the item deadline, so the nonce release finishes in the bubble
 	})
 }
 
@@ -1464,6 +1465,7 @@ func TestPublishTransaction_NoReceiptAtAdmission_QueueFull(t *testing.T) {
 		require.EqualError(t, err, ErrQueueFull.Error())
 		require.Len(t, f.seq.txQueue, 1)
 		require.Equal(t, tx1.Hash(), (<-f.seq.txQueue).tx.Hash())
+		time.Sleep(6 * time.Second) // past the item deadline, so the nonce release finishes in the bubble
 	})
 }
 
