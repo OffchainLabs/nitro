@@ -1,19 +1,7 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
-// Package mel answers which MEL version a chain runs, read from its rollup.
-//
-// Under MEL the replay machine reads the parent chain itself, up to a target
-// block each assertion names, instead of taking the inbox from the node. The
-// chain-wide version says which machines and proof data a node must serve.
-// Pre-MEL rollup logic has no melConfig(), so the call reverts; MEL logic
-// returns a MelConfig whose version() and bridge() are readable. Binding it
-// emits no event, so callers poll.
-//
-// The version does not pick the rules for any one assertion. Those follow from
-// the generation of the parent's AssertionCreated log, because the first
-// assertion after an upgrade still runs under its parent's config while the
-// chain already reports the new version.
+// Package mel reads which MEL version a chain runs from its rollup contract.
 package mel
 
 import (
