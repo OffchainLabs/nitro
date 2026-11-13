@@ -150,7 +150,7 @@ struct WavmioState {
     hook_fires: u32,
     hook_fired_first: bool,
     parent_chain_reads: u32,
-    halts: Vec<HaltStatus>,
+    halt: Option<HaltStatus>,
 }
 
 /// The chain every classic run is served, built once for the whole binary.
@@ -249,7 +249,7 @@ fn serve_preimage(
 
 /// Halts like the machine: the guest never runs again.
 fn halt(mut ctx: FunctionEnvMut<RunnerEnv>, status: HaltStatus) -> Result<(), RuntimeError> {
-    ctx.data_mut().wavmio.halts.push(status);
+    ctx.data_mut().wavmio.halt = Some(status);
     Err(RuntimeError::new(format!("halted with status {status:?}")))
 }
 

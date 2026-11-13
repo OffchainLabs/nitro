@@ -176,7 +176,7 @@ fn assert_mel_traps(served: &Served, reason: &str) {
         w.bytes32_writes.is_empty() && w.u64_writes.is_empty(),
         "a rejected preimage must leave the global state untouched"
     );
-    assert!(w.halts.is_empty(), "a trap must not halt with a status");
+    assert_eq!(w.halt, None, "a trap must not halt with a status");
 }
 
 struct MelRun {
@@ -212,7 +212,7 @@ impl MelRun {
             "{err}: {:?}",
             self.stdout
         );
-        assert_eq!(self.wavmio.halts, vec![status], "exactly one halt");
+        assert_eq!(self.wavmio.halt, Some(status));
     }
 
     fn assert_finished(&self) {
