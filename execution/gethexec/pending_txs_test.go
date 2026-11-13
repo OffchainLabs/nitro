@@ -6,6 +6,8 @@ package gethexec
 import (
 	"errors"
 	"math/big"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -40,6 +42,9 @@ func TestPendingTxsRejectsSameHash(t *testing.T) {
 	for _, strategy := range []orderingStrategy{orderingStrategyUninitialized, orderingStrategyFIFO, orderingStrategyPGA} {
 		if _, err := set.admit(testPendingSender, tx, strategy); !errors.Is(err, txpool.ErrAlreadyKnown) {
 			t.Errorf("admit(same hash, %s) = %v, want ErrAlreadyKnown", strategy, err)
+		}
+		if _, err := set.admit(testPendingSender, makePendingTx(0, 1, 100), strategy); !errors.Is(err, txpool.ErrAlreadyKnown) {
+			t.Errorf("admit(same hash, new object, %s) = %v, want ErrAlreadyKnown", strategy, err)
 		}
 	}
 	if set.len() != 1 {
@@ -137,6 +142,103 @@ func TestPendingTxsKeysBySenderAndNonce(t *testing.T) {
 	}
 }
 
+func TestPendingTxsAdmitEntryReportsTakenSlot(t *testing.T) {
+	set := newPendingTxs(DefaultPGAConfig.MinPriorityFeePercentBumpToReplace)
+	first := makePendingTx(0, 1, 100)
+	releaseFirst := mustAdmit(t, set, testPendingSender, first, orderingStrategyFIFO)
+	key := addressAndNonce{testPendingSender, 0}
+	release, latest, _, _, err := set.admitEntry(key, makePendingTx(0, 2, 200), latestHashes{}, orderingStrategyFIFO)
+	if release != nil || latest != first || err != nil { // lint:allow-pointer-comparison
+		t.Fatalf("admitEntry(taken) = (release %v, latest %v, err %v), want (nil, first, nil)", release != nil, latest, err)
+	}
+	releaseFirst()
+	if set.len() != 0 {
+		t.Errorf("len() after releasing the only holder = %d, want 0", set.len())
+	}
+}
+
+func TestPendingTxsAdmitEntryInsertsFreedSlot(t *testing.T) {
+	set := newPendingTxs(DefaultPGAConfig.MinPriorityFeePercentBumpToReplace)
+	key := addressAndNonce{testPendingSender, 0}
+	freed, tx := makePendingTx(0, 1, 100), makePendingTx(0, 2, 200)
+	hashes := latestHashes{latest: freed, latestHash: freed.Hash(), txHash: tx.Hash()}
+	release, latest, count, countChanged, err := set.admitEntry(key, tx, hashes, orderingStrategyFIFO)
+	if release == nil || latest != nil || count != 1 || !countChanged || err != nil {
+		t.Fatalf("admitEntry(freed) = (release %v, latest %v, count %d, countChanged %v, err %v), want (non-nil, nil, 1, true, nil)", release != nil, latest, count, countChanged, err)
+	}
+	release()
+	if set.len() != 0 {
+		t.Errorf("len() after release = %d, want 0", set.len())
+	}
+}
+
+func TestPendingTxsAdmitEntryRetriesChangedSlot(t *testing.T) {
+	set := newPendingTxs(DefaultPGAConfig.MinPriorityFeePercentBumpToReplace)
+	first := makePendingTx(0, 1, 100)
+	mustAdmit(t, set, testPendingSender, first, orderingStrategyFIFO)()
+	third := makePendingTx(0, 3, 300)
+	releaseThird := mustAdmit(t, set, testPendingSender, third, orderingStrategyFIFO)
+	key := addressAndNonce{testPendingSender, 0}
+	tx := makePendingTx(0, 2, 200)
+	hashes := latestHashes{latest: first, latestHash: first.Hash(), txHash: tx.Hash()}
+	release, latest, _, _, err := set.admitEntry(key, tx, hashes, orderingStrategyFIFO)
+	if release != nil || latest != third || err != nil { // lint:allow-pointer-comparison
+		t.Fatalf("admitEntry(changed) = (release %v, latest %v, err %v), want (nil, third, nil)", release != nil, latest, err)
+	}
+	releaseThird()
+	if set.len() != 0 {
+		t.Errorf("len() after releasing the only holder = %d, want 0", set.len())
+	}
+}
+
+func TestPendingTxsAdmitEntryRetriesReplacedSlot(t *testing.T) {
+	set := newPendingTxs(DefaultPGAConfig.MinPriorityFeePercentBumpToReplace)
+	first := makePendingTx(0, 10, 100)
+	releaseFirst := mustAdmit(t, set, testPendingSender, first, orderingStrategyPGA)
+	second := makePendingTx(0, 11, 110)
+	releaseSecond := mustAdmit(t, set, testPendingSender, second, orderingStrategyPGA)
+	key := addressAndNonce{testPendingSender, 0}
+	bumpedOverFirst := makePendingTx(0, 11, 111)
+	hashes := latestHashes{latest: first, latestHash: first.Hash(), txHash: bumpedOverFirst.Hash()}
+	release, latest, _, _, err := set.admitEntry(key, bumpedOverFirst, hashes, orderingStrategyPGA)
+	if release != nil || latest != second || err != nil { // lint:allow-pointer-comparison
+		t.Fatalf("admitEntry(stale latest) = (release %v, latest %v, err %v), want (nil, second, nil)", release != nil, latest, err)
+	}
+	hashes = latestHashes{latest: second, latestHash: second.Hash(), txHash: bumpedOverFirst.Hash()}
+	if _, _, _, _, err := set.admitEntry(key, bumpedOverFirst, hashes, orderingStrategyPGA); !errors.Is(err, txpool.ErrReplaceUnderpriced) {
+		t.Errorf("admitEntry(current latest) = %v, want ErrReplaceUnderpriced", err)
+	}
+	releaseFirst()
+	releaseSecond()
+	if set.len() != 0 {
+		t.Errorf("len() after releasing every holder = %d, want 0", set.len())
+	}
+}
+
+func TestPendingTxsAdmitConcurrentSameNonce(t *testing.T) {
+	set := newPendingTxs(DefaultPGAConfig.MinPriorityFeePercentBumpToReplace)
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Go(func() {
+			for i := range 500 {
+				tip := int64(10 * (1 + (worker*500+i)%5))
+				release, err := set.admit(testPendingSender, makePendingTx(0, tip, tip*10), orderingStrategyPGA)
+				if (release == nil) == (err == nil) {
+					t.Errorf("admit() = (release %v, err %v), want exactly one of them", release != nil, err)
+					return
+				}
+				if release != nil {
+					release()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if set.len() != 0 {
+		t.Errorf("len() after every release = %d, want 0", set.len())
+	}
+}
+
 func TestIsFeeBumped(t *testing.T) {
 	type fees struct{ tip, feeCap int64 }
 	tests := []struct {
@@ -188,6 +290,29 @@ func BenchmarkPendingTxsAdmitResubmitLargeTx(b *testing.B) {
 			if _, err := set.admit(testPendingSender, makeLargeTx(), orderingStrategyFIFO); !errors.Is(err, txpool.ErrAlreadyKnown) {
 				b.Errorf("admit(resubmit) = %v, want ErrAlreadyKnown", err)
 			}
+		}
+	})
+}
+
+func BenchmarkPendingTxsAdmitFreshLargeTx(b *testing.B) {
+	set := newPendingTxs(DefaultPGAConfig.MinPriorityFeePercentBumpToReplace)
+	data := make([]byte, 94*1024)
+	var nonce atomic.Uint64
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			tx := types.NewTx(&types.DynamicFeeTx{
+				Nonce:     nonce.Add(1),
+				GasTipCap: big.NewInt(1),
+				GasFeeCap: big.NewInt(100),
+				Gas:       21000,
+				Data:      data,
+			})
+			release, err := set.admit(testPendingSender, tx, orderingStrategyFIFO)
+			if err != nil {
+				b.Errorf("admit(fresh) = %v, want nil", err)
+				continue
+			}
+			release()
 		}
 	})
 }

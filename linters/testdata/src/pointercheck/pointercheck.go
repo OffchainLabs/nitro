@@ -41,6 +41,13 @@ func legitCmps() {
 	if a.x == b.x {
 		fmt.Println("Allowed")
 	}
+	if a == b { // lint:allow-pointer-comparison
+		fmt.Println("Suppressed")
+	}
+	// lint:allow-pointer-comparison
+	if a == b { // want `comparison of two pointers in expression`
+		fmt.Println("Not suppressed from the line above")
+	}
 }
 
 type cache struct {

@@ -36,6 +36,14 @@ type pendingEntry struct {
 	holders int
 }
 
+// latestHash must be latest.Hash() and txHash the hash of the tx passed to admitEntry with it.
+// Hash may encode the whole tx, so both must be computed outside the pendingTxs mutex.
+type latestHashes struct {
+	latest     *types.Transaction
+	latestHash common.Hash
+	txHash     common.Hash
+}
+
 func newPendingTxs(priceBump uint64) *pendingTxs {
 	return &pendingTxs{
 		priceBump: priceBump,
@@ -46,9 +54,15 @@ func newPendingTxs(priceBump uint64) *pendingTxs {
 // admit returns the release func the caller must run once its submission has returned.
 func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strategy orderingStrategy) (func(), error) {
 	key := addressAndNonce{sender, tx.Nonce()}
-	// The first Hash call encodes and hashes the whole tx, so it must run before taking the lock.
-	hash := tx.Hash()
-	release, count, countChanged, err := f.admitEntry(key, tx, hash, strategy)
+	release, latest, count, countChanged, err := f.admitEntry(key, tx, latestHashes{}, strategy)
+	if latest != nil {
+		hashes := latestHashes{txHash: tx.Hash()}
+		for latest != nil {
+			hashes.latest = latest
+			hashes.latestHash = latest.Hash()
+			release, latest, count, countChanged, err = f.admitEntry(key, tx, hashes, strategy)
+		}
+	}
 	if countChanged {
 		// The histogram sample takes its own mutex, so it must stay outside f.mutex.
 		pendingTxsCountHistogram.Update(count)
@@ -56,7 +70,8 @@ func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strateg
 	return release, err
 }
 
-func (f *pendingTxs) admitEntry(key addressAndNonce, tx *types.Transaction, hash common.Hash, strategy orderingStrategy) (release func(), count int64, countChanged bool, err error) {
+// A non-nil latest means nothing was admitted. The caller must call again with hashes for that latest.
+func (f *pendingTxs) admitEntry(key addressAndNonce, tx *types.Transaction, hashes latestHashes, strategy orderingStrategy) (release func(), latest *types.Transaction, count int64, countChanged bool, err error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	entry, exists := f.entries[key]
@@ -64,26 +79,29 @@ func (f *pendingTxs) admitEntry(key addressAndNonce, tx *types.Transaction, hash
 		f.entries[key] = &pendingEntry{latest: tx, holders: 1}
 		count = int64(len(f.entries))
 		pendingTxsCountGauge.Update(count)
-		return func() { f.release(key) }, count, true, nil
+		return func() { f.release(key) }, nil, count, true, nil
 	}
-	if entry.latest.Hash() == hash {
+	if entry.latest != hashes.latest { // lint:allow-pointer-comparison
+		return nil, entry.latest, 0, false, nil
+	}
+	if hashes.latestHash == hashes.txHash {
 		pendingTxsAlreadyKnownCounter.Inc(1)
-		return nil, 0, false, txpool.ErrAlreadyKnown
+		return nil, nil, 0, false, txpool.ErrAlreadyKnown
 	}
 	if strategy != orderingStrategyPGA {
 		pendingTxsNoncePendingCounter.Inc(1)
 		// Outside PGA no fee bump can replace a pending tx, so the "underpriced" error text is not literal.
-		return nil, 0, false, txpool.ErrReplaceUnderpriced
+		return nil, nil, 0, false, txpool.ErrReplaceUnderpriced
 	}
 	if !isFeeBumped(entry.latest, tx, f.priceBump) {
 		pendingTxsReplaceUnderpricedCounter.Inc(1)
-		return nil, 0, false, txpool.ErrReplaceUnderpriced
+		return nil, nil, 0, false, txpool.ErrReplaceUnderpriced
 	}
 	// The replaced tx stays queued, so its holder must keep the entry alive until it returns.
 	pendingTxsReplacedCounter.Inc(1)
 	entry.latest = tx
 	entry.holders++
-	return func() { f.release(key) }, 0, false, nil
+	return func() { f.release(key) }, nil, 0, false, nil
 }
 
 func (f *pendingTxs) release(key addressAndNonce) {
