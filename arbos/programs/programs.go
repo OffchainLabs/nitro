@@ -439,7 +439,7 @@ func getWasmFromContractCode(statedb vm.StateDB, prefixedWasm []byte, params *St
 
 	if params.arbosVersion >= gethParams.ArbosVersion_StylusContractLimit {
 		if state.IsStylusRootProgramPrefix(prefixedWasm) {
-			return getWasmFromRootStylus(statedb, prefixedWasm, params.MaxWasmSize, params.MaxFragmentCount, charger)
+			return getWasmFromRootStylus(statedb, prefixedWasm, params.MaxWasmSize, params.MaxFragmentCount, params.arbosVersion, charger)
 		}
 
 		if state.IsStylusFragmentPrefix(prefixedWasm) {
@@ -468,7 +468,7 @@ func getWasmFromClassicStylus(data []byte, maxSize uint32) ([]byte, error) {
 
 // charger is used to charge gas for reading fragments. If it is present activation is assumed, and activation checks are enforced.
 // Only pass a charger if activating the program.
-func getWasmFromRootStylus(statedb vm.StateDB, data []byte, maxSize uint32, maxFragments uint8, charger *fragmentReadCharger) ([]byte, error) {
+func getWasmFromRootStylus(statedb vm.StateDB, data []byte, maxSize uint32, maxFragments uint8, arbosVersion uint64, charger *fragmentReadCharger) ([]byte, error) {
 	root, err := state.NewStylusRoot(data)
 	if err != nil {
 		return nil, err
@@ -498,6 +498,9 @@ func getWasmFromRootStylus(statedb vm.StateDB, data []byte, maxSize uint32, maxF
 		fragCode := statedb.GetCode(addr)
 		if err := charger.chargeForReadingFragment(statedb, addr, uint64(len(fragCode))); err != nil {
 			return nil, err
+		}
+		if charger != nil && arbosVersion >= gethParams.ArbosVersion_70 && statedb.HasSelfDestructed(addr) {
+			return []byte{}, nil
 		}
 
 		payload, err := state.StripStylusFragmentPrefix(fragCode)

@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use alloy_consensus::transaction::TransactionMeta;
 use alloy_eip7928::{BlockAccessList, bal::DecodedBal};
-use alloy_primitives::{Address, B256, StorageKey, U256};
+use alloy_eips::eip2718::Encodable2718;
+use alloy_primitives::{Address, B256, Bytes, Signature, StorageKey, U256, keccak256};
 use alloy_rpc_types_eth::{
     BlockId,
     state::{EvmOverrides, StateOverride},
@@ -58,7 +59,9 @@ type SignersForRpc<Provider, Rpc> = parking_lot::RwLock<
     Vec<Box<dyn EthSigner<<Provider as TransactionsProvider>::Transaction, RpcTxReq<Rpc>>>>,
 >;
 
-use arb_primitives::TX_MIN_GAS;
+use arb_primitives::{
+    ArbTransactionSigned, ArbTypedTransaction, TX_MIN_GAS, tx_types::ArbSubmitRetryableTx,
+};
 use arbos::{
     l1_pricing::{
         PRICE_PER_UNIT_OFFSET as L1_PRICE_PER_UNIT, TX_DATA_NON_ZERO_GAS_EIP2028,
@@ -478,9 +481,6 @@ where
     where
         RpcTxReq<<Rpc as RpcConvert>::Network>: From<alloy_rpc_types_eth::TransactionRequest>,
     {
-        use alloy_primitives::{Bytes, keccak256};
-        use arb_alloy_consensus::{ArbTxEnvelope, tx::ArbSubmitRetryableTx};
-
         const HEAD_LEN: usize = 4 + 32 * 7;
         if input.len() < HEAD_LEN {
             return Err(EthApiError::InvalidParams(
@@ -559,9 +559,11 @@ where
             fee_refund_addr: excess_fee_refund,
             retry_data: data,
         };
-        let envelope = ArbTxEnvelope::SubmitRetryable(tx);
-        let encoded = envelope.encode_typed();
-        let hash = keccak256(&encoded);
+        let signed = ArbTransactionSigned::new_unhashed(
+            ArbTypedTransaction::SubmitRetryable(tx),
+            Signature::new(U256::ZERO, U256::ZERO, false),
+        );
+        let hash = keccak256(signed.encoded_2718());
         Ok(alloy_primitives::Bytes::from(hash.0.to_vec()))
     }
 

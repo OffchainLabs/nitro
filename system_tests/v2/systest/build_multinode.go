@@ -79,7 +79,8 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		valnodeURL = mustValnodeURL(t, spec.validator.Unwrap(), "follower validation requires wasm machines")
 	}
 	cfg, addressFilter := newFollowerConfig(t, spec, fp, rollup, feedURL, valnodeURL)
-	if err := applyHooks(cfg, env, fp.name, followerPins(spec, fp), overrides.NodeConfig, fp.spec.config); err != nil {
+	pins := followerPins(spec, fp)
+	if err := applyHooks(cfg, env, fp.name, pins, overrides.NodeConfig, fp.spec.config); err != nil {
 		t.Fatal(err)
 	}
 	if fp.spec.sequences && overrides.coordinator != nil {
@@ -95,15 +96,16 @@ func buildFollowerNode(t *testing.T, ctx context.Context, spec Spec, overrides o
 		addressFilter: addressFilter,
 		boot: &nodeBoot{
 			t: t, ctx: ctx,
-			nodeCfg: cfg.Node, execCfg: cfg.Exec, stackCfg: cfg.Stack, chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
-			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client, addresses: cfg.Rollup,
+			chainCfg: seq.boot.chainCfg, arbOSInit: seq.boot.arbOSInit,
+			initData: seq.boot.initData, initMsg: seq.boot.initMsg, l1Client: seq.boot.l1Client,
 			validatorTxOpts: validatorTxOpts, posterTxOpts: seq.boot.posterTxOpts, dataSigner: seq.boot.dataSigner,
 			blobReader: seq.boot.blobReader, wasmRoot: seq.boot.wasmRoot, execClientOnly: fp.spec.execClientOnly,
-			trieNoAsyncFlush: cfg.TrieNoAsyncFlush, noHistoryIndexDelay: cfg.NoHistoryIndexDelay,
+			pins: pins,
 		},
 		unstarted:       fp.spec.startsLater,
 		parentChainOnly: fp.spec.parentChainOnly,
 	}
+	h.boot.setConfig(cfg)
 	if fp.spec.parentChainFaults {
 		h.boot.injectParentChainFaults()
 	}
@@ -200,7 +202,7 @@ func applyExternalFollowerHooks(cfg *NodeConfig, env *Env, spec Spec, o override
 		return err
 	}
 	if externalFollowerReadsFeed(spec, o.Followers) && len(cfg.Node.Feed.Input.URL) == 0 {
-		return fmt.Errorf("systest: %s: a hook cleared Node.Feed.Input.URL. The external follower checks block hashes against a feed, so keep a feed URL or register the test with WithoutExternalFollower()", fp.name)
+		return fmt.Errorf("systest: %s: a hook cleared Node.Feed.Input.URL. The external follower checks block hashes against a feed, so keep a feed URL or register the test with WithoutExternalFollower() to skip its reth run", fp.name)
 	}
 	return nil
 }

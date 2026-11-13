@@ -13,10 +13,11 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, keccak256};
-use arb_alloy_consensus::tx::ArbSubmitRetryableTx;
 use arb_chainspec::arbos_version::ARBOS_VERSION_TRANSACTION_FILTERING;
 use arb_evm::config::ArbEvmConfig;
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, signed_tx::ArbTypedTransaction, tx_types::ArbSubmitRetryableTx,
+};
 use arb_test_utils::ArbosHarness;
 use arbos::{arbos_state::ArbosState, burn::SystemBurner};
 use reth_chainspec::ChainSpec;

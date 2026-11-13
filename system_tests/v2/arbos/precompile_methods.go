@@ -377,6 +377,10 @@ func testRunArbDebugOverwriteContractCode(env *systest.Env) {
 	env.Equal(testCodeA, env.L2.CodeAt(emptyKeccakAddress, nil), "unexpected code A")
 
 	testCodeB := []byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 0}
+	arbDebugRaw := &precompilesgen.ArbDebugRaw{Contract: arbDebug}
+	var oldCode []any
+	env.Require(arbDebugRaw.Call(env.L2.CallOpts(), &oldCode, "overwriteContractCode", emptyKeccakAddress, testCodeB))
+	env.Equal([]any{testCodeA}, oldCode, "unexpected old code returned when overwriting code A")
 	env.L2.Succeeds(arbDebug.OverwriteContractCode(&auth, emptyKeccakAddress, testCodeB))
 	env.Equal(testCodeB, env.L2.CodeAt(emptyKeccakAddress, nil), "unexpected code B")
 }

@@ -31,7 +31,7 @@ func sequencerPins(spec Spec, o overrides) []pin {
 	if externalFollowerReadsFeed(spec, o.Followers) {
 		pins = append(pins, pin{
 			field: "Node.Feed.Output.Enable", role: "-systest.follower-exec",
-			fix: "The external follower checks block hashes against this feed. Register the test with WithoutExternalFollower() to run it without one.",
+			fix: "The external follower checks block hashes against this feed. Register the test with WithoutExternalFollower() to skip its reth run.",
 			get: func(c *NodeConfig) any { return c.Node.Feed.Output.Enable },
 		})
 	}
@@ -94,7 +94,7 @@ func parentChainOnlyPins(ns nodeSpec) []pin {
 func externalFollowerPins(spec Spec, fp followerParams) []pin {
 	return append(followerPins(spec, fp), pin{
 		field: "Exec", role: "-systest.follower-exec",
-		fix: "arb-reth reads no Exec setting. Register the test with WithoutExternalFollower() to run its follower on the in-process geth client.",
+		fix: "arb-reth reads no Exec setting. Register the test with WithoutExternalFollower() to skip its reth run, so its follower runs only on in-process geth.",
 		// `cloneConfig` isn't used because it would panic in `Validate` on an `Exec` that a hook
 		// left invalid.
 		get: func(c *NodeConfig) any { return gobCopy(c.Exec) },
@@ -145,14 +145,14 @@ func validationPins(spec Spec, blockValidator, usesValnode bool) []pin {
 	return pins
 }
 
-// applyHooks runs every WithNodeConfig hook, then the node's own Config hooks. It
-// errors after the first of those two groups that changes a pinned field.
-func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []func(*NodeConfig, *Env)) error {
+// pinCheck records the values of c's pinned fields and returns a check that errors
+// when one has changed since. The error says the hooks that `scope` names changed it.
+func pinCheck(c *NodeConfig, node string, pins []pin) func(scope string) error {
 	want := make([]any, len(pins))
 	for i, p := range pins {
 		want[i] = p.get(c)
 	}
-	check := func(scope string) error {
+	return func(scope string) error {
 		for i, p := range pins {
 			got := p.get(c)
 			if reflect.DeepEqual(got, want[i]) {
@@ -165,6 +165,12 @@ func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []fu
 		}
 		return nil
 	}
+}
+
+// applyHooks runs every WithNodeConfig hook, then the node's own Config hooks. It
+// errors after the first of those two groups that changes a pinned field.
+func applyHooks(c *NodeConfig, e *Env, node string, pins []pin, shared, own []func(*NodeConfig, *Env)) error {
+	check := pinCheck(c, node, pins)
 	// A hook that reads a node that isn't built yet panics with a nil dereference or an
 	// index out of range. Neither references the node, so the recovered error does.
 	run := func(scope string, hooks []func(*NodeConfig, *Env)) (err error) {

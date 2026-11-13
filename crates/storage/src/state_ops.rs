@@ -4,9 +4,11 @@ use std::borrow::Cow;
 
 use alloy_primitives::{Address, Bytes, U256, address, keccak256};
 use arb_storage_errors::{DatabaseError, DatabaseErrorInfo, StorageError};
-use revm::Database;
+use revm::{Database, database::State};
+use revm_database::{PlainAccount, TransitionAccount};
+use revm_state::{AccountInfo, Bytecode, EvmStorage, EvmStorageSlot, TransactionId};
 
-fn db_read_error<E: core::fmt::Display>(err: E) -> StorageError {
+pub(crate) fn db_read_error<E: core::fmt::Display>(err: E) -> StorageError {
     DatabaseError::Read(DatabaseErrorInfo::new(err.to_string())).into()
 }
 
@@ -16,45 +18,58 @@ pub const ARBOS_STATE_ADDRESS: Address = address!("A4B05FFFFFFFFFFFFFFFFFFFFFFFF
 /// Filtered transactions state address — a separate account for tracking filtered tx hashes.
 pub const FILTERED_TX_STATE_ADDRESS: Address = address!("a4b0500000000000000000000000000000000001");
 
-/// Ensures the account exists in the cache. If the account doesn't exist
-/// (database returned None), creates it with default values (nonce=0, balance=0).
-fn ensure_cache_account<D: Database>(state: &mut revm::database::State<D>, addr: Address) {
-    use revm_database::AccountStatus;
-
-    let _ = state.load_cache_account(addr);
-
-    if let Some(cached) = state.cache.accounts.get_mut(&addr)
-        && cached.account.is_none()
-    {
-        cached.account = Some(revm_database::PlainAccount {
-            info: revm_state::AccountInfo {
-                balance: U256::ZERO,
-                nonce: 0,
-                code_hash: keccak256([]),
-                code: None,
-                account_id: None,
-            },
-            storage: Default::default(),
-        });
-        cached.status = AccountStatus::InMemoryChange;
-    }
+fn change_account<D: Database>(
+    state: &mut State<D>,
+    address: Address,
+    change: impl FnOnce(&mut PlainAccount),
+) -> Result<TransitionAccount<Option<Cow<'static, EvmStorage>>>, StorageError> {
+    let cached_account = state.load_cache_account(address).map_err(db_read_error)?;
+    let previous_info = cached_account
+        .account
+        .as_ref()
+        .map(|account| account.info.clone());
+    let previous_status = cached_account.status;
+    let account = cached_account.account.get_or_insert_with(|| PlainAccount {
+        info: AccountInfo {
+            balance: U256::ZERO,
+            nonce: 0,
+            code_hash: keccak256([]),
+            code: None,
+            account_id: None,
+        },
+        storage: Default::default(),
+    });
+    change(account);
+    let info = account.info.clone();
+    let had_no_nonce_and_code = previous_info
+        .as_ref()
+        .is_some_and(AccountInfo::has_no_code_and_nonce);
+    cached_account.status = previous_status.on_changed(had_no_nonce_and_code);
+    Ok(TransitionAccount {
+        info: Some(info),
+        status: cached_account.status,
+        previous_info,
+        previous_status,
+        storage: None,
+        storage_was_destroyed: false,
+    })
 }
 
 /// Reads a storage slot from an arbitrary account, checking cache -> bundle -> database.
 pub fn read_storage_at<D: Database>(
-    state: &mut revm::database::State<D>,
+    state: &mut State<D>,
     account: Address,
     slot: U256,
 ) -> Result<U256, StorageError> {
-    if let Some(cached_acc) = state.cache.accounts.get(&account)
-        && let Some(ref account) = cached_acc.account
+    if let Some(cached_account) = state.cache.accounts.get(&account)
+        && let Some(ref account) = cached_account.account
         && let Some(&value) = account.storage.get(&slot)
     {
         return Ok(value);
     }
 
-    if let Some(acc) = state.bundle_state.state.get(&account)
-        && let Some(slot_entry) = acc.storage.get(&slot)
+    if let Some(bundle_account) = state.bundle_state.state.get(&account)
+        && let Some(slot_entry) = bundle_account.storage.get(&slot)
     {
         return Ok(slot_entry.present_value);
     }
@@ -67,7 +82,7 @@ pub fn read_storage_at<D: Database>(
 /// This ensures changes survive merge_transitions() and are properly journaled.
 /// Skips no-op writes where value == current value.
 pub fn write_arbos_storage<D: Database>(
-    state: &mut revm::database::State<D>,
+    state: &mut State<D>,
     slot: U256,
     value: U256,
 ) -> Result<(), StorageError> {
@@ -76,31 +91,25 @@ pub fn write_arbos_storage<D: Database>(
 
 /// Writes a storage slot to an arbitrary account using the transition mechanism.
 pub fn write_storage_at<D: Database>(
-    state: &mut revm::database::State<D>,
+    state: &mut State<D>,
     account: Address,
     slot: U256,
     value: U256,
 ) -> Result<(), StorageError> {
-    use revm_state::{EvmStorage, EvmStorageSlot, TransactionId};
-
-    ensure_cache_account(state, account);
-
-    let current_value = {
-        state
-            .cache
-            .accounts
-            .get(&account)
-            .and_then(|ca| ca.account.as_ref())
-            .and_then(|a| a.storage.get(&slot).copied())
-    }
-    .or_else(|| {
-        state
-            .bundle_state
-            .state
-            .get(&account)
-            .and_then(|a| a.storage.get(&slot))
-            .map(|s| s.present_value)
-    });
+    let current_value = state
+        .load_cache_account(account)
+        .map_err(db_read_error)?
+        .account
+        .as_ref()
+        .and_then(|cached| cached.storage.get(&slot).copied())
+        .or_else(|| {
+            state
+                .bundle_state
+                .state
+                .get(&account)
+                .and_then(|bundle_account| bundle_account.storage.get(&slot))
+                .map(|bundle_slot| bundle_slot.present_value)
+        });
 
     let db_value = state
         .database
@@ -113,31 +122,9 @@ pub fn write_storage_at<D: Database>(
         return Ok(());
     }
 
-    // Storage-only write: AccountInfo is unchanged, so one clone suffices.
-    let (info, previous_info, previous_status, current_status) = {
-        let cached_acc = match state.cache.accounts.get_mut(&account) {
-            Some(acc) => acc,
-            None => return Ok(()),
-        };
-
-        let previous_status = cached_acc.status;
-        let (info, previous_info, had_no_nonce_and_code) = match cached_acc.account.as_ref() {
-            Some(a) => {
-                let info = a.info.clone();
-                let had_no_nonce_and_code = info.has_no_code_and_nonce();
-                (Some(info.clone()), Some(info), had_no_nonce_and_code)
-            }
-            None => (None, None, false),
-        };
-
-        if let Some(ref mut account) = cached_acc.account {
-            account.storage.insert(slot, value);
-        }
-
-        cached_acc.status = cached_acc.status.on_changed(had_no_nonce_and_code);
-        let current_status = cached_acc.status;
-        (info, previous_info, previous_status, current_status)
-    };
+    let mut transition = change_account(state, account, |cached| {
+        cached.storage.insert(slot, value);
+    })?;
 
     if account == ARBOS_STATE_ADDRESS {
         tracing::trace!(
@@ -155,15 +142,7 @@ pub fn write_storage_at<D: Database>(
         slot,
         EvmStorageSlot::new_changed(prev_value, value, TransactionId::ZERO),
     );
-
-    let transition = revm::database::TransitionAccount {
-        info,
-        status: current_status,
-        previous_info,
-        previous_status,
-        storage: Some(Cow::Owned(storage_changes)),
-        storage_was_destroyed: false,
-    };
+    transition.storage = Some(Cow::Owned(storage_changes));
 
     state.apply_transition([(account, transition)]);
     Ok(())
@@ -171,118 +150,56 @@ pub fn write_storage_at<D: Database>(
 
 /// Reads the balance of an account from the state.
 pub fn get_account_balance<D: Database>(
-    state: &mut revm::database::State<D>,
-    addr: Address,
-) -> U256 {
-    if let Some(cached_acc) = state.cache.accounts.get(&addr)
-        && let Some(ref account) = cached_acc.account
+    state: &mut State<D>,
+    address: Address,
+) -> Result<U256, StorageError> {
+    if let Some(cached_account) = state.cache.accounts.get(&address)
+        && let Some(ref account) = cached_account.account
     {
-        return account.info.balance;
+        return Ok(account.info.balance);
     }
 
-    state
-        .database
-        .basic(addr)
-        .ok()
-        .flatten()
-        .map(|info| info.balance)
-        .unwrap_or(U256::ZERO)
+    let account = state.database.basic(address).map_err(db_read_error)?;
+    Ok(account.map_or(U256::ZERO, |info| info.balance))
 }
 
 /// Sets the nonce of an account, loading it into cache if needed.
 pub fn set_account_nonce<D: Database>(
-    state: &mut revm::database::State<D>,
-    addr: Address,
+    state: &mut State<D>,
+    address: Address,
     nonce: u64,
-) {
-    ensure_cache_account(state, addr);
-
-    let (previous_info, previous_status, current_info, current_status) = {
-        let cached_acc = match state.cache.accounts.get_mut(&addr) {
-            Some(acc) => acc,
-            None => return,
-        };
-        let previous_status = cached_acc.status;
-        let previous_info = cached_acc.account.as_ref().map(|a| a.info.clone());
-
-        if let Some(ref mut account) = cached_acc.account {
-            account.info.nonce = nonce;
-        }
-
-        let had_no_nonce_and_code = previous_info
-            .as_ref()
-            .map(|info| info.has_no_code_and_nonce())
-            .unwrap_or_default();
-        cached_acc.status = cached_acc.status.on_changed(had_no_nonce_and_code);
-
-        let current_info = cached_acc.account.as_ref().map(|a| a.info.clone());
-        let current_status = cached_acc.status;
-        (previous_info, previous_status, current_info, current_status)
-    };
-
-    let transition = revm::database::TransitionAccount {
-        info: current_info,
-        status: current_status,
-        previous_info,
-        previous_status,
-        storage: None,
-        storage_was_destroyed: false,
-    };
-    state.apply_transition(vec![(addr, transition)]);
+) -> Result<(), StorageError> {
+    let transition = change_account(state, address, |account| account.info.nonce = nonce)?;
+    state.apply_transition([(address, transition)]);
+    Ok(())
 }
 
 /// Sets the code of an account, loading it into cache if needed.
 pub fn set_account_code<D: Database>(
-    state: &mut revm::database::State<D>,
-    addr: Address,
+    state: &mut State<D>,
+    address: Address,
     code: Bytes,
-) {
-    use revm_state::Bytecode;
-
-    ensure_cache_account(state, addr);
+) -> Result<(), StorageError> {
     let code_hash = keccak256(&code);
     let bytecode = Bytecode::new_raw(code);
-
-    let (previous_info, previous_status, current_info, current_status) = {
-        let cached_acc = match state.cache.accounts.get_mut(&addr) {
-            Some(acc) => acc,
-            None => return,
-        };
-        let previous_status = cached_acc.status;
-        let previous_info = cached_acc.account.as_ref().map(|a| a.info.clone());
-
-        if let Some(ref mut account) = cached_acc.account {
-            account.info.code_hash = code_hash;
-            account.info.code = Some(bytecode);
-        }
-
-        let had_no_nonce_and_code = previous_info
-            .as_ref()
-            .map(|info| info.has_no_code_and_nonce())
-            .unwrap_or_default();
-        cached_acc.status = cached_acc.status.on_changed(had_no_nonce_and_code);
-
-        let current_info = cached_acc.account.as_ref().map(|a| a.info.clone());
-        let current_status = cached_acc.status;
-        (previous_info, previous_status, current_info, current_status)
-    };
-
-    let transition = revm::database::TransitionAccount {
-        info: current_info,
-        status: current_status,
-        previous_info,
-        previous_status,
-        storage: None,
-        storage_was_destroyed: false,
-    };
-    state.apply_transition(vec![(addr, transition)]);
+    let transition = change_account(state, address, |account| {
+        account.info.code_hash = code_hash;
+        account.info.code = Some(bytecode);
+    })?;
+    state.apply_transition([(address, transition)]);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use revm_database::{StateBuilder, states::bundle_state::BundleRetention};
+    use revm_database::{
+        StateBuilder,
+        states::{bundle_state::BundleRetention, reverts::AccountInfoRevert},
+    };
 
     use super::*;
+
+    const CREATED: Address = Address::repeat_byte(0x4e);
 
     /// In-memory database that returns empty for everything.
     #[derive(Default)]
@@ -310,7 +227,7 @@ mod tests {
         }
     }
 
-    fn make_state() -> revm::database::State<EmptyDb> {
+    fn make_state() -> State<EmptyDb> {
         StateBuilder::new()
             .with_database(EmptyDb)
             .with_bundle_update()
@@ -399,6 +316,49 @@ mod tests {
         }
     }
 
+    fn created_account_revert(write: impl FnOnce(&mut State<EmptyDb>)) {
+        let mut state = make_state();
+        write(&mut state);
+        state.merge_transitions(BundleRetention::Reverts);
+        let bundle = state.take_bundle();
+
+        let account = bundle
+            .state
+            .get(&CREATED)
+            .expect("created account in bundle");
+        assert_eq!(account.original_info, None);
+        let revert = bundle
+            .reverts
+            .iter()
+            .flatten()
+            .find(|(address, _)| *address == CREATED)
+            .map(|(_, revert)| &revert.account);
+        assert_eq!(revert, Some(&AccountInfoRevert::DeleteIt));
+    }
+
+    #[test]
+    fn reverting_a_created_account_deletes_it() {
+        created_account_revert(|state| set_account_nonce(state, CREATED, 1).expect("set nonce"));
+        created_account_revert(|state| {
+            set_account_code(state, CREATED, Bytes::from_static(&[0x60, 0x00])).expect("set code")
+        });
+        created_account_revert(|state| {
+            write_storage_at(state, CREATED, U256::from(1), U256::from(2)).expect("write")
+        });
+        created_account_revert(|state| {
+            set_account_nonce(state, CREATED, 1).expect("set nonce");
+            set_account_code(state, CREATED, Bytes::from_static(&[0x60, 0x00])).expect("set code");
+        });
+    }
+
+    #[test]
+    fn noop_storage_write_does_not_create_the_account() {
+        let mut state = make_state();
+        write_storage_at(&mut state, CREATED, U256::from(1), U256::ZERO).expect("write zero");
+        let cached = state.cache.accounts.get(&CREATED).expect("loaded account");
+        assert!(cached.account.is_none());
+    }
+
     #[test]
     fn test_write_survives_multiple_transitions() {
         let mut state = make_state();
@@ -471,7 +431,7 @@ mod tests {
         let sender = address!("1111111111111111111111111111111111111111");
         let mut user_changes = revm_state::EvmState::default();
         // Load sender into cache first so commit doesn't panic.
-        let _ = state.load_cache_account(sender);
+        state.load_cache_account(sender).expect("load sender");
         let mut sender_acct = revm_state::Account::default();
         sender_acct.info.balance = U256::from(1_000_000);
         sender_acct.info.nonce = 1;

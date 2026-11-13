@@ -20,6 +20,7 @@ alloy-rlp = { workspace = true }
 arb-chainspec = { workspace = true }
 arb-evm = { workspace = true }
 arb-executor-tests = { workspace = true }
+arb-node = { workspace = true }
 arb-primitives = { workspace = true }
 arb-test-utils = { workspace = true }
 # Subprocess runner

@@ -198,7 +198,7 @@ pub fn bootstrap<'a, D: Database, B: Burner>(
     target_arbos_version: u64,
     burner: B,
 ) -> Result<ArbosState<'a, D, B>, ArbosStateError> {
-    set_account_nonce(state, ARBOS_STATE_ADDRESS, 1);
+    set_account_nonce(state, ARBOS_STATE_ADDRESS, 1)?;
 
     {
         let backing = Storage::<D>::new(state, B256::ZERO);

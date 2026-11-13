@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
@@ -53,7 +54,7 @@ func newNonceCheckerFixture(t *testing.T, stateNonce uint64, nonceCacheSize int)
 	}
 }
 
-func (f *nonceCheckerFixture) signedItem(t *testing.T, nonce uint64, tip int64, txSize int) (txQueueItem, chan error) {
+func (f *nonceCheckerFixture) signedItem(t *testing.T, nonce uint64, tip int64, txSize int) (txQueueItem, chan submissionResult) {
 	t.Helper()
 	tx, err := types.SignNewTx(f.key, f.signer, &types.DynamicFeeTx{
 		ChainID:   big.NewInt(1),
@@ -65,27 +66,27 @@ func (f *nonceCheckerFixture) signedItem(t *testing.T, nonce uint64, tip int64, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	resultChan := make(chan error, 1)
-	item := newRegularTxQueueItem(context.Background(), tx, nil, resultChan, false, 0)
+	resultChan := make(chan submissionResult, 2)
+	item := newRegularTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, resultChan, false, 0)
 	item.txSize = txSize
 	return item, resultChan
 }
 
-func requireNoResult(t *testing.T, resultChan chan error, what string) {
+func requireNoResult(t *testing.T, resultChan <-chan submissionResult, what string) {
 	t.Helper()
 	select {
 	case res := <-resultChan:
-		t.Fatalf("%s was resolved with %v, want no result", what, res)
+		t.Fatalf("%s was resolved with %v, want no result", what, res.Err)
 	default:
 	}
 }
 
-func requireResult(t *testing.T, resultChan chan error, want error, what string) {
+func requireResult(t *testing.T, resultChan <-chan submissionResult, want error, what string) {
 	t.Helper()
 	select {
 	case res := <-resultChan:
-		if !errors.Is(res, want) {
-			t.Fatalf("%s got %v, want %v", what, res, want)
+		if !errors.Is(res.Err, want) {
+			t.Fatalf("%s got %v, want %v", what, res.Err, want)
 		}
 	default:
 		t.Fatalf("%s was never resolved", what)

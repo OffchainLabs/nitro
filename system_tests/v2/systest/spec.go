@@ -86,17 +86,8 @@ func (m DAMode) Valid() bool {
 	return false
 }
 
-// Topology is the node layout that a test's nodes imply. It sets the test's weight.
-type Topology int
-
-const (
-	TopologyL2Only    Topology = iota // L2-only sequencer, no parent chain
-	TopologyL1L2                      // L1 + sequencer L2 (batch posting + inbox reading)
-	TopologyMultiNode                 // sequencer L2 + follower L2, plus L1 when the test has a parent chain
-)
-
-// Spec is the resolved per-variant config. Scenarios receive it by value on
-// Env.Spec, so any mutation is local to that scenario and affects nothing else.
+// Spec is the resolved per-variant config. Its `ArbOSVersion` and `DBEngine` are None, meaning the
+// default, unless the test, a flag, a matrix cell, or a `MaxArbOS` below the default sets them.
 type Spec struct {
 	Name         string
 	Weight       weight
@@ -105,7 +96,6 @@ type Spec struct {
 	DBEngine     containers.Option[DBEngine]
 	DA           DAMode
 	Category     string
-	Topology     Topology
 	// L3 builds an L3 sequencer on the L2 (WithL3).
 	L3 bool
 	// Timeout is the per-scenario wall-clock backstop. 0 = use the runner default.
@@ -144,7 +134,11 @@ type Spec struct {
 	// stakers counts the declared staking nodes, which post from Validator,
 	// Validator2, and on.
 	stakers int
+	// followers counts the L2 followers, including the one `-systest.follower-exec` adds.
+	followers int
 	// FollowerExec is the external exec client binary the follower runs on,
 	// attached over RPC. Empty = in-process geth.
 	FollowerExec string
+	// execClient is empty when the run has no execution-client axis.
+	execClient execClient
 }

@@ -9,14 +9,17 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256};
-use arb_alloy_consensus::tx::{ArbDepositTx, ArbSubmitRetryableTx};
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{
     CHAIN_ID, ExecutorScaffold, ONE_ETH, ONE_GWEI, RECIPIENT, alice, alice_key, balance_of, bob,
     bob_key, charlie, charlie_key, deploy_contract, fund_account, nonce_of, recover,
     set_per_block_gas_limit, sign_legacy,
 };
-use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, TX_MIN_GAS,
+    signed_tx::ArbTypedTransaction,
+    tx_types::{ArbDepositTx, ArbSubmitRetryableTx},
+};
 use arb_test_utils::ArbosHarness;
 use reth_chainspec::ChainSpec;
 use reth_evm::{ConfigureEvm, EvmEnv};

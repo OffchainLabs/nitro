@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 
 use arb_chainspec::arbos_version::ARBOS_VERSION_59;
 use arbos::programs::types::EvmData;
+use caller_env::{GuestPtr, wasmer_traits::GuestMemory};
 use wasmer::{FunctionEnvMut, Global, Memory, MemoryView, Pages, StoreMut, Value};
 
 use crate::{
@@ -179,23 +180,19 @@ impl<E: EvmApi> HostioInfo<'_, E> {
         &self,
         ptr: u32,
     ) -> Result<[u8; N], wasmer::MemoryAccessError> {
-        let mut data = [0u8; N];
-        self.view().read(ptr as u64, &mut data)?;
-        Ok(data)
+        self.view().read_fixed(GuestPtr::new(ptr))
     }
 
     pub fn read_slice(&self, ptr: u32, len: u32) -> Result<Vec<u8>, wasmer::MemoryAccessError> {
-        let mut data = vec![0u8; len as usize];
-        self.view().read(ptr as u64, &mut data)?;
-        Ok(data)
+        self.view().read_slice(GuestPtr::new(ptr), len)
     }
 
     pub fn write_slice(&self, ptr: u32, data: &[u8]) -> Result<(), wasmer::MemoryAccessError> {
-        self.view().write(ptr as u64, data)
+        self.view().write_slice(GuestPtr::new(ptr), data)
     }
 
     pub fn write_u32(&self, ptr: u32, value: u32) -> Result<(), wasmer::MemoryAccessError> {
-        self.view().write(ptr as u64, &value.to_le_bytes())
+        self.write_slice(ptr, &value.to_le_bytes())
     }
 }
 

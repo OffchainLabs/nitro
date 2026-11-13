@@ -22,7 +22,7 @@ use arb_primitives::ArbPrimitives;
 use eyre::eyre;
 use futures::{FutureExt, StreamExt, stream::FusedStream, stream_select};
 use reth_chainspec::{EthChainSpec, EthereumHardforks};
-use reth_db::{Database, database_metrics::DatabaseMetrics};
+use reth_db::DatabaseEnv;
 use reth_engine_tree::{
     chain::{ChainEvent, FromOrchestrator},
     engine::{EngineApiKind, EngineApiRequest, EngineRequestHandler},
@@ -143,18 +143,17 @@ impl ArbEngineLauncher {
 
     /// Launch the node — mirrors EngineNodeLauncher::launch_node exactly,
     /// except uses build_arb_engine_orchestrator to capture the tree sender.
-    async fn launch_node<N, DB, T, CB, AO>(
+    async fn launch_node<N, T, CB, AO>(
         self,
         target: NodeBuilderWithComponents<T, CB, AO>,
     ) -> eyre::Result<NodeHandle<NodeAdapter<T, CB::Components>, AO>>
     where
-        N: Node<RethFullAdapter<DB, N>>
+        N: Node<RethFullAdapter<DatabaseEnv, N>>
             + NodeTypesForProvider<Payload = ArbEngineTypes, Primitives = ArbPrimitives>,
-        DB: Database + DatabaseMetrics + Clone + Unpin + 'static,
         T: FullNodeTypes<
                 Types = N,
-                Provider = BlockchainProvider<NodeTypesWithDBAdapter<N, DB>>,
-                DB = DB,
+                Provider = BlockchainProvider<NodeTypesWithDBAdapter<N, DatabaseEnv>>,
+                DB = DatabaseEnv,
             >,
         CB: NodeComponentsBuilder<T>,
         AO: RethRpcAddOns<NodeAdapter<T, CB::Components>>
@@ -404,6 +403,7 @@ impl ArbEngineLauncher {
 
         let chainspec = ctx.chain_spec();
         let provider = ctx.blockchain_db().clone();
+        let database = ctx.provider_factory().db_ref().clone();
         let (exit, rx) = oneshot::channel();
         let terminate_after_backfill = ctx.terminate_after_initial_backfill();
         let startup_sync_state_idle = ctx.node_config().debug.startup_sync_state_idle;
@@ -498,6 +498,14 @@ impl ArbEngineLauncher {
                 result = result.and(Err(eyre!("failed to stop persistence worker: {err}")));
             }
 
+            match database.sync(true) {
+                Ok(_) => info!(target: "reth::cli", "Synced the database"),
+                Err(err) => {
+                    error!(target: "reth::cli", %err, "Failed to sync the database");
+                    result = result.and(Err(eyre!("failed to sync the database: {err}")));
+                }
+            }
+
             if let Some(done) = shutdown_done
                 && done.send(()).is_err()
             {
@@ -541,15 +549,14 @@ impl ArbEngineLauncher {
     }
 }
 
-impl<N, DB, T, CB, AO> LaunchNode<NodeBuilderWithComponents<T, CB, AO>> for ArbEngineLauncher
+impl<N, T, CB, AO> LaunchNode<NodeBuilderWithComponents<T, CB, AO>> for ArbEngineLauncher
 where
-    N: Node<RethFullAdapter<DB, N>>
+    N: Node<RethFullAdapter<DatabaseEnv, N>>
         + NodeTypesForProvider<Payload = ArbEngineTypes, Primitives = ArbPrimitives>,
-    DB: Database + DatabaseMetrics + Clone + Unpin + 'static,
     T: FullNodeTypes<
             Types = N,
-            DB = DB,
-            Provider = BlockchainProvider<NodeTypesWithDBAdapter<N, DB>>,
+            DB = DatabaseEnv,
+            Provider = BlockchainProvider<NodeTypesWithDBAdapter<N, DatabaseEnv>>,
         >,
     CB: NodeComponentsBuilder<T> + 'static,
     AO: RethRpcAddOns<NodeAdapter<T, CB::Components>>

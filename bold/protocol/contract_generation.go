@@ -6,6 +6,8 @@ package protocol
 import (
 	"errors"
 	"fmt"
+
+	"github.com/offchainlabs/nitro/mel"
 )
 
 var ErrUnsupportedContractGeneration = errors.New("unsupported contract generation")
@@ -34,5 +36,20 @@ func (g ContractGeneration) String() string {
 		return "mel0"
 	default:
 		return fmt.Sprintf("unknown(%d)", uint8(g))
+	}
+}
+
+// MelVersion is the MEL version the children of an assertion tagged g run
+// under. The mapping only goes this way: a config's generation fixes the
+// machine it names, while the chain's version cannot name a generation, since
+// the first assertion after an upgrade still runs under its parent's config.
+func (g ContractGeneration) MelVersion() (mel.Version, error) {
+	switch g {
+	case ContractGenerationV3_2_0:
+		return mel.PreMel, nil
+	case ContractGenerationMel0:
+		return mel.Mel0, nil
+	default:
+		return mel.VersionUnknown, fmt.Errorf("%w: %v", ErrUnsupportedContractGeneration, g)
 	}
 }

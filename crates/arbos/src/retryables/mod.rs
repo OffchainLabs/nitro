@@ -2,7 +2,7 @@
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, U256, keccak256};
 use alloy_rlp::Encodable;
-use arb_alloy_consensus::tx::{ArbRetryTx, ArbTxType};
+use arb_primitives::tx_types::{ArbRetryTx, ArbTxType};
 use arb_storage::{
     Queue, Storage, StorageBackedAddress, StorageBackedAddressOrNil, StorageBackedBigUint,
     StorageBackedBytes, StorageBackedUint64, StorageBackend, SystemStateBackend, initialize_queue,
@@ -590,8 +590,8 @@ impl<D> Retryable<'_, D> {
         refund_to: Address,
         max_refund: U256,
         submission_fee_refund: U256,
-    ) -> Result<arb_alloy_consensus::tx::ArbRetryTx, RetryableError> {
-        Ok(arb_alloy_consensus::tx::ArbRetryTx {
+    ) -> Result<ArbRetryTx, RetryableError> {
+        Ok(ArbRetryTx {
             chain_id,
             nonce,
             from: self.from(backend)?,

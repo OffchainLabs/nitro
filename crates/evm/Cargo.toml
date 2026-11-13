@@ -14,7 +14,6 @@ alloy-evm = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std"] }
 alloy-rlp = { workspace = true, features = ["derive"] }
 alloy-rpc-types-engine = { workspace = true, features = ["std", "serde"] }
-arb-alloy-consensus = { workspace = true }
 arb-chainspec = { workspace = true }
 arb-context = { workspace = true }
 arb-precompiles = { workspace = true }

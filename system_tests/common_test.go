@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -48,14 +47,12 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/params/forks"
-	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	arbosutil "github.com/offchainlabs/nitro/arbos/util"
-	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/blsSignatures"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
@@ -354,15 +351,6 @@ func ExecConfigDefaultTest(t *testing.T, stateScheme string) *gethexec.Config {
 type DeployConfig struct {
 	DeployReferenceDAContracts bool
 	DelayBufferThreshold       uint64
-	// GenesisAssertionState, when set, replaces the empty genesis assertion the
-	// rollup is normally deployed with. Setting it to a state past the chain's
-	// genesis block reproduces a chain migrated to BoLD by BOLDUpgradeAction,
-	// which seeds genesisAssertionState from the legacy rollup's latestConfirmed.
-	// RollupAdminLogic.initialize places no constraints on it, and runs the same
-	// code either way, so the resulting rollup state is indistinguishable.
-	// GenesisInboxCount must be set alongside it.
-	GenesisAssertionState *rollupgen.AssertionState
-	GenesisInboxCount     *big.Int
 }
 
 type NodeBuilder struct {
@@ -392,8 +380,6 @@ type NodeBuilder struct {
 	initMessage                *arbostypes.ParsedInitMessage
 	l3InitMessage              *arbostypes.ParsedInitMessage
 	delayBufferThreshold       uint64
-	genesisAssertionState      *rollupgen.AssertionState
-	genesisInboxCount          *big.Int
 	deployReferenceDAContracts bool
 	externalL1GenesisOverrides map[string]interface{}
 	TrieNoAsyncFlush           bool
@@ -596,15 +582,6 @@ func blockRecorderTestCases() []blockRecorderTestCase {
 // Setting the threshold to zero disabled the delay buffer (default behaviour).
 func (b *NodeBuilder) WithDelayBuffer(threshold uint64) *NodeBuilder {
 	b.delayBufferThreshold = threshold
-	return b
-}
-
-// WithAnchoredGenesisAssertion deploys the rollup with a genesis assertion that
-// sits past the chain's genesis block, the way a chain migrated to BoLD by
-// BOLDUpgradeAction looks. See DeployConfig.GenesisAssertionState.
-func (b *NodeBuilder) WithAnchoredGenesisAssertion(state rollupgen.AssertionState, inboxCount *big.Int) *NodeBuilder {
-	b.genesisAssertionState = &state
-	b.genesisInboxCount = inboxCount
 	return b
 }
 
@@ -907,8 +884,6 @@ func (b *NodeBuilder) BuildL1(t *testing.T) {
 	deployConfig := DeployConfig{
 		DeployReferenceDAContracts: b.deployReferenceDAContracts,
 		DelayBufferThreshold:       b.delayBufferThreshold,
-		GenesisAssertionState:      b.genesisAssertionState,
-		GenesisInboxCount:          b.genesisInboxCount,
 	}
 	t.Logf("BuildL1 deployConfig: DeployReferenceDAContracts=%v", deployConfig.DeployReferenceDAContracts)
 	b.addresses, b.initMessage = deployOnParentChain(
@@ -1031,8 +1006,6 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 	deployConfig := DeployConfig{
 		DeployReferenceDAContracts: false, // L3 doesn't need ReferenceDA
 		DelayBufferThreshold:       0,
-		GenesisAssertionState:      b.genesisAssertionState,
-		GenesisInboxCount:          b.genesisInboxCount,
 	}
 	b.l3Addresses, b.l3InitMessage = deployOnParentChain(
 		t,
@@ -1956,11 +1929,6 @@ func deployOnParentChain(
 		MachineStatus:  1, // Finished
 		EndHistoryRoot: [32]byte{},
 	}
-	genesisInboxCount := common.Big0
-	if deployConfig.GenesisAssertionState != nil {
-		genesisExecutionState = *deployConfig.GenesisAssertionState
-		genesisInboxCount = deployConfig.GenesisInboxCount
-	}
 	bufferConfig := rollupgen.BufferConfig{
 		Threshold:            deployConfig.DelayBufferThreshold, // number of blocks
 		Max:                  14400,                             // 2 days of blocks
@@ -1988,7 +1956,7 @@ func deployOnParentChain(
 		LayerZeroBigStepEdgeHeight:   new(big.Int).SetUint64(bigStepChallengeLeafHeight),
 		LayerZeroSmallStepEdgeHeight: new(big.Int).SetUint64(smallStepChallengeLeafHeight),
 		GenesisAssertionState:        genesisExecutionState,
-		GenesisInboxCount:            genesisInboxCount,
+		GenesisInboxCount:            common.Big0,
 		AnyTrustFastConfirmer:        common.Address{},
 		NumBigStepLevel:              3,
 		ChallengeGracePeriodBlocks:   3,
@@ -2925,19 +2893,6 @@ func keepChainMoving(t *testing.T, delay time.Duration, ctx context.Context, l1I
 			}
 		}
 	}
-}
-
-func writeTxToBatch(writer io.Writer, tx *types.Transaction) error {
-	txData, err := tx.MarshalBinary()
-	if err != nil {
-		return err
-	}
-	var segment []byte
-	segment = append(segment, arbstate.BatchSegmentKindL2Message)
-	segment = append(segment, arbos.L2MessageKind_SignedTx)
-	segment = append(segment, txData...)
-	err = rlp.Encode(writer, segment)
-	return err
 }
 
 func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTestInfo, backend *ethclient.Client) {

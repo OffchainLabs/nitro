@@ -347,7 +347,8 @@ mod tests {
 
         // Ensure ArbOS account exists with nonce=1
         ensure_cache_account(&mut state, ARBOS_STATE_ADDRESS);
-        arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1);
+        arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1)
+            .expect("set account nonce");
 
         let state_ptr: *mut revm::database::State<EmptyDb> = &mut state;
 
@@ -1290,7 +1291,8 @@ mod tests {
 
             // Step 1: Ensure ArbOS account exists with nonce=1
             ensure_cache_account(&mut state, ARBOS_STATE_ADDRESS);
-            arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1);
+            arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1)
+                .expect("set account nonce");
 
             let state_ptr: *mut revm::database::State<EmptyDb> = &mut state;
 
@@ -1462,7 +1464,8 @@ mod tests {
                 .build();
 
             ensure_cache_account(&mut state, ARBOS_STATE_ADDRESS);
-            arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1);
+            arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1)
+                .expect("set account nonce");
 
             let state_ptr: *mut revm::database::State<EmptyDb> = &mut state;
 
@@ -1598,7 +1601,8 @@ mod tests {
                 .build();
 
             ensure_cache_account(&mut state, ARBOS_STATE_ADDRESS);
-            arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1);
+            arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1)
+                .expect("set account nonce");
 
             let state_ptr: *mut revm::database::State<EmptyDb> = &mut state;
 
@@ -1732,7 +1736,8 @@ mod tests {
                 .build();
 
             ensure_cache_account(&mut state, ARBOS_STATE_ADDRESS);
-            arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1);
+            arb_storage::set_account_nonce(&mut state, ARBOS_STATE_ADDRESS, 1)
+                .expect("set account nonce");
 
             let state_ptr: *mut revm::database::State<EmptyDb> = &mut state;
 

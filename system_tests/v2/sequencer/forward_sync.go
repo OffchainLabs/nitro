@@ -6,6 +6,8 @@ package sequencer
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -17,12 +19,12 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-// The follower forwards to the sequencer and gets neither its feed nor its batches, so it can
-// answer eth_sendRawTransactionSync only by forwarding the call.
 func init() {
 	systest.Test(testRunSendRawTransactionSyncForwardReturnsSequencerReceipt, noBatchPoster, systest.WithRPCEndpoints(),
 		txSyncForward, systest.WithL1(), forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncForwardRelaysSequencerError, noBatchPoster, systest.WithRPCEndpoints(),
+		txSyncForward, systest.WithL1(), forwardingFollower(true))
+	systest.Test(testRunSendRawTransactionSyncForwardRelaysSequencerTimeout, noBatchPoster, systest.WithRPCEndpoints(),
 		txSyncForward, systest.WithL1(), forwardingFollower(true))
 	systest.Test(testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock, noBatchPoster, systest.WithRPCEndpoints(),
 		systest.WithL1(), forwardingFollower(false))
@@ -42,12 +44,30 @@ func forwardingFollower(txSyncForward bool) systest.TestOption {
 }
 
 func testRunSendRawTransactionSyncForwardReturnsSequencerReceipt(env *systest.Env) {
+	// Puts the tx first on a new L1 block, where its header's L1 block number is stale.
+	env.L1.AdvanceBlocks(1)
+	l1Head, err := env.L1.Client.BlockNumber(env.Ctx)
+	env.Require(err, "L1 head")
+	seq := env.L2.Internals().Exec.Sequencer
+	env.WaitFor(fmt.Sprintf("the sequencer to see L1 block %d", l1Head), func() bool { return seq.L1BlockNumberForTesting() >= l1Head })
+
 	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
 	got, err := sendRawTransactionSync(env, env.Follower().Client, tx, 5000)
 	env.Require(err, "forwarded eth_sendRawTransactionSync")
+	env.Equal("true", string(got["provisional"]), "provisional marker")
+	env.Equal(`"`+common.Hash{}.Hex()+`"`, string(got["blockHash"]), "provisional block hash")
+	block := env.L2.Succeeds(tx, nil).BlockNumber
+	env.True(l1BlockNumberAt(env, block) > l1BlockNumberAt(env, new(big.Int).Sub(block, common.Big1)),
+		"the L1 block number did not advance in the tx's block %d", block)
 
 	var want map[string]json.RawMessage
 	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &want, "eth_getTransactionReceipt", tx.Hash()), "sequencer receipt")
+	delete(want, "blockHash")
+	delete(got, "blockHash")
+	for _, provisionalOnly := range []string{"provisional", "timeboosted", "pgaRound"} {
+		delete(got, provisionalOnly)
+	}
+	delete(want, "timeboosted")
 	gotJSON, err := json.Marshal(got)
 	env.Require(err)
 	wantJSON, err := json.Marshal(want)
@@ -68,6 +88,19 @@ func testRunSendRawTransactionSyncForwardRelaysSequencerError(env *systest.Env) 
 		"expected JSON-RPC errors, got sequencer %v, follower %v", seqErr, fwdErr)
 	env.Equal(seqRPCErr.ErrorCode(), fwdRPCErr.ErrorCode(), "relayed error code")
 	env.Equal(seqRPCErr.Error(), fwdRPCErr.Error(), "relayed error message")
+}
+
+func testRunSendRawTransactionSyncForwardRelaysSequencerTimeout(env *systest.Env) {
+	env.L2.Internals().Exec.Pause()
+	tx := env.L2.Info.PrepareTx("Owner", "Owner", env.L2.Info.TransferGas, common.Big0, nil)
+	_, err := sendRawTransactionSync(env, env.Follower().Client, tx, 500)
+	var rpcErr rpc.Error
+	var dataErr rpc.DataError
+	env.True(errors.As(err, &rpcErr) && rpcErr.ErrorCode() == 4 && errors.As(err, &dataErr) && dataErr.ErrorData() == tx.Hash().Hex(),
+		"expected the relayed code 4 Sync timeout for %s, got %v", tx.Hash(), err)
+
+	env.L2.Internals().Exec.Activate()
+	env.L2.Succeeds(tx, nil)
 }
 
 func testRunSendRawTransactionSyncWithoutForwardWaitsForLocalBlock(env *systest.Env) {
@@ -91,6 +124,12 @@ func testRunSendRawTransactionSyncForwardFromStandbySequencer(env *systest.Env) 
 	env.Equal(`"`+tx.Hash().Hex()+`"`, string(got["transactionHash"]), "relayed receipt")
 	env.Follower().Succeeds(tx, nil)
 	env.L2.RequireNoReceipt(tx)
+}
+
+func l1BlockNumberAt(env *systest.Env, block *big.Int) uint64 {
+	header, err := env.L2.Client.HeaderByNumber(env.Ctx, block)
+	env.Require(err, "L2 header %d", block)
+	return types.DeserializeHeaderExtraInformation(header).L1BlockNumber
 }
 
 func sendRawTransactionSync(env *systest.Env, client *ethclient.Client, tx *types.Transaction, timeoutMs uint64) (map[string]json.RawMessage, error) {

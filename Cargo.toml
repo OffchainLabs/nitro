@@ -120,6 +120,7 @@ lazy_static = { version = "1.4.0" }
 libc = { version = "0.2.132" }
 libfuzzer-sys = { version = "0.4" }
 lru = { version = "0.16.3" }
+metrics-process = { version = "2.4.3", features = ["use-gauge-on-cpu-seconds-total"] }
 nom = { version = "7.0.0" }
 num = { version = "0.4" }
 num-bigint = { version = "0.4.4" }
@@ -344,10 +345,6 @@ revm-primitives = { version = "43.0.0" }
 revm-interpreter = { version = "43.0.2" }
 revm-context = { version = "43.0.3" }
 revm-bytecode = { version = "43.0.0" }
-
-# Arb-alloy
-arb-alloy-consensus = { version = "0.1.2" }
-arb-alloy-predeploys = { version = "0.1.2" }
 
 [workspace.lints.rust]
 unused_must_use = "deny"

@@ -29,6 +29,7 @@ import (
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
+	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
@@ -343,7 +344,7 @@ func (h *L2Handle) Stop() {
 	h.stop = nil
 	// Restart must not boot over a data directory a hung or panicked stop may
 	// still hold.
-	if !h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.Spec.Name), stop) {
+	if !h.e.boundedStop(fmt.Sprintf("%s.Stop in %q", h.name, h.e.spec.Name), stop) {
 		h.e.guarded(h.e.t.FailNow)
 	}
 }
@@ -369,7 +370,7 @@ func (h *L2Handle) stopped() bool {
 // serves its RPC.
 func (h *L2Handle) HTTPEndpoint() string {
 	h.e.t.Helper()
-	h.e.True(h.e.Spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
+	h.e.True(h.e.spec.ExposeRPC, "%s HTTP endpoint requested; register the test with systest.WithRPCEndpoints()", h.name)
 	h.e.NotNil(h.boot, "%s runs on an external execution client, whose HTTP endpoint the harness doesn't expose", h.name)
 	return h.stack.HTTPEndpoint()
 }
@@ -407,13 +408,25 @@ func (h *L2Handle) FeedURL() string {
 	return fmt.Sprintf("ws://%s/feed", h.consensus.BroadcastServer.ListenerAddr())
 }
 
+// L1Confirmations returns the L1 confirmations of `block` as this node's NodeInterface and its
+// `arb_getL1Confirmations` RPC each report them.
+func (h *L2Handle) L1Confirmations(block *types.Block) (fromNodeInterface, fromRPC uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, h.Client)
+	h.e.Require(err)
+	fromNodeInterface, err = nodeInterface.GetL1Confirmations(h.CallOpts(), block.Hash())
+	h.e.Require(err, "%s NodeInterface.GetL1Confirmations", h.name)
+	h.e.Require(h.Client.Client().CallContext(h.e.Ctx, &fromRPC, "arb_getL1Confirmations", block.Number()), "%s arb_getL1Confirmations", h.name)
+	return fromNodeInterface, fromRPC
+}
+
 // Config returns a copy of the configuration that this node runs with, whose `Stack`
 // shares its slices with the node's. `Exec` is nil on an external execution client.
 func (h *L2Handle) Config() NodeConfig {
 	src := h.externalCfg
 	if h.boot != nil {
-		src = &NodeConfig{Node: h.boot.nodeCfg, Exec: h.boot.execCfg, Stack: h.boot.stackCfg, Rollup: h.boot.addresses,
-			TrieNoAsyncFlush: h.boot.trieNoAsyncFlush, NoHistoryIndexDelay: h.boot.noHistoryIndexDelay}
+		src = h.boot.config()
 	}
 	// gob can't encode node.Config's p2p nodes, so the stack config's copy is shallow.
 	stack := *src.Stack

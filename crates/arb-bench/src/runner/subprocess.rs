@@ -3,9 +3,10 @@
 //! Drives a real `arb-reth` subprocess via the `nitroexecution_digestMessage` RPC.
 
 use std::{
-    io::{BufRead, BufReader},
+    fs,
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -18,7 +19,8 @@ use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::Address;
 use arb_chainspec::arbos_version::MAX_ARBOS_VERSION_SUPPORTED;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use eyre::eyre;
+use eyre::{bail, ensure, eyre};
+use libc::{SIG_DFL, SIGINT, SIGTERM, c_int, kill, pid_t, sighandler_t, signal};
 use rand::{Rng, SeedableRng, rngs::ChaCha20Rng};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -44,6 +46,8 @@ const HTTP_PORT: u16 = 38545;
 const AUTHRPC_PORT: u16 = 38551;
 pub const METRICS_PORT: u16 = 38552;
 
+pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubprocessConfig {
     pub binary: PathBuf,
@@ -62,7 +66,7 @@ pub struct SubprocessConfig {
     /// Stream the node's stderr to our stderr.
     pub stream_node_logs: bool,
     pub metrics_port: Option<u16>,
-    pub arbos_version: u64,
+    pub arbos_version: Option<u64>,
 }
 
 impl SubprocessConfig {
@@ -83,22 +87,22 @@ impl SubprocessConfig {
             flush_interval: 128,
             stream_node_logs: stream,
             metrics_port: None,
-            arbos_version: MAX_ARBOS_VERSION_SUPPORTED,
+            arbos_version: Some(MAX_ARBOS_VERSION_SUPPORTED),
         }
     }
 
     /// Paths replaced by placeholders so records from different machines compare equal.
     pub fn command_line(&self) -> String {
         let data_dir = self.data_dir.to_str().expect("datadir utf8");
-        let genesis = self.genesis.to_str().expect("genesis path utf8");
         self.env()
             .into_iter()
             .map(|(key, value)| format!("{key}={value}"))
             .chain(std::iter::once("arb-reth".to_string()))
-            .chain(self.args().into_iter().map(|arg| {
-                arg.replace(data_dir, "<datadir>")
-                    .replace(genesis, "<datadir>/genesis.json")
-            }))
+            .chain(
+                self.args()
+                    .into_iter()
+                    .map(|arg| arg.replace(data_dir, "<datadir>")),
+            )
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -142,10 +146,11 @@ impl SubprocessConfig {
     }
 
     fn env(&self) -> Vec<(&'static str, String)> {
-        vec![
-            ("ARB_FLUSH_INTERVAL", self.flush_interval.to_string()),
-            ("ARB_INITIAL_ARBOS_VERSION", self.arbos_version.to_string()),
-        ]
+        let mut env = vec![("ARB_FLUSH_INTERVAL", self.flush_interval.to_string())];
+        if let Some(version) = self.arbos_version {
+            env.push(("ARB_INITIAL_ARBOS_VERSION", version.to_string()));
+        }
+        env
     }
 }
 
@@ -195,7 +200,7 @@ impl SubprocessRunner {
         build_custom_genesis(&self.sub.genesis, &custom_genesis, &workload)?;
         let mut sub = self.sub.clone();
         sub.genesis = custom_genesis;
-        sub.arbos_version = workload.arbos_version;
+        sub.arbos_version = Some(workload.arbos_version);
 
         info!(
             data_dir = %sub.data_dir.display(),
@@ -211,7 +216,7 @@ impl SubprocessRunner {
             .timeout(self.sub.request_timeout)
             .tls_certs_only([])
             .build()?;
-        wait_for_ready(&client, &url, self.sub.startup_timeout)?;
+        wait_for_ready(&client, &url, self.sub.startup_timeout, &mut node)?;
 
         let mut msg_idx: u64 = 0;
         send_init_message(&client, &url, workload.chain_id, &mut msg_idx)?;
@@ -411,9 +416,9 @@ fn encode_l2_batch(txs: &[arb_primitives::ArbTransactionSigned]) -> Vec<u8> {
     out
 }
 
-fn write_jwt_secret(path: &Path) -> std::io::Result<()> {
+pub(crate) fn write_jwt_secret(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
     }
     if path.exists() {
         return Ok(());
@@ -466,10 +471,11 @@ fn send_init_message(
     Ok(())
 }
 
-fn wait_for_ready(
+pub(crate) fn wait_for_ready(
     client: &reqwest::blocking::Client,
     url: &str,
     timeout: Duration,
+    node: &mut NodeProcess,
 ) -> eyre::Result<()> {
     let start = Instant::now();
     let body = serde_json::json!({
@@ -479,6 +485,10 @@ fn wait_for_ready(
         "params": [],
     });
     while start.elapsed() < timeout {
+        ensure!(!INTERRUPTED.load(Ordering::Relaxed), "interrupted");
+        if let Some(status) = node.try_wait()? {
+            bail!("node exited during startup: {status}");
+        }
         if let Ok(resp) = client.post(url).json(&body).send()
             && resp.status().is_success()
             && let Ok(json) = resp.json::<serde_json::Value>()
@@ -494,14 +504,28 @@ fn wait_for_ready(
     ))
 }
 
-struct NodeProcess {
+pub fn install_interrupt_handler() {
+    extern "C" fn interrupt(received: c_int) {
+        INTERRUPTED.store(true, Ordering::Relaxed);
+        // SAFETY: `signal` is async-signal-safe; a second signal then ends the process.
+        unsafe { signal(received, SIG_DFL) };
+    }
+    let handler = interrupt as extern "C" fn(c_int) as sighandler_t;
+    // SAFETY: the handler only stores to an atomic and resets its own disposition.
+    unsafe {
+        signal(SIGINT, handler);
+        signal(SIGTERM, handler);
+    }
+}
+
+pub(crate) struct NodeProcess {
     child: Child,
     log_thread: Option<thread::JoinHandle<()>>,
     stop: Arc<AtomicBool>,
 }
 
 impl NodeProcess {
-    fn spawn(cfg: &SubprocessConfig) -> eyre::Result<Self> {
+    pub(crate) fn spawn(cfg: &SubprocessConfig) -> eyre::Result<Self> {
         let mut cmd = Command::new(&cfg.binary);
         cmd.args(cfg.args()).envs(cfg.env());
         cmd.stdout(Stdio::piped());
@@ -553,6 +577,29 @@ impl NodeProcess {
         self.child.id()
     }
 
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    pub(crate) fn terminate(&mut self, grace: Duration) -> io::Result<()> {
+        if self.child.try_wait()?.is_none() {
+            // SAFETY: `kill` with a pid this process spawned and a valid signal number.
+            unsafe { kill(self.child.id() as pid_t, SIGTERM) };
+        }
+        let deadline = Instant::now() + grace;
+        while self.child.try_wait()?.is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(250));
+        }
+        if self.child.try_wait()?.is_none() {
+            warn!(
+                pid = self.child.id(),
+                "no exit within {grace:?} of SIGTERM; killing"
+            );
+        }
+        self.shutdown();
+        Ok(())
+    }
+
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.child.kill();
@@ -601,6 +648,36 @@ mod tests {
     fn encode_batch_empty_yields_only_kind_byte() {
         let bytes = encode_l2_batch(&[]);
         assert_eq!(bytes, vec![L2_KIND_BATCH]);
+    }
+
+    #[test]
+    fn command_line_hides_the_datadir_only() {
+        let mut config = SubprocessConfig::new(
+            "/opt/arb-reth".into(),
+            "genesis/robinhood-mainnet.json".into(),
+            "/mnt/nvme2/rh/reth".into(),
+        );
+        config.arbos_version = None;
+        let command = config.command_line();
+        assert!(
+            command.starts_with("ARB_FLUSH_INTERVAL=128 arb-reth node"),
+            "{command}"
+        );
+        assert!(
+            command.contains("--chain genesis/robinhood-mainnet.json"),
+            "{command}"
+        );
+        assert!(
+            command.contains("--authrpc.jwtsecret <datadir>/jwt.hex"),
+            "{command}"
+        );
+        assert!(!command.contains("/mnt"), "{command}");
+        config.arbos_version = Some(60);
+        assert!(
+            config
+                .command_line()
+                .contains("ARB_INITIAL_ARBOS_VERSION=60")
+        );
     }
 
     #[test]

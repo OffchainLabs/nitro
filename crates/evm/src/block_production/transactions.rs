@@ -152,5 +152,5 @@ pub(super) fn is_internal_transaction(transaction: &ArbTransactionSigned) -> boo
 }
 
 fn is_user_transaction(transaction: &ArbTransactionSigned) -> bool {
-    is_user_tx_type(ArbTxType::from_u8(transaction.ty()).ok())
+    is_user_tx_type(ArbTxType::from_u8(transaction.ty()))
 }

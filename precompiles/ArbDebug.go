@@ -62,7 +62,11 @@ func (con ArbDebug) BecomeChainOwner(c ctx, evm mech) error {
 
 // Overwrite an existing contract's code
 func (con ArbDebug) OverwriteContractCode(c ctx, evm mech, addr addr, code []byte) ([]byte, error) {
-	return c.txProcessor.EVM().StateDB.SetCode(addr, code, tracing.CodeChangeUnspecified), nil
+	statedb := c.txProcessor.EVM().StateDB
+	// `SetCode`'s return value is empty unless something loaded the code earlier in the block.
+	oldCode := statedb.GetCode(addr)
+	statedb.SetCode(addr, code, tracing.CodeChangeUnspecified)
+	return oldCode, nil
 }
 
 // Halts the chain by panicking in the STF

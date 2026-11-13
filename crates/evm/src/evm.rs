@@ -1231,6 +1231,7 @@ where
     let code_hash = alloy_primitives::keccak256(bytecode);
     let arbos_version = ctx.block.arbos_version;
     let block_timestamp = ctx.block.block_timestamp;
+    let debug = ctx.block.allow_debug_precompiles;
 
     let params_sto = programs_params_storage();
     let params = {
@@ -1377,6 +1378,7 @@ where
         bytecode,
         &params,
         program.cached,
+        debug,
         fragment_reader,
     ) {
         Ok((module, store)) => run_program(
@@ -1385,6 +1387,7 @@ where
             code_hash,
             calldata,
             stylus_config,
+            debug,
             evm_api,
             evm_data,
             gas_for_wasm,
@@ -1403,14 +1406,14 @@ where
             version: params.version,
             max_depth: params.max_stack_depth,
             ink_price: params.ink_price,
-            debug_mode: false,
+            debug_mode: debug,
         };
         arb_stylus::prepare_program(
             &module_hash.0,
             &code_hash.0,
             params.max_wasm_size,
             params.page_limit,
-            false,
+            debug,
             params.version,
             || {
                 program_wasm(bytecode, &params, fragment_reader).unwrap_or_else(|err| {
@@ -1544,11 +1547,12 @@ fn load_module(
     bytecode: &[u8],
     params: &StylusParams,
     program_cached: bool,
+    debug: bool,
     fragment_reader: impl FnMut(Address) -> Result<Vec<u8>, arb_stylus::StylusError>,
 ) -> Result<(arb_stylus::Module, arb_stylus::Store), StylusRunAbort> {
     let long_term_tag = if program_cached { 1u32 } else { 0u32 };
     if let Some(loaded) =
-        arb_stylus::cache::InitCache::get(module_hash, params.version, long_term_tag, false)
+        arb_stylus::cache::InitCache::get(module_hash, params.version, long_term_tag, debug)
     {
         return Ok(loaded);
     }
@@ -1566,7 +1570,7 @@ fn load_module(
             return Err(StylusRunAbort::Revert);
         }
     };
-    let serialized = match arb_stylus::compile_module(&decompressed, params.version, false) {
+    let serialized = match arb_stylus::compile_module(&decompressed, params.version, debug) {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "failed to compile WASM");
@@ -1578,7 +1582,7 @@ fn load_module(
         &serialized,
         params.version,
         long_term_tag,
-        false,
+        debug,
     ) {
         Ok(loaded) => Ok(loaded),
         Err(e) => {
@@ -1599,6 +1603,7 @@ fn run_program(
     code_hash: B256,
     calldata: &[u8],
     stylus_config: StylusConfig,
+    debug: bool,
     evm_api: StylusEvmApi,
     evm_data: EvmData,
     gas_for_wasm: u64,
@@ -1606,7 +1611,7 @@ fn run_program(
     pages: arb_stylus::pages::PageTracker,
     write_pages: impl Fn(u16, u16),
 ) -> Result<StylusRunOutput, StylusRunAbort> {
-    let compile = match arb_stylus::compile_config(stylus_config.version, false) {
+    let compile = match arb_stylus::compile_config(stylus_config.version, debug) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(target: "stylus", codehash = %code_hash, err = %e, "unsupported Stylus version");

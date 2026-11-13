@@ -35,8 +35,8 @@ func TestValidatingSequencerStampsBuilder(t *testing.T) {
 	if !b.sequencer.validates {
 		t.Error("validation not set")
 	}
-	if got := b.freeze("").Topology; got != TopologyL1L2 {
-		t.Errorf("topology = %v, want TopologyL1L2", got)
+	if s := b.freeze(""); !s.parentChain || s.followers != 0 {
+		t.Errorf("frozen parentChain = %v, followers = %d, want true and 0", s.parentChain, s.followers)
 	}
 	if w := b.weight(); w != weightMax {
 		t.Errorf("weight = %d, want weightMax (%d)", w, weightMax)
@@ -318,8 +318,8 @@ func TestValidationTopologyOrderIndependent(t *testing.T) {
 				o(b)
 			}
 			b.validate()
-			if got := b.freeze("").Topology; got != TopologyMultiNode {
-				t.Fatalf("topology = %v, want TopologyMultiNode", got)
+			if s := b.freeze(""); !s.parentChain || s.followers != 1 {
+				t.Fatalf("frozen parentChain = %v, followers = %d, want true and 1", s.parentChain, s.followers)
 			}
 		})
 	}
@@ -444,8 +444,7 @@ func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
 	b = newBuilder()
 	WithL1()(b)
 	WithCheck(own)(b)
-	applyFollowerExec(b, scheduleParams{FollowerExec: "arb-reth"})
-	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	checks := expandMatrix(b, scheduleParams{FollowerExec: "arb-reth"})[0].Checks
 	if len(checks) != 2 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf((*Env).waitFollowersSynced).Pointer() {
 		t.Fatalf("checks = %d, want waitFollowersSynced, then the test's own", len(checks))
 	}
@@ -483,7 +482,7 @@ func TestSafeConfirmsRejectsNegativeExtraOwners(t *testing.T) {
 
 func TestValidationHooksRejectAStoppedNode(t *testing.T) {
 	stopped := &L2Handle{ChainHandle: ChainHandle{name: "follower"}}
-	e := &Env{Spec: Spec{Topology: TopologyMultiNode}, L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{stopped}}
+	e := &Env{L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{stopped}}
 	for name, hook := range map[string]checkFunc{"validateToHead": validateToHead, "verifyStaked": verifyStaked} {
 		if err := hook(e); err == nil || !strings.Contains(err.Error(), "left follower stopped") {
 			t.Errorf("%s = %v, want the stopped-node error", name, err)

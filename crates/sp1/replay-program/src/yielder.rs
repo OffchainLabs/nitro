@@ -9,7 +9,7 @@ use std::{marker::PhantomData, ops::Deref};
 /// `FunctionEnv` payload must be. SP1 is single-threaded, so smuggling the pointer is sound.
 pub struct Yielder<Input, Yield> {
     yielder: u64,
-    _phantom: PhantomData<(Input, Yield)>,
+    _phantom: PhantomData<fn(Input) -> Yield>,
 }
 
 impl<Input, Yield> Deref for Yielder<Input, Yield> {
