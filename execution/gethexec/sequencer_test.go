@@ -1117,108 +1117,108 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 	var validReceipt = arbitrum_types.TxReceipt{}
 	var customError = errors.New("custom error")
 	for _, tc := range []struct {
-		name               string
-		requestTimeout     time.Duration
-		queueTimeout       time.Duration
-		elAdvantage        time.Duration
-		reactAt            time.Duration
-		reactWith          func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
-		assertPublishErr   func(t *testing.T, err error, tx *types.Transaction)
-		assertQueueItemErr func(t *testing.T, err error)
-		// Defaults to assertQueueItemErr.
+		name                             string
+		requestTimeout                   time.Duration
+		queueTimeout                     time.Duration
+		elAdvantage                      time.Duration
+		reactAt                          time.Duration
+		reactWith                        func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+		assertPublishErr                 func(t *testing.T, err error, tx *types.Transaction)
+		assertQueueItemErrBeforeReaction func(t *testing.T, err error)
+		// Defaults to assertQueueItemErrBeforeReaction.
 		assertQueueItemErrAfterReaction func(t *testing.T, err error)
 	}{
 		// demonstrates we handle the answer correctly
 		{
-			name:                            "channel is closed",
-			queueTimeout:                    5 * time.Second,
-			reactWith:                       closeChannel(),
-			assertPublishErr:                assertPublishError(sequencerInternalError),
-			assertQueueItemErr:              assertError(nil),              // => queue should not expire yet
-			assertQueueItemErrAfterReaction: assertError(context.Canceled), // => the returned item's ctx is cleaned up
+			name:                             "channel is closed",
+			queueTimeout:                     5 * time.Second,
+			reactWith:                        closeChannel(),
+			assertPublishErr:                 assertPublishError(sequencerInternalError),
+			assertQueueItemErrBeforeReaction: assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		{
-			name:               "answer missing receipt",
-			queueTimeout:       5 * time.Second,
-			reactWith:          answerWith(submissionResult{}),
-			assertPublishErr:   assertPublishError(sequencerInternalError),
-			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+			name:                             "answer missing receipt",
+			queueTimeout:                     5 * time.Second,
+			reactWith:                        answerWith(submissionResult{}),
+			assertPublishErr:                 assertPublishError(sequencerInternalError),
+			assertQueueItemErrBeforeReaction: assertError(nil), // => queue should not expire yet
 		},
 		// demonstrates we configure the timeout correctly
 		{
-			name:               "immediate answer",
-			queueTimeout:       5 * time.Second,
-			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
-			assertPublishErr:   assertPublishError(nil),
-			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+			name:                             "immediate answer",
+			queueTimeout:                     5 * time.Second,
+			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:                 assertPublishError(nil),
+			assertQueueItemErrBeforeReaction: assertError(nil), // => queue should not expire yet
 		},
 		{
-			name:               "late answer",
-			queueTimeout:       5 * time.Second,
-			reactAt:            5*time.Second - 1*time.Microsecond,
-			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
-			assertPublishErr:   assertPublishError(nil),
-			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+			name:                             "late answer",
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          5*time.Second - 1*time.Microsecond,
+			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:                 assertPublishError(nil),
+			assertQueueItemErrBeforeReaction: assertError(nil), // => queue should not expire yet
 		},
 		{
-			name:               "queue item expires",
-			queueTimeout:       5 * time.Second,
-			reactAt:            5 * time.Second,
-			reactWith:          answerWith(submissionResult{Err: context.DeadlineExceeded}),
-			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
-			assertQueueItemErr: assertError(context.DeadlineExceeded), // => queue item should be expired
+			name:                             "queue item expires",
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          5 * time.Second,
+			reactWith:                        answerWith(submissionResult{Err: context.DeadlineExceeded}),
+			assertPublishErr:                 assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErrBeforeReaction: assertError(context.DeadlineExceeded), // => queue item should be expired
 		},
 		{
-			name:               "late answer with timeboost",
-			queueTimeout:       5 * time.Second,
-			elAdvantage:        1 * time.Second,
-			reactAt:            6*time.Second - 1*time.Microsecond,
-			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
-			assertPublishErr:   assertPublishError(nil),
-			assertQueueItemErr: assertError(nil),
+			name:                             "late answer with timeboost",
+			queueTimeout:                     5 * time.Second,
+			elAdvantage:                      1 * time.Second,
+			reactAt:                          6*time.Second - 1*time.Microsecond,
+			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:                 assertPublishError(nil),
+			assertQueueItemErrBeforeReaction: assertError(nil),
 		}, {
-			name:               "queue item expires with timeboost",
-			queueTimeout:       5 * time.Second,
-			elAdvantage:        1 * time.Second,
-			reactAt:            6 * time.Second,
-			reactWith:          answerWith(submissionResult{Err: context.DeadlineExceeded}),
-			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
-			assertQueueItemErr: assertError(context.DeadlineExceeded),
+			name:                             "queue item expires with timeboost",
+			queueTimeout:                     5 * time.Second,
+			elAdvantage:                      1 * time.Second,
+			reactAt:                          6 * time.Second,
+			reactWith:                        answerWith(submissionResult{Err: context.DeadlineExceeded}),
+			assertPublishErr:                 assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErrBeforeReaction: assertError(context.DeadlineExceeded),
 		},
 		// demonstrates we have give up at some point if there is no answer in time
 		{
-			name:               "no answer from sequencer",
-			queueTimeout:       10 * time.Second,
-			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
-			assertQueueItemErr: assertError(context.DeadlineExceeded),
+			name:                             "no answer from sequencer",
+			queueTimeout:                     10 * time.Second,
+			assertPublishErr:                 assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErrBeforeReaction: assertError(context.DeadlineExceeded),
 		},
 		// demonstrates behavior when request timeout interacts with queue timeout
 		{
-			name:               "request timeout ends first",
-			requestTimeout:     2 * time.Second,
-			queueTimeout:       5 * time.Second,
-			reactAt:            2 * time.Second,
-			reactWith:          answerWith(submissionResult{Err: customError}), // the result should be ignored as it's too late
-			assertPublishErr:   assertSyncTimeout,
-			assertQueueItemErr: assertError(nil), // => queue item should not expire despite request handler ending
+			name:                             "request timeout ends first",
+			requestTimeout:                   2 * time.Second,
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          2 * time.Second,
+			reactWith:                        answerWith(submissionResult{Err: customError}), // the result should be ignored as it's too late
+			assertPublishErr:                 assertSyncTimeout,
+			assertQueueItemErrBeforeReaction: assertError(nil), // => queue item should not expire despite request handler ending
 		},
 		{
-			name:               "request timeout exceeds queue timeout",
-			requestTimeout:     7 * time.Second,
-			queueTimeout:       5 * time.Second,
-			reactAt:            5 * time.Second,
-			reactWith:          answerWith(submissionResult{Err: customError}),
-			assertPublishErr:   assertPublishError(customError),
-			assertQueueItemErr: assertError(context.DeadlineExceeded), // => queue item expired
+			name:                             "request timeout exceeds queue timeout",
+			requestTimeout:                   7 * time.Second,
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          5 * time.Second,
+			reactWith:                        answerWith(submissionResult{Err: customError}),
+			assertPublishErr:                 assertPublishError(customError),
+			assertQueueItemErrBeforeReaction: assertError(context.DeadlineExceeded), // => queue item expired
 		},
 		// demostrates request hang-up does not affect the queue item expiration
 		{
-			name:               "request hang-up does not affect queue item expiration or handler lifetime",
-			queueTimeout:       5 * time.Second,
-			reactAt:            2 * time.Second,
-			reactWith:          cancelRequest(),
-			assertPublishErr:   assertPublishError(context.Canceled),
-			assertQueueItemErr: assertError(nil), // => queue item should not expire despite request handler ending
+			name:                             "request hang-up does not affect queue item expiration or handler lifetime",
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          2 * time.Second,
+			reactWith:                        cancelRequest(),
+			assertPublishErr:                 assertPublishError(context.Canceled),
+			assertQueueItemErrBeforeReaction: assertError(nil), // => queue item should not expire despite request handler ending
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1236,16 +1236,16 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 					t.Fatalf("expected channel to be open, got closed instead")
 				}
 				if tc.reactWith != nil {
-					time.Sleep(tc.reactAt)
-					synctest.Wait() // ensures all go routines have reacted to time changes
-					tc.assertQueueItemErr(t, item.ctx.Err())
+					synctest.Sleep(tc.reactAt) // ensures all go routines have reacted to time changes
+					tc.assertQueueItemErrBeforeReaction(t, item.ctx.Err())
 					tc.reactWith(cancelRequest, &item)
 					synctest.Wait() // ensures request handler reacts to the action
-					assertAfter := tc.assertQueueItemErr
+					// ensure the queue item error is checked after reacting
 					if tc.assertQueueItemErrAfterReaction != nil {
-						assertAfter = tc.assertQueueItemErrAfterReaction
+						tc.assertQueueItemErrAfterReaction(t, item.ctx.Err())
+					} else {
+						tc.assertQueueItemErrBeforeReaction(t, item.ctx.Err()) // => queue item should not be affected
 					}
-					assertAfter(t, item.ctx.Err()) // => ensure the queue item error is checked after reacting
 				}
 
 				err := <-answers
