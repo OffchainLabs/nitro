@@ -258,6 +258,7 @@ jobs:
           --output-dir cycles/head
           --block-inputs-dir cycles/block-inputs/head
           --snapshot cycles/head.json
+          --stylus-version 4
 
       - name: Measure SP1 cycles (base branch)
         run: >
