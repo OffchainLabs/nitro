@@ -1134,6 +1134,7 @@ dependencies = [
  "arb-os",
  "arb-primitives",
  "arb-storage",
+ "lru 0.16.3",
  "parking_lot",
  "revm",
 ]

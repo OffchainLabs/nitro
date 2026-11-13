@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashMap,
+    num::NonZeroUsize,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicUsize},
@@ -16,44 +17,9 @@ use arbos::{
     arbos_state::{ArbosState, ArbosStateError, arbos_from_input_system},
     burn::SystemBurner,
 };
-use parking_lot::Mutex;
+use lru::LruCache;
+use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use revm::primitives::eip170::MAX_CODE_SIZE;
-
-/// LRU cache of recently invoked Stylus program codehashes.
-#[derive(Debug, Default)]
-pub struct RecentWasms {
-    entries: Vec<B256>,
-    capacity: usize,
-}
-
-impl RecentWasms {
-    pub fn new(capacity: usize) -> Self {
-        Self {
-            entries: Vec::new(),
-            capacity,
-        }
-    }
-
-    pub fn reset(&mut self, capacity: usize) {
-        self.entries.clear();
-        self.capacity = capacity;
-    }
-
-    /// Insert a hash. Returns `true` if it was already present.
-    pub fn insert(&mut self, hash: B256) -> bool {
-        let was_present = if let Some(pos) = self.entries.iter().position(|h| *h == hash) {
-            self.entries.remove(pos);
-            true
-        } else {
-            false
-        };
-        self.entries.push(hash);
-        if self.capacity > 0 && self.entries.len() > self.capacity {
-            self.entries.remove(0);
-        }
-        was_present
-    }
-}
 
 /// Caches shared across blocks via an `Arc` clone into each [`BlockCtx`].
 #[derive(Debug, Default)]
@@ -79,7 +45,9 @@ pub struct BlockCtx {
     /// pricing); the executor refreshes its cached values after the transaction.
     pub state_params_dirty: AtomicBool,
     pub chain_caches: Arc<ChainCaches>,
-    pub recent_wasms: Mutex<RecentWasms>,
+    /// The Stylus programs initialized earlier in the block, so a repeat call pays
+    /// the cheaper cached init cost. `None` until the block's first Stylus call.
+    recent_wasms: Mutex<Option<LruCache<B256, ()>>>,
     /// Per-block descriptor cache for the detached [`ArbosState`].
     arbos_state: OnceLock<Result<ArbosState<'static, Detached, SystemBurner>, ArbosStateError>>,
 }
@@ -152,7 +120,7 @@ impl BlockCtx {
             header_base_fee: 0,
             state_params_dirty: AtomicBool::new(false),
             chain_caches,
-            recent_wasms: Mutex::new(RecentWasms::default()),
+            recent_wasms: Mutex::new(None),
             arbos_state: OnceLock::new(),
         }
     }
@@ -211,12 +179,18 @@ impl BlockCtx {
             .copied()
     }
 
-    pub fn reset_recent_wasms(&self, capacity: usize) {
-        self.recent_wasms.lock().reset(capacity);
+    pub fn reset_recent_wasms(&self) {
+        *self.recent_wasms.lock() = None;
     }
 
-    pub fn insert_recent_wasm(&self, hash: B256) -> bool {
-        self.recent_wasms.lock().insert(hash)
+    pub fn recent_wasms(&self, block_cache_size: u16) -> MappedMutexGuard<'_, LruCache<B256, ()>> {
+        MutexGuard::map(self.recent_wasms.lock(), |cache| {
+            cache.get_or_insert_with(|| {
+                LruCache::new(
+                    NonZeroUsize::new(block_cache_size.into()).unwrap_or(NonZeroUsize::MIN),
+                )
+            })
+        })
     }
 }
 
@@ -491,5 +465,59 @@ mod tests {
         let b = BlockCtx::new(60, 0, 0, 0, false);
         a.cache_l2_block_hash(1, B256::repeat_byte(0x01));
         assert!(b.cached_l2_block_hash(1).is_none());
+    }
+
+    #[test]
+    fn recent_wasms_size_is_fixed_by_the_first_call() {
+        let block = BlockCtx::default();
+        let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
+        block.recent_wasms(1).put(a, ());
+
+        // A later call cannot grow the cache: `b` evicts `a`.
+        block.recent_wasms(8).put(b, ());
+        assert!(block.recent_wasms(8).put(a, ()).is_none());
+    }
+
+    #[test]
+    fn recent_wasms_hit_marks_the_program_most_recently_used() {
+        let block = BlockCtx::default();
+        let (a, b, c) = (
+            B256::repeat_byte(0xa),
+            B256::repeat_byte(0xb),
+            B256::repeat_byte(0xc),
+        );
+        block.recent_wasms(2).put(a, ());
+        block.recent_wasms(2).put(b, ());
+
+        // The hit on `a` leaves `b` the least recently used, so `c` evicts `b`.
+        assert!(block.recent_wasms(2).put(a, ()).is_some());
+        block.recent_wasms(2).put(c, ());
+        assert!(block.recent_wasms(2).put(a, ()).is_some());
+        assert!(block.recent_wasms(2).put(b, ()).is_none());
+    }
+
+    #[test]
+    fn recent_wasms_zero_size_keeps_one_entry() {
+        let block = BlockCtx::default();
+        let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
+
+        block.recent_wasms(0).put(a, ());
+        assert!(block.recent_wasms(0).put(a, ()).is_some());
+        block.recent_wasms(0).put(b, ());
+        assert!(block.recent_wasms(0).put(a, ()).is_none());
+    }
+
+    #[test]
+    fn reset_recent_wasms_forgets_entries_and_size() {
+        let block = BlockCtx::default();
+        let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
+        block.recent_wasms(8).put(a, ());
+        block.recent_wasms(8).put(b, ());
+        block.reset_recent_wasms();
+
+        assert!(block.recent_wasms(1).put(a, ()).is_none());
+        // Sized afresh to one entry, so `b` evicts `a`.
+        block.recent_wasms(1).put(b, ());
+        assert!(block.recent_wasms(1).put(a, ()).is_none());
     }
 }

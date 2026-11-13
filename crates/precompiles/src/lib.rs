@@ -448,54 +448,6 @@ pub fn register_arb_precompiles(map: &mut PrecompilesMap, ctx: Arc<ArbPrecompile
 }
 
 #[cfg(test)]
-mod recent_wasms_tests {
-    use alloy_primitives::B256;
-    use arb_context::BlockCtx;
-
-    #[test]
-    fn reset_clears_entries_and_sets_capacity() {
-        let block = BlockCtx::default();
-        let h1 = B256::repeat_byte(0xa1);
-        let h2 = B256::repeat_byte(0xa2);
-        block.reset_recent_wasms(8);
-        assert!(!block.insert_recent_wasm(h1));
-        assert!(!block.insert_recent_wasm(h2));
-        assert!(block.insert_recent_wasm(h1));
-        block.reset_recent_wasms(8);
-        assert!(
-            !block.insert_recent_wasm(h1),
-            "reset must wipe prior entries"
-        );
-    }
-
-    #[test]
-    fn capacity_evicts_oldest() {
-        let block = BlockCtx::default();
-        let h1 = B256::repeat_byte(0x01);
-        let h2 = B256::repeat_byte(0x02);
-        let h3 = B256::repeat_byte(0x03);
-        block.reset_recent_wasms(2);
-        assert!(!block.insert_recent_wasm(h1));
-        assert!(!block.insert_recent_wasm(h2));
-        assert!(!block.insert_recent_wasm(h3));
-        assert!(
-            !block.insert_recent_wasm(h1),
-            "h1 should be evicted after h3 push"
-        );
-    }
-
-    #[test]
-    fn zero_capacity_is_no_op_cache() {
-        let block = BlockCtx::default();
-        let h = B256::repeat_byte(0xff);
-        block.reset_recent_wasms(0);
-        assert!(!block.insert_recent_wasm(h));
-        block.reset_recent_wasms(0);
-        assert!(!block.insert_recent_wasm(h));
-    }
-}
-
-#[cfg(test)]
 mod p256_gas_tests {
     //! P256VERIFY gas: 3450 for ArbOS 30..49, 6900 for v50+ (EIP-7951 Osaka).
     use revm::precompile::secp256r1::{p256_verify, p256_verify_osaka};
