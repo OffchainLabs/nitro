@@ -186,8 +186,9 @@ impl BlockCtx {
     pub fn recent_wasms(&self, block_cache_size: u16) -> MappedMutexGuard<'_, LruCache<B256, ()>> {
         MutexGuard::map(self.recent_wasms.lock(), |cache| {
             cache.get_or_insert_with(|| {
-                let size = NonZeroUsize::new(block_cache_size.into()).unwrap_or(NonZeroUsize::MIN);
-                LruCache::new(size)
+                LruCache::new(
+                    NonZeroUsize::new(block_cache_size.into()).unwrap_or(NonZeroUsize::MIN),
+                )
             })
         })
     }
