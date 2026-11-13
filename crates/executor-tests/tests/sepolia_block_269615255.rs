@@ -20,9 +20,10 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, b256, hex};
-use arb_alloy_consensus::tx::ArbInternalTx;
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, signed_tx::ArbTypedTransaction, tx_types::ArbInternalTx,
+};
 use arb_storage::{set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::{ArbosHarness, EmptyDb};
 use arbos::internal_tx::encode_start_block;

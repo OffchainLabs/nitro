@@ -59,6 +59,17 @@ COPY solgen/generations.json solgen/
 COPY Makefile .
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-solidity
 
+FROM debian:bookworm-slim AS go-version
+COPY go.mod ./
+RUN awk '/^go /{g="go"$2} /^toolchain /{t=$2} END{print (t ? t : g)}' go.mod > /go-version
+
+# Copying only the version file keeps the download cached until the toolchain changes,
+# rather than on every go.mod edit.
+FROM debian:bookworm-slim AS go-installer
+RUN apt-get update && apt-get install -y curl ca-certificates
+COPY --from=go-version /go-version /go-version
+RUN curl -fL --retry 3 https://golang.org/dl/$(cat /go-version).linux-$(dpkg --print-architecture).tar.gz | tar -C /usr/local -xzf -
+
 FROM debian:bookworm-20231218 AS wasm-base
 WORKDIR /workspace
 RUN apt-get update && apt-get install -y curl build-essential=12.9
@@ -87,8 +98,7 @@ COPY --from=wasm-libs-builder /workspace/ /
 
 FROM wasm-base AS wasm-bin-builder
 RUN apt update && apt install -y wabt
-# The Makefile's GOTOOLCHAIN compiles replay.wasm. This Go only downloads that toolchain.
-RUN curl -fL --retry 3 https://golang.org/dl/go1.25.9.linux-`dpkg --print-architecture`.tar.gz | tar -C /usr/local -xzf -
+COPY --from=go-installer /usr/local/go /usr/local/go
 COPY ./Makefile ./go.mod ./go.sum ./
 COPY ./arbcompress ./arbcompress
 COPY ./arbos ./arbos
@@ -241,8 +251,10 @@ RUN ./download-machine.sh consensus-v51.1 0xc2c02df561d4afaf9a1d6785f70098ec3874
 RUN ./download-machine.sh consensus-v61 0xc10cd7ec6acaf1c441a3f6bd0900ad20f15855ba775a96f1939118cbc629dc97
 
 # Factored out of node-builder so the stripped variant doesn't depend on it.
-FROM golang:1.27.3-bookworm AS node-builder-base
+FROM buildpack-deps:bookworm-scm AS node-builder-base
 WORKDIR /workspace
+COPY --from=go-installer /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:$PATH"
 ARG tag=""
 ARG branch=""
 ARG commit=""
@@ -255,7 +267,7 @@ ENV NITRO_DATETIME=$datetime
 ENV NITRO_MODIFIED=$modified
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y wabt
+    apt-get install -y --no-install-recommends g++ gcc libc6-dev make pkg-config wabt
 COPY go.mod go.sum ./
 COPY go-ethereum/go.mod go-ethereum/go.sum go-ethereum/
 RUN go mod download
@@ -296,7 +308,7 @@ WORKDIR /home/user
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     ca-certificates \
     wabt \
     sysstat && \
@@ -340,7 +352,7 @@ COPY --from=nitro-legacy      /home/user/target/machines  /home/user/nitro-legac
 RUN rm -rf /workspace/target/legacy-machines/latest
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     curl procps jq rsync \
     node-ws vim-tiny python3 \
     dnsutils && \
@@ -378,7 +390,7 @@ FROM nitro-node AS nitro-node-rust-validator
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y xxd curl netcat-traditional && \
+    apt-get install -y --no-install-recommends xxd curl netcat-traditional && \
     rm -rf /var/lib/apt/lists/* /usr/share/doc/* /var/cache/ldconfig/aux-cache /usr/lib/python3.9/__pycache__/ /usr/lib/python3.9/*/__pycache__/ /var/log/*
 COPY --from=prover-export /bin/validator /usr/local/bin/
 COPY scripts/rust-val-entry.sh /usr/local/bin/
@@ -393,7 +405,7 @@ FROM nitro-node AS nitro-node-validator
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y xxd netcat-traditional && \
+    apt-get install -y --no-install-recommends xxd netcat-traditional && \
     rm -rf /var/lib/apt/lists/* /usr/share/doc/* /var/cache/ldconfig/aux-cache /usr/lib/python3.9/__pycache__/ /usr/lib/python3.9/*/__pycache__/ /var/log/*
 COPY scripts/split-val-entry.sh /usr/local/bin
 ENTRYPOINT [ "/usr/local/bin/split-val-entry.sh" ]
@@ -421,7 +433,7 @@ COPY --from=module-root-calc /workspace/target/machines/latest/user_host.wasm /h
 COPY --from=module-root-calc /workspace/target/machines/latest/wasi_stub.wasm /home/user/target/machines/latest/
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     sudo && \
     chmod -R 555 /home/user/target/machines && \
     adduser user sudo && \

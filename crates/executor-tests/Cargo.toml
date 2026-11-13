@@ -13,7 +13,6 @@ alloy-consensus = { workspace = true, features = ["k256"] }
 alloy-eips = { workspace = true }
 alloy-evm = { workspace = true }
 alloy-primitives = { workspace = true, features = ["std", "k256"] }
-arb-alloy-consensus = { workspace = true }
 arb-evm = { workspace = true }
 arb-primitives = { workspace = true }
 arb-storage = { workspace = true }

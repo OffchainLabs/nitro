@@ -310,23 +310,18 @@ func ciCoverageFindings(jobs []ciJob) []string {
 		}
 		for _, it := range items {
 			name, _, _ := strings.Cut(it.Spec.Name, "/")
-			b := builders[name]
 			values := []string{
 				"state-scheme=" + dashIfNone(it.Spec.StateScheme),
 				"db-engine=" + string(it.Spec.DBEngine.UnwrapOr("default")),
 				fmt.Sprintf("arbos=%d", it.Spec.ArbOSVersion.UnwrapOr(defaultArbOSVersion())),
 			}
-			askFollower := wantsFollower && !b.skipExternalFollower
-			follower := cell{name, externalFollower}
 			if it.SkipReason == "" {
 				ran[name] = true
 				for _, v := range values {
 					covered[cell{name, v}] = true
 				}
 				if it.Spec.FollowerExec != "" {
-					covered[follower] = true
-				} else if askFollower {
-					missed[follower] = append(missed[follower], job.name+": "+b.followerExecEligible())
+					covered[cell{name, externalFollower}] = true
 				}
 				continue
 			}
@@ -335,8 +330,12 @@ func ciCoverageFindings(jobs []ciJob) []string {
 			if it.OptedOut {
 				continue
 			}
-			if askFollower {
-				values = append(values, externalFollower)
+			// Geth runs cover a reth run's other settings, such as the ArbOS version arb-reth caps.
+			if it.Spec.execClient == execClientReth {
+				values = nil
+				if wantsFollower {
+					values = []string{externalFollower}
+				}
 			}
 			for _, v := range values {
 				c := cell{name, v}
@@ -564,12 +563,30 @@ func TestCICoverageFindings(t *testing.T) {
 				registered("RethOptOut", WithL1(), WithoutExternalFollower()),
 			},
 			jobs: []ciJob{main, reth},
-			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: a follower role arb-reth can't serve runs in-process)"},
+			want: []string{"RethLateFollower: no CI job runs it with an external follower (reth: a follower has a role arb-reth can't serve)"},
+		},
+		{
+			name:  "external follower above arb-reth's ArbOS",
+			tests: []*builder{registered("RethPinned", WithL1(), WithArbOS(defaultArbOSVersion())), registered("RethFloor", WithL1(), MinArbOS(defaultArbOSVersion()))},
+			jobs:  []ciJob{main, reth},
+			want: []string{
+				fmt.Sprintf("RethFloor: no CI job runs it with an external follower (reth: arb-reth supports ArbOS %d and earlier)", arbRethMaxArbOS),
+				fmt.Sprintf("RethPinned: no CI job runs it with an external follower (reth: arb-reth supports ArbOS %d and earlier)", arbRethMaxArbOS),
+			},
+		},
+		{
+			name: "geth and reth job",
+			tests: []*builder{
+				registered("RethPlain", WithL1()),
+				registered("RethLateFollower", WithL1(), WithFollower(StartsLater())),
+			},
+			jobs: []ciJob{job("both", false, "-systest.tests=Reth*", "-systest.follower-exec=arb-reth", "-systest.matrix.exec-client=geth,reth")},
+			want: []string{"RethLateFollower: no CI job runs it with an external follower (both: a follower has a role arb-reth can't serve)"},
 		},
 		{
 			name:  "follower job that names no test",
-			tests: []*builder{registered("L2Only")},
-			jobs:  []ciJob{job("all", false, "-systest.follower-exec=arb-reth")},
+			tests: []*builder{registered("L2Only"), registered("Floor", MinArbOS(defaultArbOSVersion()))},
+			jobs:  []ciJob{main, job("all", false, "-systest.follower-exec=arb-reth")},
 		},
 		{
 			name:  "L1 fork no job runs",

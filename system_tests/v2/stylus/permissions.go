@@ -26,8 +26,8 @@ import (
 func init() {
 	systest.Test(testRunPermissionedActivation, systest.WithArbOS(params.ArbosVersion_70), withMinedReverts)
 	validatedCells("ProgramDeactivation", testRunProgramDeactivation, systest.WithArbOS(params.ArbosVersion_70), withMinedReverts)
-	systest.Test(testRunPermissionedActivationUpgrade, systest.WithArbOS(params.ArbosVersion_61), withMinedReverts)
-	systest.Test(testRunOutdatedProgramPermissions, systest.WithArbOS(params.ArbosVersion_50), withMinedReverts)
+	systest.Test(testRunPermissionedActivationUpgrade, systest.WithArbOS(params.ArbosVersion_61), systest.UpgradesArbOS(params.ArbosVersion_70), withMinedReverts)
+	systest.Test(testRunOutdatedProgramPermissions, systest.WithArbOS(params.ArbosVersion_50), systest.UpgradesArbOS(params.ArbosVersion_70), withMinedReverts)
 	systest.Test(testRunExpiredProgramPermissions, systest.WithArbOS(params.ArbosVersion_70), withMinedReverts)
 }
 

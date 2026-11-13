@@ -25,10 +25,11 @@ Older release branches are not maintained.
 ## Security Testing Baseline
 
 The following automated checks run in CI on every pull request and on
-pushes to the supported branches:
+pushes to the supported branches, except `cargo audit`, which runs nightly:
 
-- `cargo audit`, run from the repository root: scans the `Cargo.lock` that
+- `cargo audit`, run nightly from the repository root: scans the `Cargo.lock` that
   Nitro and nitro-reth share against the RustSec advisory database.
+  A failure is reported to Slack and does not block pull requests.
   The ignore list lives in the root `.cargo/audit.toml` and is mirrored in
   the root `deny.toml`; every ignored advisory is transitive via reth, wasmer, or
   revm's `ark-*` dependencies and cannot be patched at this layer.

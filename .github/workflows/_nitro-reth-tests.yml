@@ -25,8 +25,3 @@ jobs:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/_nitro-reth-miri.yml
     secrets: inherit
-
-  dependencies:
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/_nitro-reth-dependencies.yml
-    secrets: inherit

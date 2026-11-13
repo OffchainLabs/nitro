@@ -24,7 +24,7 @@ mod stylus_host;
 
 use std::{
     collections::HashMap,
-    env,
+    env, fmt,
     path::PathBuf,
     process::Command,
     sync::{Mutex, OnceLock},
@@ -355,7 +355,7 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
     wasi_ns.insert(
         "proc_exit",
         func!(|_: FunctionEnvMut<RunnerEnv>, code: u32| {
-            Err::<(), _>(RuntimeError::new(format!("proc_exit({code})")))
+            Err::<(), _>(RuntimeError::user(Box::new(Exit(code))))
         }),
     );
     imports.register_namespace("wasi_snapshot_preview1", wasi_ns);
@@ -397,13 +397,33 @@ fn instantiate_guest_overriding(
     instance
 }
 
+/// The guest's wasi `proc_exit`. Like jit, the runner takes code 0 for success and
+/// anything else, a return from `_start` included, for failure.
+#[derive(Debug)]
+struct Exit(u32);
+
+impl fmt::Display for Exit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "proc_exit({})", self.0)
+    }
+}
+
+impl std::error::Error for Exit {}
+
 /// Runs the guest's entrypoint to completion.
 fn run_guest(store: &mut Store, instance: &Instance) -> Result<(), RuntimeError> {
     let start = instance
         .exports
         .get_typed_function::<(), ()>(store, "_start")
         .expect("_start export");
-    start.call(store)
+    match start.call(store) {
+        Err(err) => match err.downcast::<Exit>() {
+            Ok(Exit(0)) => Ok(()),
+            Ok(exit) => Err(RuntimeError::user(Box::new(exit))),
+            Err(err) => Err(err),
+        },
+        Ok(()) => Err(RuntimeError::new("_start returned instead of exiting")),
+    }
 }
 
 /// Returns everything the guest printed.

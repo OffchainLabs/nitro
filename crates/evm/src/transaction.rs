@@ -189,7 +189,7 @@ impl FromTxWithEncoded<TransactionSigned> for ArbTransaction {
 /// Convert an ArbTransactionSigned into a TxEnv for EVM execution.
 fn arb_tx_to_tx_env(tx: &ArbTransactionSigned, sender: Address) -> TxEnv {
     use alloy_consensus::Typed2718;
-    let arb_type = ArbTxType::from_u8(Typed2718::ty(tx)).ok();
+    let arb_type = ArbTxType::from_u8(Typed2718::ty(tx));
     let is_system_tx = matches!(
         arb_type,
         Some(ArbTxType::ArbitrumInternalTx | ArbTxType::ArbitrumDepositTx)

@@ -27,7 +27,6 @@ import (
 	"github.com/offchainlabs/nitro/arbnode/db/read"
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbnode/parent"
-	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 	"github.com/offchainlabs/nitro/util/testhelpers"
@@ -220,30 +219,20 @@ func testRunGetL1ConfirmationsForL2(env *systest.Env) {
 	// The arb_getL1Confirmations RPC reads parent chain headers, so the L1 reader needs one first.
 	env.L2.WaitForParentHead(env.L1.BlockNumber())
 
-	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, env.L2.Client)
-	env.Require(err)
 	genesisBlock, err := env.L2.Client.BlockByNumber(env.Ctx, big.NewInt(0))
 	env.Require(err)
 
 	const numTransactions = 100
-	confsNodeInterface, confsRPC := getL1Confirmations(env, nodeInterface, genesisBlock)
+	confsNodeInterface, confsRPC := env.L2.L1Confirmations(genesisBlock)
 	env.True(confsNodeInterface < numTransactions && confsRPC < numTransactions,
 		"L1 confirmations for genesis are already nodeInterface=%d, rpc=%d, at or over %d", confsNodeInterface, confsRPC, numTransactions)
 
 	env.L1.AdvanceBlocks(numTransactions)
 	env.L2.WaitForParentHead(env.L1.BlockNumber())
 
-	confsNodeInterface, confsRPC = getL1Confirmations(env, nodeInterface, genesisBlock)
+	confsNodeInterface, confsRPC = env.L2.L1Confirmations(genesisBlock)
 	env.True(confsNodeInterface >= numTransactions && confsRPC >= numTransactions,
 		"L1 confirmations for genesis are only nodeInterface=%d, rpc=%d, below %d", confsNodeInterface, confsRPC, numTransactions)
-}
-
-func getL1Confirmations(env *systest.Env, nodeInterface *node_interfacegen.NodeInterface, block *types.Block) (uint64, uint64) {
-	confsNodeInterface, err := nodeInterface.GetL1Confirmations(env.L2.CallOpts(), block.Hash())
-	env.Require(err, "NodeInterface.GetL1Confirmations")
-	var confsRPC uint64
-	env.Require(env.L2.Client.Client().CallContext(env.Ctx, &confsRPC, "arb_getL1Confirmations", block.Number()), "arb_getL1Confirmations")
-	return confsNodeInterface, confsRPC
 }
 
 func testRunParentChainEthConfigPolling(env *systest.Env) {

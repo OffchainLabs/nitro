@@ -6,6 +6,7 @@ package systest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -247,4 +248,77 @@ func TestSkippedItemsDontConsumeCapacity(t *testing.T) {
 	if len(ran) != 3 {
 		t.Fatalf("ran %d items, want 3: %v", len(ran), ran)
 	}
+}
+
+func TestRunPoolRunsGethBesideWaitingRethRuns(t *testing.T) {
+	if testParallel() < 2 {
+		t.Skip("needs -test.parallel of at least 2")
+	}
+	items := []scheduledTest{
+		{Spec: Spec{Name: "RethA", Weight: weightLight, FollowerExec: "arb-reth"}},
+		{Spec: Spec{Name: "RethB", Weight: weightLight, FollowerExec: "arb-reth"}},
+		{Spec: Spec{Name: "Geth", Weight: weightLight}},
+	}
+	var arbReth sync.Mutex
+	gethRan := make(chan struct{})
+	t.Run("pool", func(t *testing.T) {
+		runPool(t, 2, items, func(t *testing.T, item scheduledTest) {
+			if item.Spec.FollowerExec == "" {
+				close(gethRan)
+				return
+			}
+			arbReth.Lock()
+			defer arbReth.Unlock()
+			select {
+			case <-gethRan:
+			case <-time.After(10 * time.Second): //nolint:forbidigo // bound a starved pool so the test fails instead of hanging
+				t.Error("the geth item never ran while a reth item held arb-reth")
+			}
+		})
+	})
+}
+
+func TestSplitRethLane(t *testing.T) {
+	reth := scheduledTest{Spec: Spec{Name: "Reth", FollowerExec: "arb-reth"}}
+	skipped := scheduledTest{Spec: Spec{Name: "Skipped", FollowerExec: "arb-reth"}, SkipReason: "x"}
+	exclusive := scheduledTest{Spec: Spec{Name: "Exclusive", FollowerExec: "arb-reth", Exclusive: true}}
+	geth := scheduledTest{Spec: Spec{Name: "Geth"}}
+	items := []scheduledTest{reth, skipped, exclusive, geth}
+	names := func(its []scheduledTest) []string {
+		var out []string
+		for _, it := range its {
+			out = append(out, it.Spec.Name)
+		}
+		return out
+	}
+	shared, lane := splitRethLane(items)
+	if !slices.Equal(names(lane), []string{"Reth"}) || !slices.Equal(names(shared), []string{"Skipped", "Exclusive", "Geth"}) {
+		t.Errorf("lane %v, shared %v; want lane [Reth]", names(lane), names(shared))
+	}
+}
+
+func TestRunPoolRethWorkerJoinsTheSharedQueue(t *testing.T) {
+	if testParallel() < 2 {
+		t.Skip("needs -test.parallel of at least 2")
+	}
+	items := []scheduledTest{
+		{Spec: Spec{Name: "Reth", Weight: weightLight, FollowerExec: "arb-reth"}},
+		{Spec: Spec{Name: "Geth1", Weight: weightLight}},
+		{Spec: Spec{Name: "Geth2", Weight: weightLight}},
+	}
+	geth2Ran := make(chan struct{})
+	t.Run("pool", func(t *testing.T) {
+		runPool(t, 2, items, func(t *testing.T, item scheduledTest) {
+			switch item.Spec.Name {
+			case "Geth1":
+				select {
+				case <-geth2Ran:
+				case <-time.After(10 * time.Second): //nolint:forbidigo // bound a starved pool so the test fails instead of hanging
+					t.Error("Geth2 never ran beside Geth1 after the reth item finished")
+				}
+			case "Geth2":
+				close(geth2Ran)
+			}
+		})
+	})
 }

@@ -17,7 +17,6 @@ alloy-primitives = { workspace = true }
 alloy-rpc-types-eth = { workspace = true }
 alloy-rpc-types-trace = { workspace = true }
 alloy-serde = { workspace = true }
-arb-alloy-consensus = { workspace = true }
 arb-chainspec = { workspace = true }
 arb-errors = { workspace = true }
 arb-evm = { workspace = true }

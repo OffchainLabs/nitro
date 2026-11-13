@@ -8,13 +8,14 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, keccak256};
-use arb_alloy_consensus::tx::ArbDepositTx;
 use arb_context::{ArbPrecompileCtx, BlockCtx};
 use arb_evm::TryCommitTransaction;
 use arb_executor_tests::helpers::{
     CHAIN_ID, ExecutorScaffold, ONE_ETH, ONE_GWEI, alice, alice_key, recover, sign_legacy,
 };
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, signed_tx::ArbTypedTransaction, tx_types::ArbDepositTx,
+};
 use arb_test_utils::ArbosHarness;
 use reth_evm::ConfigureEvm;
 use revm::{

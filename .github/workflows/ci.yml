@@ -99,7 +99,7 @@ jobs:
   # --- Validation tests (not required by can_proceed) ---
   validation-tests:
     needs: changes
-    if: needs.changes.outputs.code_changed == 'true'
+    if: needs.changes.outputs.code_changed == 'true' || needs.changes.outputs.nitro_reth_changed == 'true'
     uses: ./.github/workflows/_validation-tests.yml
     secrets: inherit
 
