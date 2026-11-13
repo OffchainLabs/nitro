@@ -97,6 +97,29 @@ jobs:
             exit 1
           fi
 
+  # An advisory can land against an unchanged lockfile, so this runs on a
+  # schedule and reports through notify-on-failure rather than gating pull
+  # requests.
+  cargo-audit:
+    name: cargo-audit
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    runs-on: ubuntu-4
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Cargo.lock and the audit ignore list
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /Cargo.lock
+            /.cargo/audit.toml
+          sparse-checkout-cone-mode: false
+
+      - uses: taiki-e/install-action@0abfcd587b70a713fdaa7fb502c885e2112acb15  # v2.75.7
+        with:
+          tool: cargo-audit
+
+      - run: cargo-audit audit
+
   # --- Upload nightly test results to Codecov for flaky-test tracking ---
   codecov:
     needs: [tests-scheduled, execution-spec-tests, parent-chain-osaka]
@@ -110,7 +133,7 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka]
+    needs: [tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka, cargo-audit]
     runs-on: ubuntu-4
     timeout-minutes: 10
     if: ${{ failure() && github.event_name == 'schedule' }}

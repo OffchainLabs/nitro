@@ -258,6 +258,9 @@ func TestValidateRejectsDeclaredArbOSOutsideRange(t *testing.T) {
 		want string
 	}{
 		{"pin below floor", []TestOption{MinArbOS(params.ArbosVersion_40), WithArbOS(params.ArbosVersion_30)}, "ArbOS 30 is below MinArbOS(40)"},
+		{"upgrade to the pin", []TestOption{WithArbOS(params.ArbosVersion_61), UpgradesArbOS(params.ArbosVersion_61)}, "UpgradesArbOS(61) is not above the test's ArbOS 61"},
+		{"upgrade below a matrix cell", []TestOption{MatrixArbOS(params.ArbosVersion_60, params.ArbosVersion_61), UpgradesArbOS(params.ArbosVersion_60)}, "UpgradesArbOS(60) is not above the test's ArbOS 60"},
+		{"upgrade below the floor", []TestOption{MinArbOS(params.ArbosVersion_61), UpgradesArbOS(params.ArbosVersion_60)}, "UpgradesArbOS(60) is not above MinArbOS(61)"},
 		{"pin above ceiling", []TestOption{WithArbOS(params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_40)}, "ArbOS 50 is above MaxArbOS(40)"},
 		{"matrix cell above ceiling", []TestOption{MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_50), MaxArbOS(params.ArbosVersion_40)}, "ArbOS 50 is above MaxArbOS(40)"},
 	} {

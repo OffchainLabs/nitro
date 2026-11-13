@@ -40,9 +40,10 @@ type builder struct {
 
 	category string
 
-	minArbOS  uint64
-	maxArbOS  uint64
-	arbOSInit *params.ArbOSInit
+	minArbOS      uint64
+	maxArbOS      uint64
+	upgradesArbOS uint64
+	arbOSInit     *params.ArbOSInit
 
 	skipStateSchemes []StateScheme
 	skipOnRace       bool
@@ -57,6 +58,8 @@ type builder struct {
 	fastConfirm          containers.Option[FastConfirmer]
 	followerExec         string
 	skipExternalFollower bool
+	execClient           execClient
+	rethSkip             string
 
 	setups []func(*Env)
 	checks []checkFunc
@@ -131,6 +134,12 @@ func (b *builder) validate() {
 		if b.maxArbOS != 0 && v > b.maxArbOS {
 			panic(fmt.Sprintf("systest: ArbOS %d is above MaxArbOS(%d)", v, b.maxArbOS))
 		}
+		if b.upgradesArbOS != 0 && b.upgradesArbOS <= v {
+			panic(fmt.Sprintf("systest: UpgradesArbOS(%d) is not above the test's ArbOS %d", b.upgradesArbOS, v))
+		}
+	}
+	if b.upgradesArbOS != 0 && b.upgradesArbOS <= b.minArbOS {
+		panic(fmt.Sprintf("systest: UpgradesArbOS(%d) is not above MinArbOS(%d)", b.upgradesArbOS, b.minArbOS))
 	}
 	if b.validator.IsSome() && !b.usesValnode() {
 		panic("systest: WithValidatorKind requires a validating node")
@@ -270,10 +279,19 @@ func (b *builder) optOutReason(sp scheduleParams) string {
 	if sp.Quarantine == quarantineSkip && isQuarantined(b.name) {
 		return "quarantined as flaky; runs with -systest.flaky"
 	}
+	if b.skipExternalFollower && b.rethSkip != "" {
+		return b.rethSkip
+	}
 	return ""
 }
 
 func (b *builder) conflictReason(sp scheduleParams) string {
+	if !b.skipExternalFollower && b.rethSkip != "" {
+		return b.rethSkip
+	}
+	if b.followerExec != "" && b.highestArbOS() > arbRethMaxArbOS {
+		return fmt.Sprintf("arb-reth supports ArbOS %d and earlier", arbRethMaxArbOS)
+	}
 	if b.arbOS.IsSome() && sp.ArbOS.IsSome() && sp.ArbOS.Unwrap() != b.arbOS.Unwrap() {
 		return fmt.Sprintf("ArbOS %d conflicts with ArbOS pin %d", b.arbOS.Unwrap(), sp.ArbOS.Unwrap())
 	}
@@ -308,6 +326,11 @@ func (b *builder) conflictReason(sp scheduleParams) string {
 // test pin (or matrix cell) → params pin → hash.
 func (b *builder) resolvedStateScheme(sp scheduleParams) StateScheme {
 	return b.stateScheme.UnwrapOr(sp.resolvedScheme())
+}
+
+// highestArbOS is the newest ArbOS version a run reaches. Call it after `mergeParams`.
+func (b *builder) highestArbOS() uint64 {
+	return max(b.arbOS.UnwrapOr(defaultArbOSVersion()), b.minArbOS, b.upgradesArbOS)
 }
 
 func defaultArbOSVersion() uint64 {
@@ -413,6 +436,7 @@ func (b *builder) freeze(nameSuffix string) Spec {
 		stakers:            b.stakers(),
 		followers:          len(b.followers),
 		FollowerExec:       b.followerExec,
+		execClient:         b.execClient,
 	}
 }
 
