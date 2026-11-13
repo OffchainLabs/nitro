@@ -1149,8 +1149,7 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 		reactWith                        func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
 		assertPublishErr                 func(t *testing.T, err error, tx *types.Transaction)
 		assertQueueItemErrBeforeReaction func(t *testing.T, err error)
-		// Defaults to assertQueueItemErrBeforeReaction.
-		assertQueueItemErrAfterReaction func(t *testing.T, err error)
+		assertQueueItemErrAfterReaction  func(t *testing.T, err error)
 	}{
 		// demonstrates we handle the answer correctly
 		{
