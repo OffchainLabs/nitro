@@ -19,7 +19,7 @@ func init() {
 			c.Node.Feed.Output = wsbroadcastserver.DefaultTestBroadcasterConfig
 			c.Node.Feed.Output.Enable = true
 		}),
-		systest.WithL1(), systest.WithFollower(),
+		systest.WithL1(), systest.WithFollower(systest.ParentChainOnly()),
 		systest.WithFollower(systest.Config(func(c *systest.NodeConfig, env *systest.Env) {
 			c.Node.Feed.Input = broadcastclient.DefaultTestConfig
 			c.Node.Feed.Input.URL = []string{env.L2.FeedURL()}
