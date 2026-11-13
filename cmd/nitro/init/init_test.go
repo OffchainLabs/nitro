@@ -2779,8 +2779,8 @@ func TestValidateGenesisAssertion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logHandler.Clear()
 			// None of these kinds reach the parent chain, so a nil userLogic is
-			// enough. genesisAnchored does, and is covered by
-			// TestGenesisAssertionMigratedChain and friends in system_tests.
+			// enough. genesisAnchored does, and the GenesisAssertionMigratedChain
+			// scenarios in system_tests/v2/genesis cover it.
 			err := validateGenesisAssertion(context.Background(), tc.kind, assertionHash, genesisHash, sendRoot, tc.hasAccounts, nil, rollupAddrs, big.NewInt(412346))
 			if tc.wantErrSub == "" {
 				require.NoError(t, err)
