@@ -109,6 +109,13 @@ func (f *pendingTxs) releaseEntry(key addressAndNonce) (count int64, countChange
 	return count, true
 }
 
+func (f *pendingTxs) held(sender common.Address, nonce uint64) bool {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	_, exists := f.entries[addressAndNonce{sender, nonce}]
+	return exists
+}
+
 func (f *pendingTxs) len() int {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()

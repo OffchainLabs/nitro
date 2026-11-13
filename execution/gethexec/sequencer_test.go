@@ -1061,19 +1061,20 @@ func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
 }
 
 // newTx signs with a fresh key so each tx has its own sender and passes the nonce admission check.
-func (f *SeqTest) newTx(t *testing.T) *types.Transaction {
+func (f *SeqTest) newTx(t *testing.T) (*types.Transaction, common.Address) {
 	t.Helper()
 	key, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return types.MustSignNewTx(key, types.LatestSigner(f.engine.bc.Config()), &types.DynamicFeeTx{
+	tx := types.MustSignNewTx(key, types.LatestSigner(f.engine.bc.Config()), &types.DynamicFeeTx{
 		ChainID:   f.engine.bc.Config().ChainID,
 		Nonce:     0,
 		GasTipCap: big.NewInt(10),
 		GasFeeCap: big.NewInt(100),
 		Gas:       21000,
 	})
+	return tx, crypto.PubkeyToAddress(key.PublicKey)
 }
 
 func assertPublishError(err error) func(t *testing.T, gotErr error, _ *types.Transaction) {
@@ -1224,7 +1225,7 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(tc.queueTimeout).WithTimeboostExpressLaneAdvantage(tc.elAdvantage))
-				tx := f.newTx(t)
+				tx, _ := f.newTx(t)
 
 				answers := make(chan error, 1)
 				cancelRequestCtx, cancelRequest := context.WithCancel(context.Background())
@@ -1278,14 +1279,13 @@ func TestPublishTransactionHoldsNonceWhileItemIsLive(t *testing.T) {
 			t.Run(mode.String()+"/"+tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout))
-					tx := f.newTx(t)
+					tx, sender := f.newTx(t)
 					params := arbitrum_types.PublishTxnRequestParams{WaitMode: mode}
-					assertHeld := func(t *testing.T, held bool) {
+					assertHeld := func(t *testing.T, want bool) {
 						t.Helper()
 						synctest.Wait()
-						_, err := f.seq.PublishTransaction(context.Background(), tx, params)
-						if held != errors.Is(err, txpool.ErrAlreadyKnown) {
-							t.Fatalf("resubmission = %v, want the nonce held: %v", err, held)
+						if got := f.seq.pendingTxs.held(sender, tx.Nonce()); got != want {
+							t.Fatalf("nonce held = %v, want %v", got, want)
 						}
 					}
 
@@ -1329,7 +1329,8 @@ func TestPublishTransaction_NoReceiptAtAdmission(t *testing.T) {
 		f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second))
 		params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtAdmission}
 
-		_, err := f.seq.PublishTransaction(context.Background(), f.newTx(t), params)
+		tx, _ := f.newTx(t)
+		_, err := f.seq.PublishTransaction(context.Background(), tx, params)
 		// on error it would timeout immediately under fake time because it's a synctest
 
 		require.NoError(t, err)
@@ -1347,8 +1348,8 @@ func TestPublishTransaction_NoReceiptAtAdmission_QueueFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second).WithQueueSize(1))
 		params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtAdmission}
-		tx1 := f.newTx(t)
-		tx2 := f.newTx(t)
+		tx1, _ := f.newTx(t)
+		tx2, _ := f.newTx(t)
 		require.NotEqual(t, tx1.Hash(), tx2.Hash())
 
 		// The sequencer loop is not started, so nothing drains the single slot.
