@@ -7,6 +7,7 @@ use alloy_evm::{
     precompiles::PrecompilesMap,
 };
 use alloy_primitives::{Address, B256, Bytes, U256};
+use arb_chainspec::arbos_version::ARBOS_VERSION_60;
 use arb_precompiles::register_arb_precompiles;
 #[cfg(not(target_family = "wasm"))]
 use arb_stylus::config::StylusConfig;
@@ -1264,11 +1265,12 @@ where
         return InterpreterResult::new(InstructionResult::Revert, Bytes::new(), zero_gas());
     }
 
-    let recent_wasms_hit = if arbos_version >= arb_chainspec::arbos_version::ARBOS_VERSION_60 {
-        ctx.block.insert_recent_wasm(code_hash)
-    } else {
-        false
-    };
+    let recent_wasms_hit = arbos_version >= ARBOS_VERSION_60
+        && ctx
+            .block
+            .recent_wasms(params.block_cache_size)
+            .put(code_hash, ())
+            .is_some();
     let effective_cached = program.cached || recent_wasms_hit;
     let effective_program = if effective_cached != program.cached {
         let mut p = program;

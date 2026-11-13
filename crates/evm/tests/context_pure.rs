@@ -3,42 +3,7 @@
 use std::collections::HashMap;
 
 use alloy_primitives::{Address, B256};
-use arb_evm::context::{ActivatedWasm, ArbitrumExtraData, RecentWasms};
-
-#[test]
-fn recent_wasms_insert_new_returns_false() {
-    let mut r = RecentWasms::new(4);
-    assert!(!r.insert(B256::repeat_byte(1)));
-}
-
-#[test]
-fn recent_wasms_insert_duplicate_returns_true_and_promotes() {
-    let mut r = RecentWasms::new(3);
-    r.insert(B256::repeat_byte(1));
-    r.insert(B256::repeat_byte(2));
-    assert!(r.insert(B256::repeat_byte(1)));
-    r.insert(B256::repeat_byte(3));
-    r.insert(B256::repeat_byte(4));
-    assert!(!r.contains(&B256::repeat_byte(2)));
-    assert!(r.contains(&B256::repeat_byte(1)));
-}
-
-#[test]
-fn recent_wasms_evicts_oldest_when_over_capacity() {
-    let mut r = RecentWasms::new(2);
-    r.insert(B256::repeat_byte(1));
-    r.insert(B256::repeat_byte(2));
-    r.insert(B256::repeat_byte(3));
-    assert!(!r.contains(&B256::repeat_byte(1)));
-    assert!(r.contains(&B256::repeat_byte(2)));
-    assert!(r.contains(&B256::repeat_byte(3)));
-}
-
-#[test]
-fn recent_wasms_contains_returns_false_for_unknown() {
-    let r = RecentWasms::new(4);
-    assert!(!r.contains(&B256::repeat_byte(9)));
-}
+use arb_evm::context::{ActivatedWasm, ArbitrumExtraData};
 
 #[test]
 fn activate_wasm_fresh_module_ok() {

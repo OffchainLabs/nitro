@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use alloy_primitives::{Address, B256, U256, address, b256};
-use arb_context::{ArbPrecompileCtx, BlockCtx, RecentWasms, TxCtx};
+use arb_context::{ArbPrecompileCtx, BlockCtx, TxCtx};
 
 // ── BlockCtx: L1/L2 block number and L2 block hash caches ───────────
 
@@ -38,67 +38,6 @@ fn cached_l2_block_hash_round_trips() {
 
     assert_eq!(block.cached_l2_block_hash(42), Some(hash));
     assert_eq!(block.cached_l2_block_hash(43), None);
-}
-
-// ── BlockCtx: RecentWasms LRU ────────────────────────────────────────
-
-#[test]
-fn insert_recent_wasm_reports_first_insertion_as_new() {
-    let block = BlockCtx::default();
-    block.reset_recent_wasms(4);
-    let h = b256!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-
-    assert!(!block.insert_recent_wasm(h)); // not previously present
-    assert!(block.insert_recent_wasm(h)); // re-insertion is a hit
-}
-
-#[test]
-fn reset_recent_wasms_clears_entries_and_resizes() {
-    let block = BlockCtx::default();
-    block.reset_recent_wasms(8);
-    for i in 0..6u8 {
-        let mut bytes = [0u8; 32];
-        bytes[0] = i;
-        block.insert_recent_wasm(B256::from(bytes));
-    }
-    // Shrink to a smaller capacity; the LRU forgets everything.
-    block.reset_recent_wasms(2);
-    let h0 = b256!("0000000000000000000000000000000000000000000000000000000000000000");
-    assert!(!block.insert_recent_wasm(h0));
-}
-
-#[test]
-fn recent_wasms_evicts_oldest_when_capacity_exceeded() {
-    let mut wasms = RecentWasms::new(2);
-    let a = b256!("000000000000000000000000000000000000000000000000000000000000000a");
-    let b = b256!("000000000000000000000000000000000000000000000000000000000000000b");
-    let c = b256!("000000000000000000000000000000000000000000000000000000000000000c");
-
-    assert!(!wasms.insert(a));
-    assert!(!wasms.insert(b));
-    // `c` evicts `a` (capacity 2).
-    assert!(!wasms.insert(c));
-    // `a` should be gone — re-inserting it is reported as new.
-    assert!(!wasms.insert(a));
-    // `b` is still cached (LRU touched it last when c was inserted? actually
-    // insertion is append-after-remove; `b` came in before `c` so order is
-    // [b, c]; inserting `a` evicts `b`. Verify `c` is still present.
-    assert!(wasms.insert(c));
-}
-
-#[test]
-fn recent_wasms_zero_capacity_disables_eviction_cap() {
-    // A capacity of 0 means no upper bound enforcement in `insert`.
-    let mut wasms = RecentWasms::new(0);
-    for i in 0..10u8 {
-        let mut bytes = [0u8; 32];
-        bytes[31] = i;
-        assert!(!wasms.insert(B256::from(bytes)));
-    }
-    // All ten entries are retained — re-inserting the first one is a hit.
-    let mut bytes = [0u8; 32];
-    bytes[31] = 0;
-    assert!(wasms.insert(B256::from(bytes)));
 }
 
 // ── BlockCtx::new ───────────────────────────────────────────────────
