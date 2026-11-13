@@ -241,6 +241,7 @@ impl<D> Programs<'_, D> {
         Ok(B256::from(value.to_be_bytes::<32>()))
     }
 
+    /// Delete the stored module hash and program data for a code hash, deactivating the program.
     pub fn clear_program<B: StorageBackend>(
         &self,
         backend: &mut B,
