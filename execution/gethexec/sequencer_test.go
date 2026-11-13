@@ -1364,6 +1364,27 @@ func TestPublishTransactionHoldsNonceUntilFinalResult(t *testing.T) {
 	}
 }
 
+// A sync caller whose own timeout ends first gets code 4 and leaves; the waiter keeps the nonce
+// held until the item sends its final result.
+func TestPublishTransactionSyncTimeoutHoldsNonce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const requestTimeout = 2 * time.Second
+		f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second))
+		tx, sender := f.newTx(t)
+		answers := make(chan error, 1)
+		go func() { answers <- publishForReceipt(f.seq, context.Background(), tx, requestTimeout) }()
+		item := f.takeItem()
+
+		synctest.Sleep(requestTimeout)
+		assertSyncTimeout(t, <-answers, tx)
+		require.True(t, f.seq.pendingTxs.held(sender, tx.Nonce()), "nonce freed when the caller timed out")
+
+		item.returnResult(nil)
+		synctest.Wait()
+		require.False(t, f.seq.pendingTxs.held(sender, tx.Nonce()), "nonce still held after the item returned")
+	})
+}
+
 func TestPublishTransaction_NoReceiptAtAdmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second))
