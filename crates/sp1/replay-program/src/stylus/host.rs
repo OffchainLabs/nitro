@@ -26,7 +26,7 @@ use prover::value::Value;
 use user_host_trait::UserHost;
 use wasmer::{Function, FunctionEnv, FunctionEnvMut, Imports, MemoryAccessError, Store};
 
-use super::{InstanceView, ReplayRequestor, StylusEnv};
+use super::{InstanceView, ReplayRequestor, StylusEnv, coroutine::outcome_of_status};
 use crate::{Escape, MaybeEscape};
 
 type WasmEnvMut<'a> = FunctionEnvMut<'a, StylusEnv>;
@@ -175,6 +175,7 @@ hostios! {
 
 fn exit_early(mut env: WasmEnvMut, status: u32) -> MaybeEscape {
     hostio!(env, exit_early(status))?;
+    env.data_mut().early_exit = Some(outcome_of_status(status));
     Err(Escape::Exit(status))
 }
 
