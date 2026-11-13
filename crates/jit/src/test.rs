@@ -1346,3 +1346,40 @@ fn jit_serves_the_parent_chain_inputs() -> Result<()> {
     assert_eq!(large_globals, [[0x71; 32], mel_config_address]);
     Ok(())
 }
+
+#[test]
+fn imports_halt_and_set_finished_exits_and_halt_and_set_yielded_is_refused() -> Result<()> {
+    use wasmer::FunctionEnv;
+
+    use crate::machine::Escape;
+
+    for import in ["haltAndSetFinished", "haltAndSetYielded"] {
+        let wat = format!(
+            r#"(module
+                (import "wavmio" "{import}" (func $halt))
+                (memory (export "memory") 1)
+                (func (export "_start") (call $halt) unreachable))"#
+        );
+        let wasm = wasmer::wat2wasm(wat.as_bytes())?.to_vec();
+
+        let mut store = make_jit_store();
+        let func_env = FunctionEnv::new(&mut store, crate::machine::WasmEnv::default());
+        let imports = crate::machine::imports(&mut store, &func_env);
+        let module = Module::new(&store, &wasm)?;
+        let instance = Instance::new(&mut store, &module, &imports)?;
+
+        let err = instance
+            .exports
+            .get_function("_start")?
+            .call(&mut store, &[])
+            .expect_err("a halt must not return to the guest");
+        match (import, Escape::from(err)) {
+            ("haltAndSetFinished", Escape::Exit(0)) => {}
+            ("haltAndSetYielded", Escape::HostIO(msg)) => {
+                assert!(msg.contains("cannot report a YIELDED"), "{msg}")
+            }
+            (import, escape) => bail!("{import} ended with {escape}"),
+        }
+    }
+    Ok(())
+}

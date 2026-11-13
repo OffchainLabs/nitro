@@ -17,6 +17,13 @@ pub use arbutil::PreimageType;
 #[cfg(target_family = "wasm")]
 pub use host::HostOracle;
 
+/// How a run halts the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HaltStatus {
+    Finished,
+    Yielded,
+}
+
 /// What the arbitrator serves for a parent-chain input the host never set.
 pub const ABSENT_INPUT: B256 = B256::repeat_byte(0xff);
 

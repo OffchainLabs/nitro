@@ -96,10 +96,10 @@ impl fmt::Display for EndGlobalState {
 }
 
 /// Unwraps `standin_payload_hash`, the target parent-chain block hash the host served,
-/// into the real one and the end global state, and writes the four registers. A
-/// preimage of the wrong length panics, which traps the machine.
-pub fn jump_to_recorded_end_state<O: WavmioOracle>(
-    oracle: &mut O,
+/// into the real one and the end global state. A preimage of the wrong length panics,
+/// which traps the machine.
+pub fn read_recorded_end_state<O: WavmioOracle>(
+    oracle: &O,
     standin_payload_hash: B256,
 ) -> (B256, EndGlobalState) {
     let payload = resolve_exact(
@@ -116,56 +116,49 @@ pub fn jump_to_recorded_end_state<O: WavmioOracle>(
         "end global state",
     );
     let end = EndGlobalState::from_bytes(&end).expect("length checked above");
+    (payload.target_parent_chain_block_hash, end)
+}
 
+/// Writes `end` to the four registers.
+pub fn jump_to_recorded_end_state<O: WavmioOracle>(
+    oracle: &mut O,
+    target_parent_chain_block_hash: B256,
+    end: &EndGlobalState,
+) {
     oracle.set_last_block_hash(end.block_hash);
     oracle.set_send_root(end.send_root);
     oracle.set_inbox_position(end.batch);
     oracle.set_position_within_message(end.pos_in_batch);
     println!(
-        "arb-replay mel exit-early: ok (target block {}, {end})",
-        payload.target_parent_chain_block_hash
+        "arb-replay mel exit-early: ok (target block {target_parent_chain_block_hash}, {end})"
     );
-    (payload.target_parent_chain_block_hash, end)
 }
 
 /// The keccak preimage of `hash`, which must be `len` bytes.
-fn resolve_exact<O: WavmioOracle>(oracle: &mut O, hash: B256, len: usize, what: &str) -> Vec<u8> {
+fn resolve_exact<O: WavmioOracle>(oracle: &O, hash: B256, len: usize, what: &str) -> Vec<u8> {
     let bytes = oracle.resolve_typed_preimage(PreimageType::Keccak256, hash);
     assert_eq!(bytes.len(), len, "{what} preimage has the wrong length");
     bytes
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{cell::RefCell, collections::HashMap};
+pub(crate) mod tests {
+    use std::collections::HashMap;
 
-    use alloy_primitives::{Address, B256, b256, keccak256};
-    use arb_wavmio::{PreimageType, WavmioOracle};
+    use alloy_primitives::{B256, b256, keccak256};
 
     use super::{
         END_GLOBAL_STATE_LEN, EndGlobalState, STANDIN_PAYLOAD_LEN, StandinPayload,
-        jump_to_recorded_end_state,
+        jump_to_recorded_end_state, read_recorded_end_state,
     };
-
-    /// Serves preimages under the stand-in payload hash it is given and records what
-    /// replay wrote. Anything the stand-in must not touch is unreachable,
-    /// mirroring a host trap.
-    #[derive(Debug, Default)]
-    struct MockOracle {
-        // What the oracle serves.
-        standin_payload_hash: B256, // what the host serves as the target parent-chain block hash
-        preimages: HashMap<B256, Vec<u8>>,
-        // What replay asked for and wrote.
-        resolved: RefCell<Vec<B256>>,
-        last_block_hash: Option<B256>,
-        send_root: Option<B256>,
-        inbox_position: Option<u64>,
-        position_within_message: Option<u64>,
-    }
+    use crate::test_utils::MockOracle;
 
     impl MockOracle {
         /// What the Go recorder serves for `target_parent_chain_block_hash` and `end_global_state`.
-        fn serving(target_parent_chain_block_hash: B256, end_global_state: Vec<u8>) -> Self {
+        pub(crate) fn serving(
+            target_parent_chain_block_hash: B256,
+            end_global_state: Vec<u8>,
+        ) -> Self {
             let end_global_state_hash = keccak256(&end_global_state);
             Self::serving_payload(
                 StandinPayload {
@@ -186,78 +179,16 @@ mod tests {
             let mut preimages = HashMap::from([(standin_payload_hash, payload)]);
             preimages.extend(other_preimages);
             Self {
-                standin_payload_hash,
+                target_parent_chain_block_hash: standin_payload_hash,
                 preimages,
                 ..Self::default()
             }
         }
     }
 
-    impl WavmioOracle for MockOracle {
-        fn last_block_hash(&self) -> B256 {
-            unreachable!("the stand-in never reads a register")
-        }
-
-        fn set_last_block_hash(&mut self, hash: B256) {
-            self.last_block_hash = Some(hash);
-        }
-
-        fn set_send_root(&mut self, root: B256) {
-            self.send_root = Some(root);
-        }
-
-        fn target_parent_chain_block_hash(&self) -> B256 {
-            unreachable!("the caller passes the served target parent-chain block hash in")
-        }
-
-        fn mel_config_address(&self) -> Address {
-            unreachable!("the stand-in never reads the MEL config address")
-        }
-
-        fn inbox_position(&self) -> u64 {
-            unreachable!("the stand-in never reads a register")
-        }
-
-        fn set_inbox_position(&mut self, pos: u64) {
-            self.inbox_position = Some(pos);
-        }
-
-        fn position_within_message(&self) -> u64 {
-            unreachable!("the stand-in never reads a register")
-        }
-
-        fn set_position_within_message(&mut self, pos: u64) {
-            self.position_within_message = Some(pos);
-        }
-
-        fn read_inbox_message(&self, _msg_num: u64) -> Vec<u8> {
-            unreachable!("the stand-in never reads the inbox")
-        }
-
-        fn read_delayed_inbox_message(&self, _seq_num: u64) -> Vec<u8> {
-            unreachable!("the stand-in never reads the inbox")
-        }
-
-        fn resolve_typed_preimage(&self, ty: PreimageType, hash: B256) -> Vec<u8> {
-            assert!(
-                matches!(ty, PreimageType::Keccak256),
-                "both hops are keccak preimages"
-            );
-            self.resolved.borrow_mut().push(hash);
-            self.preimages
-                .get(&hash)
-                .cloned()
-                .unwrap_or_else(|| panic!("no preimage served for {hash}"))
-        }
-
-        fn validate_certificate(&self, _ty: PreimageType, _hash: B256) -> bool {
-            unreachable!("the stand-in never validates a certificate")
-        }
-    }
-
     const TARGET_PARENT_CHAIN_BLOCK_HASH: B256 = B256::repeat_byte(0x70);
 
-    fn fixture() -> EndGlobalState {
+    pub(crate) fn fixture() -> EndGlobalState {
         EndGlobalState {
             block_hash: B256::repeat_byte(0x71),
             send_root: B256::repeat_byte(0x72),
@@ -302,21 +233,22 @@ mod tests {
     }
 
     #[test]
-    fn jump_writes_the_served_end_global_state() {
+    fn read_and_jump_write_the_served_end_global_state() {
         let end = fixture();
         let mut oracle =
             MockOracle::serving(TARGET_PARENT_CHAIN_BLOCK_HASH, end.to_bytes().to_vec());
         // Pinned in Go's `melstandin` tests too.
         assert_eq!(
-            oracle.standin_payload_hash,
+            oracle.target_parent_chain_block_hash,
             b256!("1b2069217d5ca21173b53aca718f5b64e445bc6810b62d13e1b8b981b61ed95d")
         );
 
-        let standin_payload_hash = oracle.standin_payload_hash;
+        let standin_payload_hash = oracle.target_parent_chain_block_hash;
         assert_eq!(
-            jump_to_recorded_end_state(&mut oracle, standin_payload_hash),
+            read_recorded_end_state(&oracle, standin_payload_hash),
             (TARGET_PARENT_CHAIN_BLOCK_HASH, end)
         );
+        jump_to_recorded_end_state(&mut oracle, TARGET_PARENT_CHAIN_BLOCK_HASH, &end);
         assert_eq!(
             *oracle.resolved.borrow(),
             vec![standin_payload_hash, keccak256(end.to_bytes())],
@@ -330,21 +262,19 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "stand-in payload preimage has the wrong length")]
-    fn jump_rejects_a_payload_of_the_wrong_length() {
-        let mut oracle = MockOracle::serving_payload(TARGET_PARENT_CHAIN_BLOCK_HASH.to_vec(), []);
-        let standin_payload_hash = oracle.standin_payload_hash;
-        jump_to_recorded_end_state(&mut oracle, standin_payload_hash);
+    fn read_rejects_a_payload_of_the_wrong_length() {
+        let oracle = MockOracle::serving_payload(TARGET_PARENT_CHAIN_BLOCK_HASH.to_vec(), []);
+        read_recorded_end_state(&oracle, oracle.target_parent_chain_block_hash);
     }
 
     #[test]
     #[should_panic(expected = "end global state preimage has the wrong length")]
-    fn jump_rejects_an_end_global_state_of_the_wrong_length() {
+    fn read_rejects_an_end_global_state_of_the_wrong_length() {
         // A genuine preimage, wrong shape.
-        let mut oracle = MockOracle::serving(
+        let oracle = MockOracle::serving(
             TARGET_PARENT_CHAIN_BLOCK_HASH,
             fixture().to_bytes()[..END_GLOBAL_STATE_LEN - 1].to_vec(),
         );
-        let standin_payload_hash = oracle.standin_payload_hash;
-        jump_to_recorded_end_state(&mut oracle, standin_payload_hash);
+        read_recorded_end_state(&oracle, oracle.target_parent_chain_block_hash);
     }
 }

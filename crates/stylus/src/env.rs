@@ -5,7 +5,6 @@ use std::{
     fmt::Debug,
     io,
     marker::PhantomData,
-    mem::MaybeUninit,
     ops::{Deref, DerefMut},
 };
 
@@ -17,7 +16,6 @@ use arbutil::{
     },
     pricing,
 };
-use caller_env::GuestPtr;
 use derivative::Derivative;
 use eyre::{ErrReport, eyre};
 pub use prover::programs::meter::MeterData;
@@ -130,13 +128,6 @@ impl<D: DataReader, E: EvmApi<D>> HostioInfo<'_, D, E> {
 
     pub fn memory_size(&self) -> Pages {
         self.memory.ty(&self.store).minimum
-    }
-
-    // TODO: use the unstable array_assum_init
-    pub fn read_fixed<const N: usize>(&self, ptr: GuestPtr) -> Result<[u8; N], MemoryAccessError> {
-        let mut data = [MaybeUninit::uninit(); N];
-        self.view().read_uninit(ptr.into(), &mut data)?;
-        Ok(data.map(|x| unsafe { x.assume_init() }))
     }
 }
 

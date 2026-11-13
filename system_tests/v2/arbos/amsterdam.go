@@ -24,7 +24,7 @@ import (
 // EIP-7708 logs only EVM-level transfers, so ETH deposits stay log-free.
 func init() {
 	systest.Test(testRunArbOS70Rules, systest.WithArbOS(params.ArbosVersion_70))
-	systest.Test(testRunArbOS61To70Upgrade, systest.WithArbOS(params.ArbosVersion_61))
+	systest.Test(testRunArbOS61To70Upgrade, systest.WithArbOS(params.ArbosVersion_61), systest.UpgradesArbOS(params.ArbosVersion_70))
 	systest.Test(testRunArbOS70DepositHasNoTransferLog, systest.WithArbOS(params.ArbosVersion_70), systest.WithL1())
 	systest.Test(testRunArbOS70CalldataPriceIncrease7976And7981, systest.WithArbOS(params.ArbosVersion_70))
 }

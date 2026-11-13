@@ -7,11 +7,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use std::{
-    borrow::Cow,
-    fmt::Display,
-    mem::{self, MaybeUninit},
-};
+use std::{borrow::Cow, fmt::Display};
 
 use arbutil::{
     benchmark::Benchmark,
@@ -21,12 +17,12 @@ use arbutil::{
         req::EvmApiRequestor,
     },
 };
-use caller_env::GuestPtr;
+use caller_env::{GuestPtr, wasmer_traits::GuestMemory};
 use prover::value::Value;
 use user_host_trait::UserHost;
 use wasmer::{Function, FunctionEnv, FunctionEnvMut, Imports, MemoryAccessError, Store};
 
-use super::{InstanceView, ReplayRequestor, StylusEnv};
+use super::{InstanceView, ReplayRequestor, StylusEnv, coroutine::outcome_of_status};
 use crate::{Escape, MaybeEscape};
 
 type WasmEnvMut<'a> = FunctionEnvMut<'a, StylusEnv>;
@@ -67,27 +63,11 @@ impl UserHost<VecReader> for InstanceView<'_> {
     }
 
     fn read_slice(&self, ptr: GuestPtr, len: u32) -> Result<Vec<u8>, Self::MemoryErr> {
-        let view = self.view();
-        // Bounds-check before reserving: `len` is guest-controlled, and reserving first would
-        // let a program demand gigabytes of heap for a read that must fail anyway.
-        if u64::from(ptr).saturating_add(u64::from(len)) > view.data_size() {
-            return Err(MemoryAccessError::HeapOutOfBounds);
-        }
-
-        let len = len as usize;
-        let mut data: Vec<MaybeUninit<u8>> = Vec::with_capacity(len);
-        // SAFETY: read_uninit fills all available space
-        unsafe {
-            data.set_len(len);
-            view.read_uninit(ptr.into(), &mut data)?;
-            Ok(mem::transmute::<Vec<MaybeUninit<u8>>, Vec<u8>>(data))
-        }
+        self.view().read_slice(ptr, len)
     }
 
     fn read_fixed<const N: usize>(&self, ptr: GuestPtr) -> Result<[u8; N], Self::MemoryErr> {
-        let mut data = [MaybeUninit::uninit(); N];
-        self.view().read_uninit(ptr.into(), &mut data)?;
-        Ok(data.map(|byte| unsafe { byte.assume_init() }))
+        self.view().read_fixed(ptr)
     }
 
     fn write_u32(&mut self, ptr: GuestPtr, x: u32) -> Result<(), Self::MemoryErr> {
@@ -95,7 +75,7 @@ impl UserHost<VecReader> for InstanceView<'_> {
     }
 
     fn write_slice(&self, ptr: GuestPtr, src: &[u8]) -> Result<(), Self::MemoryErr> {
-        self.view().write(ptr.into(), src)
+        self.view().write_slice(ptr, src)
     }
 
     fn say<D: Display>(&self, text: D) {
@@ -175,6 +155,7 @@ hostios! {
 
 fn exit_early(mut env: WasmEnvMut, status: u32) -> MaybeEscape {
     hostio!(env, exit_early(status))?;
+    env.data_mut().early_exit = Some(outcome_of_status(status));
     Err(Escape::Exit(status))
 }
 

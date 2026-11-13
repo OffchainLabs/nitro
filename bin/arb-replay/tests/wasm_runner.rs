@@ -47,7 +47,7 @@ use arb_test_utils::{
     },
 };
 use arb_wavmio::{
-    IDX_INBOX_POSITION, IDX_LAST_BLOCKHASH, IDX_POSITION_WITHIN_MESSAGE, IDX_SEND_ROOT,
+    HaltStatus, IDX_INBOX_POSITION, IDX_LAST_BLOCKHASH, IDX_POSITION_WITHIN_MESSAGE, IDX_SEND_ROOT,
     PreimageType, QUERY_SIZE, WavmioOracle,
 };
 use arbos_types::BATCH_POSTER_ADDRESS;
@@ -153,6 +153,7 @@ struct WavmioState {
     hook_fires: u32,
     hook_fired_first: bool,
     parent_chain_reads: u32,
+    halt: Option<HaltStatus>,
 }
 
 /// The chain every classic run is served, built once for the whole binary.
@@ -190,7 +191,13 @@ fn serve_u64(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32) -> u64 {
 }
 
 fn record_u64_write(mut ctx: FunctionEnvMut<RunnerEnv>, idx: u32, val: u64) {
-    ctx.data_mut().wavmio.u64_writes.push((idx, val));
+    let data = ctx.data_mut();
+    data.wavmio.u64_writes.push((idx, val));
+    match idx {
+        IDX_INBOX_POSITION => data.oracle.set_inbox_position(val),
+        IDX_POSITION_WITHIN_MESSAGE => data.oracle.set_position_within_message(val),
+        _ => panic!("guest wrote an unknown u64 register {idx}"),
+    }
 }
 
 fn serve_inbox_message(
@@ -241,6 +248,12 @@ fn serve_preimage(
     let kind = PreimageType::try_from(ty as u8).expect("guest asked for an unknown preimage type");
     let served = data.oracle.resolve_typed_preimage(kind, hash.into());
     write_chunk(&mut mem, &served, offset, out_ptr)
+}
+
+/// Halts like the machine: the guest never runs again.
+fn halt(mut ctx: FunctionEnvMut<RunnerEnv>, status: HaltStatus) -> Result<(), RuntimeError> {
+    ctx.data_mut().wavmio.halt = Some(status);
+    Err(RuntimeError::new(format!("halted with status {status:?}")))
 }
 
 /// Only the MEL build links this import.
@@ -349,6 +362,9 @@ fn build_imports(store: &mut Store, func_env: &FunctionEnv<RunnerEnv>) -> Import
             "getTargetParentChainBlockHash" => func!(serve_target_parent_chain_block_hash),
             "getMelConfigAddress" => func!(serve_mel_config_address),
             "resolveTypedPreimage" => func!(serve_preimage),
+            // Only the MEL build links these imports.
+            "haltAndSetFinished" => func!(|ctx: FunctionEnvMut<RunnerEnv>| halt(ctx, HaltStatus::Finished)),
+            "haltAndSetYielded" => func!(|ctx: FunctionEnvMut<RunnerEnv>| halt(ctx, HaltStatus::Yielded)),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);

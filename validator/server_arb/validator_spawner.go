@@ -212,6 +212,11 @@ func (v *ArbitratorSpawner) execute(
 		log.Error("machine entered errored state during attempted validation", "block", entry.Id)
 		return validator.GoGlobalState{}, errors.New("machine entered errored state during attempted validation")
 	}
+	// TEMPORARY (NIT-6403): validation results carry only a global state, which Go treats as
+	// FINISHED, so the arbitrator refuses YIELDED until the machine status is reported.
+	if validator.MachineStatus(mach.Status()) == validator.MachineStatusYielded {
+		return validator.GoGlobalState{}, errors.New("the arbitrator cannot report a YIELDED machine yet (NIT-6403)")
+	}
 	return mach.GetGlobalState(), nil
 }
 

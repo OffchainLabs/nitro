@@ -15,6 +15,7 @@ alloy-primitives = { workspace = true, features = ["std"] }
 arb-primitives = { workspace = true }
 arb-storage = { workspace = true }
 arbos = { workspace = true }
+lru = { workspace = true }
 parking_lot = { workspace = true }
 revm = { workspace = true }
 

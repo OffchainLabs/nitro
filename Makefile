@@ -279,6 +279,7 @@ build-node-deps: $(go_source) build-prover-header build-prover-lib build-jit .ma
 .PHONY: test-go-deps ## Build dependencies required by Go tests.
 test-go-deps: \
 	build-replay-env \
+	$(mel_replay_wasm) \
 	build-validation-server \
 	$(upstream_geth_binaries) \
 	$(stylus_test_wasms) \
@@ -548,11 +549,14 @@ $(replay_wasm): $(DEP_PREDICATE) FORCE .make/solgen
 
 FORCE:
 
-$(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard bin/arb-replay/Cargo.toml bin/arb-replay/src/*.rs crates/wavmio/src/*.rs bin/arb-replay-abi/src/*.rs)
+# The rule always runs, because Cargo tracks arb-replay's dependencies and a hand-written list would miss some.
+$(mel_replay_wasm): $(DEP_PREDICATE) FORCE
 	mkdir -p `dirname $@`
 	cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
-	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@
-	./scripts/remove_reference_types.sh $@
+	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@.new
+	./scripts/remove_reference_types.sh $@.new
+	rm $@.new.wat
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 
 $(reth_replay_wasm): $(DEP_PREDICATE) FORCE
 	mkdir -p `dirname $@`

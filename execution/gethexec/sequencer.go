@@ -758,6 +758,9 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	if err != nil {
 		return nil, err
 	}
+	if params.WaitMode == arbitrum_types.NoReceiptAtAdmission {
+		return nil, nil
+	}
 
 	now := time.Now()
 	// Just to be safe, make sure we don't run over twice the queue timeout

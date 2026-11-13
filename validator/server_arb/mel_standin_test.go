@@ -6,7 +6,7 @@ package server_arb
 import (
 	"context"
 	"fmt"
-	"os"
+	"maps"
 	"path"
 	"runtime"
 	"testing"
@@ -23,14 +23,11 @@ import (
 
 // TEMPORARY (NIT-5968): runs nitro-reth's MEL replay, which exits early to the
 // piggybacked end global state, under the arbitrator against what the Go
-// recorder serves. Skips unless the wasm from `make build-mel-machine` is present.
+// recorder serves. Needs the wasm from `make build-mel-machine`, which `make test-go-deps` builds.
 func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 	_, filename, _, _ := runtime.Caller(0)
 	machines := path.Join(path.Dir(filename), "../../target/machines")
 	wasm := path.Join(machines, "mel/replay.wasm")
-	if _, err := os.Stat(wasm); err != nil {
-		t.Skipf("%s missing; run `make build-mel-machine`", wasm)
-	}
 	var libs []string
 	for _, lib := range []string{"forward", "soft-float", "wasi_stub", "host_io", "user_host", "arbcompress", "arbcrypto", "program_exec"} {
 		libs = append(libs, path.Join(machines, "latest", lib+".wasm"))
@@ -42,14 +39,20 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		Batch:      0x7373,
 		PosInBatch: 0x74,
 	}
-	targetBlockHash := common.HexToHash("0x7070707070707070707070707070707070707070707070707070707070707070")
 	// Replay traps on an unset or zero config address, and the validator's own entries still carry zero.
 	melConfig := common.HexToAddress("0xcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf")
+	// The Go recorder does not record this target state yet.
+	targetBlockHash, targetState := melTargetBlock(t, melConfig, end.Batch)
 	// What the recorder sets on the validation input: the target block hash with the end
 	// state injected, and the preimages.
-	withEndState := targetBlockHash
-	preimages := daprovider.PreimagesMap{}
-	melstandin.InjectEndState(&withEndState, preimages, end)
+	served := func(target common.Hash, end validator.GoGlobalState) (common.Hash, map[common.Hash][]byte) {
+		withEndState := target
+		preimages := daprovider.PreimagesMap{}
+		melstandin.InjectEndState(&withEndState, preimages, end)
+		maps.Copy(preimages[arbutil.Keccak256PreimageType], targetState)
+		return withEndState, preimages[arbutil.Keccak256PreimageType]
+	}
+	withEndState, preimages := served(targetBlockHash, end)
 
 	type input func(*ArbitratorMachine) error
 	target := func(hash common.Hash) input {
@@ -80,14 +83,25 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		}
 	}
 
-	machine := load(preimages[arbutil.Keccak256PreimageType], target(withEndState), config(melConfig))
-	run(machine)
-	if machine.IsErrored() {
-		t.Fatal("machine errored on the injected end state")
+	runTo := func(name string, target common.Hash, end validator.GoGlobalState, status validator.MachineStatus, want validator.GoGlobalState) {
+		withEndState, preimages := served(target, end)
+		machine := load(preimages, config(melConfig), func(m *ArbitratorMachine) error { return m.SetTargetParentChainBlockHash(withEndState) })
+		run(machine)
+		if got := validator.MachineStatus(machine.Status()); got != status {
+			t.Fatalf("%s: machine status %v, want %v", name, got, status)
+		}
+		if got := machine.GetGlobalState(); got != want {
+			t.Fatalf("%s: end global state %v, want %v", name, got, want)
+		}
 	}
-	if got := machine.GetGlobalState(); got != end {
-		t.Fatalf("end global state %v, want %v", got, end)
-	}
+	shortOfCount := end
+	shortOfCount.Batch--
+	runTo("short of the batch count", targetBlockHash, shortOfCount, validator.MachineStatusYielded, shortOfCount)
+	runTo("past the batch count", targetBlockHash, end, validator.MachineStatusErrored, end)
+	atCount := validator.GoGlobalState{BlockHash: end.BlockHash, SendRoot: end.SendRoot, Batch: end.Batch}
+	runTo("at the batch count", targetBlockHash, atCount, validator.MachineStatusFinished, atCount)
+	genesis := crypto.Keccak256Hash([]byte("genesis"))
+	runTo("genesis", genesis, end, validator.MachineStatusFinished, validator.GoGlobalState{})
 
 	// A preimage of the wrong shape, a 79-byte end global state under its own
 	// hash: the guest must trap on it before writing anything.
@@ -114,7 +128,7 @@ func TestMelStandInReplaysTheCommittedEndState(t *testing.T) {
 		{"zero MEL config address", []input{target(withEndState), config(common.Address{})}},
 		{"absent target parent-chain block hash", []input{config(melConfig)}},
 	} {
-		unset := load(preimages[arbutil.Keccak256PreimageType], tc.inputs...)
+		unset := load(preimages, tc.inputs...)
 		run(unset)
 		if !unset.IsErrored() {
 			t.Fatalf("%s: validated", tc.name)

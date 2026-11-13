@@ -63,7 +63,8 @@ A timer is allowed only in these cases, each with `//nolint:forbidigo // <why>` 
 - Keep a helper unexported in the suite that uses it. Move it to `systest` when a second suite needs it or when it needs `Env` internals. A helper in `systest` follows the pitfalls below.
 - Cover a config that reloads while the node runs with a unit test, not a scenario. Hand the component a config-fetcher closure, then change what it returns, as `broadcastclients_test.go` does.
 - A new option lists its conflicts, panics, and non-obvious skips in its doc comment, where `go doc` shows them.
-- `TestCIRunsEveryScenario` fails when a scenario, or one of its runs, skips in every CI job. Fix the skip or pin the axis explicitly. A test the reth step names must stay eligible for its external follower.
+- `TestCIRunsEveryScenario` fails when a scenario, or one of its runs, skips in every CI job. Fix the skip or pin the axis explicitly. A test the reth step names must stay eligible for its external follower and reach only ArbOS versions that arb-reth supports.
+- A scenario that schedules an ArbOS upgrade declares the version with `UpgradesArbOS`. Nothing checks the declaration, and a missing one fails the test's reth run.
 - Before pinning `hash` or calling `h.Internals()`, read the README's [State scheme](README.md#state-scheme) and [Reaching a node's components](README.md#reaching-a-nodes-components).
 - Add a changelog fragment, as the [root AGENTS.md](../../AGENTS.md#changelog-fragments) describes.
 

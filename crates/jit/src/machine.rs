@@ -185,6 +185,12 @@ pub(crate) fn imports(store: &mut Store, func_env: &FunctionEnv<WasmEnv>) -> was
             "resolvePreImage" => func!(wavmio::resolve_keccak_preimage::<WasmEnv>),
             "resolveTypedPreimage" => func!(wavmio::resolve_typed_preimage::<WasmEnv>),
             "validateCertificate" => func!(wavmio::validate_certificate::<WasmEnv>),
+            "haltAndSetFinished" => func!(|_: WasmEnvMut| Escape::exit(0)),
+            // TEMPORARY (NIT-6403): validation results carry only a global state, which Go treats as
+            // FINISHED, so the JIT refuses YIELDED until the machine status is reported.
+            "haltAndSetYielded" => func!(|_: WasmEnvMut| {
+                Escape::hostio::<(), _>("the JIT cannot report a YIELDED machine yet (NIT-6403)")
+            }),
         },
     };
     let mut wasi_ns = wasi::exports(store, func_env);
