@@ -977,6 +977,25 @@ fn anyone_may_reactivate_a_live_program() {
 }
 
 #[test]
+fn anyone_may_reactivate_a_live_program_on_an_outdated_version() {
+    let now = 1_700_000_000;
+    let (test, codehash) = with_program_code(at_arbos_70(STRANGER).block_timestamp(now));
+    let test = test.storage(
+        ARBOS_STATE_ADDRESS,
+        program_data_slot(codehash),
+        pack_program(default_params().version - 1, 3, hours_since_start(now)),
+    );
+    let run = test.call(
+        arbwasm,
+        &calldata("activateProgram(address)", &[word_address(PROGRAM)]),
+    );
+
+    let output = run.assert_ok();
+    assert!(output.is_revert() && output.bytes.is_empty());
+    assert_eq!(run.gas_used(), 1_665_171);
+}
+
+#[test]
 fn reactivating_an_expired_program_requires_an_activator() {
     let now = 1_700_000_000;
     for activated_at in [0, hours_since_start(now) - 24 * 366] {

@@ -13,8 +13,8 @@ use arbos::address_set::AddressSetError;
 use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas, gas::COPY_WORD_GAS,
-    init_precompile_gas, interfaces::IArbOwnerPublic,
+    ArbPrecompileError, ArbPrecompileResult, all_members_output, charge_precompile_gas,
+    gas::COPY_WORD_GAS, init_precompile_gas, interfaces::IArbOwnerPublic,
 };
 
 /// ArbOwnerPublic precompile address (0x6b).
@@ -574,27 +574,7 @@ fn handle_get_all_set_members(
         AddressSetKind::NativeTokenOwners => &arb_state.native_token_owners,
         AddressSetKind::TransactionFilterers => &arb_state.transaction_filterers,
     };
-    let members = set
-        .all_members(internals, cap)
-        .map_err(ArbPrecompileError::fatal)?;
-    let count = members.len() as u64;
-
-    let mut out = Vec::with_capacity(64 + members.len() * 32);
-    out.extend_from_slice(&U256::from(32u64).to_be_bytes::<32>());
-    out.extend_from_slice(&U256::from(count).to_be_bytes::<32>());
-    for member in &members {
-        let mut word = [0u8; 32];
-        word[12..32].copy_from_slice(member.as_slice());
-        out.extend_from_slice(&word);
-    }
-
-    charge_precompile_gas(gas_used, (1 + count) * STORAGE_READ_GAS);
-    charge_precompile_gas(gas_used, (2 + count) * COPY_WORD_GAS);
-    Ok(PrecompileOutput::new(
-        (*gas_used).min(gas_limit),
-        out.into(),
-        0,
-    ))
+    all_members_output(set, internals, cap, gas_used, gas_limit)
 }
 
 fn handle_rectify_chain_owner(

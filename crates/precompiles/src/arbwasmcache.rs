@@ -13,7 +13,7 @@ use arbos::programs::{Program, params::StylusParams};
 use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas,
+    ArbPrecompileError, ArbPrecompileResult, all_members_output, charge_precompile_gas,
     gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_TOPIC_GAS},
     init_precompile_gas,
     interfaces::{IArbWasm, IArbWasmCache},
@@ -152,30 +152,13 @@ fn handle_all_cache_managers(
         .block
         .arbos_state(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    let members = arb_state
-        .programs
-        .cache_managers
-        .all_members(internals, 256)
-        .map_err(ArbPrecompileError::fatal)?;
-    let count = members.len() as u64;
-    let sloads: u64 = 1 + count;
-
-    let mut out = Vec::with_capacity(64 + members.len() * 32);
-    out.extend_from_slice(&U256::from(32u64).to_be_bytes::<32>());
-    out.extend_from_slice(&U256::from(count).to_be_bytes::<32>());
-    for member in &members {
-        let mut word = [0u8; 32];
-        word[12..32].copy_from_slice(member.as_slice());
-        out.extend_from_slice(&word);
-    }
-
-    charge_precompile_gas(gas_used, sloads * STORAGE_READ_GAS);
-    charge_precompile_gas(gas_used, COPY_WORD_GAS * words_for_bytes(out.len() as u64));
-    Ok(PrecompileOutput::new(
-        (*gas_used).min(gas_limit),
-        out.into(),
-        0,
-    ))
+    all_members_output(
+        &arb_state.programs.cache_managers,
+        internals,
+        256,
+        gas_used,
+        gas_limit,
+    )
 }
 
 fn handle_codehash_is_cached(

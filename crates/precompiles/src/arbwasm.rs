@@ -21,7 +21,8 @@ use arbos::{
 use revm::precompile::PrecompileOutput;
 
 use crate::{
-    ArbPrecompileError, ArbPrecompileResult, charge_precompile_gas, check_method_version,
+    ArbPrecompileError, ArbPrecompileResult, all_members_output, charge_precompile_gas,
+    check_method_version,
     gas::{COLD_ACCOUNT_GAS, COPY_WORD_GAS, LOG_DATA_GAS, LOG_GAS, LOG_TOPIC_GAS, WARM_SLOAD_GAS},
     init_precompile_gas,
     interfaces::IArbWasm,
@@ -565,25 +566,13 @@ fn handle_all_permitted(
         .block
         .arbos_state(internals)
         .map_err(ArbPrecompileError::fatal)?;
-    let members = permission_set(&arb_state.programs, permission)
-        .all_members(internals, MAX_PERMITTED_MEMBERS)
-        .map_err(ArbPrecompileError::fatal)?;
-    let count = members.len() as u64;
-
-    let mut output = Vec::with_capacity(64 + members.len() * 32);
-    output.extend_from_slice(&U256::from(32u64).to_be_bytes::<32>());
-    output.extend_from_slice(&U256::from(count).to_be_bytes::<32>());
-    for member in &members {
-        output.extend_from_slice(member.into_word().as_slice());
-    }
-
-    charge_precompile_gas(gas_used, (1 + count) * STORAGE_READ_GAS);
-    charge_precompile_gas(gas_used, COPY_WORD_GAS * (output.len() as u64).div_ceil(32));
-    Ok(PrecompileOutput::new(
-        (*gas_used).min(gas_limit),
-        output.into(),
-        0,
-    ))
+    all_members_output(
+        permission_set(&arb_state.programs, permission),
+        internals,
+        MAX_PERMITTED_MEMBERS,
+        gas_used,
+        gas_limit,
+    )
 }
 
 fn handle_deactivate_codehash(

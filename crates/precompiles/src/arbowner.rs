@@ -575,6 +575,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecomp
                 Ok(PrecompileOutput::new(0, output.bytes, 0))
             }
         }
+        Err(err @ ArbPrecompileError::Fatal(_)) => return Err(err),
         Err(_) => Ok(PrecompileOutput::revert(0, Default::default(), 0)),
     };
     // Over-budget reverts billing zero gas, not out-of-gas burning the forwarded amount.
