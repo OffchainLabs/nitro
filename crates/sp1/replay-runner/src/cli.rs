@@ -33,7 +33,7 @@ pub struct Cli {
     stylus_compiler_program: PathBuf,
 
     /// Stylus version, used by the Stylus compiler.
-    #[arg(long, default_value_t = 4)]
+    #[arg(long, default_value_t = 2)]
     pub stylus_version: u16,
 }
 

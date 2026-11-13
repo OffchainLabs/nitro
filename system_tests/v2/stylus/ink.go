@@ -225,15 +225,11 @@ func testRunCallInkUsage(env *systest.Env) {
 		{"delegate_call_contract", vm.DELEGATECALL},
 		{"static_call_contract", vm.STATICCALL},
 	} {
-		stylusContractInk := uint64(118475955)
-		if env.InitialArbOSVersion() >= params.ArbosVersion_70 {
-			stylusContractInk = 118485955
-		}
 		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/burnGas", systest.ArgsForMulticall(tc.opcode, types.ArbosTestAddress, nil, burnData), nil, 1146395)
 		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/evmContract", systest.ArgsForMulticall(tc.opcode, evmHostioTest, nil, msgValue), nil, 28325955)
 		// Under Wasmer 7 the caller opens one page, so write-args' one-page footprint stays
 		// inside the two free pages and pays no page charge.
-		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/stylusContract", systest.ArgsForMulticall(tc.opcode, writeArgs, nil, msgValue), nil, stylusContractInk)
+		requireHostioInk(env, multicall, tc.hostio, tc.hostio+"/stylusContract", systest.ArgsForMulticall(tc.opcode, writeArgs, nil, msgValue), nil, 118475955)
 	}
 	value := big.NewInt(1000)
 	requireHostioInk(env, multicall, "call_contract", "call_contract/evmContractWithValue", systest.ArgsForMulticall(vm.CALL, evmHostioTest, value, msgValue), value, 118325955)

@@ -344,6 +344,7 @@ fn test_module_mod() -> Result<()> {
     let module = native.module().info();
 
     assert_eq!(module.all_functions()?, binary.all_functions()?);
+    assert_eq!(module.local_functions()?, binary.local_functions()?);
     assert_eq!(module.all_signatures()?, binary.all_signatures()?);
 
     let check = |name: &str| {

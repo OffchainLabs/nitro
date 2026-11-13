@@ -95,7 +95,7 @@ where
         let status = module.add_global(STYLUS_INK_STATUS, Type::I32, start_status)?;
         *self.globals.write() = Some([ink, status]);
         *self.sigs.write() = Some(Arc::new(module.all_signatures()?));
-        *self.functions.write() = Some(Arc::new(module.all_functions()?));
+        *self.functions.write() = Some(Arc::new(module.local_functions()?));
         Ok(())
     }
 
@@ -582,12 +582,13 @@ pub fn pricing_v1(op: &Operator, tys: &SigMap, _functions: &FunctionMap) -> u64 
 }
 
 /// Prices a direct call by its argument count, since each argument costs time to pass and
-/// pushing one costs almost nothing.
+/// pushing one costs almost nothing. Calls to imports keep the flat price, because each hostio
+/// is priced by its own benchmark and takes only a few arguments.
 pub fn pricing_v2(op: &Operator, signatures: &SigMap, functions: &FunctionMap) -> u64 {
     match op {
         Operator::Call { function_index } => {
             let index = FunctionIndex::from_u32(*function_index);
-            functions.get(&index).map_or(u64::MAX, |function_type| {
+            functions.get(&index).map_or(CALL_INK, |function_type| {
                 CALL_INK + CALL_ARGUMENT_INK * function_type.inputs.len() as u64
             })
         }
@@ -639,7 +640,7 @@ mod tests {
 
         assert_eq!(pricing_v2(&call(0), &sigs, &functions), 3800);
         assert_eq!(pricing_v2(&call(1), &sigs, &functions), 3800 + 3 * 400);
-        assert_eq!(pricing_v2(&call(2), &sigs, &functions), u64::MAX);
+        assert_eq!(pricing_v2(&call(2), &sigs, &functions), 3800);
         assert_eq!(pricing_v1(&call(1), &sigs, &functions), 3800);
         assert_eq!(
             pricing_v2(&Operator::I32Add, &sigs, &functions),
