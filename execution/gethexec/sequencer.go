@@ -726,11 +726,12 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 // submitter gets code 4 when params.Timeout ends; any submitter gets the bare deadline when the
 // queue drops the tx.
 //
-// With RejectNoopReplacements, the tx's (sender, nonce) stays held until the queued item sends its
-// final result. Once this call has returned, the item's deadline also frees it, so a caller still
-// waiting can hold it until its abort deadline, twice the queue timeout. An execution answer is
-// not final, because a failed tx can still be retried, so a corrected same-nonce tx is rejected
-// until the failed tx's block is written.
+// With RejectNoopReplacements, the tx's (sender, nonce) stays held while the tx is queued, so a
+// same-nonce tx is not admitted next to it. A waiting caller frees it when it gets the item's first
+// result, an execution answer included. A call that returns without a result leaves it to the
+// item, which frees it when it closes its channel or reaches its deadline. A caller still waiting
+// with no result holds it until its abort deadline, twice the queue timeout, even past the item's
+// deadline.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
@@ -751,8 +752,9 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	queueItemCtx, cancelQueueItem := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage)
 
 	resultChan := make(chan submissionResult, 2)
-	waitForItemResult := true
 
+	// False frees the nonce when this call returns; true leaves it to a detached goroutine that waits for the item's result.
+	waitForItemResult := true
 	defer func() {
 		endQueueItem := func() {
 			releaseNonce()

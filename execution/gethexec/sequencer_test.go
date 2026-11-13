@@ -1064,7 +1064,7 @@ func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
 	return f
 }
 
-// takeItem takes the next queued item; cleanup returns it if the test does not.
+// Use instead of reading f.seq.txQueue, so cleanup can return the item if the test does not.
 func (f *SeqTest) takeItem() txQueueItem {
 	item := <-f.seq.txQueue
 	f.takenItems = append(f.takenItems, item)
@@ -1098,7 +1098,7 @@ func (f *SeqTest) assertHeld(t *testing.T, sender common.Address, tx *types.Tran
 	}
 }
 
-// callerReturned fails if the caller is still waiting; call it after synctest.Wait.
+// Call after synctest.Wait: it fails at once instead of waiting for the caller.
 func (f *SeqTest) callerReturned(t *testing.T, answers <-chan error) error {
 	t.Helper()
 	select {
@@ -1156,7 +1156,7 @@ func cancelRequest() func(cancelRequestCtx context.CancelFunc, item *txQueueItem
 	}
 }
 
-// returnWith ends the item: it sends err and closes the channel.
+// Unlike answerWith, returnWith is the item's terminal signal: it sends err and closes the channel.
 func returnWith(err error) func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
 	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
 		item.returnResult(err)
@@ -1439,7 +1439,7 @@ func TestPublishTransactionSync_FreesNonceWithResult(t *testing.T) {
 	}
 }
 
-// A sync caller that leaves before its result leaves the nonce held, even through a later
+// When a sync caller returns before its result, the nonce stays held, even through a later
 // execution answer, until the item closes its channel or times out.
 func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
 	const queueTimeout = 5 * time.Second
