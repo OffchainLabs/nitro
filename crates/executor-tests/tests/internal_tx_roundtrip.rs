@@ -11,8 +11,9 @@ use alloy_eips::{
     eip2718::{Decodable2718, Encodable2718},
 };
 use alloy_primitives::{Signature, U256};
-use arb_alloy_consensus::tx::ArbInternalTx;
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, signed_tx::ArbTypedTransaction, tx_types::ArbInternalTx,
+};
 use arbos::internal_tx::encode_start_block;
 use reth_db_api::table::{Compress, Decompress};
 

@@ -29,6 +29,7 @@ import (
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
+	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	arbtest "github.com/offchainlabs/nitro/system_tests"
 	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
@@ -405,6 +406,19 @@ func (h *L2Handle) FeedURL() string {
 	h.e.t.Helper()
 	h.e.NotNil(h.consensus.BroadcastServer, "%s feed URL requested, but its feed output is off", h.name)
 	return fmt.Sprintf("ws://%s/feed", h.consensus.BroadcastServer.ListenerAddr())
+}
+
+// L1Confirmations returns the L1 confirmations of `block` as this node's NodeInterface and its
+// `arb_getL1Confirmations` RPC each report them.
+func (h *L2Handle) L1Confirmations(block *types.Block) (fromNodeInterface, fromRPC uint64) {
+	h.e.t.Helper()
+	h.e.requireL1()
+	nodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, h.Client)
+	h.e.Require(err)
+	fromNodeInterface, err = nodeInterface.GetL1Confirmations(h.CallOpts(), block.Hash())
+	h.e.Require(err, "%s NodeInterface.GetL1Confirmations", h.name)
+	h.e.Require(h.Client.Client().CallContext(h.e.Ctx, &fromRPC, "arb_getL1Confirmations", block.Number()), "%s arb_getL1Confirmations", h.name)
+	return fromNodeInterface, fromRPC
 }
 
 // Config returns a copy of the configuration that this node runs with, whose `Stack`

@@ -21,12 +21,12 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, b256, hex};
-use arb_alloy_consensus::tx::ArbInternalTx;
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_primitives::{
     ArbTransactionSigned,
     arbos_versions::{HISTORY_STORAGE_ADDRESS, HISTORY_STORAGE_CODE_ARBITRUM},
     signed_tx::ArbTypedTransaction,
+    tx_types::ArbInternalTx,
 };
 use arb_storage::{ARBOS_STATE_ADDRESS, set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::{ArbosHarness, EmptyDb};

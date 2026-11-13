@@ -820,7 +820,7 @@ fn tx_data_zero_count(data: &[u8]) -> usize {
 #[cfg(test)]
 mod block1_retryable_repro {
     use alloy_primitives::{Address, Bytes, U256, address, b256, keccak256};
-    use arb_alloy_consensus::tx::{ArbRetryTx, ArbTxType};
+    use arb_primitives::tx_types::{ArbRetryTx, ArbTxType};
 
     use super::{SubmitRetryableParams, compute_submit_retryable_fees};
 

@@ -20,12 +20,15 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, hex, keccak256};
-use arb_alloy_consensus::tx::{ArbInternalTx, ArbRetryTx};
 use arb_chainspec::arbos_version::{ARBOS_VERSION_60, ARBOS_VERSION_61};
 use arb_context::{ArbPrecompileCtx, BlockCtx};
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{deploy_contract, fund_account};
-use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, TX_MIN_GAS,
+    signed_tx::ArbTypedTransaction,
+    tx_types::{ArbInternalTx, ArbRetryTx},
+};
 use arb_storage::{set_account_code, write_storage_at};
 use arb_stylus::{activate_program, decompress_wasm};
 use arb_test_utils::{ArbosHarness, EmptyDb};
