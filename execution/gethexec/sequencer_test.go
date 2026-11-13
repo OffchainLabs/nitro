@@ -1081,6 +1081,16 @@ func (f *SeqTest) returnLiveItems() {
 	synctest.Wait()
 }
 
+func (f *SeqTest) PublishTransaction(tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (answers <-chan error, hangUp context.CancelFunc) {
+	callerCtx, hangUp := context.WithCancel(context.Background())
+	answersChan := make(chan error, 1)
+	go func() {
+		_, err := f.seq.PublishTransaction(callerCtx, tx, params)
+		answersChan <- err
+	}()
+	return answersChan, hangUp
+}
+
 func (f *SeqTest) assertHeld(t *testing.T, sender common.Address, tx *types.Transaction, want bool) {
 	t.Helper()
 	if got := f.seq.pendingTxs.held(sender, tx.Nonce()); got != want {
@@ -1313,10 +1323,7 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(tc.queueTimeout).WithTimeboostExpressLaneAdvantage(tc.elAdvantage))
 				tx, _ := f.newTx(t)
 
-				answers := make(chan error, 1)
-				cancelRequestCtx, cancelRequest := context.WithCancel(context.Background())
-				defer cancelRequest()
-				go func() { answers <- publishForReceipt(f.seq, cancelRequestCtx, tx, tc.requestTimeout) }()
+				answers, cancelRequest := f.PublishTransaction(tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution, Timeout: tc.requestTimeout})
 
 				item := f.takeItem()
 				if tc.reactWith != nil {
@@ -1369,78 +1376,89 @@ func TestPublishTransactionSync_FreesNonceWithResult(t *testing.T) {
 	const queueTimeout = 5 * time.Second
 	var validReceipt = arbitrum_types.TxReceipt{}
 	var customError = errors.New("custom error")
-	bothModes := []arbitrum_types.TxWaitMode{arbitrum_types.NoReceiptAtBlockPersisted, arbitrum_types.ProvisionalReceiptAtExecution}
-	receiptMode := []arbitrum_types.TxWaitMode{arbitrum_types.ProvisionalReceiptAtExecution}
+	blockPersisted := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}
+	provisionalReceipt := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution}
 	for _, tc := range []struct {
 		name             string
-		modes            []arbitrum_types.TxWaitMode
+		requestParams    arbitrum_types.PublishTxnRequestParams
 		reactAt          time.Duration
 		reactWith        func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
 		assertPublishErr func(t *testing.T, err error, tx *types.Transaction)
 	}{
 		{
 			name:             "item returns",
-			modes:            []arbitrum_types.TxWaitMode{arbitrum_types.NoReceiptAtBlockPersisted},
+			requestParams:    blockPersisted,
 			reactWith:        returnWith(nil),
 			assertPublishErr: assertPublishError(nil),
 		},
 		{
 			name:             "item returns an error",
-			modes:            bothModes,
+			requestParams:    blockPersisted,
+			reactWith:        returnWith(customError),
+			assertPublishErr: assertPublishError(customError),
+		},
+		{
+			name:             "item returns an error",
+			requestParams:    provisionalReceipt,
 			reactWith:        returnWith(customError),
 			assertPublishErr: assertPublishError(customError),
 		},
 		{
 			name:             "item closes the channel without a result",
-			modes:            bothModes,
+			requestParams:    blockPersisted,
+			reactWith:        closeChannel(),
+			assertPublishErr: assertPublishError(sequencerInternalError),
+		},
+		{
+			name:             "item closes the channel without a result",
+			requestParams:    provisionalReceipt,
 			reactWith:        closeChannel(),
 			assertPublishErr: assertPublishError(sequencerInternalError),
 		},
 		{
 			name:             "item answers with a receipt",
-			modes:            receiptMode,
+			requestParams:    provisionalReceipt,
 			reactWith:        answerWith(submissionResult{Receipt: validReceipt}),
 			assertPublishErr: assertPublishError(nil),
 		},
 		{
 			name:             "item answers with an error",
-			modes:            receiptMode,
+			requestParams:    provisionalReceipt,
 			reactWith:        answerWith(submissionResult{Err: customError}),
 			assertPublishErr: assertPublishError(customError),
 		},
+		// The item's deadline passed long before, but the caller holds the nonce until its own
+		// abort deadline.
 		{
-			// The item's deadline passed long before, but the caller holds the nonce until its own
-			// abort deadline.
 			name:             "item times out, caller gives up at its abort deadline",
-			modes:            bothModes,
+			requestParams:    blockPersisted,
+			reactAt:          2*queueTimeout - time.Nanosecond,
+			reactWith:        passTime(time.Nanosecond),
+			assertPublishErr: assertPublishError(context.DeadlineExceeded),
+		},
+		{
+			name:             "item times out, caller gives up at its abort deadline",
+			requestParams:    provisionalReceipt,
 			reactAt:          2*queueTimeout - time.Nanosecond,
 			reactWith:        passTime(time.Nanosecond),
 			assertPublishErr: assertPublishError(context.DeadlineExceeded),
 		},
 	} {
-		for _, mode := range tc.modes {
-			t.Run(mode.String()+"/"+tc.name, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout))
-					tx, sender := f.newTx(t)
-					callerCtx, hangUp := context.WithCancel(context.Background())
-					defer hangUp()
-					answers := make(chan error, 1)
-					go func() {
-						_, err := f.seq.PublishTransaction(callerCtx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: mode})
-						answers <- err
-					}()
-					item := f.takeItem()
+		t.Run(tc.requestParams.WaitMode.String()+"/"+tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout))
+				tx, sender := f.newTx(t)
+				answers, hangUp := f.PublishTransaction(tx, tc.requestParams)
+				item := f.takeItem()
 
-					synctest.Sleep(tc.reactAt)
-					f.assertHeld(t, sender, tx, true)
-					tc.reactWith(hangUp, &item)
-					synctest.Wait()
-					f.assertHeld(t, sender, tx, false)
-					tc.assertPublishErr(t, f.callerReturned(t, answers), tx)
-				})
+				synctest.Sleep(tc.reactAt)
+				f.assertHeld(t, sender, tx, true)
+				tc.reactWith(hangUp, &item)
+				synctest.Wait()
+				f.assertHeld(t, sender, tx, false)
+				tc.assertPublishErr(t, f.callerReturned(t, answers), tx)
 			})
-		}
+		})
 	}
 }
 
@@ -1450,13 +1468,13 @@ func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
 	const queueTimeout = 5 * time.Second
 	const requestTimeout = 2 * time.Second
 	var validReceipt = arbitrum_types.TxReceipt{}
-	bothModes := []arbitrum_types.TxWaitMode{arbitrum_types.NoReceiptAtBlockPersisted, arbitrum_types.ProvisionalReceiptAtExecution}
-	receiptMode := []arbitrum_types.TxWaitMode{arbitrum_types.ProvisionalReceiptAtExecution}
+	blockPersisted := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}
+	provisionalReceipt := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution}
+	provisionalReceiptWithTimeout := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution, Timeout: requestTimeout}
 	for _, tc := range []struct {
-		name           string
-		modes          []arbitrum_types.TxWaitMode
-		requestTimeout time.Duration
-		reactAt        time.Duration
+		name          string
+		requestParams arbitrum_types.PublishTxnRequestParams
+		reactAt       time.Duration
 		// Nil when the request timeout ends the call.
 		reactWith         func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
 		assertPublishErr  func(t *testing.T, err error, tx *types.Transaction)
@@ -1465,7 +1483,15 @@ func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
 	}{
 		{
 			name:             "hang-up, item closes the channel",
-			modes:            bothModes,
+			requestParams:    blockPersisted,
+			reactAt:          time.Second,
+			reactWith:        cancelRequest(),
+			assertPublishErr: assertPublishError(context.Canceled),
+			end:              itemClosesChannel,
+		},
+		{
+			name:             "hang-up, item closes the channel",
+			requestParams:    provisionalReceipt,
 			reactAt:          time.Second,
 			reactWith:        cancelRequest(),
 			assertPublishErr: assertPublishError(context.Canceled),
@@ -1473,7 +1499,15 @@ func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
 		},
 		{
 			name:             "hang-up, item times out",
-			modes:            bothModes,
+			requestParams:    blockPersisted,
+			reactAt:          time.Second,
+			reactWith:        cancelRequest(),
+			assertPublishErr: assertPublishError(context.Canceled),
+			end:              itemTimesOut,
+		},
+		{
+			name:             "hang-up, item times out",
+			requestParams:    provisionalReceipt,
 			reactAt:          time.Second,
 			reactWith:        cancelRequest(),
 			assertPublishErr: assertPublishError(context.Canceled),
@@ -1481,7 +1515,7 @@ func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
 		},
 		{
 			name:              "hang-up, item answers, then closes the channel",
-			modes:             receiptMode,
+			requestParams:     provisionalReceipt,
 			reactAt:           time.Second,
 			reactWith:         cancelRequest(),
 			assertPublishErr:  assertPublishError(context.Canceled),
@@ -1490,7 +1524,7 @@ func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
 		},
 		{
 			name:              "hang-up, item answers, then times out",
-			modes:             receiptMode,
+			requestParams:     provisionalReceipt,
 			reactAt:           time.Second,
 			reactWith:         cancelRequest(),
 			assertPublishErr:  assertPublishError(context.Canceled),
@@ -1499,24 +1533,21 @@ func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
 		},
 		{
 			name:             "request timeout, item closes the channel",
-			modes:            receiptMode,
-			requestTimeout:   requestTimeout,
+			requestParams:    provisionalReceiptWithTimeout,
 			reactAt:          requestTimeout,
 			assertPublishErr: assertSyncTimeout,
 			end:              itemClosesChannel,
 		},
 		{
 			name:             "request timeout, item times out",
-			modes:            receiptMode,
-			requestTimeout:   requestTimeout,
+			requestParams:    provisionalReceiptWithTimeout,
 			reactAt:          requestTimeout,
 			assertPublishErr: assertSyncTimeout,
 			end:              itemTimesOut,
 		},
 		{
 			name:              "request timeout, item answers, then closes the channel",
-			modes:             receiptMode,
-			requestTimeout:    requestTimeout,
+			requestParams:     provisionalReceiptWithTimeout,
 			reactAt:           requestTimeout,
 			assertPublishErr:  assertSyncTimeout,
 			answerAfterReturn: true,
@@ -1524,46 +1555,37 @@ func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
 		},
 		{
 			name:              "request timeout, item answers, then times out",
-			modes:             receiptMode,
-			requestTimeout:    requestTimeout,
+			requestParams:     provisionalReceiptWithTimeout,
 			reactAt:           requestTimeout,
 			assertPublishErr:  assertSyncTimeout,
 			answerAfterReturn: true,
 			end:               itemTimesOut,
 		},
 	} {
-		for _, mode := range tc.modes {
-			t.Run(mode.String()+"/"+tc.name, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout))
-					tx, sender := f.newTx(t)
-					callerCtx, hangUp := context.WithCancel(context.Background())
-					defer hangUp()
-					submittedAt := time.Now()
-					answers := make(chan error, 1)
-					go func() {
-						_, err := f.seq.PublishTransaction(callerCtx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: mode, Timeout: tc.requestTimeout})
-						answers <- err
-					}()
-					item := f.takeItem()
+		t.Run(tc.requestParams.WaitMode.String()+"/"+tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout))
+				tx, sender := f.newTx(t)
+				submittedAt := time.Now()
+				answers, hangUp := f.PublishTransaction(tx, tc.requestParams)
+				item := f.takeItem()
 
-					synctest.Sleep(tc.reactAt)
-					if tc.reactWith != nil {
-						tc.reactWith(hangUp, &item)
-					}
+				synctest.Sleep(tc.reactAt)
+				if tc.reactWith != nil {
+					tc.reactWith(hangUp, &item)
+				}
+				synctest.Wait()
+				tc.assertPublishErr(t, f.callerReturned(t, answers), tx)
+				f.assertHeld(t, sender, tx, true)
+
+				if tc.answerAfterReturn {
+					item.answer(submissionResult{Receipt: validReceipt})
 					synctest.Wait()
-					tc.assertPublishErr(t, f.callerReturned(t, answers), tx)
 					f.assertHeld(t, sender, tx, true)
-
-					if tc.answerAfterReturn {
-						item.answer(submissionResult{Receipt: validReceipt})
-						synctest.Wait()
-						f.assertHeld(t, sender, tx, true)
-					}
-					f.endItem(t, &item, tc.end, submittedAt, sender)
-				})
+				}
+				f.endItem(t, &item, tc.end, submittedAt, sender)
 			})
-		}
+		})
 	}
 }
 
