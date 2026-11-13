@@ -109,6 +109,7 @@ pub struct PrecompileTest {
     l1_block_cache: Vec<(u64, u64)>,
     l2_block_hashes: Vec<(u64, B256)>,
     allow_debug_precompiles: bool,
+    self_destructed: Vec<Address>,
 }
 
 impl Default for PrecompileTest {
@@ -132,6 +133,7 @@ impl Default for PrecompileTest {
             l1_block_cache: Vec::new(),
             l2_block_hashes: Vec::new(),
             allow_debug_precompiles: false,
+            self_destructed: Vec::new(),
         }
     }
 }
@@ -213,6 +215,11 @@ impl PrecompileTest {
     }
     pub fn allow_debug_precompiles(mut self, allow: bool) -> Self {
         self.allow_debug_precompiles = allow;
+        self
+    }
+
+    pub fn self_destructed(mut self, address: Address) -> Self {
+        self.self_destructed.push(address);
         self
     }
 
@@ -311,6 +318,19 @@ impl PrecompileTest {
         ctx.block.timestamp = U256::from(self.block_timestamp);
         ctx.block.basefee = self.block_basefee;
         ctx.tx.caller = self.caller;
+        for address in self.self_destructed {
+            let journal = &mut ctx.journaled_state;
+            journal
+                .inner
+                .load_account(&mut journal.database, address)
+                .expect("load account");
+            journal
+                .inner
+                .state
+                .get_mut(&address)
+                .expect("account is loaded")
+                .mark_selfdestruct();
+        }
 
         let result = {
             let internals = EvmInternals::from_context(&mut ctx);
