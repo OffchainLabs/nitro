@@ -727,7 +727,13 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 
 // PublishTransaction forwards while on standby. Returning never withdraws the queued tx. A sync
 // submitter gets code 4 when params.Timeout ends; any submitter gets the bare deadline when the
-// queue drops the tx. The tx stays pending until its queued item returns.
+// queue drops the tx.
+//
+// With RejectNoopReplacements, the tx's (sender, nonce) stays held until the queued item sends its
+// final result. Once this call has returned, the item's deadline also frees it, so a caller still
+// waiting can hold it until its abort deadline, twice the queue timeout. An execution answer is
+// not final, because a failed tx can still be retried, so a corrected same-nonce tx is rejected
+// until the failed tx's block is written.
 func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
 	if forwarder := s.getForwarder(); forwarder != nil {
 		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
