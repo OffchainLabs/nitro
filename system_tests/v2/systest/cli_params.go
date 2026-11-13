@@ -49,14 +49,15 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 		matrixDBs:    fs.String("systest.matrix.db-engine", "", "comma-separated db engines, e.g. pebble,leveldb. Runs each test once per engine, in place of the test's own MatrixDBEngine list. A test that declares its engine with WithDBEngine still runs once, on that engine"),
 		matrixValidators: fs.String("systest.matrix.validator", "", "comma-separated validators, jit or arbitrator. Runs each test that validates once per validator, in place of the test's own MatrixValidatorKind list. "+
 			"A test that declares its validator with WithValidatorKind still runs once, on that validator, and a test that doesn't validate runs once"),
-		matrixExecClients: fs.String("systest.matrix.exec-client", "", "comma-separated execution clients, geth or reth. Runs each test once per client, with its follower on that client. "+
+		matrixExecClients: fs.String("systest.matrix.exec-client", "", "comma-separated execution clients, geth or reth. Runs each test once per client, with its first follower on that client. "+
 			"reth needs -systest.follower-exec, and defaults to reth alone when that flag is set. A test that arb-reth can't follow skips its reth run"),
 
-		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Runs each test with its follower's execution on arb-reth and per-block parity checks, in a run whose name ends in /reth. "+
-			"A ParentChainOnly follower doesn't read the feed, so its blocks are checked only by WaitForFollowersSync and, up to the last posted batch, after the test. "+
+		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Runs each test with its first follower's execution on arb-reth and per-block parity checks, in a run whose name ends in /reth. "+
+			"Any other follower runs on in-process geth. "+
+			"A ParentChainOnly first follower doesn't read the feed, so its blocks are checked only by WaitForFollowersSync and, up to the last posted batch, after the test. "+
 			"A test with no follower gains a follower on arb-reth, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. A test skips when it "+
-			"declares more than one follower or a follower with any role but Config, ExecutionClientOnly, and ParentChainOnly, or opts out with WithoutExternalFollower. -systest.dry-run shows the reason. "+
-			"arb-reth reads no Exec setting, so a follower Config hook that changes Exec fails the build unless the test has WithoutExternalFollower. "+
+			"declares a follower with any role but Config, ExecutionClientOnly, and ParentChainOnly, or opts out with WithoutExternalFollower. -systest.dry-run shows the reason. "+
+			"arb-reth reads no Exec setting, so a Config hook that changes the first follower's Exec fails the build unless the test has WithoutExternalFollower. "+
 			fmt.Sprintf("A reth run that sets no ArbOS version runs at %d, the newest arb-reth supports, and a reth run that starts at a later version, or declares UpgradesArbOS to one, skips", arbRethMaxArbOS)),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
@@ -237,9 +238,9 @@ func nodesColumn(it scheduledTest) string {
 		seqRoles = append(seqRoles, "parent-chain-faults")
 	}
 	nodes = append(nodes, "seq"+roleSuffix(seqRoles))
-	for _, fp := range followersFor(it.overrides) {
+	for i, fp := range followersFor(it.overrides) {
 		var roles []string
-		if it.Spec.FollowerExec != "" {
+		if isExternalFollower(it.Spec, i) {
 			roles = append(roles, "external")
 		} else {
 			roles = validationRoles(fp.spec)

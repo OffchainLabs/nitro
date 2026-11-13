@@ -64,7 +64,8 @@ func TestFollowerExecEligibility(t *testing.T) {
 		{"parent-chain-only follower", func(b *builder) { WithFollower(ParentChainOnly())(b) }, ""},
 		{"execution-client-only follower", func(b *builder) { WithL1()(b); WithFollower(ExecutionClientOnly())(b) }, ""},
 		{"filtering follower", func(b *builder) { WithL1()(b); WithFollower(AddressFilter())(b) }, "a follower has a role arb-reth can't serve"},
-		{"two followers", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower()(b) }, "arb-reth follows only a test with one follower"},
+		{"two followers", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower()(b) }, ""},
+		{"second follower sequencing", func(b *builder) { WithL1()(b); WithFollower()(b); WithFollower(Sequences())(b) }, "a follower has a role arb-reth can't serve"},
 		{"sequencer coordinator", func(b *builder) { WithL1()(b); WithSeqCoordinator(NewRedis())(b) }, "the test needs an in-process follower"},
 		{"without external follower", func(b *builder) { WithL1()(b); WithFollower()(b); WithoutExternalFollower()(b) }, "the test needs an in-process follower"},
 		{"L3", func(b *builder) { WithL1()(b); WithL3()(b) }, ""},
@@ -80,6 +81,27 @@ func TestFollowerExecEligibility(t *testing.T) {
 				t.Fatalf("reason = %q, want %q", reason, c.wantReason)
 			}
 		})
+	}
+}
+
+func TestExternalFollowerReadsFeed(t *testing.T) {
+	reth := Spec{FollowerExec: "arb-reth"}
+	parentChainOnly := nodeSpec{parentChainOnly: true}
+	cases := []struct {
+		name      string
+		spec      Spec
+		followers []nodeSpec
+		want      bool
+	}{
+		{"geth", Spec{}, []nodeSpec{{}}, false},
+		{"one follower", reth, []nodeSpec{{}}, true},
+		{"parent-chain-only first follower", reth, []nodeSpec{parentChainOnly, {}}, false},
+		{"parent-chain-only second follower", reth, []nodeSpec{{}, parentChainOnly}, true},
+	}
+	for _, c := range cases {
+		if got := externalFollowerReadsFeed(c.spec, c.followers); got != c.want {
+			t.Errorf("%s: externalFollowerReadsFeed = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

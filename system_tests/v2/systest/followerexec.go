@@ -513,8 +513,6 @@ func (b *builder) followerExecEligible() string {
 	switch {
 	case b.skipExternalFollower:
 		return "the test needs an in-process follower"
-	case len(b.followers) > 1:
-		return "arb-reth follows only a test with one follower"
 	case slices.ContainsFunc(b.followers, nodeSpec.needsInProcessExec):
 		return "a follower has a role arb-reth can't serve"
 	}
@@ -528,8 +526,14 @@ func (s nodeSpec) needsInProcessExec() bool {
 	return s.customized()
 }
 
+// isExternalFollower reports whether follower `i` runs on arb-reth. The test binary shares one
+// arb-reth process, so only the first follower does, and the others run on in-process geth.
+func isExternalFollower(spec Spec, i int) bool {
+	return spec.FollowerExec != "" && i == 0
+}
+
 func externalFollowerReadsFeed(spec Spec, followers []nodeSpec) bool {
-	return spec.FollowerExec != "" && !anyParentChainOnly(followers)
+	return spec.FollowerExec != "" && (len(followers) == 0 || !followers[0].parentChainOnly)
 }
 
 func anyParentChainOnly(followers []nodeSpec) bool {
