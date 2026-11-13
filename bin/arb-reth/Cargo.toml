@@ -21,6 +21,7 @@ arb-node = { workspace = true }
 arbos = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 eyre = { workspace = true }
+metrics-process = { workspace = true }
 reth = { workspace = true }
 reth-chainspec = { workspace = true }
 reth-cli = { workspace = true }
