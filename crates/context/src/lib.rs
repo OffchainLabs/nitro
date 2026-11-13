@@ -479,6 +479,24 @@ mod tests {
     }
 
     #[test]
+    fn recent_wasms_hit_marks_the_program_most_recently_used() {
+        let block = BlockCtx::default();
+        let (a, b, c) = (
+            B256::repeat_byte(0xa),
+            B256::repeat_byte(0xb),
+            B256::repeat_byte(0xc),
+        );
+        block.recent_wasms(2).put(a, ());
+        block.recent_wasms(2).put(b, ());
+
+        // The hit on `a` leaves `b` the least recently used, so `c` evicts `b`.
+        assert!(block.recent_wasms(2).put(a, ()).is_some());
+        block.recent_wasms(2).put(c, ());
+        assert!(block.recent_wasms(2).put(a, ()).is_some());
+        assert!(block.recent_wasms(2).put(b, ()).is_none());
+    }
+
+    #[test]
     fn recent_wasms_zero_size_keeps_one_entry() {
         let block = BlockCtx::default();
         let (a, b) = (B256::repeat_byte(0xa), B256::repeat_byte(0xb));
