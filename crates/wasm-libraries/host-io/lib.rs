@@ -26,6 +26,8 @@ unsafe extern "C" {
     pub fn wavm_read_inbox_message(msg_num: u64, ptr: *mut u8, offset: usize) -> usize;
     pub fn wavm_read_delayed_inbox_message(seq_num: u64, ptr: *mut u8, offset: usize) -> usize;
     pub fn wavm_validate_certificate(ptr: *const u8, preimage_type: u8) -> u8;
+    pub fn wavm_halt_and_set_finished();
+    pub fn wavm_halt_and_set_yielded();
 }
 
 #[repr(C, align(256))]
@@ -114,6 +116,18 @@ pub unsafe extern "C" fn wavmio__getMelConfigAddress(out_ptr: GuestPtr) {
         wavm_get_mel_config_address(our_ptr);
     }
     StaticMem.write_slice(out_ptr, &our_buf[..32]);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wavmio__haltAndSetFinished() -> ! {
+    unsafe { wavm_halt_and_set_finished() }
+    unreachable!("the machine halted")
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wavmio__haltAndSetYielded() -> ! {
+    unsafe { wavm_halt_and_set_yielded() }
+    unreachable!("the machine halted")
 }
 
 /// Reads an inbox message

@@ -1688,6 +1688,7 @@ dependencies = [
  "arb-da",
  "arb-evm",
  "arb-inbox",
+ "arb-mel-chain-storage",
  "arb-os",
  "arb-os-types",
  "arb-primitives",

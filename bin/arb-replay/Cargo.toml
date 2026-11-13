@@ -32,6 +32,7 @@ arb-wavmio = { workspace = true }
 arbos = { workspace = true }
 arbos-types = { workspace = true }
 cfg-if = { workspace = true }
+mel-chain-storage = { workspace = true }
 reth-chainspec = { workspace = true }
 reth-primitives-traits = { workspace = true }
 reth-evm = { workspace = true }
@@ -58,6 +59,7 @@ arb-test-utils = { workspace = true }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
 eyre = { workspace = true }
 arbutil = { workspace = true }
+mel-chain-storage = { workspace = true, features = ["test-utils"] }
 prover = { workspace = true }
 validation = { workspace = true }
 wasmer = { workspace = true, features = ["sys", "cranelift"] }

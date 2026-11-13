@@ -219,6 +219,22 @@ impl InboxFixture {
     }
 }
 
+/// A replay's oracle at a block whose Bridge holds `batch_count` batches, and its hash.
+pub fn record_batch_count(batch_count: u64) -> (Preimages, B256) {
+    let fixture = bridge_with_accs(&[], &vec![word(1); batch_count as usize]);
+    let mut preimages = Preimages::new();
+    let block_hash = record_header_preimage(&mut preimages, &header_at(42, fixture.state_root()));
+    record_proof_node_preimages(
+        &mut preimages,
+        &fixture.eip1186_response(MEL_CONFIG, &[slot(MEL_CONFIG_BRIDGE_SLOT)]),
+    );
+    record_proof_node_preimages(
+        &mut preimages,
+        &fixture.eip1186_response(BRIDGE, &AccumulatorRequest::default().slots()),
+    );
+    (preimages, block_hash)
+}
+
 fn record_keccak_preimage(preimages: &mut Preimages, value: Vec<u8>) {
     record_preimage(preimages, PreimageType::Keccak256, keccak256(&value), value);
 }
