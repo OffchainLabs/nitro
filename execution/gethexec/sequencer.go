@@ -357,6 +357,9 @@ func (o orderingStrategy) String() string {
 type submissionResult struct {
 	Receipt arbitrum_types.TxReceipt
 	Err     error
+	// Set only on the result sent right before the channel closes. An execution answer is not
+	// final: the tx can still be retried after it.
+	final bool
 }
 
 type txQueueItem struct {
@@ -454,7 +457,7 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	} else if errors.Is(err, context.Canceled) {
 		txDroppedCanceledCounter.Inc(1)
 	}
-	i.send(submissionResult{Err: err})
+	i.send(submissionResult{Err: err, final: true})
 	close(i.resultChan)
 }
 
@@ -748,11 +751,11 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 		cancelQueueItem()
 	}
 	resultChan := make(chan submissionResult, 2)
-	itemReturned := false
+	hasFinalResult := false
 	// Registered right after admission so a panic below still frees the nonce.
 	defer func() {
 		// Freed before the caller gets the result, so a resubmission right after it is admitted.
-		if itemReturned {
+		if hasFinalResult {
 			endQueueItem()
 			return
 		}
@@ -762,7 +765,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
 	if err != nil {
 		// The tx was not queued, so this error is its final result.
-		itemReturned = true
+		hasFinalResult = true
 		return nil, err
 	}
 	if params.WaitMode == arbitrum_types.NoReceiptAtAdmission {
@@ -778,8 +781,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 
 	select {
 	case res, ok := <-resultChan:
-		// ProvisionalReceiptAtExecution answers at execution, while its item can still be live.
-		itemReturned = !ok || !params.WaitMode.ReturnsReceipt()
+		hasFinalResult = !ok || res.final
 		if !ok {
 			log.Error("transaction's result channel closed without an answer", "txHash", tx.Hash())
 			return nil, sequencerInternalError
