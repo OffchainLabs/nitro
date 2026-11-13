@@ -120,6 +120,11 @@ done = "%bdone!%b\n" $(color_pink) $(color_reset)
 replay_wasm=$(output_latest)/replay.wasm
 # nitro-reth's MEL replay: arb-replay built with `mel`.
 mel_replay_wasm=$(output_root)/machines/mel/replay.wasm
+# nitro-reth's replay in a machine directory of its own: jit takes the guest and the
+# library modules it links from one directory, so the libraries are linked in beside it.
+reth_replay_wasm=$(output_root)/machines/reth/replay.wasm
+reth_machine_libs=$(patsubst %, $(output_root)/machines/reth/%.wasm, forward wasi_stub host_io soft-float arbcompress arbcrypto user_host program_exec)
+reth_proof_machine=$(output_root)/machines/reth/machine.v2.wavm.br
 
 arb_brotli_files = $(wildcard crates/brotli/src/*.* crates/brotli/src/*/*.* crates/brotli/*.toml crates/brotli/*.rs) .make/cbrotli-lib .make/cbrotli-wasm
 
@@ -310,6 +315,9 @@ build-wasm-bin: $(replay_wasm)
 
 .PHONY: build-mel-machine ## Build nitro-reth's MEL replay wasm and its libraries.
 build-mel-machine: $(mel_replay_wasm) $(arbitrator_wasm_libs)
+
+.PHONY: build-reth-machine ## Build nitro-reth's replay wasm into a machine directory the arbitrator and jit run.
+build-reth-machine: $(reth_replay_wasm) $(reth_machine_libs) $(reth_proof_machine)
 
 .PHONY: download-published-machine ## Download the newest consensus machine the Dockerfile ships, for systest's WithPublishedMachine.
 download-published-machine:
@@ -545,6 +553,22 @@ $(mel_replay_wasm): $(DEP_PREDICATE) $(wildcard bin/arb-replay/Cargo.toml bin/ar
 	cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
 	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@
 	./scripts/remove_reference_types.sh $@
+
+$(reth_replay_wasm): $(DEP_PREDICATE) FORCE
+	mkdir -p `dirname $@`
+	cargo build -p arb-replay --release --target wasm32-wasip1
+	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@.new
+	./scripts/remove_reference_types.sh $@.new
+	rm -f $@.new.wat
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+
+$(output_root)/machines/reth/%.wasm: $(output_latest)/%.wasm
+	mkdir -p `dirname $@`
+	ln -sf ../latest/$(notdir $@) $@
+
+$(reth_proof_machine): $(DEP_PREDICATE) $(prover_bin) $(reth_replay_wasm) $(reth_machine_libs)
+	$(prover_bin) $(reth_replay_wasm) --generate-binaries $(dir $@) \
+	$(patsubst %,-l %, $(reth_machine_libs))
 
 $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
 	mkdir -p `dirname $(prover_bin)`

@@ -30,6 +30,9 @@ fn main() {
             replay_and_report();
         }
     }
+    // jit counts only a `proc_exit(0)` as success
+    #[cfg(target_family = "wasm")]
+    std::process::exit(0);
 }
 
 /// Reads the two parent-chain inputs MEL extraction runs up to, and echoes them
