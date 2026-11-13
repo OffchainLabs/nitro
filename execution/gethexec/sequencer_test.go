@@ -1041,8 +1041,9 @@ func (b *SequencerConfigBuilder) Build() SequencerConfig {
 }
 
 type SeqTest struct {
-	engine *ExecutionEngine
-	seq    *Sequencer
+	engine     *ExecutionEngine
+	seq        *Sequencer
+	takenItems []txQueueItem
 }
 
 func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
@@ -1057,7 +1058,27 @@ func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
 		engine: engine,
 		seq:    seq,
 	}
+	// Runs even after a failed assertion, so every waiter goroutine exits inside the synctest bubble
+	// instead of leaving it deadlocked.
+	t.Cleanup(f.returnLiveItems)
 	return f
+}
+
+// takeItem takes the next queued item; cleanup returns it if the test does not.
+func (f *SeqTest) takeItem() txQueueItem {
+	item := <-f.seq.txQueue
+	f.takenItems = append(f.takenItems, item)
+	return item
+}
+
+func (f *SeqTest) returnLiveItems() {
+	for len(f.seq.txQueue) > 0 {
+		f.takenItems = append(f.takenItems, <-f.seq.txQueue)
+	}
+	for _, item := range f.takenItems {
+		item.returnResult(nil)
+	}
+	synctest.Wait()
 }
 
 // newTx signs with a fresh key so each tx has its own sender and passes the nonce admission check.
@@ -1108,6 +1129,8 @@ func cancelRequest() func(cancelRequestCtx context.CancelFunc, item *txQueueItem
 
 func closeChannel() func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
 	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+		// Marked returned so cleanup does not close the channel again.
+		item.returnedResult.Store(true)
 		close(item.resultChan)
 	}
 }
@@ -1232,10 +1255,7 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 				defer cancelRequest()
 				go func() { answers <- publishForReceipt(f.seq, cancelRequestCtx, tx, tc.requestTimeout) }()
 
-				item, ok := <-f.seq.txQueue
-				if !ok {
-					t.Fatalf("expected channel to be open, got closed instead")
-				}
+				item := f.takeItem()
 				if tc.reactWith != nil {
 					synctest.Sleep(tc.reactAt) // ensures all go routines have reacted to time changes
 					tc.assertQueueItemErrBeforeReaction(t, item.ctx.Err())
@@ -1251,8 +1271,6 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 
 				err := <-answers
 				tc.assertPublishErr(t, err, tx)
-				// Lets the nonce release, which waits for the item to return or expire, finish in the bubble.
-				time.Sleep(tc.queueTimeout + tc.elAdvantage)
 			})
 		})
 	}
@@ -1296,7 +1314,7 @@ func TestPublishTransactionHoldsNonceWhileItemIsLive(t *testing.T) {
 						_, err := f.seq.PublishTransaction(callerCtx, tx, params)
 						answers <- err
 					}()
-					item := <-f.seq.txQueue
+					item := f.takeItem()
 					if mode.ReturnsReceipt() {
 						item.answer(submissionResult{Receipt: arbitrum_types.TxReceipt{}})
 					}
@@ -1316,8 +1334,6 @@ func TestPublishTransactionHoldsNonceWhileItemIsLive(t *testing.T) {
 						assertHeld(t, false)
 					}
 					_ = <-answers // any answer: the hold is what this test checks
-					// Lets the nonce releases, which may still wait for their items' deadlines, finish in the bubble.
-					time.Sleep(2 * queueTimeout)
 				})
 			})
 		}
@@ -1334,13 +1350,9 @@ func TestPublishTransaction_NoReceiptAtAdmission(t *testing.T) {
 		// on error it would timeout immediately under fake time because it's a synctest
 
 		require.NoError(t, err)
-		item, ok := <-f.seq.txQueue
-		if !ok {
-			t.Fatalf("expected channel to be open, got closed instead")
-		}
-		require.NotNil(t, item)
+		item := f.takeItem()
+		require.Equal(t, tx.Hash(), item.tx.Hash())
 		require.NoError(t, item.ctx.Err()) // queue item is still alive despite PublishTransaction exit
-		time.Sleep(6 * time.Second)        // past the item deadline, so the nonce release finishes in the bubble
 	})
 }
 
@@ -1361,8 +1373,7 @@ func TestPublishTransaction_NoReceiptAtAdmission_QueueFull(t *testing.T) {
 
 		require.EqualError(t, err, ErrQueueFull.Error())
 		require.Len(t, f.seq.txQueue, 1)
-		require.Equal(t, tx1.Hash(), (<-f.seq.txQueue).tx.Hash())
-		time.Sleep(6 * time.Second) // past the item deadline, so the nonce release finishes in the bubble
+		require.Equal(t, tx1.Hash(), f.takeItem().tx.Hash())
 	})
 }
 
