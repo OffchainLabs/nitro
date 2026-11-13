@@ -743,27 +743,28 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	queueTimeout := config.QueueTimeout
 	// Must not derive from parentCtx: the item outlives this call and ends at its own deadline.
 	queueItemCtx, cancelQueueItem := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage)
-
-	resultChan := make(chan submissionResult, 2)
-	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
-	if err != nil {
+	endQueueItem := func() {
 		releaseNonce()
 		cancelQueueItem()
-		return nil, err
 	}
+	resultChan := make(chan submissionResult, 2)
 	itemReturned := false
+	// Registered right after admission so a panic below still frees the nonce.
 	defer func() {
 		// Freed before the caller gets the result, so a resubmission right after it is admitted.
 		if itemReturned {
-			releaseNonce()
-			cancelQueueItem()
+			endQueueItem()
 			return
 		}
-		go waitForQueueItem(queueItemCtx, resultChan, func() {
-			releaseNonce()
-			cancelQueueItem()
-		})
+		go waitForQueueItem(queueItemCtx, resultChan, endQueueItem)
 	}()
+
+	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
+	if err != nil {
+		// The tx was not queued, so this error is its final result.
+		itemReturned = true
+		return nil, err
+	}
 	if params.WaitMode == arbitrum_types.NoReceiptAtAdmission {
 		return nil, nil
 	}
@@ -924,6 +925,7 @@ func (s *Sequencer) nextBlockSigner(latestHeader *types.Header) types.Signer {
 	return types.MakeSigner(s.execEngine.bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
 }
 
+// An error means the item was not queued.
 func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- submissionResult, isExpressLaneController bool) error {
 	config := s.config()
 	// Only try to acquire Rlock and check for hard threshold if l1reader is not nil
