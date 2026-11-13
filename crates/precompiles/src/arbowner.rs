@@ -6,7 +6,7 @@ use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
 use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::{SolEvent, SolInterface};
 use arb_chainspec::arbos_version::{
-    ARBOS_VERSION_59, ARBOS_VERSION_60, ARBOS_VERSION_MULTI_CONSTRAINT_FIX,
+    ARBOS_VERSION_59, ARBOS_VERSION_60, ARBOS_VERSION_70, ARBOS_VERSION_MULTI_CONSTRAINT_FIX,
 };
 use arb_context::ArbPrecompileCtx;
 use arb_storage::{
@@ -413,13 +413,45 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecomp
             }
             handle_set_calldata_price_increase(&mut input, &mut gas_used, ctx)
         }
-        // ArbOS 70 methods. nitro-reth supports up to ArbOS 61, so the version
+        // ArbOS 70 method. nitro-reth supports up to ArbOS 61, so the version
         // gate can never pass and the call always reverts as "method not active".
-        Calls::setCalldataPriceIncrease7976And7981(_)
-        | Calls::addWasmActivator(_)
+        Calls::setCalldataPriceIncrease7976And7981(_) => burn_all_revert(gas_limit),
+        // An inactive owner method charges no gas in Go, so these gates must flow through the
+        // owner result mapping below instead of returning early.
+        Calls::addWasmActivator(_)
         | Calls::removeWasmActivator(_)
         | Calls::addWasmDeactivator(_)
-        | Calls::removeWasmDeactivator(_) => burn_all_revert(gas_limit),
+        | Calls::removeWasmDeactivator(_)
+            if ctx.block.arbos_version < ARBOS_VERSION_70 =>
+        {
+            burn_all_revert(gas_limit)
+        }
+        Calls::addWasmActivator(_) => handle_add_to_set(
+            &mut input,
+            &mut gas_used,
+            AddressSetKind::WasmActivators,
+            ctx,
+        ),
+        Calls::removeWasmActivator(_) => handle_remove_from_set(
+            &mut input,
+            &mut gas_used,
+            AddressSetKind::WasmActivators,
+            None,
+            ctx,
+        ),
+        Calls::addWasmDeactivator(_) => handle_add_to_set(
+            &mut input,
+            &mut gas_used,
+            AddressSetKind::WasmDeactivators,
+            ctx,
+        ),
+        Calls::removeWasmDeactivator(_) => handle_remove_from_set(
+            &mut input,
+            &mut gas_used,
+            AddressSetKind::WasmDeactivators,
+            None,
+            ctx,
+        ),
         Calls::setCollectTips(_) => {
             if let Some(method_not_active_revert) =
                 check_method_version(ctx, gas_limit, ARBOS_VERSION_60, 0)
@@ -543,6 +575,7 @@ fn handler(mut input: PrecompileInput<'_>, ctx: &ArbPrecompileCtx) -> ArbPrecomp
                 Ok(PrecompileOutput::new(0, output.bytes, 0))
             }
         }
+        Err(err @ ArbPrecompileError::Fatal(_)) => return Err(err),
         Err(_) => Ok(PrecompileOutput::revert(0, Default::default(), 0)),
     };
     // Over-budget reverts billing zero gas, not out-of-gas burning the forwarded amount.
@@ -593,6 +626,8 @@ enum AddressSetKind {
     ChainOwners,
     NativeTokenOwners,
     TransactionFilterers,
+    WasmActivators,
+    WasmDeactivators,
 }
 
 #[derive(Clone, Copy)]
@@ -612,6 +647,8 @@ where
         AddressSetKind::ChainOwners => &state.chain_owners,
         AddressSetKind::NativeTokenOwners => &state.native_token_owners,
         AddressSetKind::TransactionFilterers => &state.transaction_filterers,
+        AddressSetKind::WasmActivators => &state.programs.activators,
+        AddressSetKind::WasmDeactivators => &state.programs.deactivators,
     }
 }
 
@@ -1870,6 +1907,46 @@ fn handle_add_to_set_with_feature_check(
         gas_used,
         4 * STORAGE_READ_GAS + 2 * STORAGE_WRITE_GAS + write_cost(addr.is_zero()),
     );
+    Ok(PrecompileOutput::new(
+        (*gas_used).min(gas_limit),
+        Vec::new().into(),
+        0,
+    ))
+}
+
+fn handle_add_to_set(
+    input: &mut PrecompileInput<'_>,
+    gas_used: &mut u64,
+    set_kind: AddressSetKind,
+    ctx: &ArbPrecompileCtx,
+) -> ArbPrecompileResult {
+    let data = input.data;
+    if data.len() < 36 {
+        return burn_all_revert(input.gas);
+    }
+    let gas_limit = input.gas;
+    let address = Address::from_slice(&data[16..36]);
+    load_arbos(input)?;
+
+    let internals = input.internals_mut();
+    let arb_state = ctx
+        .block
+        .arbos_state(internals)
+        .map_err(ArbPrecompileError::fatal)?;
+    let set = address_set(arb_state, set_kind);
+    let present = set
+        .is_member(internals, address)
+        .map_err(ArbPrecompileError::fatal)?;
+    charge_precompile_gas(gas_used, STORAGE_READ_GAS);
+    if !present {
+        set.add(internals, address)
+            .map_err(ArbPrecompileError::fatal)?;
+        charge_precompile_gas(
+            gas_used,
+            2 * STORAGE_READ_GAS + 2 * STORAGE_WRITE_GAS + write_cost(address.is_zero()),
+        );
+    }
+
     Ok(PrecompileOutput::new(
         (*gas_used).min(gas_limit),
         Vec::new().into(),

@@ -3,18 +3,33 @@
 mod common;
 
 use alloy_evm::precompiles::DynPrecompile;
-use alloy_primitives::{B256, U256, address};
-use arb_chainspec::arbos_version::{ARBOS_VERSION_30, ARBOS_VERSION_32};
+use alloy_primitives::{Address, B256, Bytes, U256, address, keccak256};
+use arb_chainspec::arbos_version::{
+    ARBOS_VERSION_30, ARBOS_VERSION_32, ARBOS_VERSION_61, ARBOS_VERSION_70,
+};
 use arb_precompiles::create_arbwasm_precompile;
 use arb_storage::{
     ARBOS_STATE_ADDRESS,
     layout::{
-        PROGRAMS_SUBSPACE, ROOT_STORAGE_KEY, derive_subspace_key, map_slot, map_slot_b256,
-        programs::{PARAMS_KEY, PROGRAM_DATA_KEY},
+        CHAIN_OWNER_SUBSPACE, PROGRAMS_SUBSPACE, ROOT_STORAGE_KEY, VERSION_OFFSET,
+        derive_subspace_key, map_slot, map_slot_b256,
+        programs::{
+            ACTIVATORS_KEY, DEACTIVATORS_KEY, MODULE_HASHES_KEY, PARAMS_KEY, PROGRAM_DATA_KEY,
+        },
+        root_slot,
     },
 };
-use common::{PrecompileTest, calldata, decode_u256, decode_word, word_address};
-use revm::state::AccountInfo;
+use common::{
+    PrecompileRun, PrecompileTest, calldata, decode_u256, decode_word, word_address, word_u64,
+};
+use revm::{bytecode::Bytecode, state::AccountInfo};
+
+const ACTIVATOR: Address = Address::with_last_byte(0xa1);
+const DEACTIVATOR: Address = Address::with_last_byte(0xd1);
+const CHAIN_OWNER: Address = Address::with_last_byte(0xaa);
+const STRANGER: Address = Address::with_last_byte(0xbb);
+const PROGRAM: Address = Address::with_last_byte(0xc0);
+const GAS_LIMIT: u64 = 10_000_000;
 
 fn arbwasm(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
     create_arbwasm_precompile(ctx)
@@ -817,4 +832,354 @@ fn keepalive_inner_call_value_passes_at_arbos_v50() {
         }
         panic!("unexpected revert at v50: selector {:02x?}", sel);
     }
+}
+
+fn programs_key() -> B256 {
+    derive_subspace_key(ROOT_STORAGE_KEY, PROGRAMS_SUBSPACE)
+}
+
+fn module_hash_slot(codehash: B256) -> U256 {
+    let module_hashes = derive_subspace_key(programs_key().as_slice(), MODULE_HASHES_KEY);
+    map_slot_b256(module_hashes.as_slice(), &codehash)
+}
+
+fn member_slot(set_key: B256, member: Address) -> U256 {
+    let by_address = derive_subspace_key(set_key.as_slice(), &[0]);
+    map_slot_b256(by_address.as_slice(), &member.into_word())
+}
+
+fn with_member(test: PrecompileTest, set_key: B256, member: Address) -> PrecompileTest {
+    test.storage(
+        ARBOS_STATE_ADDRESS,
+        map_slot(set_key.as_slice(), 0),
+        U256::from(1),
+    )
+    .storage(
+        ARBOS_STATE_ADDRESS,
+        map_slot(set_key.as_slice(), 1),
+        U256::from_be_bytes(member.into_word().0),
+    )
+    .storage(
+        ARBOS_STATE_ADDRESS,
+        member_slot(set_key, member),
+        U256::from(1),
+    )
+}
+
+fn activators_key() -> B256 {
+    derive_subspace_key(programs_key().as_slice(), ACTIVATORS_KEY)
+}
+
+fn deactivators_key() -> B256 {
+    derive_subspace_key(programs_key().as_slice(), DEACTIVATORS_KEY)
+}
+
+// The precompile sees the given ArbOS version, but the stored version stays at 61 because
+// nitro-reth can't open ArbOS state above its supported version.
+fn with_permissions(arbos_version: u64, caller: Address) -> PrecompileTest {
+    let test = test_with(default_params(), arbos_version)
+        .storage(
+            ARBOS_STATE_ADDRESS,
+            root_slot(VERSION_OFFSET),
+            U256::from(ARBOS_VERSION_61),
+        )
+        .caller(caller)
+        .gas(GAS_LIMIT);
+    let test = with_member(test, activators_key(), ACTIVATOR);
+    let test = with_member(test, deactivators_key(), DEACTIVATOR);
+    let chain_owners = derive_subspace_key(ROOT_STORAGE_KEY, CHAIN_OWNER_SUBSPACE);
+    test.storage(
+        ARBOS_STATE_ADDRESS,
+        member_slot(chain_owners, CHAIN_OWNER),
+        U256::from(1),
+    )
+}
+
+fn at_arbos_70(caller: Address) -> PrecompileTest {
+    with_permissions(ARBOS_VERSION_70, caller)
+}
+
+fn with_program_code(test: PrecompileTest) -> (PrecompileTest, B256) {
+    let code = Bytes::from_static(&[0xef, 0xf0, 0x00, 0x00]);
+    let codehash = keccak256(&code);
+    let test = test.account(
+        PROGRAM,
+        AccountInfo {
+            code_hash: codehash,
+            code: Some(Bytecode::new_raw(code)),
+            ..Default::default()
+        },
+    );
+    (test, codehash)
+}
+
+fn error_selector(signature: &str) -> [u8; 4] {
+    keccak256(signature.as_bytes())[..4]
+        .try_into()
+        .expect("four bytes")
+}
+
+fn reverted_with(run: &PrecompileRun, signature: &str) -> bool {
+    let out = run.assert_ok();
+    out.is_revert() && out.bytes.len() >= 4 && out.bytes[..4] == error_selector(signature)
+}
+
+fn reverted_burning_all_gas(run: &PrecompileRun) -> bool {
+    run.assert_ok().is_revert() && run.gas_used() == GAS_LIMIT
+}
+
+#[test]
+fn activation_of_a_new_program_requires_an_activator() {
+    let (test, _) = with_program_code(at_arbos_70(STRANGER));
+    let run = test.call(
+        arbwasm,
+        &calldata("activateProgram(address)", &[word_address(PROGRAM)]),
+    );
+
+    assert!(reverted_with(
+        &run,
+        "ProgramActivationNotPermitted(address)"
+    ));
+    // The arguments cost 3, opening the precompile 800, the code hash 2600, the params 100, the
+    // program 800, the activators 800 and the two word error 6.
+    assert_eq!(run.gas_used(), 5_109);
+}
+
+#[test]
+fn activator_passes_the_activation_permission_check() {
+    let (test, _) = with_program_code(at_arbos_70(ACTIVATOR));
+    let run = test.call(
+        arbwasm,
+        &calldata("activateProgram(address)", &[word_address(PROGRAM)]),
+    );
+
+    assert!(!reverted_with(
+        &run,
+        "ProgramActivationNotPermitted(address)"
+    ));
+}
+
+#[test]
+fn anyone_may_reactivate_a_live_program() {
+    let now = 1_700_000_000;
+    let (test, codehash) = with_program_code(at_arbos_70(STRANGER).block_timestamp(now));
+    let test = test.storage(
+        ARBOS_STATE_ADDRESS,
+        program_data_slot(codehash),
+        pack_program(default_params().version, 3, hours_since_start(now)),
+    );
+    let run = test.call(
+        arbwasm,
+        &calldata("activateProgram(address)", &[word_address(PROGRAM)]),
+    );
+
+    assert!(reverted_with(&run, "ProgramUpToDate()"));
+}
+
+#[test]
+fn anyone_may_reactivate_a_live_program_on_an_outdated_version() {
+    let now = 1_700_000_000;
+    let (test, codehash) = with_program_code(at_arbos_70(STRANGER).block_timestamp(now));
+    let test = test.storage(
+        ARBOS_STATE_ADDRESS,
+        program_data_slot(codehash),
+        pack_program(default_params().version - 1, 3, hours_since_start(now)),
+    );
+    let run = test.call(
+        arbwasm,
+        &calldata("activateProgram(address)", &[word_address(PROGRAM)]),
+    );
+
+    let output = run.assert_ok();
+    assert!(output.is_revert() && output.bytes.is_empty());
+    assert_eq!(run.gas_used(), 1_665_171);
+}
+
+#[test]
+fn reactivating_an_expired_program_requires_an_activator() {
+    let now = 1_700_000_000;
+    for activated_at in [0, hours_since_start(now) - 24 * 366] {
+        let (test, codehash) = with_program_code(at_arbos_70(STRANGER).block_timestamp(now));
+        let test = test.storage(
+            ARBOS_STATE_ADDRESS,
+            program_data_slot(codehash),
+            pack_program(default_params().version, 3, activated_at),
+        );
+        let run = test.call(
+            arbwasm,
+            &calldata("activateProgram(address)", &[word_address(PROGRAM)]),
+        );
+
+        assert!(
+            reverted_with(&run, "ProgramActivationNotPermitted(address)"),
+            "activated at hour {activated_at}"
+        );
+        assert_eq!(run.gas_used(), 5_109);
+    }
+}
+
+#[test]
+fn activation_before_arbos_70_needs_no_permission() {
+    let (test, _) = with_program_code(
+        test_with(default_params(), ARBOS_VERSION_61)
+            .caller(STRANGER)
+            .gas(10_000_000),
+    );
+    let run = test.call(
+        arbwasm,
+        &calldata("activateProgram(address)", &[word_address(PROGRAM)]),
+    );
+
+    assert!(!reverted_with(
+        &run,
+        "ProgramActivationNotPermitted(address)"
+    ));
+}
+
+fn deactivation(test: PrecompileTest, program_word: U256) -> PrecompileRun {
+    let codehash = B256::repeat_byte(0x55);
+    test.storage(
+        ARBOS_STATE_ADDRESS,
+        program_data_slot(codehash),
+        program_word,
+    )
+    .storage(
+        ARBOS_STATE_ADDRESS,
+        module_hash_slot(codehash),
+        U256::from(7),
+    )
+    .call(
+        arbwasm,
+        &calldata("deactivateCodehash(bytes32)", &[codehash]),
+    )
+}
+
+#[test]
+fn deactivator_removes_a_program() {
+    let codehash = B256::repeat_byte(0x55);
+    let run = deactivation(at_arbos_70(DEACTIVATOR), pack_program(2, 3, 1));
+
+    assert!(!run.assert_ok().is_revert());
+    assert_eq!(
+        run.storage(ARBOS_STATE_ADDRESS, program_data_slot(codehash)),
+        U256::ZERO
+    );
+    assert_eq!(
+        run.storage(ARBOS_STATE_ADDRESS, module_hash_slot(codehash)),
+        U256::ZERO
+    );
+    // The arguments cost 3, opening the precompile 800, the deactivators 800, the program 800,
+    // the event 1500, the module hash 800 and the two cleared slots 10,000.
+    assert_eq!(run.gas_used(), 14_703);
+}
+
+#[test]
+fn chain_owner_removes_a_program_without_being_a_deactivator() {
+    let run = deactivation(at_arbos_70(CHAIN_OWNER), pack_program(2, 3, 1));
+
+    assert!(!run.assert_ok().is_revert());
+    // The deactivator check adds a chain owner read of 800.
+    assert_eq!(run.gas_used(), 15_503);
+}
+
+#[test]
+fn deactivating_a_cached_program_burns_its_init_cost() {
+    let cached = U256::from(1) << 136;
+    let run = deactivation(
+        at_arbos_70(DEACTIVATOR),
+        pack_program_full(2, 40, 0, 3, 1, 0) | cached,
+    );
+
+    assert!(!run.assert_ok().is_revert());
+    assert_eq!(run.gas_used(), 14_703 + 40);
+}
+
+#[test]
+fn deactivation_requires_a_deactivator_or_chain_owner() {
+    let run = deactivation(at_arbos_70(STRANGER), pack_program(2, 3, 1));
+
+    assert!(reverted_with(
+        &run,
+        "ProgramDeactivationNotPermitted(address)"
+    ));
+    // The arguments cost 3, opening the precompile 800, the deactivators 800, the chain owners
+    // 800 and the two word error 6.
+    assert_eq!(run.gas_used(), 2_409);
+}
+
+#[test]
+fn deactivating_an_unactivated_program_reverts() {
+    let run = deactivation(at_arbos_70(DEACTIVATOR), U256::ZERO);
+
+    assert!(reverted_with(&run, "ProgramNotActivated()"));
+    assert_eq!(run.gas_used(), 2_406);
+}
+
+#[test]
+fn deactivation_rejects_a_static_call() {
+    let program_word = pack_program(2, 3, 1);
+    let run = deactivation(at_arbos_70(DEACTIVATOR).static_call(true), program_word);
+
+    assert!(reverted_burning_all_gas(&run));
+    assert_eq!(
+        run.storage(
+            ARBOS_STATE_ADDRESS,
+            program_data_slot(B256::repeat_byte(0x55))
+        ),
+        program_word
+    );
+}
+
+#[test]
+fn permission_methods_are_inactive_before_arbos_70() {
+    let run = deactivation(
+        with_permissions(ARBOS_VERSION_61, DEACTIVATOR),
+        pack_program(2, 3, 1),
+    );
+    assert!(reverted_burning_all_gas(&run));
+
+    for input in [
+        calldata("isActivator(address)", &[word_address(ACTIVATOR)]),
+        calldata("allActivators()", &[]),
+        calldata("isDeactivator(address)", &[word_address(DEACTIVATOR)]),
+        calldata("allDeactivators()", &[]),
+    ] {
+        let run = with_permissions(ARBOS_VERSION_61, DEACTIVATOR).call(arbwasm, &input);
+        assert!(reverted_burning_all_gas(&run));
+    }
+}
+
+#[test]
+fn is_activator_and_is_deactivator_report_membership() {
+    let is_activator = |account| {
+        at_arbos_70(STRANGER).call(
+            arbwasm,
+            &calldata("isActivator(address)", &[word_address(account)]),
+        )
+    };
+    let run = is_activator(ACTIVATOR);
+    assert_eq!(decode_u256(run.output()), U256::from(1));
+    // The arguments cost 3, opening the precompile 800, the membership read 800 and the result 3.
+    assert_eq!(run.gas_used(), 1_606);
+    assert_eq!(decode_u256(is_activator(DEACTIVATOR).output()), U256::ZERO);
+
+    let run = at_arbos_70(STRANGER).call(
+        arbwasm,
+        &calldata("isDeactivator(address)", &[word_address(DEACTIVATOR)]),
+    );
+    assert_eq!(decode_u256(run.output()), U256::from(1));
+}
+
+#[test]
+fn all_activators_and_all_deactivators_list_members() {
+    let run = at_arbos_70(STRANGER).call(arbwasm, &calldata("allActivators()", &[]));
+    let out = run.output();
+    assert_eq!(decode_word(out, 0), word_u64(32));
+    assert_eq!(decode_word(out, 1), word_u64(1));
+    assert_eq!(decode_word(out, 2), word_address(ACTIVATOR));
+    // Opening the precompile costs 800, the size and one member 1,600 and the three word result 9.
+    assert_eq!(run.gas_used(), 2_409);
+
+    let run = at_arbos_70(STRANGER).call(arbwasm, &calldata("allDeactivators()", &[]));
+    assert_eq!(decode_word(run.output(), 2), word_address(DEACTIVATOR));
 }

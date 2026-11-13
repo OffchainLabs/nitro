@@ -37,7 +37,7 @@ use alloy_evm::{
     EvmInternals,
     precompiles::{DynPrecompile, PrecompileInput, PrecompilesMap},
 };
-use alloy_primitives::{Address, address};
+use alloy_primitives::{Address, U256, address};
 use arb_chainspec::arbos_version::{
     ARBOS_VERSION_30, ARBOS_VERSION_41, ARBOS_VERSION_50, ARBOS_VERSION_STYLUS,
     ARBOS_VERSION_TRANSACTION_FILTERING,
@@ -58,6 +58,7 @@ pub use arbnativetokenmanager::{
     ARBNATIVETOKENMANAGER_ADDRESS, create_arbnativetokenmanager_precompile,
     native_token_burned_topic, native_token_minted_topic,
 };
+use arbos::address_set::AddressSet;
 pub use arbosacts::{ARBOSACTS_ADDRESS, create_arbosacts_precompile};
 pub use arbostest::{ARBOSTEST_ADDRESS, create_arbostest_precompile};
 pub use arbowner::{ARBOWNER_ADDRESS, create_arbowner_precompile};
@@ -240,6 +241,40 @@ where
 
 pub fn charge_precompile_gas(gas_used: &mut u64, gas: u64) {
     *gas_used = gas_used.saturating_add(gas);
+}
+
+pub(crate) fn all_members_output<D>(
+    set: &AddressSet<'_, D>,
+    internals: &mut EvmInternals<'_>,
+    max_members: u64,
+    gas_used: &mut u64,
+    gas_limit: u64,
+) -> ArbPrecompileResult {
+    let count = set
+        .size(internals)
+        .map_err(ArbPrecompileError::fatal)?
+        .min(max_members);
+    charge_precompile_gas(gas_used, (1 + count) * STORAGE_READ_GAS);
+    if *gas_used > gas_limit {
+        return Err(ArbPrecompileError::OutOfGas);
+    }
+    let members = set
+        .all_members(internals, count)
+        .map_err(ArbPrecompileError::fatal)?;
+
+    let mut output = Vec::with_capacity(64 + members.len() * 32);
+    output.extend_from_slice(&U256::from(32u64).to_be_bytes::<32>());
+    output.extend_from_slice(&U256::from(members.len()).to_be_bytes::<32>());
+    for member in &members {
+        output.extend_from_slice(member.into_word().as_slice());
+    }
+
+    charge_precompile_gas(gas_used, COPY_WORD_GAS * (output.len() as u64).div_ceil(32));
+    Ok(PrecompileOutput::new(
+        (*gas_used).min(gas_limit),
+        output.into(),
+        0,
+    ))
 }
 
 /// Runs `f`, reverting the access-list warming its loads record so a touched
