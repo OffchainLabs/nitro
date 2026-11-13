@@ -14,17 +14,21 @@ use alloy_consensus::{
 use alloy_eips::eip2718::{Decodable2718, Eip2718Error, Eip2718Result, Encodable2718, IsTyped2718};
 use alloy_primitives::{Address, B256, Bytes, Signature, TxHash, TxKind, U256, keccak256};
 use alloy_rlp::{Decodable, Encodable};
-use arb_alloy_consensus::tx::{
-    ArbContractTx, ArbDepositTx, ArbInternalTx, ArbRetryTx, ArbSubmitRetryableTx, ArbTxType,
-    ArbUnsignedTx,
-};
 use reth_primitives_traits::{
     InMemorySize,
     crypto::secp256k1::{recover_signer, recover_signer_unchecked},
     transaction::signed::RecoveryError,
 };
 
-use crate::geth_decode::GethDecoded;
+use crate::{
+    geth_decode::GethDecoded,
+    tx_types::{
+        ArbContractTx, ArbDepositTx, ArbInternalTx, ArbRetryTx, ArbSubmitRetryableTx, ArbTxType,
+        ArbUnsignedTx,
+    },
+};
+
+const SUBMIT_RETRYABLE_SIGNATURE: &str = "submitRetryable(bytes32,uint256,uint256,uint256,uint256,uint64,uint256,address,address,address,bytes)";
 
 /// Internal ArbOS address used as sender for internal transactions.
 const ARBOS_ADDRESS: Address =
@@ -490,7 +494,7 @@ impl Typed2718 for ArbTransactionSigned {
 impl IsTyped2718 for ArbTransactionSigned {
     fn is_type(type_id: u8) -> bool {
         // Standard Ethereum types.
-        matches!(type_id, 0x01..=0x04) || ArbTxType::from_u8(type_id).is_ok()
+        matches!(type_id, 0x01..=0x04) || ArbTxType::from_u8(type_id).is_some()
     }
 }
 
@@ -572,7 +576,7 @@ impl Encodable2718 for ArbTransactionSigned {
 impl Decodable2718 for ArbTransactionSigned {
     fn typed_decode(ty: u8, buf: &mut &[u8]) -> Eip2718Result<Self> {
         // Try Arbitrum-specific types first.
-        if let Ok(kind) = ArbTxType::from_u8(ty) {
+        if let Some(kind) = ArbTxType::from_u8(ty) {
             return Ok(match kind {
                 ArbTxType::ArbitrumDepositTx => {
                     let tx = ArbDepositTx::decode(buf)?;
@@ -882,11 +886,8 @@ impl ConsensusTx for ArbTransactionSigned {
             ArbTypedTransaction::Contract(tx) => self.input_cache.get_or_init(|| tx.data.clone()),
             ArbTypedTransaction::Retry(tx) => self.input_cache.get_or_init(|| tx.data.clone()),
             ArbTypedTransaction::SubmitRetryable(tx) => self.input_cache.get_or_init(|| {
-                let sel = arb_alloy_predeploys::selector(
-                    arb_alloy_predeploys::SIG_RETRY_SUBMIT_RETRYABLE,
-                );
                 let mut out = Vec::with_capacity(4 + tx.retry_data.len());
-                out.extend_from_slice(&sel);
+                out.extend_from_slice(&keccak256(SUBMIT_RETRYABLE_SIGNATURE)[..4]);
                 out.extend_from_slice(&tx.retry_data);
                 Bytes::from(out)
             }),
@@ -1132,7 +1133,32 @@ impl<T> ArbTransactionExt for alloy_consensus::EthereumTxEnvelope<T> {}
 
 #[cfg(test)]
 mod tests {
+    use alloy_primitives::hex;
+
     use super::*;
+
+    #[test]
+    fn arbitrum_transactions_match_nitro_encoding() {
+        let nitro_encodings = [
+            "65f84082a4b194000000000000000000000000000000000000000107843b9aca0082520894000000000000000000000000000000000000000284075bcd1584deadbeef",
+            "66f85a82a4b1a00102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f00940000000000000000000000000000000000000001847735940082c3509400000000000000000000000000000000000000020582cafe",
+            "68f87882a4b10194000000000000000000000000000000000000000184b2d05e00830124f89400000000000000000000000000000000000000020983aabbcca01112131415161718191a1b1c1d1e1f001112131415161718191a1b1c1d1e1f009400000000000000000000000000000000000000038203e88201f4",
+            "69f88c82a4b1a00102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f00940000000000000000000000000000000000000001648207d084ee6b28008301d4c09400000000000000000000000000000000000000022a940000000000000000000000000000000000000003820309940000000000000000000000000000000000000004820102",
+            "6ac582a4b18199",
+            "64f84f82a4b1a00102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f0094000000000000000000000000000000000000000194000000000000000000000000000000000000000280",
+        ];
+        for encoding in nitro_encodings {
+            let bytes = hex::decode(encoding).expect("hex");
+            let decoded =
+                ArbTransactionSigned::decode_2718_exact(bytes.as_slice()).expect("decode");
+            let rebuilt = ArbTransactionSigned::new_unhashed(
+                decoded.transaction,
+                ArbTransactionSigned::zero_sig(),
+            );
+            assert_eq!(rebuilt.encoded_2718(), bytes, "{encoding}");
+            assert_eq!(rebuilt.encode_2718_len(), bytes.len(), "{encoding}");
+        }
+    }
 
     #[test]
     fn roundtrip_unsigned_tx() {

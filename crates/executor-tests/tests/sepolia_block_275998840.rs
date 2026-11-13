@@ -21,9 +21,10 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, U256, address, b256, hex};
-use arb_alloy_consensus::tx::ArbInternalTx;
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, signed_tx::ArbTypedTransaction, tx_types::ArbInternalTx,
+};
 use arb_storage::{set_account_code, set_account_nonce, write_storage_at};
 use arb_test_utils::{ArbosHarness, EmptyDb};
 use arbos::internal_tx::encode_start_block;
@@ -113,13 +114,13 @@ fn seed_prestate(state: &mut State<EmptyDb>, snap: &BTreeMap<String, AccountSnap
         if let Some(c) = acct.code.as_deref() {
             let by = hb(c);
             if !by.is_empty() {
-                set_account_code(state, ad, Bytes::from(by));
+                set_account_code(state, ad, Bytes::from(by)).expect("set account code");
             }
         }
         if let Some(n) = acct.nonce
             && n > 0
         {
-            set_account_nonce(state, ad, n);
+            set_account_nonce(state, ad, n).expect("set account nonce");
         }
         for (slot, val) in &acct.storage {
             write_storage_at(state, ad, hu(slot), hu(val)).unwrap();

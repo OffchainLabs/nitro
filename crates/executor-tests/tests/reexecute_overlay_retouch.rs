@@ -20,9 +20,10 @@ use std::sync::Arc;
 
 use alloy_consensus::{Block, BlockBody, Header};
 use alloy_primitives::{Address, B64, B256, Bytes, Signature, U256, address};
-use arb_alloy_consensus::tx::ArbDepositTx;
 use arb_evm::config::ArbEvmConfig;
-use arb_primitives::{ArbTransactionSigned, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, signed_tx::ArbTypedTransaction, tx_types::ArbDepositTx,
+};
 use arb_test_utils::ArbosHarness;
 use arbos::header::compute_arbos_mixhash;
 use reth_chainspec::ChainSpec;

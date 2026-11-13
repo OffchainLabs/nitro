@@ -9,6 +9,7 @@ use arb_storage::{
     StorageBackedUint64, StorageBackend, SystemStateBackend,
 };
 pub use arbos_types::BATCH_POSTER_ADDRESS;
+use arbos_types::GLAMSTERDAM_BATCH_POSTING_GAS_INCREASE;
 pub use batch_poster::*;
 pub use error::L1PricingError;
 
@@ -44,6 +45,13 @@ pub const INITIAL_EQUILIBRATION_UNITS_V0: u64 = 60 * 16 * 100_000;
 pub const INITIAL_EQUILIBRATION_UNITS_V6: u64 = 16 * 10_000_000;
 pub const INITIAL_PER_BATCH_GAS_COST_V6: i64 = 100_000;
 pub const INITIAL_PER_BATCH_GAS_COST_V12: i64 = 210_000;
+/// The value Arbitrum One and Nova set before the Glamsterdam fork.
+pub const GLAMSTERDAM_COMPENSATED_PER_BATCH_GAS_COST: i64 = 480_000;
+pub const INITIAL_PER_BATCH_GAS_COST_V70: i64 =
+    GLAMSTERDAM_COMPENSATED_PER_BATCH_GAS_COST - GLAMSTERDAM_BATCH_POSTING_GAS_INCREASE as i64;
+
+pub const TX_COST_FLOOR_PER_TOKEN_EIP7623: u64 = 10;
+pub const TX_COST_FLOOR_PER_TOKEN_EIP7976: u64 = 16;
 
 // EIP-2028 gas cost per non-zero byte of calldata.
 pub const TX_DATA_NON_ZERO_GAS_EIP2028: u64 = 16;

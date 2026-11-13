@@ -5,11 +5,15 @@ use alloc::vec::Vec;
 use alloy_consensus::{
     Eip658Value, Eip2718EncodableReceipt, Receipt as AlloyReceipt, TxReceipt, Typed2718,
 };
-use alloy_eips::{Decodable2718, Encodable2718};
+use alloy_eips::{
+    Decodable2718, Encodable2718,
+    eip2718::{Eip2718Error, Eip2718Result},
+};
 use alloy_primitives::{Bloom, Log};
 use alloy_rlp::{Decodable, Encodable};
-use arb_alloy_consensus::tx::ArbTxType;
 use reth_primitives_traits::InMemorySize;
+
+use crate::tx_types::ArbTxType;
 
 /// Arbitrum receipt: wraps the per-type receipt kind with L1 gas metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,12 +398,12 @@ impl Typed2718 for ArbReceipt {
             ArbReceiptKind::Eip2930(_) => 0x01,
             ArbReceiptKind::Eip1559(_) => 0x02,
             ArbReceiptKind::Eip7702(_) => 0x04,
-            ArbReceiptKind::Deposit(_) => 0x64,
-            ArbReceiptKind::Unsigned(_) => 0x65,
-            ArbReceiptKind::Contract(_) => 0x66,
-            ArbReceiptKind::Retry(_) => 0x68,
-            ArbReceiptKind::SubmitRetryable(_) => 0x69,
-            ArbReceiptKind::Internal(_) => 0x6A,
+            ArbReceiptKind::Deposit(_) => ArbTxType::ArbitrumDepositTx.as_u8(),
+            ArbReceiptKind::Unsigned(_) => ArbTxType::ArbitrumUnsignedTx.as_u8(),
+            ArbReceiptKind::Contract(_) => ArbTxType::ArbitrumContractTx.as_u8(),
+            ArbReceiptKind::Retry(_) => ArbTxType::ArbitrumRetryTx.as_u8(),
+            ArbReceiptKind::SubmitRetryable(_) => ArbTxType::ArbitrumSubmitRetryableTx.as_u8(),
+            ArbReceiptKind::Internal(_) => ArbTxType::ArbitrumInternalTx.as_u8(),
         }
     }
 }
@@ -473,7 +477,7 @@ impl alloy_consensus::RlpDecodableReceipt for ArbReceipt {
         let remaining = buf.len();
         let ty = u8::decode(buf)?;
         let tx_type = ArbTxType::from_u8(ty)
-            .map_err(|_| alloy_rlp::Error::Custom("unexpected arb receipt tx type"))?;
+            .ok_or(alloy_rlp::Error::Custom("unexpected arb receipt tx type"))?;
         let this = ArbReceiptKind::rlp_decode_inner(buf, tx_type)?;
         if buf.len() + header.payload_length != remaining {
             return Err(alloy_rlp::Error::UnexpectedLength);
@@ -506,7 +510,7 @@ impl Encodable2718 for ArbReceipt {
 }
 
 impl Decodable2718 for ArbReceipt {
-    fn typed_decode(ty: u8, buf: &mut &[u8]) -> alloy_eips::eip2718::Eip2718Result<Self> {
+    fn typed_decode(ty: u8, buf: &mut &[u8]) -> Eip2718Result<Self> {
         // Standard EVM types use their raw type byte in 2718 encoding but map to
         // specific ArbReceiptKind variants. ArbTxType only covers Arbitrum-specific
         // types (0x64+), so handle standard EVM types here first.
@@ -522,14 +526,13 @@ impl Decodable2718 for ArbReceipt {
             }
             _ => {}
         }
-        let tx_type = ArbTxType::from_u8(ty)
-            .map_err(|_| alloy_eips::eip2718::Eip2718Error::UnexpectedType(ty))?;
+        let tx_type = ArbTxType::from_u8(ty).ok_or(Eip2718Error::UnexpectedType(ty))?;
         Ok(ArbReceiptKind::rlp_decode_inner_without_bloom(
             buf, tx_type,
         )?)
     }
 
-    fn fallback_decode(buf: &mut &[u8]) -> alloy_eips::eip2718::Eip2718Result<Self> {
+    fn fallback_decode(buf: &mut &[u8]) -> Eip2718Result<Self> {
         Ok(ArbReceiptKind::rlp_decode_inner_without_bloom(
             buf,
             ArbTxType::ArbitrumLegacyTx,
@@ -542,7 +545,7 @@ impl ArbReceipt {
     fn decode_standard_receipt(
         buf: &mut &[u8],
         wrap: impl FnOnce(AlloyReceipt) -> ArbReceiptKind,
-    ) -> alloy_eips::eip2718::Eip2718Result<Self> {
+    ) -> Eip2718Result<Self> {
         let header = alloy_rlp::Header::decode(buf)?;
         if !header.list {
             return Err(alloy_rlp::Error::UnexpectedString.into());
@@ -710,7 +713,10 @@ impl reth_db_api::table::Decompress for ArbReceipt {
 
 #[cfg(test)]
 mod tests {
+    use alloy_primitives::{Bytes, U256, address, b256, hex, keccak256};
+
     use super::*;
+    use crate::tx_types::{ArbRetryTx, ArbSubmitRetryableTx};
 
     fn alloy_receipt() -> AlloyReceipt {
         AlloyReceipt {
@@ -789,8 +795,6 @@ mod tests {
     // fields fetched from a real node. Proves our typed-tx hash preimage matches.
     #[test]
     fn canonical_block1_retry_tx_hash() {
-        use alloy_primitives::{Bytes, U256, address, b256, hex, keccak256};
-        use arb_alloy_consensus::tx::ArbRetryTx;
         let tx = ArbRetryTx {
             chain_id: U256::from(421614u64),
             nonce: 0,
@@ -820,8 +824,6 @@ mod tests {
     // ticketId that feeds the retry tx. Proves our type-0x69 hash preimage.
     #[test]
     fn canonical_block1_submit_retryable_hash() {
-        use alloy_primitives::{Bytes, U256, address, b256, hex, keccak256};
-        use arb_alloy_consensus::tx::ArbSubmitRetryableTx;
         let tx = ArbSubmitRetryableTx {
             chain_id: U256::from(421614u64),
             request_id: b256!("0000000000000000000000000000000000000000000000000000000000000001"),

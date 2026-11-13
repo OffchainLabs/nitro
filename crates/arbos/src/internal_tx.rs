@@ -1,13 +1,13 @@
 // Copyright 2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 use alloy_primitives::{Address, B256, Bytes, Signature, U256};
-use arb_chainspec::arbos_version;
+use arb_chainspec::arbos_version::{self, ARBOS_VERSION_AMSTERDAM};
 use arb_primitives::{
     TX_MIN_GAS,
     signed_tx::{ArbTransactionSigned, ArbTypedTransaction},
     tx_types::ArbInternalTx,
 };
-use arb_storage::{StorageBackend, StorageError};
+use arb_storage::{AccountBackend, StorageBackend, StorageError};
 use arbos_types::L1IncomingMessageHeader;
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     burn::Burner,
     header::BlockDerivation,
     parse_l2::BatchPostingReportTransaction,
-    types::{BatchDataStats, L1IncomingMessage, legacy_cost_for_stats},
+    types::{BatchDataStats, L1IncomingMessage, glamsterdam_cost_for_stats, legacy_cost_for_stats},
     util::BalanceError,
 };
 
@@ -95,6 +95,16 @@ pub const ARB_SYS_ADDRESS: Address = {
 /// The addSequencerL2BatchFromOrigin call has a selector + 5 additional fields.
 /// Token count: 4*4 (selector) + 4*24 (uint64 padding) + 4*12+12 (address) = 172
 pub const FLOOR_GAS_ADDITIONAL_TOKENS: u64 = 172;
+
+const GLAMSTERDAM_FLOOR_TOKENS_PER_BYTE: u64 = 4;
+
+/// The L1 calldata adds 228 bytes of selector and arguments to the batch but drops its 40 byte
+/// header, so it is 188 bytes longer than the reported length.
+const GLAMSTERDAM_FLOOR_GAS_ADDITIONAL_TOKENS: u64 = 188 * GLAMSTERDAM_FLOOR_TOKENS_PER_BYTE;
+
+const TX_BASE_COST_EIP2780: u64 = 12_000;
+const COLD_ACCOUNT_ACCESS_AMSTERDAM: u64 = 3_000;
+const GLAMSTERDAM_FLOOR_BASE_GAS: u64 = TX_BASE_COST_EIP2780 + COLD_ACCOUNT_ACCESS_AMSTERDAM;
 
 // ---------------------------------------------------------------------------
 // L1 block info
@@ -455,7 +465,7 @@ pub fn apply_internal_tx_update<D: revm::Database, B: Burner, F, G, C>(
 where
     F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
     G: FnMut(Address) -> U256,
-    C: StorageBackend,
+    C: StorageBackend + AccountBackend,
 {
     let Some(selector) = data.first_chunk::<4>().copied() else {
         return Err(InternalTxDecodeError::Length {
@@ -513,7 +523,7 @@ fn apply_start_block<D: revm::Database, B: Burner, F, G, C>(
 where
     F: FnMut(Address, Address, U256) -> Result<(), BalanceError>,
     G: FnMut(Address) -> U256,
-    C: StorageBackend,
+    C: StorageBackend + AccountBackend,
 {
     let arbos_version = state.arbos_version();
 
@@ -610,8 +620,14 @@ where
     C: StorageBackend,
 {
     let arbos_version = state.arbos_version();
+    let glamsterdam = arbos_version >= ARBOS_VERSION_AMSTERDAM;
 
-    let mut gas_spent = legacy_cost_for_stats(&BatchDataStats {
+    let cost_for_stats = if glamsterdam {
+        glamsterdam_cost_for_stats
+    } else {
+        legacy_cost_for_stats
+    };
+    let mut gas_spent = cost_for_stats(&BatchDataStats {
         length: inputs.batch_calldata_length,
         non_zeros: inputs.batch_calldata_non_zeros,
     });
@@ -631,14 +647,18 @@ where
             .parent_gas_floor_per_token(backend)
             .unwrap_or(0);
 
-        let total_tokens = inputs
-            .batch_calldata_length
-            .saturating_add(inputs.batch_calldata_non_zeros.saturating_mul(3))
-            .saturating_add(FLOOR_GAS_ADDITIONAL_TOKENS);
-
-        let floor_gas_spent = gas_floor_per_token
-            .saturating_mul(total_tokens)
-            .saturating_add(TX_MIN_GAS);
+        let floor_gas_spent = if glamsterdam {
+            batch_calldata_floor_gas_post_glamsterdam(
+                gas_floor_per_token,
+                inputs.batch_calldata_length,
+            )
+        } else {
+            batch_calldata_floor_gas_pre_glamsterdam(
+                gas_floor_per_token,
+                inputs.batch_calldata_length,
+                inputs.batch_calldata_non_zeros,
+            )
+        };
 
         if floor_gas_spent > gas_spent {
             gas_spent = floor_gas_spent;
@@ -661,4 +681,64 @@ where
     }
 
     Ok(())
+}
+
+fn batch_calldata_floor_gas_pre_glamsterdam(
+    gas_floor_per_token: u64,
+    calldata_length: u64,
+    calldata_non_zeros: u64,
+) -> u64 {
+    let tokens = calldata_length
+        .wrapping_add(calldata_non_zeros.wrapping_mul(3))
+        .wrapping_add(FLOOR_GAS_ADDITIONAL_TOKENS);
+    gas_floor_per_token
+        .wrapping_mul(tokens)
+        .wrapping_add(TX_MIN_GAS)
+}
+
+fn batch_calldata_floor_gas_post_glamsterdam(
+    gas_floor_per_token: u64,
+    calldata_length: u64,
+) -> u64 {
+    let tokens = calldata_length
+        .saturating_mul(GLAMSTERDAM_FLOOR_TOKENS_PER_BYTE)
+        .saturating_add(GLAMSTERDAM_FLOOR_GAS_ADDITIONAL_TOKENS);
+    gas_floor_per_token
+        .saturating_mul(tokens)
+        .saturating_add(GLAMSTERDAM_FLOOR_BASE_GAS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_calldata_floor_gas_matches_nitro() {
+        let cases = [
+            // 10*(1000 + 900*3 + 172) + 21000
+            ("pre-Glamsterdam", false, 10, 1000, 900, 59_720),
+            // 16*(1000*4 + 752) + 15000
+            ("Glamsterdam", true, 16, 1000, 900, 91_032),
+            ("Glamsterdam all zero bytes", true, 16, 1000, 0, 91_032),
+            ("pre-Glamsterdam rate 0", false, 0, 1000, 900, TX_MIN_GAS),
+            ("Glamsterdam rate 0", true, 0, 1000, 900, 15_000),
+            ("pre-Glamsterdam wraps", false, u64::MAX, 137, 130, 20_301),
+            (
+                "Glamsterdam saturates",
+                true,
+                u64::MAX,
+                u64::MAX,
+                0,
+                u64::MAX,
+            ),
+        ];
+        for (name, glamsterdam, rate, length, non_zeros, want) in cases {
+            let floor_gas = if glamsterdam {
+                batch_calldata_floor_gas_post_glamsterdam(rate, length)
+            } else {
+                batch_calldata_floor_gas_pre_glamsterdam(rate, length, non_zeros)
+            };
+            assert_eq!(floor_gas, want, "{name}");
+        }
+    }
 }

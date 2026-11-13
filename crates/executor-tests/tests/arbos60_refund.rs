@@ -20,12 +20,15 @@ use alloy_evm::{
     eth::EthBlockExecutionCtx,
 };
 use alloy_primitives::{Address, B256, Bytes, Signature, TxKind, U256, address, hex, keccak256};
-use arb_alloy_consensus::tx::{ArbInternalTx, ArbRetryTx};
 use arb_chainspec::arbos_version::{ARBOS_VERSION_60, ARBOS_VERSION_61};
 use arb_context::{ArbPrecompileCtx, BlockCtx};
 use arb_evm::{TryCommitTransaction, config::ArbEvmConfig};
 use arb_executor_tests::helpers::{deploy_contract, fund_account};
-use arb_primitives::{ArbTransactionSigned, TX_MIN_GAS, signed_tx::ArbTypedTransaction};
+use arb_primitives::{
+    ArbTransactionSigned, TX_MIN_GAS,
+    signed_tx::ArbTypedTransaction,
+    tx_types::{ArbInternalTx, ArbRetryTx},
+};
 use arb_storage::{set_account_code, write_storage_at};
 use arb_stylus::{activate_program, decompress_wasm};
 use arb_test_utils::{ArbosHarness, EmptyDb};
@@ -189,10 +192,10 @@ fn read_balance(state: &mut State<EmptyDb>, a: Address) -> U256 {
 
 fn seed_stylus_contracts(state: &mut State<EmptyDb>) {
     let program_code = decode_hex_fixture(PROGRAM_HEX);
-    set_account_code(state, PROGRAM, Bytes::from(program_code.clone()));
+    set_account_code(state, PROGRAM, Bytes::from(program_code.clone())).expect("set account code");
     activate_and_seed_program(state, &program_code, 3);
     let caller_code = decode_hex_fixture(CALLER_HEX);
-    set_account_code(state, CALLER, Bytes::from(caller_code.clone()));
+    set_account_code(state, CALLER, Bytes::from(caller_code.clone())).expect("set account code");
     activate_and_seed_program(state, &caller_code, 3);
     deploy_contract(
         state,
