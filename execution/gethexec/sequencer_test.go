@@ -777,14 +777,10 @@ func waitForQueuedTxCount(t *testing.T, seq *Sequencer, want int) {
 	}
 }
 
-func waitForPendingTxsLen(t *testing.T, seq *Sequencer, want int) {
+func assertPendingTxsLen(t *testing.T, seq *Sequencer, want int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for seq.pendingTxs.len() != want {
-		if time.Now().After(deadline) {
-			t.Fatalf("pendingTxs.len() = %d, want %d", seq.pendingTxs.len(), want)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if got := seq.pendingTxs.len(); got != want {
+		t.Fatalf("pendingTxs.len() = %d, want %d", got, want)
 	}
 }
 
@@ -869,7 +865,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the replacement = %v, want ErrAlreadyKnown", err)
 	}
-	waitForPendingTxsLen(t, seq, 1)
+	assertPendingTxsLen(t, seq, 1)
 
 	drain := func(want *types.Transaction) {
 		t.Helper()
@@ -883,7 +879,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	if res := awaitResult(t, firstResult, "first submission"); res != nil {
 		t.Errorf("first submission = %v, want nil", res)
 	}
-	waitForPendingTxsLen(t, seq, 1)
+	assertPendingTxsLen(t, seq, 1)
 	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the replacement after the replaced tx returned = %v, want ErrAlreadyKnown", err)
 	}
@@ -891,7 +887,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	if res := awaitResult(t, bumpedResult, "replacement submission"); res != nil {
 		t.Errorf("replacement submission = %v, want nil", res)
 	}
-	waitForPendingTxsLen(t, seq, 0)
+	assertPendingTxsLen(t, seq, 0)
 }
 
 func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
@@ -985,7 +981,7 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		go func() { results <- publishForCompletion(seq, ctx, tx) }()
 	}
 	waitForQueuedTxCount(t, seq, 2)
-	waitForPendingTxsLen(t, seq, 0)
+	assertPendingTxsLen(t, seq, 0)
 	for range 2 {
 		item := <-seq.txQueue
 		item.returnResult(nil)
