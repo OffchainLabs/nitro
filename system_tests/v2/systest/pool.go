@@ -33,22 +33,47 @@ func runPool(t *testing.T, capacity int, items []scheduledTest, run func(*testin
 	}
 
 	sema := semaphore.NewWeighted(int64(capacity))
+	drain := func(queues ...<-chan scheduledTest) {
+		for _, queue := range queues {
+			for item := range queue {
+				runPoolItem(t, t.Context(), sema, capacity, item, run)
+			}
+		}
+	}
+	shared, reth := splitRethLane(items)
+	sharedQueue := queueOf(shared)
+	var wg sync.WaitGroup
+	if len(reth) > 0 {
+		wg.Go(func() { drain(queueOf(reth), sharedQueue) })
+		workers--
+	}
+	for range workers {
+		wg.Go(func() { drain(sharedQueue) })
+	}
+	// Go's testing package requires every t.Run on t to return before t's test function does.
+	wg.Wait()
+}
+
+func queueOf(items []scheduledTest) <-chan scheduledTest {
 	queue := make(chan scheduledTest, len(items))
 	for _, it := range items {
 		queue <- it
 	}
 	close(queue)
+	return queue
+}
 
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Go(func() {
-			for item := range queue {
-				runPoolItem(t, t.Context(), sema, capacity, item, run)
-			}
-		})
+// splitRethLane separates the runnable reth items that aren't exclusive, which one worker runs.
+// They take turns on one arb-reth process, and a worker that waits for it runs nothing else.
+func splitRethLane(items []scheduledTest) (shared, reth []scheduledTest) {
+	for _, it := range items {
+		if it.Spec.FollowerExec != "" && it.SkipReason == "" && !it.Spec.Exclusive {
+			reth = append(reth, it)
+		} else {
+			shared = append(shared, it)
+		}
 	}
-	// Go's testing package requires every t.Run on t to return before t's test function does.
-	wg.Wait()
+	return shared, reth
 }
 
 func testParallel() int {

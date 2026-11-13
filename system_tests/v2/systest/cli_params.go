@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -24,7 +25,7 @@ type cliFlags struct {
 	maxWeight                                *int
 	arbOS                                    *uint64
 	matrixArbOS, matrixStates, matrixDBs     *string
-	matrixValidators                         *string
+	matrixValidators, matrixExecClients      *string
 	followerExec                             *string
 	flaky, dryRun                            *bool
 	testTimeout                              *time.Duration
@@ -48,13 +49,15 @@ func registerFlags(fs *flag.FlagSet) cliFlags {
 		matrixDBs:    fs.String("systest.matrix.db-engine", "", "comma-separated db engines, e.g. pebble,leveldb. Runs each test once per engine, in place of the test's own MatrixDBEngine list. A test that declares its engine with WithDBEngine still runs once, on that engine"),
 		matrixValidators: fs.String("systest.matrix.validator", "", "comma-separated validators, jit or arbitrator. Runs each test that validates once per validator, in place of the test's own MatrixValidatorKind list. "+
 			"A test that declares its validator with WithValidatorKind still runs once, on that validator, and a test that doesn't validate runs once"),
+		matrixExecClients: fs.String("systest.matrix.exec-client", "", "comma-separated execution clients, geth or reth. Runs each test once per client, with its follower on that client. "+
+			"reth needs -systest.follower-exec, and defaults to reth alone when that flag is set. A test that arb-reth can't follow skips its reth run"),
 
-		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Eligible tests run their follower's execution on arb-reth, with per-block parity checks. "+
+		followerExec: fs.String("systest.follower-exec", "", "path to an arb-reth binary. Runs each test with its follower's execution on arb-reth and per-block parity checks, in a run whose name ends in /reth. "+
 			"A ParentChainOnly follower doesn't read the feed, so its blocks are checked only by WaitForFollowersSync and, up to the last posted batch, after the test. "+
-			"A test with no follower gains a follower on arb-reth, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. Tests run without it when they "+
-			"declare more than one follower or a follower with any role but Config, ExecutionClientOnly, and ParentChainOnly, or opt out with WithoutExternalFollower. The runner logs the reason. "+
+			"A test with no follower gains a follower on arb-reth, and weighs 3 instead of 2 with a parent chain, or 2 instead of 1 without one. A test skips when it "+
+			"declares more than one follower or a follower with any role but Config, ExecutionClientOnly, and ParentChainOnly, or opts out with WithoutExternalFollower. -systest.dry-run shows the reason. "+
 			"arb-reth reads no Exec setting, so a follower Config hook that changes Exec fails the build unless the test has WithoutExternalFollower. "+
-			"Pass -systest.arbos=60, the newest ArbOS version arb-reth supports; arb-reth fails to start above it, at the suite's default version or a test's own pin"),
+			fmt.Sprintf("A reth run that sets no ArbOS version runs at %d, the newest arb-reth supports, and a reth run that starts at a later version, or declares UpgradesArbOS to one, skips", arbRethMaxArbOS)),
 
 		flaky: fs.Bool("systest.flaky", false, "run only quarantined tests (name contains Flaky), which are skipped otherwise"),
 
@@ -90,6 +93,9 @@ func (f cliFlags) params() (scheduleParams, error) {
 		return p, err
 	}
 	p.FollowerExec = *f.followerExec
+	if p.MatrixExecClients, err = parseExecClients(*f.matrixExecClients, p.FollowerExec); err != nil {
+		return p, err
+	}
 	p.Quarantine = quarantineSkip
 	if *f.flaky {
 		p.Quarantine = quarantineOnly
@@ -166,6 +172,24 @@ func buildCLIParams(tests, categories string, arbOS uint64, stateScheme, dbEngin
 		p.MatrixValidators = append(p.MatrixValidators, k)
 	}
 	return p, nil
+}
+
+func parseExecClients(list, followerExec string) ([]execClient, error) {
+	var out []execClient
+	for _, s := range splitCSV(list) {
+		c := execClient(s)
+		if !c.Valid() {
+			return nil, fmt.Errorf("systest: invalid -systest.matrix.exec-client %q", s)
+		}
+		if slices.Contains(out, c) {
+			return nil, fmt.Errorf("systest: duplicate -systest.matrix.exec-client value %q", s)
+		}
+		if c == execClientReth && followerExec == "" {
+			return nil, errors.New("systest: -systest.matrix.exec-client=reth needs -systest.follower-exec")
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func isDryRun() bool { return *cli.dryRun }
