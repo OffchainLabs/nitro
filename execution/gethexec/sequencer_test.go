@@ -1161,11 +1161,12 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		{
-			name:                             "answer missing receipt",
+			name:                             "immediate answer missing receipt",
 			queueTimeout:                     5 * time.Second,
 			reactWith:                        answerWith(submissionResult{}),
 			assertPublishErr:                 assertPublishError(sequencerInternalError),
-			assertQueueItemErrBeforeReaction: assertError(nil), // => queue should not expire yet
+			assertQueueItemErrBeforeReaction: assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		// demonstrates we configure the timeout correctly
 		{
@@ -1173,7 +1174,8 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 			queueTimeout:                     5 * time.Second,
 			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
 			assertPublishErr:                 assertPublishError(nil),
-			assertQueueItemErrBeforeReaction: assertError(nil), // => queue should not expire yet
+			assertQueueItemErrBeforeReaction: assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		{
 			name:                             "late answer",
@@ -1181,7 +1183,8 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 			reactAt:                          5*time.Second - 1*time.Microsecond,
 			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
 			assertPublishErr:                 assertPublishError(nil),
-			assertQueueItemErrBeforeReaction: assertError(nil), // => queue should not expire yet
+			assertQueueItemErrBeforeReaction: assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		{
 			name:                             "queue item expires",
@@ -1199,6 +1202,7 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
 			assertPublishErr:                 assertPublishError(nil),
 			assertQueueItemErrBeforeReaction: assertError(nil),
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		}, {
 			name:                             "queue item expires with timeboost",
 			queueTimeout:                     5 * time.Second,
@@ -1279,6 +1283,7 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 // mode and whether or not the caller is still waiting. Once the call has returned, the item's
 // deadline also frees it.
 func TestPublishTransactionHoldsNonceUntilFinalResult(t *testing.T) {
+	var validReceipt = arbitrum_types.TxReceipt{}
 	const queueTimeout = 5 * time.Second
 	for _, mode := range []arbitrum_types.TxWaitMode{
 		arbitrum_types.NoReceiptAtBlockPersisted,
@@ -1286,26 +1291,40 @@ func TestPublishTransactionHoldsNonceUntilFinalResult(t *testing.T) {
 		arbitrum_types.NoReceiptAtAdmission,
 	} {
 		for _, tc := range []struct {
-			name   string
-			hangUp bool
-			// Sends the execution answer in receipt mode, then the final result.
-			answered bool
+			name                    string
+			reactAt                 time.Duration
+			reactWith               func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+			assertPublishErr        func(t *testing.T, err error, tx *types.Transaction)
+			assertPendingNonceTaken bool
 		}{
-			{name: "answered", answered: true},
-			{name: "caller hangs up, then answered", hangUp: true, answered: true},
-			{name: "never answered"},
+			{
+				name:                    "answered",
+				reactWith:               answerWith(submissionResult{Receipt: validReceipt}),
+				assertPublishErr:        assertPublishError(nil),
+				assertPendingNonceTaken: false,
+			},
+			{
+				name:                    "answered after item timeout",
+				reactAt:                 queueTimeout,
+				reactWith:               answerWith(submissionResult{Receipt: validReceipt}),
+				assertPublishErr:        assertPublishError(nil),
+				assertPendingNonceTaken: false,
+			},
+			{
+				name:                    "caller hangs up",
+				reactWith:               cancelRequest(),
+				assertPublishErr:        assertPublishError(context.Canceled),
+				assertPendingNonceTaken: true,
+			},
+			{
+				name:             "never answered",
+				assertPublishErr: assertPublishError(context.DeadlineExceeded),
+			},
 		} {
 			t.Run(mode.String()+"/"+tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout))
 					tx, sender := f.newTx(t)
-					assertHeld := func(t *testing.T, want bool) {
-						t.Helper()
-						synctest.Wait()
-						if got := f.seq.pendingTxs.held(sender, tx.Nonce()); got != want {
-							t.Fatalf("nonce held = %v, want %v", got, want)
-						}
-					}
 
 					callerCtx, hangUp := context.WithCancel(context.Background())
 					defer hangUp()
@@ -1314,49 +1333,29 @@ func TestPublishTransactionHoldsNonceUntilFinalResult(t *testing.T) {
 						_, err := f.seq.PublishTransaction(callerCtx, tx, arbitrum_types.PublishTxnRequestParams{WaitMode: mode})
 						answers <- err
 					}()
-					// NoReceiptAtAdmission returns nil on admission, before anything below happens.
-					callerWaits := mode != arbitrum_types.NoReceiptAtAdmission
-					assertCallerGot := func(t *testing.T, errIfWaiting error) {
+
+					assertHeld := func(t *testing.T, want bool) {
 						t.Helper()
-						var want error
-						if callerWaits {
-							want = errIfWaiting
-						}
-						if err := <-answers; !errors.Is(err, want) {
-							t.Fatalf("caller got %v, want %v", err, want)
+						if got := f.seq.pendingTxs.held(sender, tx.Nonce()); got != want {
+							t.Fatalf("nonce held = %v, want %v", got, want)
 						}
 					}
+
 					item := f.takeItem()
 					assertHeld(t, true)
 
-					if tc.hangUp {
-						hangUp()
-						assertCallerGot(t, context.Canceled)
-						assertHeld(t, true)
+					if tc.reactWith != nil {
+						synctest.Sleep(tc.reactAt) // ensures all go routines have reacted to time changes
+						tc.reactWith(hangUp, &item)
+						synctest.Wait() // ensures all go routines have reacted to the action
+						assertHeld(t, tc.assertPendingNonceTaken)
 					}
-					if !tc.answered {
-						// A waiting caller returns at its abort deadline; after that, or once a
-						// NoReceiptAtAdmission call has returned, the item's deadline frees the nonce.
-						releaseAt := queueTimeout + f.seq.config().Timeboost.ExpressLaneAdvantage
-						if callerWaits {
-							releaseAt = 2 * queueTimeout
-						}
-						synctest.Sleep(releaseAt - time.Nanosecond)
-						assertHeld(t, true)
-						synctest.Sleep(time.Nanosecond)
-						assertHeld(t, false)
-						assertCallerGot(t, context.DeadlineExceeded)
-						return
-					}
-					if mode.ReturnsReceipt() {
-						item.answer(submissionResult{Receipt: arbitrum_types.TxReceipt{}})
-						assertHeld(t, true)
-					}
-					item.returnResult(nil)
+
+					// eventually the publish must always return a result and nonce must be released
+					err := <-answers
+					tc.assertPublishErr(t, err, tx)
+					synctest.Wait()
 					assertHeld(t, false)
-					if !tc.hangUp {
-						assertCallerGot(t, nil)
-					}
 				})
 			})
 		}

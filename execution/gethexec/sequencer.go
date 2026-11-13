@@ -766,9 +766,12 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 	}()
 
 	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
-	if err != nil || params.WaitMode == arbitrum_types.NoReceiptAtAdmission {
+	if err != nil {
 		waitForItemResult = false
 		return nil, err
+	}
+	if params.WaitMode == arbitrum_types.NoReceiptAtAdmission {
+		return nil, nil
 	}
 
 	submittedAt := time.Now()
