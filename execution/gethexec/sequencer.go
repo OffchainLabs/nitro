@@ -752,7 +752,7 @@ func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Tran
 
 	resultChan := make(chan submissionResult, 2)
 	waitForItemResult := true
-	// Registered right after admission so a panic below still frees the nonce.
+
 	defer func() {
 		endQueueItem := func() {
 			releaseNonce()
