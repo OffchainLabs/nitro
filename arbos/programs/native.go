@@ -561,7 +561,11 @@ func doStylusCall(
 		(*u64)(&scope.Contract.Gas.ExecutionGas),
 		u32(runCtx.WasmCacheTag()),
 	))
-	return status, rustBytesIntoBytes(output)
+	result := rustBytesIntoBytes(output)
+	if recovered := *evmApi.handlerPanic; recovered != nil {
+		panic(recovered)
+	}
+	return status, result
 }
 
 func callProgram(
@@ -773,6 +777,17 @@ func getCraneliftAsm(
 //export handleReqImpl
 func handleReqImpl(apiId usize, req_type u32, data *rustSlice, costPtr *u64, out_response *C.GoSliceData, out_raw_data *C.GoSliceData) {
 	api := getApi(apiId)
+	// A panic must not unwind through the calling Rust frames: their destructors would not run.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			*api.handlerPanic = recovered
+			api.writeAbortResponse(costPtr, out_response, out_raw_data)
+		}
+	}()
+	if *api.handlerPanic != nil {
+		api.writeAbortResponse(costPtr, out_response, out_raw_data)
+		return
+	}
 	reqData := readRustSlice(data)
 	reqType := RequestType(req_type - EvmApiMethodReqOffset)
 	response, raw_data, cost := api.handler(reqType, reqData)
