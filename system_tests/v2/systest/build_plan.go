@@ -67,8 +67,8 @@ func planFor(spec Spec, o overrides) []buildStep {
 		add("coordinator", func(r *buildRun) { r.o.coordinator.writePriorities(r.e, coordinatorMembers(r.o)) })
 	}
 	add("l2", buildSequencer)
-	for _, fp := range followersFor(o) {
-		fp.external = spec.FollowerExec != ""
+	for i, fp := range followersFor(o) {
+		fp.external = isExternalFollower(spec, i)
 		add(fp.name, func(r *buildRun) { buildFollower(r, fp) })
 	}
 	if spec.L3 {

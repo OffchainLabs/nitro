@@ -272,7 +272,7 @@ jobs:
           ${{ github.workspace }}/.github/workflows/gotestsum.sh
           --tags systest --packages './system_tests/v2/systest'
           --timeout 20m --junitfile test-results/junit-systest-reth.xml
-          --systest-args '-systest.tests=MultiNodeSync,DelayInboxSimple,DepositETH,TooBigBatchGetsRejected,SimpleL3,TraceFilteredTxBalancedCallstack,MultiGasValidationReads,Transfer,ExecutionClientOnly,RelayedSequencerFeed,BatchPosterDelayBufferEnabled,AllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled -systest.follower-exec=${{ github.workspace }}/target/release/arb-reth'
+          --systest-args '-systest.tests=MultiNodeSync,FollowersWithOwnConfig,DelayInboxSimple,DepositETH,TooBigBatchGetsRejected,SimpleL3,TraceFilteredTxBalancedCallstack,MultiGasValidationReads,Transfer,ExecutionClientOnly,RelayedSequencerFeed,BatchPosterDelayBufferEnabled,AllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled -systest.follower-exec=${{ github.workspace }}/target/release/arb-reth'
 
       - name: run v2 system tests (race)
         if: inputs.run-systest-race

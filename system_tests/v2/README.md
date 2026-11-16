@@ -79,7 +79,7 @@ These standard Go
 | `-systest.db-engine` | `in-memory` | Runs every test on `pebble`, `leveldb`, or `in-memory`. Skips a run whose [options](#how-flags-combine-with-a-tests-options) exclude this engine. |
 | `-systest.max-weight` | `GOMAXPROCS` | Limits the total weight of concurrent runs. A run weighs 1 to 4, depending on its nodes. |
 | `-systest.test-timeout` | `10m` | Limits each run. `0` means no limit. Keep it at least 1m30s below `-timeout`. Otherwise a hung run stops the whole binary. |
-| `-systest.follower-exec` | off | Runs each test with its follower on this `arb-reth` binary, in a run whose name ends in `/reth`. A test that arb-reth can't follow skips, and `-systest.dry-run` shows why. |
+| `-systest.follower-exec` | off | Runs each test with its first follower on this `arb-reth` binary, in a run whose name ends in `/reth`. Any other follower runs on in-process geth. A test that arb-reth can't follow skips, and `-systest.dry-run` shows why. |
 
 `-args -h` lists every `-systest.*` flag with its full description.
 
@@ -95,7 +95,7 @@ Two matrices give one run per pair, such as `TestRunner/<Name>/arbos10/path`.
 | `-systest.matrix.state-scheme` | each test's own | Runs each test once per listed scheme, such as `hash,path`. |
 | `-systest.matrix.db-engine` | each test's own | Runs each test once per listed engine, such as `pebble,leveldb`. |
 | `-systest.matrix.validator` | each test's own | Runs each validating test once per listed validator, `jit` or `arbitrator`. |
-| `-systest.matrix.exec-client` | `reth` with `-systest.follower-exec`, otherwise off | Runs each test once per listed execution client, `geth` or `reth`, with its follower on that client. `reth` needs `-systest.follower-exec`. |
+| `-systest.matrix.exec-client` | `reth` with `-systest.follower-exec`, otherwise off | Runs each test once per listed execution client, `geth` or `reth`, with its first follower on that client. `reth` needs `-systest.follower-exec`. |
 
 #### How flags combine with a test's options
 

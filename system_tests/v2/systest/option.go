@@ -492,8 +492,8 @@ func WithGenesisAccount(name string, balance *big.Int) TestOption {
 }
 
 // WithoutExternalFollower skips the test's reth run under `-systest.follower-exec`, so its
-// follower runs only on in-process geth. Use it to stop or restart a node, or to change `Exec`
-// in a follower's `Config` hook.
+// followers run only on in-process geth. Use it to stop or restart a node, or to change `Exec`
+// in the first follower's `Config` hook.
 func WithoutExternalFollower() TestOption {
 	return func(b *builder) { b.skipExternalFollower = true }
 }

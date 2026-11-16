@@ -94,7 +94,7 @@ func parentChainOnlyPins(ns nodeSpec) []pin {
 func externalFollowerPins(spec Spec, fp followerParams) []pin {
 	return append(followerPins(spec, fp), pin{
 		field: "Exec", role: "-systest.follower-exec",
-		fix: "arb-reth reads no Exec setting. Register the test with WithoutExternalFollower() to skip its reth run, so its follower runs only on in-process geth.",
+		fix: "arb-reth reads no Exec setting. Register the test with WithoutExternalFollower() to skip its reth run, so its first follower runs only on in-process geth.",
 		// `cloneConfig` isn't used because it would panic in `Validate` on an `Exec` that a hook
 		// left invalid.
 		get: func(c *NodeConfig) any { return gobCopy(c.Exec) },
