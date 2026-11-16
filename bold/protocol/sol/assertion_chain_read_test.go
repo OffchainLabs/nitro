@@ -5,7 +5,6 @@ package sol
 
 import (
 	"context"
-	"fmt"
 	"math/big"
 	"testing"
 
@@ -18,6 +17,7 @@ import (
 
 	"github.com/offchainlabs/nitro/bold/protocol"
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
+	"github.com/offchainlabs/nitro/util/testhelpers/fakecontract"
 )
 
 func TestAssertionChain_ReadAssertionCreationInfo_DecodesEveryGeneration(t *testing.T) {
@@ -37,9 +37,9 @@ func TestAssertionChain_ReadAssertionCreationInfo_DecodesEveryGeneration(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			// The fake backend answers only the two calls the read makes: the
 			// block for the log lookup and the assertion node.
-			backend := newFakeRollupBackend(tc.log)
-			backend.answer(t, rollupgen.RollupUserLogicMetaData, "getAssertionCreationBlockForLogLookup", new(big.Int).SetUint64(f.block))
-			backend.answer(t, rollupgen.RollupCoreMetaData, "getAssertion", rollupgen.AssertionNode{CreatedAtBlock: createdAtL1Block})
+			backend := newFakeRollupBackend(t, tc.log)
+			backend.answer(rollupgen.RollupUserLogicMetaData, "getAssertionCreationBlockForLogLookup", new(big.Int).SetUint64(f.block))
+			backend.answer(rollupgen.RollupCoreMetaData, "getAssertion", rollupgen.AssertionNode{CreatedAtBlock: createdAtL1Block})
 			chain := chainOver(t, backend)
 
 			got, err := chain.ReadAssertionCreationInfo(ctx, protocol.AssertionHash{Hash: f.assertionHash})
@@ -58,9 +58,9 @@ func TestAssertionChain_ReadAssertionCreationInfo_GenesisFiltersEveryTopic(t *te
 	f := newCreatedFixture()
 	f.parentHash = common.Hash{}
 	f.block = deploymentBlock
-	backend := newFakeRollupBackend(f.preMelLog(t))
-	backend.answer(t, rollupgen.RollupCoreMetaData, "rollupDeploymentBlock", big.NewInt(deploymentBlock))
-	backend.answer(t, rollupgen.RollupCoreMetaData, "getAssertion", rollupgen.AssertionNode{CreatedAtBlock: deploymentBlock})
+	backend := newFakeRollupBackend(t, f.preMelLog(t))
+	backend.answer(rollupgen.RollupCoreMetaData, "rollupDeploymentBlock", big.NewInt(deploymentBlock))
+	backend.answer(rollupgen.RollupCoreMetaData, "getAssertion", rollupgen.AssertionNode{CreatedAtBlock: deploymentBlock})
 	chain := chainOver(t, backend)
 
 	got, err := chain.ReadAssertionCreationInfo(ctx, protocol.AssertionHash{})
@@ -78,56 +78,46 @@ func TestAssertionChain_ReadAssertionCreationInfo_GenesisFiltersEveryTopic(t *te
 // the constructor's chain reads.
 func chainOver(t *testing.T, backend *fakeRollupBackend) *AssertionChain {
 	t.Helper()
-	rollupAddr := common.HexToAddress("0x1234")
-	core, err := rollupgen.NewRollupCore(rollupAddr, backend)
+	core, err := rollupgen.NewRollupCore(fakeRollupAddr, backend)
 	require.NoError(t, err)
-	userLogic, err := rollupgen.NewRollupUserLogic(rollupAddr, backend)
+	userLogic, err := rollupgen.NewRollupUserLogic(fakeRollupAddr, backend)
 	require.NoError(t, err)
 	return &AssertionChain{
 		backend:    backend,
 		rollup:     core,
 		userLogic:  userLogic,
-		rollupAddr: rollupAddr,
+		rollupAddr: fakeRollupAddr,
 	}
 }
 
-// fakeRollupBackend answers contract calls by method selector, returns its
-// logs for any filter query and records each query. Every other backend
-// method panics.
+var fakeRollupAddr = common.HexToAddress("0x1234")
+
+// fakeRollupBackend answers contract calls to fakeRollupAddr from the answers
+// it is given, returns its logs for any filter query and records each query.
+// Every other backend method panics.
 type fakeRollupBackend struct {
 	protocol.ChainBackend
-	outputs map[[4]byte][]byte
+	t       *testing.T
+	caller  *fakecontract.Caller
 	logs    []types.Log
 	queries []ethereum.FilterQuery
 }
 
-func newFakeRollupBackend(logs ...types.Log) *fakeRollupBackend {
+func newFakeRollupBackend(t *testing.T, logs ...types.Log) *fakeRollupBackend {
 	return &fakeRollupBackend{
-		outputs: make(map[[4]byte][]byte),
-		logs:    logs,
+		t:      t,
+		caller: fakecontract.NewCaller(t),
+		logs:   logs,
 	}
 }
 
-func (b *fakeRollupBackend) answer(t *testing.T, meta *bind.MetaData, method string, outputs ...any) {
-	t.Helper()
-	parsed, err := meta.GetAbi()
-	require.NoError(t, err)
-	m, ok := parsed.Methods[method]
-	require.True(t, ok, method)
-	packed, err := m.Outputs.Pack(outputs...)
-	require.NoError(t, err)
-	b.outputs[[4]byte(m.ID)] = packed
+func (b *fakeRollupBackend) answer(meta *bind.MetaData, method string, outputs ...any) {
+	b.t.Helper()
+	b.caller.Answer(fakeRollupAddr, meta, method, outputs...)
 }
 
-func (b *fakeRollupBackend) CallContract(_ context.Context, call ethereum.CallMsg, _ *big.Int) ([]byte, error) {
-	if len(call.Data) < 4 {
-		return nil, fmt.Errorf("call without a selector")
-	}
-	out, ok := b.outputs[[4]byte(call.Data[:4])]
-	if !ok {
-		return nil, fmt.Errorf("unexpected call %#x", call.Data[:4])
-	}
-	return out, nil
+func (b *fakeRollupBackend) CallContract(ctx context.Context, call ethereum.CallMsg, blockNumber *big.Int) ([]byte, error) {
+	return b.caller.CallContract(ctx, call, blockNumber)
 }
 
 func (b *fakeRollupBackend) FilterLogs(_ context.Context, query ethereum.FilterQuery) ([]types.Log, error) {

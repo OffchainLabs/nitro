@@ -5,7 +5,6 @@ package bold
 
 import (
 	"context"
-	"fmt"
 	"math/big"
 	"testing"
 
@@ -20,26 +19,23 @@ import (
 	"github.com/offchainlabs/nitro/bold/protocol/sol"
 	mel0rollupgen "github.com/offchainlabs/nitro/solgen/go/mel0/rollupgen"
 	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
+	"github.com/offchainlabs/nitro/util/testhelpers/fakecontract"
 )
 
 func TestReadBoldAssertionCreationInfo_DecodesPreMelLog(t *testing.T) {
 	ctx := context.Background()
-	rollupAddr := common.HexToAddress("0x1234")
 	assertionHash := common.HexToHash("0xa1")
 	const creationBlock = 100
 	inboxMaxCount := big.NewInt(7)
 	assertion := rollupgen.AssertionInputs{
 		BeforeStateData: rollupgen.BeforeStateData{ConfigData: rollupgen.ConfigData{RequiredStake: big.NewInt(1)}},
 	}
-	backend := &fakeRollupBackend{
-		outputs: make(map[[4]byte][]byte),
-		logs:    []types.Log{assertionCreatedLog(t, rollupgen.RollupCoreMetaData, assertionHash, creationBlock, assertion, inboxMaxCount)},
-	}
-	backend.answer(t, rollupgen.RollupUserLogicMetaData, "getAssertionCreationBlockForLogLookup", big.NewInt(creationBlock))
-	rollup, err := rollupgen.NewRollupUserLogic(rollupAddr, backend)
+	backend := newFakeRollupBackend(t, assertionCreatedLog(t, rollupgen.RollupCoreMetaData, assertionHash, creationBlock, assertion, inboxMaxCount))
+	backend.answer(rollupgen.RollupUserLogicMetaData, "getAssertionCreationBlockForLogLookup", big.NewInt(creationBlock))
+	rollup, err := rollupgen.NewRollupUserLogic(fakeRollupAddr, backend)
 	require.NoError(t, err)
 
-	got, err := ReadBoldAssertionCreationInfo(ctx, rollup, backend, rollupAddr, assertionHash)
+	got, err := ReadBoldAssertionCreationInfo(ctx, rollup, backend, fakeRollupAddr, assertionHash)
 	require.NoError(t, err)
 	require.Equal(t, protocol.ContractGenerationV3_2_0, got.Generation)
 	require.Equal(t, inboxMaxCount, got.InboxMaxCount)
@@ -48,27 +44,23 @@ func TestReadBoldAssertionCreationInfo_DecodesPreMelLog(t *testing.T) {
 	require.Equal(t, uint64(creationBlock), got.CreationParentBlock)
 	require.Equal(t, uint64(creationBlock), got.CreationL1Block)
 	require.Equal(t, [][]common.Hash{sol.AssertionCreatedTopics(), {assertionHash}}, backend.query.Topics)
-	require.Equal(t, []common.Address{rollupAddr}, backend.query.Addresses)
+	require.Equal(t, []common.Address{fakeRollupAddr}, backend.query.Addresses)
 }
 
 func TestReadBoldAssertionCreationInfo_DecodesMel0Log(t *testing.T) {
 	ctx := context.Background()
-	rollupAddr := common.HexToAddress("0x1234")
 	assertionHash := common.HexToHash("0xa1")
 	target := common.HexToHash("0x7a")
 	const creationBlock = 100
 	assertion := mel0rollupgen.AssertionInputs{
 		BeforeStateData: mel0rollupgen.BeforeStateData{ConfigData: mel0rollupgen.ConfigData{RequiredStake: big.NewInt(1)}},
 	}
-	backend := &fakeRollupBackend{
-		outputs: make(map[[4]byte][]byte),
-		logs:    []types.Log{assertionCreatedLog(t, mel0rollupgen.RollupCoreMetaData, assertionHash, creationBlock, assertion, target)},
-	}
-	backend.answer(t, rollupgen.RollupUserLogicMetaData, "getAssertionCreationBlockForLogLookup", big.NewInt(creationBlock))
-	rollup, err := rollupgen.NewRollupUserLogic(rollupAddr, backend)
+	backend := newFakeRollupBackend(t, assertionCreatedLog(t, mel0rollupgen.RollupCoreMetaData, assertionHash, creationBlock, assertion, target))
+	backend.answer(rollupgen.RollupUserLogicMetaData, "getAssertionCreationBlockForLogLookup", big.NewInt(creationBlock))
+	rollup, err := rollupgen.NewRollupUserLogic(fakeRollupAddr, backend)
 	require.NoError(t, err)
 
-	got, err := ReadBoldAssertionCreationInfo(ctx, rollup, backend, rollupAddr, assertionHash)
+	got, err := ReadBoldAssertionCreationInfo(ctx, rollup, backend, fakeRollupAddr, assertionHash)
 	require.NoError(t, err)
 	require.Equal(t, protocol.ContractGenerationMel0, got.Generation)
 	require.Equal(t, target, got.TargetParentChainBlockHash)
@@ -101,36 +93,35 @@ func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash common
 	}
 }
 
-// fakeRollupBackend answers contract calls by method selector, returns its
-// logs for any filter query and records the query, and answers HeaderByNumber
-// with a header of the requested number. Every other backend method panics.
+var fakeRollupAddr = common.HexToAddress("0x1234")
+
+// fakeRollupBackend answers contract calls to fakeRollupAddr from the answers
+// it is given, returns its logs for any filter query and records the query, and
+// answers HeaderByNumber with a header of the requested number. Every other
+// backend method panics.
 type fakeRollupBackend struct {
 	bind.ContractBackend
-	outputs map[[4]byte][]byte
-	logs    []types.Log
-	query   ethereum.FilterQuery
+	t      *testing.T
+	caller *fakecontract.Caller
+	logs   []types.Log
+	query  ethereum.FilterQuery
 }
 
-func (b *fakeRollupBackend) answer(t *testing.T, meta *bind.MetaData, method string, outputs ...any) {
-	t.Helper()
-	parsed, err := meta.GetAbi()
-	require.NoError(t, err)
-	m, ok := parsed.Methods[method]
-	require.True(t, ok, method)
-	packed, err := m.Outputs.Pack(outputs...)
-	require.NoError(t, err)
-	b.outputs[[4]byte(m.ID)] = packed
+func newFakeRollupBackend(t *testing.T, logs ...types.Log) *fakeRollupBackend {
+	return &fakeRollupBackend{
+		t:      t,
+		caller: fakecontract.NewCaller(t),
+		logs:   logs,
+	}
 }
 
-func (b *fakeRollupBackend) CallContract(_ context.Context, call ethereum.CallMsg, _ *big.Int) ([]byte, error) {
-	if len(call.Data) < 4 {
-		return nil, fmt.Errorf("call without a selector")
-	}
-	out, ok := b.outputs[[4]byte(call.Data[:4])]
-	if !ok {
-		return nil, fmt.Errorf("unexpected call %#x", call.Data[:4])
-	}
-	return out, nil
+func (b *fakeRollupBackend) answer(meta *bind.MetaData, method string, outputs ...any) {
+	b.t.Helper()
+	b.caller.Answer(fakeRollupAddr, meta, method, outputs...)
+}
+
+func (b *fakeRollupBackend) CallContract(ctx context.Context, call ethereum.CallMsg, blockNumber *big.Int) ([]byte, error) {
+	return b.caller.CallContract(ctx, call, blockNumber)
 }
 
 func (b *fakeRollupBackend) FilterLogs(_ context.Context, query ethereum.FilterQuery) ([]types.Log, error) {
