@@ -48,6 +48,7 @@ pub trait ModuleMod {
     fn get_signature(&self, sig: SignatureIndex) -> Result<ArbFunctionType>;
     fn get_function(&self, func: FunctionIndex) -> Result<ArbFunctionType>;
     fn all_functions(&self) -> Result<HashMap<FunctionIndex, ArbFunctionType>>;
+    fn local_functions(&self) -> Result<HashMap<FunctionIndex, ArbFunctionType>>;
     fn all_signatures(&self) -> Result<HashMap<SignatureIndex, ArbFunctionType>>;
     fn get_import(&self, module: &str, name: &str) -> Result<ImportIndex>;
     /// Moves the start function, returning true if present.
@@ -213,6 +214,16 @@ impl ModuleMod for ModuleInfo {
         Ok(funcs)
     }
 
+    fn local_functions(&self) -> Result<HashMap<FunctionIndex, ArbFunctionType>> {
+        let mut functions = HashMap::default();
+        for (function, signature) in &self.functions {
+            if self.local_func_index(function).is_some() {
+                functions.insert(function, self.get_signature(*signature)?);
+            }
+        }
+        Ok(functions)
+    }
+
     fn all_signatures(&self) -> Result<HashMap<SignatureIndex, ArbFunctionType>> {
         let mut signatures = HashMap::default();
         for (index, _) in &self.signatures {
@@ -345,6 +356,18 @@ impl ModuleMod for WasmBinary<'_> {
             index += 1;
         }
         Ok(funcs)
+    }
+
+    fn local_functions(&self) -> Result<HashMap<FunctionIndex, ArbFunctionType>> {
+        let mut functions = HashMap::default();
+        for (offset, signature) in self.functions.iter().enumerate() {
+            let function_type = self.get_signature(SignatureIndex::from_u32(*signature))?;
+            functions.insert(
+                FunctionIndex::new(self.imports.len() + offset),
+                function_type,
+            );
+        }
+        Ok(functions)
     }
 
     fn all_signatures(&self) -> Result<HashMap<SignatureIndex, ArbFunctionType>> {

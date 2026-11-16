@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use prover::programs::config::CompileConfig;
 use serde::{Deserialize, Serialize};
 use wasmer::{
@@ -21,9 +21,9 @@ pub struct CompileInput {
 
 /// Compiles a Stylus WASM program to a rv64 binary using the wasmer singlepass compiler.
 pub fn compile(input: &CompileInput) -> Result<Vec<u8>> {
-    anyhow::ensure!(
-        input.version <= 3,
-        "unsupported Stylus version {}, expected 0..=3",
+    ensure!(
+        input.version <= 4,
+        "unsupported Stylus version {}, expected 0..=4",
         input.version
     );
     let compile_config = CompileConfig::version(input.version, input.debug);

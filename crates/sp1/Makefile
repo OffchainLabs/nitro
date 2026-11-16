@@ -123,6 +123,7 @@ run: # Validate $(BLOCK_INPUTS_DIR)/$(BLOCK).json with the SP1 replay runner (se
 		--program $(OUTPUT_DIR)/dumped_replay_wasm.elf \
 		--stylus-compiler-program $(OUTPUT_DIR)/stylus-compiler-program.elf \
 		--block-file $(BLOCK_INPUTS_DIR)/$(BLOCK).json \
+		--stylus-version 4 \
 		--mode $(MODE)
 
 .PHONY: test

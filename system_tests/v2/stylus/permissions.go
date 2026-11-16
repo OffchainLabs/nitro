@@ -175,6 +175,8 @@ func testRunPermissionedActivationUpgrade(env *systest.Env) {
 
 	upgradeArbOS(env, params.ArbosVersion_70)
 
+	requireCall(env, before, permissionKeccakArgs, "ProgramNeedsUpgrade")
+	env.L2.ActivateWasm("Stranger", before)
 	requireCall(env, before, permissionKeccakArgs, "")
 	activators, err := arbWasm.AllActivators(env.L2.CallOpts())
 	env.Require(err)

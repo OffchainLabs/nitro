@@ -47,6 +47,7 @@ def measure(args: argparse.Namespace) -> None:
                 "--stylus-compiler-program", f"{out}/stylus-compiler-program.elf",
                 "--block-file", f"{args.block_inputs_dir}/{name}",
                 "--mode", "simulate",
+                *(["--stylus-version", str(args.stylus_version)] if args.stylus_version else []),
             ],
             capture_output=True,
             text=True,
@@ -117,6 +118,7 @@ def main() -> None:
     m.add_argument("--output-dir", required=True, help="SP1 artifacts dir (target/sp1)")
     m.add_argument("--block-inputs-dir", required=True)
     m.add_argument("--snapshot", required=True, help="Output JSON path")
+    m.add_argument("--stylus-version", type=int, help="Stylus version the runner compiles programs at")
     m.set_defaults(func=measure)
 
     c = sub.add_parser("compare", help="Render the delta of two snapshots as Markdown.")

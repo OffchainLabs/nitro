@@ -76,7 +76,7 @@ impl PricingParams {
 #[cfg(not(target_family = "wasm"))]
 pub fn compile_config(version: u16, debug_chain: bool) -> Result<CompileConfig, StylusError> {
     match version {
-        0..=3 => Ok(CompileConfig::version(version, debug_chain)),
+        0..=4 => Ok(CompileConfig::version(version, debug_chain)),
         _ => Err(StylusError::UnsupportedDictionaryVersion(version)),
     }
 }
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn supported_versions_succeed() {
-        for v in 0u16..=3 {
+        for v in 0u16..=4 {
             let cfg = compile_config(v, false)
                 .unwrap_or_else(|e| panic!("version {v} must be supported, got {e:?}"));
             assert_eq!(cfg.version, v);
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn version_boundary_above_supported_is_rejected() {
-        let err = compile_config(4, false).expect_err("v4 must be unsupported");
-        assert!(matches!(err, StylusError::UnsupportedDictionaryVersion(4)));
+        let err = compile_config(5, false).expect_err("v5 must be unsupported");
+        assert!(matches!(err, StylusError::UnsupportedDictionaryVersion(5)));
     }
 }

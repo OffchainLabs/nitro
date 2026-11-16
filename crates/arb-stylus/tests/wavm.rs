@@ -23,7 +23,10 @@
 pub unsafe extern "C" fn __rust_probestack() {}
 
 use arb_stylus::{cache::new_store, config::compile_config};
-use prover::programs::{config::SigMap, meter::pricing_v1};
+use prover::programs::{
+    config::{FunctionMap, SigMap},
+    meter::pricing_v1,
+};
 use wasmer::{Function, Imports, Instance, Module, RuntimeError, Store, Value, imports};
 use wasmer_compiler::wasmparser::Operator;
 
@@ -351,6 +354,7 @@ fn start_function_is_renamed_and_does_not_auto_run() {
 #[test]
 fn pricing_v1_matches_pinned_costs() {
     let sigs = SigMap::default();
+    let functions = FunctionMap::default();
 
     // (opcode, expected ink). Values lifted verbatim from
     // /data/nitro/crates/prover/src/programs/meter.rs::pricing_v1.
@@ -442,7 +446,7 @@ fn pricing_v1_matches_pinned_costs() {
     ];
 
     for (op, expected) in cases {
-        let got = pricing_v1(op, &sigs);
+        let got = pricing_v1(op, &sigs, &functions);
         assert_eq!(
             got, *expected,
             "opcode {op:?} priced {got}, expected {expected}"
@@ -462,6 +466,7 @@ fn unsupported_opcodes_return_max_cost() {
     // the meter rejects any program containing them at the very first
     // basic block.
     let sigs = SigMap::default();
+    let functions = FunctionMap::default();
     let unsupported = [
         Operator::F32Add,
         Operator::F64Add,
@@ -470,7 +475,7 @@ fn unsupported_opcodes_return_max_cost() {
     ];
     for op in unsupported {
         assert_eq!(
-            pricing_v1(&op, &sigs),
+            pricing_v1(&op, &sigs, &functions),
             u64::MAX,
             "{op:?} must be rejected by pricing"
         );

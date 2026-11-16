@@ -8,7 +8,7 @@ use std::fmt::Debug;
 use arbutil::evm::api::{Gas, Ink};
 use derivative::Derivative;
 use fnv::FnvHashMap as HashMap;
-use wasmer_types::{Pages, SignatureIndex, WASM_PAGE_SIZE};
+use wasmer_types::{FunctionIndex, Pages, SignatureIndex, WASM_PAGE_SIZE};
 use wasmparser::Operator;
 #[cfg(feature = "native")]
 use {
@@ -95,7 +95,8 @@ impl PricingParams {
 }
 
 pub type SigMap = HashMap<SignatureIndex, FunctionType>;
-pub type OpCosts = fn(&Operator, &SigMap) -> u64;
+pub type FunctionMap = HashMap<FunctionIndex, FunctionType>;
+pub type OpCosts = fn(&Operator, &SigMap, &FunctionMap) -> u64;
 
 #[derive(Clone, Debug, Derivative)]
 #[derivative(Default)]
@@ -150,7 +151,7 @@ pub struct CompileDebugParams {
 impl Default for CompilePricingParams {
     fn default() -> Self {
         Self {
-            costs: |_, _| 0,
+            costs: |_, _, _| 0,
             ink_header_cost: 0,
             memory_fill_ink: 0,
             memory_copy_ink: 0,
@@ -186,12 +187,15 @@ impl CompileConfig {
 
         match version {
             0 => {}
-            1..=3 => {
+            1..=4 => {
                 config.bounds.heap_bound = Pages(128); // 8 mb
                 config.bounds.max_frame_size = 10 * 1024;
                 config.bounds.max_frame_contention = 4096;
                 config.pricing = CompilePricingParams {
-                    costs: meter::pricing_v1,
+                    costs: match version {
+                        1..=3 => meter::pricing_v1,
+                        _ => meter::pricing_v2,
+                    },
                     ink_header_cost: 2450,
                     memory_fill_ink: 800 / 8,
                     memory_copy_ink: 800 / 8,

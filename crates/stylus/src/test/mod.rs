@@ -14,7 +14,10 @@ use eyre::{Result, bail};
 use prover::{
     Machine,
     machine::GlobalState,
-    programs::{config::SigMap, prelude::*},
+    programs::{
+        config::{FunctionMap, SigMap},
+        prelude::*,
+    },
 };
 use rand::prelude::*;
 use wasmer::{
@@ -110,7 +113,7 @@ impl TestInstance {
     }
 }
 
-fn expensive_add(op: &Operator, _tys: &SigMap) -> u64 {
+fn expensive_add(op: &Operator, _tys: &SigMap, _functions: &FunctionMap) -> u64 {
     match op {
         Operator::I32Add => 100,
         _ => 0,
