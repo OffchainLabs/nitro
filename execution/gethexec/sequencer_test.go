@@ -777,6 +777,13 @@ func waitForQueuedTxCount(t *testing.T, seq *Sequencer, want int) {
 	}
 }
 
+func assertPendingTxsLen(t *testing.T, seq *Sequencer, want int) {
+	t.Helper()
+	if got := seq.pendingTxs.len(); got != want {
+		t.Fatalf("pendingTxs.len() = %d, want %d", got, want)
+	}
+}
+
 func awaitResult(t *testing.T, resultChan chan error, label string) error {
 	t.Helper()
 	select {
@@ -858,9 +865,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the replacement = %v, want ErrAlreadyKnown", err)
 	}
-	if n := seq.pendingTxs.len(); n != 1 {
-		t.Errorf("pendingTxs.len() = %d, want 1 while both calls are pending", n)
-	}
+	assertPendingTxsLen(t, seq, 1)
 
 	drain := func(want *types.Transaction) {
 		t.Helper()
@@ -874,9 +879,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	if res := awaitResult(t, firstResult, "first submission"); res != nil {
 		t.Errorf("first submission = %v, want nil", res)
 	}
-	if n := seq.pendingTxs.len(); n != 1 {
-		t.Errorf("pendingTxs.len() = %d, want 1 while the replacement is pending", n)
-	}
+	assertPendingTxsLen(t, seq, 1)
 	if err := publishForCompletion(seq, ctx, bumped); !errors.Is(err, txpool.ErrAlreadyKnown) {
 		t.Errorf("resubmitting the replacement after the replaced tx returned = %v, want ErrAlreadyKnown", err)
 	}
@@ -884,9 +887,7 @@ func TestPublishTransactionDedupsPendingNonces(t *testing.T) {
 	if res := awaitResult(t, bumpedResult, "replacement submission"); res != nil {
 		t.Errorf("replacement submission = %v, want nil", res)
 	}
-	if n := seq.pendingTxs.len(); n != 0 {
-		t.Errorf("pendingTxs.len() = %d, want 0 after both calls returned", n)
-	}
+	assertPendingTxsLen(t, seq, 0)
 }
 
 func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
@@ -953,63 +954,6 @@ func TestPublishTransactionRejectsWhenQueueFull(t *testing.T) {
 	}
 }
 
-func TestPublishTransactionReleasesNonceAfterCancel(t *testing.T) {
-	engine := newTestRecorderEngine(t, 0)
-	config := DefaultSequencerConfig
-	configFetcher := func() *SequencerConfig { return &config }
-	seq, err := NewSequencer(engine, nil, configFetcher, nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := crypto.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx := types.MustSignNewTx(key, types.LatestSigner(engine.bc.Config()), &types.DynamicFeeTx{
-		ChainID:   engine.bc.Config().ChainID,
-		Nonce:     0,
-		GasTipCap: big.NewInt(10),
-		GasFeeCap: big.NewInt(100),
-		Gas:       21000,
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	firstResult := make(chan error, 1)
-	go func() { firstResult <- publishForCompletion(seq, ctx, tx) }()
-	waitForQueuedTxCount(t, seq, 1)
-	cancel()
-	if res := awaitResult(t, firstResult, "canceled submission"); !errors.Is(res, context.Canceled) {
-		t.Errorf("canceled submission = %v, want context.Canceled", res)
-	}
-	if n := seq.pendingTxs.len(); n != 0 {
-		t.Errorf("pendingTxs.len() = %d, want 0 after the submission returned", n)
-	}
-	stale := <-seq.txQueue
-	if err := stale.ctx.Err(); err != nil {
-		t.Errorf("the queue item outlives its canceled submitter, but its ctx err = %v", err)
-	}
-
-	secondResult := make(chan error, 1)
-	go func() { secondResult <- publishForCompletion(seq, context.Background(), tx) }()
-	waitForQueuedTxCount(t, seq, 1)
-	item := <-seq.txQueue
-	item.returnResult(nil)
-	if res := awaitResult(t, secondResult, "resubmission"); res != nil {
-		t.Errorf("resubmission = %v, want nil", res)
-	}
-
-	timedOutResult := make(chan error, 1)
-	go func() { timedOutResult <- publishForReceipt(seq, context.Background(), tx, 50*time.Millisecond) }()
-	assertSyncTimeout(t, awaitResult(t, timedOutResult, "timed out submission"), tx)
-	if n := seq.pendingTxs.len(); n != 0 {
-		t.Errorf("pendingTxs.len() = %d, want 0 after the timed out submission returned", n)
-	}
-	timedOut := <-seq.txQueue
-	if err := timedOut.ctx.Err(); err != nil {
-		t.Errorf("the queue item outlives its timed out submitter, but its ctx err = %v", err)
-	}
-}
-
 func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 	ctx := context.Background()
 	engine := newTestRecorderEngine(t, 0)
@@ -1037,9 +981,7 @@ func TestPublishTransactionWithoutRejectNoopReplacements(t *testing.T) {
 		go func() { results <- publishForCompletion(seq, ctx, tx) }()
 	}
 	waitForQueuedTxCount(t, seq, 2)
-	if n := seq.pendingTxs.len(); n != 0 {
-		t.Errorf("pendingTxs.len() = %d, want 0 with noop replacement rejection disabled", n)
-	}
+	assertPendingTxsLen(t, seq, 0)
 	for range 2 {
 		item := <-seq.txQueue
 		item.returnResult(nil)
@@ -1099,8 +1041,9 @@ func (b *SequencerConfigBuilder) Build() SequencerConfig {
 }
 
 type SeqTest struct {
-	engine *ExecutionEngine
-	seq    *Sequencer
+	engine     *ExecutionEngine
+	seq        *Sequencer
+	takenItems []txQueueItem
 }
 
 func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
@@ -1115,23 +1058,73 @@ func newSeqTest(t *testing.T, configBuilder *SequencerConfigBuilder) *SeqTest {
 		engine: engine,
 		seq:    seq,
 	}
+	// Runs even after a failed assertion, so every waiter goroutine exits inside the synctest bubble
+	// instead of leaving it deadlocked.
+	t.Cleanup(f.returnLiveItems)
 	return f
 }
 
+// Use instead of reading f.seq.txQueue, so cleanup can return the item if the test does not.
+func (f *SeqTest) takeItem() txQueueItem {
+	item := <-f.seq.txQueue
+	f.takenItems = append(f.takenItems, item)
+	return item
+}
+
+func (f *SeqTest) returnLiveItems() {
+	for len(f.seq.txQueue) > 0 {
+		f.takenItems = append(f.takenItems, <-f.seq.txQueue)
+	}
+	for _, item := range f.takenItems {
+		item.returnResult(nil)
+	}
+	synctest.Wait()
+}
+
+func (f *SeqTest) PublishTransaction(tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (answers <-chan error, hangUp context.CancelFunc) {
+	callerCtx, hangUp := context.WithCancel(context.Background())
+	answersChan := make(chan error, 1)
+	go func() {
+		_, err := f.seq.PublishTransaction(callerCtx, tx, params)
+		answersChan <- err
+	}()
+	return answersChan, hangUp
+}
+
+func (f *SeqTest) assertHeld(t *testing.T, sender common.Address, tx *types.Transaction, want bool) {
+	t.Helper()
+	if got := f.seq.pendingTxs.held(sender, tx.Nonce()); got != want {
+		t.Fatalf("nonce held = %v, want %v", got, want)
+	}
+}
+
+// Call after synctest.Wait: it fails at once instead of waiting for the caller.
+func (f *SeqTest) callerReturned(t *testing.T, answers <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-answers:
+		return err
+	default:
+		t.Fatal("caller is still waiting")
+		return nil
+	}
+}
+
 // newTx signs with a fresh key so each tx has its own sender and passes the nonce admission check.
-func (f *SeqTest) newTx(t *testing.T) *types.Transaction {
+func (f *SeqTest) newTx(t *testing.T) (*types.Transaction, common.Address) {
 	t.Helper()
 	key, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return types.MustSignNewTx(key, types.LatestSigner(f.engine.bc.Config()), &types.DynamicFeeTx{
+	tx := types.MustSignNewTx(key, types.LatestSigner(f.engine.bc.Config()), &types.DynamicFeeTx{
 		ChainID:   f.engine.bc.Config().ChainID,
 		Nonce:     0,
 		GasTipCap: big.NewInt(10),
 		GasFeeCap: big.NewInt(100),
 		Gas:       21000,
 	})
+	return tx, crypto.PubkeyToAddress(key.PublicKey)
 }
 
 func assertPublishError(err error) func(t *testing.T, gotErr error, _ *types.Transaction) {
@@ -1163,8 +1156,28 @@ func cancelRequest() func(cancelRequestCtx context.CancelFunc, item *txQueueItem
 	}
 }
 
+// Unlike answerWith, returnWith is the item's terminal signal: it sends err and closes the channel.
+func returnWith(err error) func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+		item.returnResult(err)
+	}
+}
+
+// timeOnly does nothing: reaching the step's time is the event, such as the item's deadline.
+func timeOnly() func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {}
+}
+
+func passTime(d time.Duration) func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+		synctest.Sleep(d)
+	}
+}
+
 func closeChannel() func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
 	return func(cancelRequestCtx context.CancelFunc, item *txQueueItem) {
+		// Marked returned so cleanup does not close the channel again.
+		item.returnedResult.Store(true)
 		close(item.resultChan)
 	}
 }
@@ -1175,132 +1188,461 @@ func TestPublishTransactionSync_AnswersEachTimeout(t *testing.T) {
 	var validReceipt = arbitrum_types.TxReceipt{}
 	var customError = errors.New("custom error")
 	for _, tc := range []struct {
-		name               string
-		requestTimeout     time.Duration
-		queueTimeout       time.Duration
-		elAdvantage        time.Duration
-		reactAt            time.Duration
-		reactWith          func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
-		assertPublishErr   func(t *testing.T, err error, tx *types.Transaction)
-		assertQueueItemErr func(t *testing.T, err error)
+		name                             string
+		requestTimeout                   time.Duration
+		queueTimeout                     time.Duration
+		elAdvantage                      time.Duration
+		reactAt                          time.Duration
+		reactWith                        func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+		assertPublishErr                 func(t *testing.T, err error, tx *types.Transaction)
+		assertQueueItemErrBeforeReaction func(t *testing.T, err error)
+		assertQueueItemErrAfterReaction  func(t *testing.T, err error)
 	}{
 		// demonstrates we handle the answer correctly
 		{
-			name:               "channel is closed",
-			queueTimeout:       5 * time.Second,
-			reactWith:          closeChannel(),
-			assertPublishErr:   assertPublishError(sequencerInternalError),
-			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+			name:                             "channel is closed",
+			queueTimeout:                     5 * time.Second,
+			reactWith:                        closeChannel(),
+			assertPublishErr:                 assertPublishError(sequencerInternalError),
+			assertQueueItemErrBeforeReaction: assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		{
-			name:               "answer missing receipt",
-			queueTimeout:       5 * time.Second,
-			reactWith:          answerWith(submissionResult{}),
-			assertPublishErr:   assertPublishError(sequencerInternalError),
-			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+			name:                             "immediate answer missing receipt",
+			queueTimeout:                     5 * time.Second,
+			reactWith:                        answerWith(submissionResult{}),
+			assertPublishErr:                 assertPublishError(sequencerInternalError),
+			assertQueueItemErrBeforeReaction: assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		// demonstrates we configure the timeout correctly
 		{
-			name:               "immediate answer",
-			queueTimeout:       5 * time.Second,
-			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
-			assertPublishErr:   assertPublishError(nil),
-			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+			name:                             "immediate answer",
+			queueTimeout:                     5 * time.Second,
+			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:                 assertPublishError(nil),
+			assertQueueItemErrBeforeReaction: assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		{
-			name:               "late answer",
-			queueTimeout:       5 * time.Second,
-			reactAt:            5*time.Second - 1*time.Microsecond,
-			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
-			assertPublishErr:   assertPublishError(nil),
-			assertQueueItemErr: assertError(nil), // => queue should not expire yet
+			name:                             "late answer",
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          5*time.Second - 1*time.Microsecond,
+			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:                 assertPublishError(nil),
+			assertQueueItemErrBeforeReaction: assertError(nil),              // => queue should not expire yet
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		},
 		{
-			name:               "queue item expires",
-			queueTimeout:       5 * time.Second,
-			reactAt:            5 * time.Second,
-			reactWith:          answerWith(submissionResult{Err: context.DeadlineExceeded}),
-			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
-			assertQueueItemErr: assertError(context.DeadlineExceeded), // => queue item should be expired
+			name:                             "queue item expires",
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          5 * time.Second,
+			reactWith:                        answerWith(submissionResult{Err: context.DeadlineExceeded}),
+			assertPublishErr:                 assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErrBeforeReaction: assertError(context.DeadlineExceeded), // => queue item should be expired
 		},
 		{
-			name:               "late answer with timeboost",
-			queueTimeout:       5 * time.Second,
-			elAdvantage:        1 * time.Second,
-			reactAt:            6*time.Second - 1*time.Microsecond,
-			reactWith:          answerWith(submissionResult{Receipt: validReceipt}),
-			assertPublishErr:   assertPublishError(nil),
-			assertQueueItemErr: assertError(nil),
+			name:                             "late answer with timeboost",
+			queueTimeout:                     5 * time.Second,
+			elAdvantage:                      1 * time.Second,
+			reactAt:                          6*time.Second - 1*time.Microsecond,
+			reactWith:                        answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr:                 assertPublishError(nil),
+			assertQueueItemErrBeforeReaction: assertError(nil),
+			assertQueueItemErrAfterReaction:  assertError(context.Canceled), // => the returned item's ctx is cleaned up
 		}, {
-			name:               "queue item expires with timeboost",
-			queueTimeout:       5 * time.Second,
-			elAdvantage:        1 * time.Second,
-			reactAt:            6 * time.Second,
-			reactWith:          answerWith(submissionResult{Err: context.DeadlineExceeded}),
-			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
-			assertQueueItemErr: assertError(context.DeadlineExceeded),
+			name:                             "queue item expires with timeboost",
+			queueTimeout:                     5 * time.Second,
+			elAdvantage:                      1 * time.Second,
+			reactAt:                          6 * time.Second,
+			reactWith:                        answerWith(submissionResult{Err: context.DeadlineExceeded}),
+			assertPublishErr:                 assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErrBeforeReaction: assertError(context.DeadlineExceeded),
 		},
 		// demonstrates we have give up at some point if there is no answer in time
 		{
-			name:               "no answer from sequencer",
-			queueTimeout:       10 * time.Second,
-			assertPublishErr:   assertPublishError(context.DeadlineExceeded),
-			assertQueueItemErr: assertError(context.DeadlineExceeded),
+			name:                             "no answer from sequencer",
+			queueTimeout:                     10 * time.Second,
+			assertPublishErr:                 assertPublishError(context.DeadlineExceeded),
+			assertQueueItemErrBeforeReaction: assertError(context.DeadlineExceeded),
 		},
 		// demonstrates behavior when request timeout interacts with queue timeout
 		{
-			name:               "request timeout ends first",
-			requestTimeout:     2 * time.Second,
-			queueTimeout:       5 * time.Second,
-			reactAt:            2 * time.Second,
-			reactWith:          answerWith(submissionResult{Err: customError}), // the result should be ignored as it's too late
-			assertPublishErr:   assertSyncTimeout,
-			assertQueueItemErr: assertError(nil), // => queue item should not expire despite request handler ending
+			name:                             "request timeout ends first",
+			requestTimeout:                   2 * time.Second,
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          2 * time.Second,
+			reactWith:                        answerWith(submissionResult{Err: customError}), // the result should be ignored as it's too late
+			assertPublishErr:                 assertSyncTimeout,
+			assertQueueItemErrBeforeReaction: assertError(nil), // => queue item should not expire despite request handler ending
 		},
 		{
-			name:               "request timeout exceeds queue timeout",
-			requestTimeout:     7 * time.Second,
-			queueTimeout:       5 * time.Second,
-			reactAt:            5 * time.Second,
-			reactWith:          answerWith(submissionResult{Err: customError}),
-			assertPublishErr:   assertPublishError(customError),
-			assertQueueItemErr: assertError(context.DeadlineExceeded), // => queue item expired
+			name:                             "request timeout exceeds queue timeout",
+			requestTimeout:                   7 * time.Second,
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          5 * time.Second,
+			reactWith:                        answerWith(submissionResult{Err: customError}),
+			assertPublishErr:                 assertPublishError(customError),
+			assertQueueItemErrBeforeReaction: assertError(context.DeadlineExceeded), // => queue item expired
 		},
 		// demostrates request hang-up does not affect the queue item expiration
 		{
-			name:               "request hang-up does not affect queue item expiration or handler lifetime",
-			queueTimeout:       5 * time.Second,
-			reactAt:            2 * time.Second,
-			reactWith:          cancelRequest(),
-			assertPublishErr:   assertPublishError(context.Canceled),
-			assertQueueItemErr: assertError(nil), // => queue item should not expire despite request handler ending
+			name:                             "request hang-up does not affect queue item expiration or handler lifetime",
+			queueTimeout:                     5 * time.Second,
+			reactAt:                          2 * time.Second,
+			reactWith:                        cancelRequest(),
+			assertPublishErr:                 assertPublishError(context.Canceled),
+			assertQueueItemErrBeforeReaction: assertError(nil), // => queue item should not expire despite request handler ending
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(tc.queueTimeout).WithTimeboostExpressLaneAdvantage(tc.elAdvantage))
-				tx := f.newTx(t)
+				tx, _ := f.newTx(t)
 
-				answers := make(chan error, 1)
-				cancelRequestCtx, cancelRequest := context.WithCancel(context.Background())
-				defer cancelRequest()
-				go func() { answers <- publishForReceipt(f.seq, cancelRequestCtx, tx, tc.requestTimeout) }()
+				answers, cancelRequest := f.PublishTransaction(tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution, Timeout: tc.requestTimeout})
 
-				item, ok := <-f.seq.txQueue
-				if !ok {
-					t.Fatalf("expected channel to be open, got closed instead")
-				}
+				item := f.takeItem()
 				if tc.reactWith != nil {
-					time.Sleep(tc.reactAt)
-					synctest.Wait() // ensures all go routines have reacted to time changes
-					tc.assertQueueItemErr(t, item.ctx.Err())
+					synctest.Sleep(tc.reactAt) // ensures all go routines have reacted to time changes
+					tc.assertQueueItemErrBeforeReaction(t, item.ctx.Err())
 					tc.reactWith(cancelRequest, &item)
-					synctest.Wait()                          // ensures request handler reacts to the action
-					tc.assertQueueItemErr(t, item.ctx.Err()) // => ensure the queue item error is checked after reacting
+					synctest.Wait() // ensures request handler reacts to the action
+					// ensure the queue item error is checked after reacting
+					if tc.assertQueueItemErrAfterReaction != nil {
+						tc.assertQueueItemErrAfterReaction(t, item.ctx.Err())
+					} else {
+						tc.assertQueueItemErrBeforeReaction(t, item.ctx.Err()) // => queue item should not be affected
+					}
 				}
 
 				err := <-answers
 				tc.assertPublishErr(t, err, tx)
+			})
+		})
+	}
+}
+
+// A queue error is the tx's final result, whatever the wait mode: nothing was queued.
+func TestPublishTransactionQueueErrorFreesNonce(t *testing.T) {
+	for _, mode := range []arbitrum_types.TxWaitMode{
+		arbitrum_types.NoReceiptAtBlockPersisted,
+		arbitrum_types.ProvisionalReceiptAtExecution,
+		arbitrum_types.NoReceiptAtAdmission,
+	} {
+		t.Run(mode.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second).WithQueueSize(1))
+				filler, fillerSender := f.newTx(t)
+				_, err := f.seq.PublishTransaction(context.Background(), filler, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtAdmission})
+				require.NoError(t, err)
+
+				tx, sender := f.newTx(t)
+				_, err = f.seq.PublishTransaction(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: mode})
+				require.ErrorIs(t, err, ErrQueueFull)
+				f.assertHeld(t, fillerSender, filler, true)
+				f.assertHeld(t, sender, tx, false)
+			})
+		})
+	}
+}
+
+// A sync caller still waiting frees the nonce with the first result it gets, an execution answer
+// included.
+func TestPublishTransactionSync_FreesNonceWithResult(t *testing.T) {
+	const queueTimeout = 5 * time.Second
+	var validReceipt = arbitrum_types.TxReceipt{}
+	var customError = errors.New("custom error")
+	blockPersisted := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}
+	provisionalReceipt := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution}
+	for _, tc := range []struct {
+		name             string
+		requestParams    arbitrum_types.PublishTxnRequestParams
+		reactAt          time.Duration
+		reactWith        func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+		assertPublishErr func(t *testing.T, err error, tx *types.Transaction)
+	}{
+		{
+			name:             "item returns",
+			requestParams:    blockPersisted,
+			reactWith:        returnWith(nil),
+			assertPublishErr: assertPublishError(nil),
+		},
+		{
+			name:             "item returns an error",
+			requestParams:    blockPersisted,
+			reactWith:        returnWith(customError),
+			assertPublishErr: assertPublishError(customError),
+		},
+		{
+			name:             "item returns an error",
+			requestParams:    provisionalReceipt,
+			reactWith:        returnWith(customError),
+			assertPublishErr: assertPublishError(customError),
+		},
+		{
+			name:             "item closes the channel without a result",
+			requestParams:    blockPersisted,
+			reactWith:        closeChannel(),
+			assertPublishErr: assertPublishError(sequencerInternalError),
+		},
+		{
+			name:             "item closes the channel without a result",
+			requestParams:    provisionalReceipt,
+			reactWith:        closeChannel(),
+			assertPublishErr: assertPublishError(sequencerInternalError),
+		},
+		{
+			name:             "item answers with a receipt",
+			requestParams:    provisionalReceipt,
+			reactWith:        answerWith(submissionResult{Receipt: validReceipt}),
+			assertPublishErr: assertPublishError(nil),
+		},
+		{
+			name:             "item answers with an error",
+			requestParams:    provisionalReceipt,
+			reactWith:        answerWith(submissionResult{Err: customError}),
+			assertPublishErr: assertPublishError(customError),
+		},
+		// The item's deadline passed long before, but the caller holds the nonce until its own
+		// abort deadline.
+		{
+			name:             "item times out, caller gives up at its abort deadline",
+			requestParams:    blockPersisted,
+			reactAt:          2*queueTimeout - time.Nanosecond,
+			reactWith:        passTime(time.Nanosecond),
+			assertPublishErr: assertPublishError(context.DeadlineExceeded),
+		},
+		{
+			name:             "item times out, caller gives up at its abort deadline",
+			requestParams:    provisionalReceipt,
+			reactAt:          2*queueTimeout - time.Nanosecond,
+			reactWith:        passTime(time.Nanosecond),
+			assertPublishErr: assertPublishError(context.DeadlineExceeded),
+		},
+	} {
+		t.Run(tc.requestParams.WaitMode.String()+"/"+tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout))
+				tx, sender := f.newTx(t)
+				answers, hangUp := f.PublishTransaction(tx, tc.requestParams)
+				item := f.takeItem()
+
+				synctest.Sleep(tc.reactAt)
+				f.assertHeld(t, sender, tx, true)
+				tc.reactWith(hangUp, &item)
+				synctest.Wait()
+				f.assertHeld(t, sender, tx, false)
+				tc.assertPublishErr(t, f.callerReturned(t, answers), tx)
+			})
+		})
+	}
+}
+
+// When a sync caller returns before its result, the nonce stays held, even through a later
+// execution answer, until the item closes its channel or times out.
+func TestPublishTransactionSync_HoldsNonceAfterEarlyReturn(t *testing.T) {
+	const queueTimeout = 5 * time.Second
+	const elAdvantage = time.Second
+	const requestTimeout = 2 * time.Second
+	var validReceipt = arbitrum_types.TxReceipt{}
+	blockPersisted := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}
+	provisionalReceipt := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution}
+	provisionalReceiptWithTimeout := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.ProvisionalReceiptAtExecution, Timeout: requestTimeout}
+	// All *At fields count from submission.
+	for _, tc := range []struct {
+		name             string
+		requestParams    arbitrum_types.PublishTxnRequestParams
+		elAdvantage      time.Duration
+		reactAt          time.Duration
+		reactWith        func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+		assertPublishErr func(t *testing.T, err error, tx *types.Transaction)
+		answerWith       func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+		answerAt         time.Duration
+		endWith          func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+		endAt            time.Duration
+	}{
+		{
+			name:             "hang-up, item closes the channel",
+			requestParams:    blockPersisted,
+			reactAt:          time.Second,
+			reactWith:        cancelRequest(),
+			assertPublishErr: assertPublishError(context.Canceled),
+			endAt:            3 * time.Second,
+			endWith:          returnWith(nil),
+		},
+		{
+			name:             "hang-up, item closes the channel",
+			requestParams:    provisionalReceipt,
+			reactAt:          time.Second,
+			reactWith:        cancelRequest(),
+			assertPublishErr: assertPublishError(context.Canceled),
+			endAt:            3 * time.Second,
+			endWith:          returnWith(nil),
+		},
+		{
+			name:             "hang-up, item times out",
+			requestParams:    blockPersisted,
+			elAdvantage:      elAdvantage,
+			reactAt:          time.Second,
+			reactWith:        cancelRequest(),
+			assertPublishErr: assertPublishError(context.Canceled),
+			endAt:            queueTimeout + elAdvantage, // item deadline
+			endWith:          timeOnly(),
+		},
+		{
+			name:             "hang-up, item times out",
+			requestParams:    provisionalReceipt,
+			elAdvantage:      elAdvantage,
+			reactAt:          time.Second,
+			reactWith:        cancelRequest(),
+			assertPublishErr: assertPublishError(context.Canceled),
+			endAt:            queueTimeout + elAdvantage, // item deadline
+			endWith:          timeOnly(),
+		},
+		{
+			name:             "hang-up, item answers, then closes the channel",
+			requestParams:    provisionalReceipt,
+			reactAt:          time.Second,
+			reactWith:        cancelRequest(),
+			assertPublishErr: assertPublishError(context.Canceled),
+			answerAt:         2 * time.Second,
+			answerWith:       answerWith(submissionResult{Receipt: validReceipt}),
+			endAt:            3 * time.Second,
+			endWith:          returnWith(nil),
+		},
+		{
+			name:             "hang-up, item answers, then times out",
+			requestParams:    provisionalReceipt,
+			elAdvantage:      elAdvantage,
+			reactAt:          time.Second,
+			reactWith:        cancelRequest(),
+			assertPublishErr: assertPublishError(context.Canceled),
+			answerAt:         2 * time.Second,
+			answerWith:       answerWith(submissionResult{Receipt: validReceipt}),
+			endAt:            queueTimeout + elAdvantage, // item deadline
+			endWith:          timeOnly(),
+		},
+		{
+			name:             "request timeout, item closes the channel",
+			requestParams:    provisionalReceiptWithTimeout,
+			reactAt:          requestTimeout,
+			reactWith:        timeOnly(),
+			assertPublishErr: assertSyncTimeout,
+			endAt:            4 * time.Second,
+			endWith:          returnWith(nil),
+		},
+		{
+			name:             "request timeout, item times out",
+			requestParams:    provisionalReceiptWithTimeout,
+			elAdvantage:      elAdvantage,
+			reactAt:          requestTimeout,
+			reactWith:        timeOnly(),
+			assertPublishErr: assertSyncTimeout,
+			endAt:            queueTimeout + elAdvantage, // item deadline
+			endWith:          timeOnly(),
+		},
+		{
+			name:             "request timeout, item answers, then closes the channel",
+			requestParams:    provisionalReceiptWithTimeout,
+			reactAt:          requestTimeout,
+			reactWith:        timeOnly(),
+			assertPublishErr: assertSyncTimeout,
+			answerAt:         3 * time.Second,
+			answerWith:       answerWith(submissionResult{Receipt: validReceipt}),
+			endAt:            4 * time.Second,
+			endWith:          returnWith(nil),
+		},
+		{
+			name:             "request timeout, item answers, then times out",
+			requestParams:    provisionalReceiptWithTimeout,
+			elAdvantage:      elAdvantage,
+			reactAt:          requestTimeout,
+			reactWith:        timeOnly(),
+			assertPublishErr: assertSyncTimeout,
+			answerAt:         3 * time.Second,
+			answerWith:       answerWith(submissionResult{Receipt: validReceipt}),
+			endAt:            queueTimeout + elAdvantage, // item deadline
+			endWith:          timeOnly(),
+		},
+	} {
+		t.Run(tc.requestParams.WaitMode.String()+"/"+tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout).WithTimeboostExpressLaneAdvantage(tc.elAdvantage))
+				tx, sender := f.newTx(t)
+				start := time.Now()
+				answers, hangUp := f.PublishTransaction(tx, tc.requestParams)
+				item := f.takeItem()
+
+				synctest.Sleep(time.Until(start.Add(tc.reactAt)))
+				tc.reactWith(hangUp, &item)
+				synctest.Wait()
+				tc.assertPublishErr(t, f.callerReturned(t, answers), tx)
+				f.assertHeld(t, sender, tx, true)
+
+				if tc.answerWith != nil {
+					synctest.Sleep(time.Until(start.Add(tc.answerAt)))
+					tc.answerWith(hangUp, &item)
+					synctest.Wait()
+					f.assertHeld(t, sender, tx, true)
+				}
+
+				synctest.Sleep(time.Until(start.Add(tc.endAt)) - time.Nanosecond)
+				f.assertHeld(t, sender, tx, true)
+				synctest.Sleep(time.Nanosecond)
+				tc.endWith(hangUp, &item)
+				synctest.Wait()
+				f.assertHeld(t, sender, tx, false)
+			})
+		})
+	}
+}
+
+// An async caller returns at admission, so the nonce stays held until the item closes its channel
+// or times out.
+func TestPublishTransactionAsync_HoldsNonceUntilItemEnds(t *testing.T) {
+	const queueTimeout = 5 * time.Second
+	const elAdvantage = time.Second
+	// All *At fields count from submission.
+	for _, tc := range []struct {
+		name        string
+		elAdvantage time.Duration
+		endWith     func(cancelRequestCtx context.CancelFunc, item *txQueueItem)
+		endAt       time.Duration
+	}{
+		{
+			name:    "item closes the channel",
+			endAt:   time.Second,
+			endWith: returnWith(nil),
+		},
+		{
+			name:    "item times out",
+			endAt:   queueTimeout, // item deadline
+			endWith: timeOnly(),
+		},
+		{
+			name:        "item times out with timeboost",
+			elAdvantage: elAdvantage,
+			endAt:       queueTimeout + elAdvantage, // item deadline
+			endWith:     timeOnly(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(queueTimeout).WithTimeboostExpressLaneAdvantage(tc.elAdvantage))
+				tx, sender := f.newTx(t)
+				start := time.Now()
+				answers, hangUp := f.PublishTransaction(tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtAdmission})
+				item := f.takeItem()
+				synctest.Wait()
+				require.NoError(t, f.callerReturned(t, answers))
+
+				synctest.Sleep(time.Until(start.Add(tc.endAt)) - time.Nanosecond)
+				f.assertHeld(t, sender, tx, true)
+				synctest.Sleep(time.Nanosecond)
+				tc.endWith(hangUp, &item)
+				synctest.Wait()
+				f.assertHeld(t, sender, tx, false)
 			})
 		})
 	}
@@ -1311,15 +1653,13 @@ func TestPublishTransaction_NoReceiptAtAdmission(t *testing.T) {
 		f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second))
 		params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtAdmission}
 
-		_, err := f.seq.PublishTransaction(context.Background(), f.newTx(t), params)
+		tx, _ := f.newTx(t)
+		_, err := f.seq.PublishTransaction(context.Background(), tx, params)
 		// on error it would timeout immediately under fake time because it's a synctest
 
 		require.NoError(t, err)
-		item, ok := <-f.seq.txQueue
-		if !ok {
-			t.Fatalf("expected channel to be open, got closed instead")
-		}
-		require.NotNil(t, item)
+		item := f.takeItem()
+		require.Equal(t, tx.Hash(), item.tx.Hash())
 		require.NoError(t, item.ctx.Err()) // queue item is still alive despite PublishTransaction exit
 	})
 }
@@ -1328,8 +1668,8 @@ func TestPublishTransaction_NoReceiptAtAdmission_QueueFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newSeqTest(t, newSequencerConfigBuilder().WithQueueTimeout(5*time.Second).WithQueueSize(1))
 		params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtAdmission}
-		tx1 := f.newTx(t)
-		tx2 := f.newTx(t)
+		tx1, _ := f.newTx(t)
+		tx2, _ := f.newTx(t)
 		require.NotEqual(t, tx1.Hash(), tx2.Hash())
 
 		// The sequencer loop is not started, so nothing drains the single slot.
@@ -1341,7 +1681,7 @@ func TestPublishTransaction_NoReceiptAtAdmission_QueueFull(t *testing.T) {
 
 		require.EqualError(t, err, ErrQueueFull.Error())
 		require.Len(t, f.seq.txQueue, 1)
-		require.Equal(t, tx1.Hash(), (<-f.seq.txQueue).tx.Hash())
+		require.Equal(t, tx1.Hash(), f.takeItem().tx.Hash())
 	})
 }
 

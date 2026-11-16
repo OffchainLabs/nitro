@@ -51,7 +51,8 @@ func newPendingTxs(priceBump uint64) *pendingTxs {
 	}
 }
 
-// admit returns the release func the caller must run once its submission has returned.
+// The returned release func must run exactly once, when the (sender, nonce) no longer needs
+// protecting.
 func (f *pendingTxs) admit(sender common.Address, tx *types.Transaction, strategy orderingStrategy) (func(), error) {
 	key := addressAndNonce{sender, tx.Nonce()}
 	release, latest, count, countChanged, err := f.admitEntry(key, tx, latestHashes{}, strategy)
@@ -125,6 +126,13 @@ func (f *pendingTxs) releaseEntry(key addressAndNonce) (count int64, countChange
 	count = int64(len(f.entries))
 	pendingTxsCountGauge.Update(count)
 	return count, true
+}
+
+func (f *pendingTxs) held(sender common.Address, nonce uint64) bool {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	_, exists := f.entries[addressAndNonce{sender, nonce}]
+	return exists
 }
 
 func (f *pendingTxs) len() int {
