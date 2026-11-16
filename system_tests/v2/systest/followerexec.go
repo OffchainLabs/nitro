@@ -24,12 +24,15 @@ import (
 	"github.com/holiman/uint256"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/ethclient/gethclient"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/ethereum/go-ethereum/triedb"
@@ -413,6 +416,30 @@ func (p *followerExecProc) reset(ctx context.Context, initMsg *arbostypes.Messag
 	}
 	if block != 0 {
 		return fmt.Errorf("canonical head at block %d after reset, want 0", block)
+	}
+	return checkTrieRootIsGenesis(ctx, p.rpc)
+}
+
+// checkTrieRootIsGenesis catches leftover state that the head check in `reset` can't see, such as
+// an account left in arb-reth's trie after a reorg has put the head back at block 0.
+func checkTrieRootIsGenesis(ctx context.Context, client *rpc.Client) error {
+	genesis, err := ethclient.NewClient(client).HeaderByNumber(ctx, common.Big0)
+	if err != nil {
+		return fmt.Errorf("genesis header: %w", err)
+	}
+	proof, err := gethclient.New(client).GetProof(ctx, common.Address{}, nil, nil)
+	if err != nil {
+		return fmt.Errorf("state proof: %w", err)
+	}
+	if len(proof.AccountProof) == 0 {
+		return errors.New("state proof has no trie nodes")
+	}
+	rootNode, err := hexutil.Decode(proof.AccountProof[0])
+	if err != nil {
+		return fmt.Errorf("state proof root node: %w", err)
+	}
+	if root := crypto.Keccak256Hash(rootNode); root != genesis.Root {
+		return fmt.Errorf("state trie root %s after reset, want genesis root %s", root, genesis.Root)
 	}
 	return nil
 }
