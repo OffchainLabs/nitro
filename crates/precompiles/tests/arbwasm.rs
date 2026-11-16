@@ -20,7 +20,8 @@ use arb_storage::{
     },
 };
 use common::{
-    PrecompileRun, PrecompileTest, calldata, decode_u256, decode_word, word_address, word_u64,
+    PrecompileFailure, PrecompileRun, PrecompileTest, calldata, decode_u256, decode_word,
+    word_address, word_u64,
 };
 use revm::{bytecode::Bytecode, state::AccountInfo};
 
@@ -29,6 +30,7 @@ const DEACTIVATOR: Address = Address::with_last_byte(0xd1);
 const CHAIN_OWNER: Address = Address::with_last_byte(0xaa);
 const STRANGER: Address = Address::with_last_byte(0xbb);
 const PROGRAM: Address = Address::with_last_byte(0xc0);
+const FRAGMENT: Address = Address::with_last_byte(0xc1);
 const GAS_LIMIT: u64 = 10_000_000;
 
 fn arbwasm(ctx: std::sync::Arc<arb_context::ArbPrecompileCtx>) -> DynPrecompile {
@@ -50,6 +52,8 @@ struct StylusParamsWord {
     expiry_days: u16,
     keepalive_days: u16,
     block_cache_size: u16,
+    max_wasm_size: u32,
+    max_fragment_count: u8,
 }
 
 impl StylusParamsWord {
@@ -78,6 +82,9 @@ impl StylusParamsWord {
         put(&mut buf, &mut i, &self.expiry_days.to_be_bytes());
         put(&mut buf, &mut i, &self.keepalive_days.to_be_bytes());
         put(&mut buf, &mut i, &self.block_cache_size.to_be_bytes());
+        put(&mut buf, &mut i, &self.max_wasm_size.to_be_bytes());
+        buf[i] = self.max_fragment_count;
+        i += 1;
         let _ = i;
         U256::from_be_bytes(buf)
     }
@@ -98,6 +105,8 @@ fn default_params() -> StylusParamsWord {
         expiry_days: 365,
         keepalive_days: 31,
         block_cache_size: 32,
+        max_wasm_size: 0,
+        max_fragment_count: 0,
     }
 }
 
@@ -241,6 +250,8 @@ fn full_round_trip_packs_and_unpacks_all_fields() {
         expiry_days: 0xa1a2,
         keepalive_days: 0xb1b2,
         block_cache_size: 0xc1c2,
+        max_wasm_size: 0,
+        max_fragment_count: 0,
     };
 
     macro_rules! check {
@@ -913,6 +924,42 @@ fn with_program_code(test: PrecompileTest) -> (PrecompileTest, B256) {
     (test, codehash)
 }
 
+fn code_account(code: Vec<u8>) -> AccountInfo {
+    let code = Bytes::from(code);
+    AccountInfo {
+        code_hash: keccak256(&code),
+        code: Some(Bytecode::new_raw(code)),
+        ..Default::default()
+    }
+}
+
+fn activate_fragmented_program(
+    arbos_version: u64,
+    fragment_self_destructed: bool,
+) -> PrecompileRun {
+    let mut root = vec![0xef, 0xf0, 0x02, 0x00];
+    root.extend_from_slice(&1u32.to_be_bytes());
+    root.extend_from_slice(FRAGMENT.as_slice());
+    let params = StylusParamsWord {
+        max_wasm_size: 1,
+        max_fragment_count: 1,
+        ..default_params()
+    };
+    let test = with_permissions(arbos_version, ACTIVATOR)
+        .storage(ARBOS_STATE_ADDRESS, params_slot(), params.pack())
+        .account(PROGRAM, code_account(root))
+        .account(FRAGMENT, code_account(vec![0xef, 0xf0, 0x01, 0x00]));
+    let test = if fragment_self_destructed {
+        test.self_destructed(FRAGMENT)
+    } else {
+        test
+    };
+    test.call(
+        arbwasm,
+        &calldata("activateProgram(address)", &[word_address(PROGRAM)]),
+    )
+}
+
 fn error_selector(signature: &str) -> [u8; 4] {
     keccak256(signature.as_bytes())[..4]
         .try_into()
@@ -1182,4 +1229,24 @@ fn all_activators_and_all_deactivators_list_members() {
 
     let run = at_arbos_70(STRANGER).call(arbwasm, &calldata("allDeactivators()", &[]));
     assert_eq!(decode_word(run.output(), 2), word_address(DEACTIVATOR));
+}
+
+#[test]
+fn activation_rejects_a_root_with_a_self_destructed_fragment() {
+    let run = activate_fragmented_program(ARBOS_VERSION_70, true);
+
+    assert!(matches!(run.assert_err(), PrecompileFailure::Halt(_)));
+}
+
+#[test]
+fn activation_reads_a_self_destructed_fragment_before_arbos_70() {
+    for (arbos_version, fragment_self_destructed) in
+        [(ARBOS_VERSION_61, true), (ARBOS_VERSION_70, false)]
+    {
+        let run = activate_fragmented_program(arbos_version, fragment_self_destructed);
+        let output = run.assert_ok();
+
+        assert!(output.is_revert() && output.bytes.is_empty());
+        assert!(run.gas_used() < GAS_LIMIT, "ArbOS {arbos_version}");
+    }
 }

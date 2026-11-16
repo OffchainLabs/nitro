@@ -820,7 +820,7 @@ fn handle_activate_program(
             max_fragment_count,
             true,
             |addr| {
-                let (warm, code) = {
+                let (warm, self_destructed, code) = {
                     let load = input
                         .internals_mut()
                         .load_account_code(addr)
@@ -831,7 +831,7 @@ fn handle_activate_program(
                         .map(|c| c.original_bytes())
                         .unwrap_or_default()
                         .to_vec();
-                    (!load.is_cold, code)
+                    (!load.is_cold, load.data.account().is_selfdestructed(), code)
                 };
                 // Fail before charging the actual read unless a max-sized
                 // fragment read is affordable; out of gas consumes all of it.
@@ -842,6 +842,9 @@ fn handle_activate_program(
                     return Err(StylusError::InvalidProgram("out of gas reading fragment"));
                 }
                 charge_precompile_gas(&mut gas_used, fragment_read_gas(warm, code.len() as u64));
+                if ctx.block.arbos_version >= ARBOS_VERSION_70 && self_destructed {
+                    return Err(StylusError::FragmentSelfDestructed);
+                }
                 Ok(code)
             },
         )
@@ -849,7 +852,9 @@ fn handle_activate_program(
         decompress_wasm(&code_bytes)
     };
     let wasm = match wasm_result {
-        Ok(w) => w,
+        Ok(wasm) => wasm,
+        // Activating an empty program fails and consumes all gas, matching geth.
+        Err(StylusError::FragmentSelfDestructed) => Vec::new(),
         Err(_) => {
             // Reconstruction and decompression failures surface as non-solidity
             // errors, which revert with empty data and no result-copy charge.

@@ -75,6 +75,11 @@ pub enum StylusError {
     #[error("invalid stylus program: {0}")]
     InvalidProgram(&'static str),
 
+    /// A fragment read during activation belongs to a contract that
+    /// self-destructed earlier in the same transaction.
+    #[error("stylus fragment self-destructed")]
+    FragmentSelfDestructed,
+
     /// Brotli decompression of the Stylus payload failed.
     #[error("brotli decompression failed: {0}")]
     Decompression(String),
