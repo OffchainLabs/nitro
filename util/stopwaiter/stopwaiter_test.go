@@ -427,3 +427,52 @@ func TestStopOnlyThenStopAndWaitWaitsForChildGoroutines(t *testing.T) {
 		t.Error("StopAndWait returned before child goroutine finished")
 	}
 }
+
+type synchronousTriggerLauncher struct {
+	ThreadLauncher
+	ctx context.Context
+}
+
+func (l synchronousTriggerLauncher) LaunchThreadSafe(f func(context.Context)) error {
+	f(l.ctx)
+	return nil
+}
+
+func TestCallWhenTriggeredWithClosedChannel(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values []int
+	}{
+		{name: "already closed"},
+		{name: "drain buffered values including zero", values: []int{0, 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			triggers := make(chan int, len(tc.values))
+			for _, value := range tc.values {
+				triggers <- value
+			}
+			close(triggers)
+			var got []int
+			err := CallWhenTriggeredWith(synchronousTriggerLauncher{ctx: ctx}, func(_ context.Context, value int) {
+				got = append(got, value)
+				// Bound the regression on the old implementation too.
+				if len(got) > len(tc.values) {
+					cancel()
+				}
+			}, triggers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(tc.values) {
+				t.Fatalf("got %v, want %v", got, tc.values)
+			}
+			for i, value := range tc.values {
+				if got[i] != value {
+					t.Fatalf("got %v, want %v", got, tc.values)
+				}
+			}
+		})
+	}
+}
