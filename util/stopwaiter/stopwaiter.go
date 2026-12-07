@@ -315,7 +315,10 @@ func CallWhenTriggeredWith[T any](
 			select {
 			case <-ctx.Done():
 				return
-			case val := <-triggerChan:
+			case val, ok := <-triggerChan:
+				if !ok {
+					return
+				}
 				foo(ctx, val)
 			}
 		}
