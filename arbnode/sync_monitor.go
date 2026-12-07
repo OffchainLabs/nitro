@@ -215,38 +215,60 @@ func (s *SyncMonitor) Start(ctx_in context.Context) {
 	s.CallIteratively(s.updateSyncTarget)
 }
 
+// SyncReadiness identifies the first unmet condition of the existing Synced
+// predicate. It is a local diagnostic, not a finality or admission guarantee.
+type SyncReadiness string
+
+const (
+	SyncReady                  SyncReadiness = "ready"
+	SyncNotStarted             SyncReadiness = "not_started"
+	SyncUninitialized          SyncReadiness = "uninitialized"
+	SyncTargetUnavailable      SyncReadiness = "target_unavailable"
+	SyncMessageCountError      SyncReadiness = "message_count_error"
+	SyncMessageLag             SyncReadiness = "message_lag"
+	SyncBatchProgressError     SyncReadiness = "batch_progress_error"
+	SyncBatchTargetUnavailable SyncReadiness = "batch_target_unavailable"
+	SyncBatchLag               SyncReadiness = "batch_lag"
+)
+
 func (s *SyncMonitor) Synced() bool {
+	return s.Readiness() == SyncReady
+}
+
+// Readiness evaluates the same conditions as Synced, without additional
+// queries or exposing raw upstream errors. Observations are not atomic.
+func (s *SyncMonitor) Readiness() SyncReadiness {
 	if !s.Started() {
-		return false
+		return SyncNotStarted
 	}
 	if !s.initialized {
-		return false
+		return SyncUninitialized
 	}
 	syncTarget := s.SyncTargetMessageCount()
 	if syncTarget == 0 {
-		return false
+		return SyncTargetUnavailable
 	}
 
 	msgCount, err := s.txStreamer.GetMessageCount()
 	if err != nil {
-		return false
+		return SyncMessageCountError
 	}
 
 	if syncTarget > msgCount {
-		return false
+		return SyncMessageLag
 	}
 	if s.syncProgressFetcher != nil {
 		progress, err := s.syncProgressFetcher.GetSyncProgress(s.GetContext())
 		if err != nil {
 			log.Error("Error getting sync progress", "err", err)
-			return false
+			return SyncBatchProgressError
 		}
 		if progress.BatchSeen == 0 {
-			return false
+			return SyncBatchTargetUnavailable
 		}
 		if progress.BatchProcessed < progress.BatchSeen {
-			return false
+			return SyncBatchLag
 		}
 	}
-	return true
+	return SyncReady
 }
