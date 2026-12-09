@@ -14,8 +14,10 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-var p256VerifyTests = []systest.Scenario{
-	systest.Test(testRunP256Verify, systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30)),
+// geth's p256Verify precompile keeps one process-wide ArbOS version, which cells
+// at ArbOS 30 or later here and in PrecompileInclusion would race on.
+func init() {
+	systest.Test(testRunP256Verify, systest.WithExclusive(), systest.MatrixArbOS(params.ArbosVersion_20, params.ArbosVersion_30))
 }
 
 func testRunP256Verify(env *systest.Env) {
@@ -28,7 +30,7 @@ func testRunP256Verify(env *systest.Env) {
 		Value: big.NewInt(1e12),
 	}, nil)
 	want := common.Hex2Bytes("0000000000000000000000000000000000000000000000000000000000000001")
-	if env.Spec.ArbOSVersion.UnwrapOr(0) < params.ArbosVersion_30 {
+	if env.InitialArbOSVersion() < params.ArbosVersion_30 {
 		want = nil
 	}
 	env.True(bytes.Equal(want, got), "P256Verify() = %x, want %x", got, want)

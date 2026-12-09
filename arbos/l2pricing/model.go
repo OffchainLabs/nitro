@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/storage"
@@ -33,19 +32,14 @@ const (
 	GasModelUnknown GasModel = iota
 	GasModelLegacy
 	GasModelSingleGasConstraints
-	GasModelMultiGasConstraints
 )
 
 // GasModelToUse returns the active gas-pricing model based on ArbOS version
 // and whether the corresponding constraints are currently configured.
 func (ps *L2PricingState) GasModelToUse() (GasModel, error) {
-	if ps.ArbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion {
-		constraintsLength, err := ps.MultiGasConstraintsLength()
-		if err != nil {
+	if ps.ArbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion && ps.ArbosVersion < params.ArbosVersion_70 {
+		if err := ps.ReadMultiGasConstraintsLength(); err != nil {
 			return GasModelUnknown, err
-		}
-		if constraintsLength > 0 {
-			return GasModelMultiGasConstraints, nil
 		}
 	}
 	if ps.ArbosVersion >= params.ArbosVersion_SingleGasConstraintsVersion {
@@ -68,16 +62,16 @@ const (
 )
 
 // ShrinkBacklog reduces the backlog for the active pricing model.
-func (ps *L2PricingState) ShrinkBacklog(usedGas uint64, usedMultiGas multigas.MultiGas) error {
-	return ps.updateBacklog(Shrink, usedGas, usedMultiGas)
+func (ps *L2PricingState) ShrinkBacklog(usedGas uint64) error {
+	return ps.updateBacklog(Shrink, usedGas)
 }
 
 // GrowBacklog increases the backlog for the active pricing model.
-func (ps *L2PricingState) GrowBacklog(usedGas uint64, usedMultiGas multigas.MultiGas) error {
-	return ps.updateBacklog(Grow, usedGas, usedMultiGas)
+func (ps *L2PricingState) GrowBacklog(usedGas uint64) error {
+	return ps.updateBacklog(Grow, usedGas)
 }
 
-func (ps *L2PricingState) updateBacklog(op BacklogOperation, usedGas uint64, usedMultiGas multigas.MultiGas) error {
+func (ps *L2PricingState) updateBacklog(op BacklogOperation, usedGas uint64) error {
 	gasModel, err := ps.GasModelToUse()
 	if err != nil {
 		return err
@@ -87,8 +81,6 @@ func (ps *L2PricingState) updateBacklog(op BacklogOperation, usedGas uint64, use
 		return ps.updateLegacyBacklog(op, usedGas)
 	case GasModelSingleGasConstraints:
 		return ps.updateSingleGasConstraintsBacklogs(op, usedGas)
-	case GasModelMultiGasConstraints:
-		return ps.updateMultiGasConstraintsBacklogs(op, usedGas, usedMultiGas)
 	default:
 		return fmt.Errorf("can not determine gas model")
 	}
@@ -122,21 +114,6 @@ func (ps *L2PricingState) updateSingleGasConstraintsBacklogs(op BacklogOperation
 	return nil
 }
 
-func (ps *L2PricingState) updateMultiGasConstraintsBacklogs(op BacklogOperation, _usedGas uint64, usedMultiGas multigas.MultiGas) error {
-	constraintsLength, err := ps.multiGasConstraints.Length()
-	if err != nil {
-		return err
-	}
-	for i := range constraintsLength {
-		constraint := ps.OpenMultiGasConstraintAt(i)
-		err = constraint.updateBacklog(op, usedMultiGas)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // applyGasDelta adjusts the backlog according to the operation, with saturation on overflow/underflow.
 func applyGasDelta(op BacklogOperation, backlog uint64, delta uint64) uint64 {
 	switch op {
@@ -151,8 +128,8 @@ func applyGasDelta(op BacklogOperation, backlog uint64, delta uint64) uint64 {
 
 // BacklogUpdateCost returns the gas cost for updating the backlog in the active pricing model.
 func (ps *L2PricingState) BacklogUpdateCost() uint64 {
-	// Charge static price for any pricer starting from ArbosVersion_MultiGasConstraintsVersion
-	if ps.ArbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion {
+	// Charge a static price for any pricer starting from ArbOS 60.
+	if ps.ArbosVersion >= params.ArbosVersion_60 {
 		return MultiConstraintStaticBacklogUpdateCost
 	}
 
@@ -190,8 +167,6 @@ func (ps *L2PricingState) UpdatePricingModel(timePassed uint64) {
 		ps.updatePricingModelLegacy(timePassed)
 	case GasModelSingleGasConstraints:
 		ps.updatePricingModelSingleConstraints(timePassed)
-	case GasModelMultiGasConstraints:
-		ps.updatePricingModelMultiConstraints(timePassed)
 	}
 }
 
@@ -239,94 +214,6 @@ func (ps *L2PricingState) updatePricingModelSingleConstraints(timePassed uint64)
 	_ = ps.SetBaseFeeWei(baseFee)
 }
 
-func (ps *L2PricingState) updatePricingModelMultiConstraints(timePassed uint64) {
-	constraintsLength, _ := ps.MultiGasConstraintsLength()
-
-	// Pay off backlog per constraint
-	for i := range constraintsLength {
-		constraint := ps.OpenMultiGasConstraintAt(i)
-		target, _ := constraint.Target()
-
-		backlog, _ := constraint.Backlog()
-		gas := arbmath.SaturatingUMul(timePassed, target)
-		backlog = applyGasDelta(Shrink, backlog, gas)
-		_ = constraint.SetBacklog(backlog)
-	}
-
-	// Calculate exponents per resource kind for all constraints
-	exponentPerKind, _ := ps.CalcMultiGasConstraintsExponents()
-
-	// Compute base fee per resource kind, store and choose the most congested resource
-	maxBaseFee, _ := ps.MinBaseFeeWei()
-	for kind, exp := range exponentPerKind {
-		baseFee, _ := ps.calcBaseFeeFromExponent(exp)
-
-		// #nosec G115 safe: kind < multigas.NumResourceKind
-		_ = ps.multiGasFees.SetNextBlockFee(multigas.ResourceKind(kind), baseFee)
-
-		if baseFee.Cmp(maxBaseFee) > 0 {
-			maxBaseFee = baseFee
-		}
-	}
-	_ = ps.SetBaseFeeWei(maxBaseFee)
-}
-
-// CalcMultiGasConstraintsExponents calculates the exponents for each resource kind
-func (ps *L2PricingState) CalcMultiGasConstraintsExponents() ([multigas.NumResourceKind]arbmath.Bips, error) {
-	constraintsLength, _ := ps.MultiGasConstraintsLength()
-	var exponentPerKind [multigas.NumResourceKind]arbmath.Bips
-	for i := range constraintsLength {
-		constraint := ps.OpenMultiGasConstraintAt(i)
-		target, err := constraint.Target()
-		if err != nil {
-			return [multigas.NumResourceKind]arbmath.Bips{}, err
-		}
-		backlog, err := constraint.Backlog()
-		if err != nil {
-			return [multigas.NumResourceKind]arbmath.Bips{}, err
-		}
-
-		if backlog > 0 {
-			adjustmentWindow, err := constraint.AdjustmentWindow()
-			if err != nil {
-				return [multigas.NumResourceKind]arbmath.Bips{}, err
-			}
-			maxWeight, err := constraint.MaxWeight()
-			if err != nil {
-				return [multigas.NumResourceKind]arbmath.Bips{}, err
-			}
-
-			divisor := arbmath.SaturatingCastToBips(
-				arbmath.SaturatingUMul(uint64(adjustmentWindow),
-					arbmath.SaturatingUMul(target, maxWeight)))
-
-			usedResources, err := constraint.UsedResources()
-			if err != nil {
-				return [multigas.NumResourceKind]arbmath.Bips{}, err
-			}
-
-			for _, kind := range usedResources {
-				if kind == multigas.ResourceKindSingleDim {
-					// The single-dimensional gas dimension shouldn't be used to compute the base fee.
-					// This condition should never be reached but we enforce it just to be sure.
-					continue
-				}
-				weight, err := constraint.ResourceWeight(uint8(kind))
-				if err != nil {
-					return [multigas.NumResourceKind]arbmath.Bips{}, err
-				}
-
-				dividend := arbmath.NaturalToBips(
-					arbmath.SaturatingCast[int64](arbmath.SaturatingUMul(backlog, weight)))
-
-				exp := dividend / divisor
-				exponentPerKind[kind] = arbmath.SaturatingBipsAdd(exponentPerKind[kind], exp)
-			}
-		}
-	}
-	return exponentPerKind, nil
-}
-
 func (ps *L2PricingState) calcBaseFeeFromExponent(exponent arbmath.Bips) (*big.Int, error) {
 	minBaseFee, err := ps.MinBaseFeeWei()
 	if err != nil {
@@ -337,69 +224,4 @@ func (ps *L2PricingState) calcBaseFeeFromExponent(exponent arbmath.Bips) (*big.I
 	} else {
 		return minBaseFee, nil
 	}
-}
-
-func (ps *L2PricingState) GetMultiGasBaseFeePerResource(blockBaseFee *big.Int) ([]*big.Int, error) {
-	// At MultiGasRefundFix, the SingleDim base fee uses the block's actual base fee (passed in by the caller).
-	// Pre-MultiGasRefundFix chains keep reading BaseFeeWei() so historical replays stay deterministic.
-	if ps.ArbosVersion < params.ArbosVersion_MultiGasRefundFix {
-		var err error
-		blockBaseFee, err = ps.BaseFeeWei()
-		if err != nil {
-			return nil, err
-		}
-	}
-	fees := make([]*big.Int, multigas.NumResourceKind)
-	for kind := range multigas.ResourceKind(multigas.NumResourceKind) {
-		resourceBaseFee, err := ps.multiGasFees.GetCurrentBlockFee(kind)
-		if err != nil {
-			return nil, err
-		}
-		// Force single-dimensional gas (and the unlikely zero-basefee case) to use the max base fee
-		// because it is not refundable.
-		if kind == multigas.ResourceKindSingleDim || resourceBaseFee.Sign() == 0 {
-			resourceBaseFee = blockBaseFee
-		}
-		fees[kind] = resourceBaseFee
-	}
-	return fees, nil
-}
-
-// MultiDimensionalPriceForRefund returns the multi-gas fee considering each dimension's base-fee.
-// It doesn't take in consideration EVM SSTORE refunds. So, the transaction will be charged the
-// minimum between `single-gas fee minus EVM refunds` AND `multi-gas fee without EVM refunds`.
-func (ps *L2PricingState) MultiDimensionalPriceForRefund(usedMultiGas multigas.MultiGas, blockBaseFee *big.Int) (*big.Int, error) {
-	fees, err := ps.GetMultiGasBaseFeePerResource(blockBaseFee)
-	if err != nil {
-		return nil, err
-	}
-
-	total := new(big.Int)
-	for i, baseFee := range fees {
-		// #nosec G115 safe: NumResourceKind < 2^32
-		kind := multigas.ResourceKind(i)
-
-		amount := usedMultiGas.Get(kind)
-		if amount == 0 {
-			continue
-		}
-
-		part := new(big.Int).Mul(
-			new(big.Int).SetUint64(amount),
-			baseFee,
-		)
-		total.Add(total, part)
-	}
-	return total, nil
-}
-
-func (ps *L2PricingState) CommitMultiGasFees() error {
-	gasModel, err := ps.GasModelToUse()
-	if err != nil {
-		return err
-	}
-	if gasModel != GasModelMultiGasConstraints {
-		return nil
-	}
-	return ps.multiGasFees.CommitNextToCurrent()
 }

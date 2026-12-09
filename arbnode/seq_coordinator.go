@@ -51,6 +51,7 @@ type SeqCoordinator struct {
 
 	redisCoordinatorMutex sync.RWMutex
 	redisCoordinator      *redisutil.RedisCoordinator
+	newRedisCoordinator   *redisutil.RedisCoordinator
 	prevRedisCoordinator  *redisutil.RedisCoordinator
 	prevRedisMessageCount arbutil.MessageIndex
 
@@ -185,17 +186,25 @@ func NewSeqCoordinator(
 	if err != nil {
 		return nil, err
 	}
+	var newRedisCoordinator *redisutil.RedisCoordinator
+	if config.NewRedisUrl != "" {
+		newRedisCoordinator, err = redisutil.NewRedisCoordinator(config.NewRedisUrl, config.RedisQuorumSize)
+		if err != nil {
+			return nil, err
+		}
+	}
 	signer, err := signature.NewSignVerify(&config.Signer, dataSigner, bpvalidator)
 	if err != nil {
 		return nil, err
 	}
 	coordinator := &SeqCoordinator{
-		redisCoordinator: redisCoordinator,
-		sync:             sync,
-		streamer:         streamer,
-		sequencer:        sequencer,
-		config:           config,
-		signer:           signer,
+		redisCoordinator:    redisCoordinator,
+		newRedisCoordinator: newRedisCoordinator,
+		sync:                sync,
+		streamer:            streamer,
+		sequencer:           sequencer,
+		config:              config,
+		signer:              signer,
 	}
 	if err := streamer.SetSeqCoordinator(coordinator); err != nil {
 		return nil, err
@@ -340,6 +349,9 @@ func (c *SeqCoordinator) acquireLockoutAndWriteMessage(ctx context.Context, msgC
 		}
 		if !wasEmpty && (current != c.config.Url()) {
 			return fmt.Errorf("%w: failed to catch lock. redis shows chosen: %s", execution.ErrRetrySequencer, current)
+		}
+		if wasEmpty && !setWantsLockout {
+			return fmt.Errorf("%w: avoiding the lockout", execution.ErrRetrySequencer)
 		}
 		remoteMsgCount, err := c.getRemoteMsgCountImpl(ctx, tx)
 		if err != nil {
@@ -510,17 +522,36 @@ func (c *SeqCoordinator) wantsLockoutRelease(ctx context.Context) error {
 	if !c.reportedWantsLockout {
 		return nil
 	}
+	c.redisCoordinatorMutex.RLock()
+	current, switchPending := c.redisCoordinator, c.newRedisCoordinator != nil && c.prevRedisCoordinator == nil
+	c.redisCoordinatorMutex.RUnlock()
+	if err := c.deleteWantsLockoutKey(ctx, current.Client); err != nil {
+		return err
+	}
+	c.reportedWantsLockout = false
+	isLiveSequencer.Update(0)
+	if switchPending {
+		// The key expires after the lockout duration, so an unreachable new redis mustn't fail the
+		// release or hold `wantsLockoutMutex` for long.
+		delCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if err := c.deleteWantsLockoutKey(delCtx, c.newRedisCoordinator.Client); err != nil {
+			log.Warn("failed to release wants lockout key on the new redis", "myUrl", c.config.Url(), "err", err)
+		}
+	}
+	return nil
+}
+
+func (c *SeqCoordinator) deleteWantsLockoutKey(ctx context.Context, client redis.UniversalClient) error {
 	myWantsLockoutKey := redisutil.WantsLockoutKeyFor(c.config.Url())
-	releaseErr := c.RedisCoordinator().Client.Del(ctx, myWantsLockoutKey).Err()
+	releaseErr := client.Del(ctx, myWantsLockoutKey).Err()
 	if releaseErr != nil {
 		// got error - was it still deleted?
-		readErr := c.RedisCoordinator().Client.Get(ctx, myWantsLockoutKey).Err()
+		readErr := client.Get(ctx, myWantsLockoutKey).Err()
 		if !errors.Is(readErr, redis.Nil) {
 			return releaseErr
 		}
 	}
-	c.reportedWantsLockout = false
-	isLiveSequencer.Update(0)
 	return nil
 }
 
@@ -803,7 +834,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 		msgToRead++
 	}
 	if len(messages) > 0 {
-		if err := c.streamer.AddMessages(localMsgCount, false, messages, blockMetadataArr); err != nil {
+		if err := c.streamer.AddMessages(ctx, localMsgCount, false, messages, blockMetadataArr); err != nil {
 			if errors.Is(err, broadcastclient.TransactionStreamerBlockCreationStopped) {
 				return time.Duration(0), broadcastclient.TransactionStreamerBlockCreationStopped
 			}
@@ -828,13 +859,15 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 		log.Warn("sequencer is not synced", detailsList...)
 	}
 
+	wantsLockout := synced && !c.AvoidingLockout()
+
 	// can take over as main sequencer?
-	if synced && localMsgCount >= remoteMsgCount && chosenSeq == c.config.Url() {
+	if wantsLockout && localMsgCount >= remoteMsgCount && chosenSeq == c.config.Url() {
 		if c.sequencer == nil {
 			log.Error("myurl main sequencer, but no sequencer exists")
 			return c.noRedisError(), nil
 		}
-		processedMessages, err := c.streamer.GetProcessedMessageCount()
+		processedMessages, err := c.streamer.GetProcessedMessageCount(ctx)
 		if err != nil {
 			log.Warn("coordinator: failed to read processed message count", "err", err)
 			processedMessages = 0
@@ -863,7 +896,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 			}
 			// This should be redundant now that even non-primary sequencers broadcast over the feed,
 			// but the backlog efficiently deduplicates messages, so better safe than sorry.
-			err = c.streamer.PopulateFeedBacklog(ctx)
+			err = c.streamer.PopulateFeedBacklog()
 			if err != nil {
 				log.Warn("failed to populate the feed backlog on lockout acquisition", "err", err)
 			}
@@ -875,7 +908,7 @@ func (c *SeqCoordinator) update(ctx context.Context) (time.Duration, error) {
 
 	// update wanting the lockout
 	var wantsLockoutErr error
-	if synced && !c.AvoidingLockout() {
+	if wantsLockout {
 		//nolint:nilerr	// we want to retry after redis error
 		wantsLockoutErr = c.wantsLockoutUpdate(ctx, c.RedisCoordinator().Client)
 	} else {
@@ -946,20 +979,11 @@ func (c *SeqCoordinator) launchHealthcheckServer(ctx context.Context) {
 
 func (c *SeqCoordinator) Start(ctxIn context.Context) {
 	c.StopWaiter.Start(ctxIn, c)
-	var newRedisCoordinator *redisutil.RedisCoordinator
-	if c.config.NewRedisUrl != "" {
-		var err error
-		newRedisCoordinator, err = redisutil.NewRedisCoordinator(c.config.NewRedisUrl, c.config.RedisQuorumSize)
-		if err != nil {
-			log.Warn("failed to create new redis coordinator", "err",
-				err, "newRedisUrl", c.config.NewRedisUrl)
-		}
-	}
 	chooseRedisAndUpdateChan := make(chan struct{}, 1)
 	err := stopwaiter.CallIterativelyWith[struct{}](
 		&c.StopWaiterSafe,
 		func(ctx context.Context, ignored struct{}) time.Duration {
-			interval, err := c.chooseRedisAndUpdate(ctx, newRedisCoordinator)
+			interval, err := c.chooseRedisAndUpdate(ctx)
 			if errors.Is(err, broadcastclient.TransactionStreamerBlockCreationStopped) {
 				log.Info("stopping block creation in sequencer because transaction streamer has stopped")
 				close(chooseRedisAndUpdateChan)
@@ -1003,11 +1027,11 @@ func (c *SeqCoordinator) Start(ctxIn context.Context) {
 	log.Error("Sequencer did not find its URL in the priorities list in redis", "myUrl", c.config.MyUrl)
 }
 
-func (c *SeqCoordinator) chooseRedisAndUpdate(ctx context.Context, newRedisCoordinator *redisutil.RedisCoordinator) (time.Duration, error) {
+func (c *SeqCoordinator) chooseRedisAndUpdate(ctx context.Context) (time.Duration, error) {
 	// If we have a new redis coordinator, and we haven't switched to it yet, try to switch.
-	if c.config.NewRedisUrl != "" && c.prevRedisCoordinator == nil {
+	if c.newRedisCoordinator != nil && c.prevRedisCoordinator == nil {
 		// If we fail to try to switch, we'll retry soon.
-		if err := c.trySwitchingRedis(ctx, newRedisCoordinator); err != nil {
+		if err := c.trySwitchingRedis(ctx); err != nil {
 			log.Warn("error while trying to switch redis coordinator", "err", err)
 			return c.retryAfterRedisError(), nil
 		}
@@ -1015,8 +1039,8 @@ func (c *SeqCoordinator) chooseRedisAndUpdate(ctx context.Context, newRedisCoord
 	return c.update(ctx)
 }
 
-func (c *SeqCoordinator) trySwitchingRedis(ctx context.Context, newRedisCoordinator *redisutil.RedisCoordinator) error {
-	err := c.wantsLockoutUpdate(ctx, newRedisCoordinator.Client)
+func (c *SeqCoordinator) trySwitchingRedis(ctx context.Context) error {
+	err := c.wantsLockoutUpdate(ctx, c.newRedisCoordinator.Client)
 	if err != nil {
 		return err
 	}
@@ -1031,7 +1055,7 @@ func (c *SeqCoordinator) trySwitchingRedis(ctx context.Context, newRedisCoordina
 		if err != nil {
 			return err
 		}
-		c.setRedisCoordinator(newRedisCoordinator)
+		c.setRedisCoordinator(c.newRedisCoordinator)
 	}
 	return nil
 }

@@ -179,13 +179,30 @@ func GetDataStats(data []byte) *BatchDataStats {
 	}
 }
 
+// LegacyCostForStats can't change since its result is stored in messages.
 func LegacyCostForStats(stats *BatchDataStats) uint64 {
+	return costForStats(stats, params.SstoreSetGasEIP2200)
+}
+
+func costForStats(stats *BatchDataStats, storageSetGas uint64) uint64 {
 	gas := params.TxDataZeroGas*(stats.Length-stats.NonZeros) + params.TxDataNonZeroGasEIP2028*stats.NonZeros
 	// the poster also pays to keccak the batch and place it and a batch-posting report into the inbox
 	keccakWords := arbmath.WordsForBytes(stats.Length)
 	gas += params.Keccak256Gas + (keccakWords * params.Keccak256WordGas)
-	gas += 2 * params.SstoreSetGasEIP2200
+	gas += 2 * storageSetGas
 	return gas
+}
+
+const (
+	// the inbox writes new storage slots for every batch and Glamsterdam reprices them
+	GlamsterdamStorageSetGas = params.StorageCreationSize*params.CostPerStateByte + params.StorageWriteAmsterdam
+
+	// every batch writes two new slots, the inbox accumulator and the batch posting report
+	GlamsterdamBatchPostingGasIncrease = 2 * (GlamsterdamStorageSetGas - params.SstoreSetGasEIP2200)
+)
+
+func GlamsterdamCostForStats(stats *BatchDataStats) uint64 {
+	return costForStats(stats, GlamsterdamStorageSetGas)
 }
 
 // IsBatchGasFieldsMissing returns true for only L1MessageType_BatchPostingReport when batch gas fields are not filled in
@@ -201,6 +218,19 @@ func (msg *L1IncomingMessage) IsBatchGasFieldsMissing() bool {
 
 func (msg *L1IncomingMessage) FillInBatchGasFields(batchFetcher FallibleBatchFetcher) error {
 	return msg.FillInBatchGasFieldsWithParentBlock(FromFallibleBatchFetcher(batchFetcher), msg.Header.BlockNumber)
+}
+
+func (msg *L1IncomingMessage) ResetLegacyCostFromBatchStats() {
+	if msg.BatchDataStats == nil {
+		if msg.LegacyBatchGasCost != nil {
+			msg.LegacyBatchGasCost = nil
+		}
+		return
+	}
+	legacyCost := LegacyCostForStats(msg.BatchDataStats)
+	if msg.LegacyBatchGasCost == nil || *msg.LegacyBatchGasCost != legacyCost {
+		msg.LegacyBatchGasCost = &legacyCost
+	}
 }
 
 func (msg *L1IncomingMessage) FillInBatchGasFieldsWithParentBlock(batchFetcher FallibleBatchFetcherWithParentBlock, parentChainBlockNumber uint64) error {
@@ -239,8 +269,7 @@ func (msg *L1IncomingMessage) FillInBatchGasFieldsWithParentBlock(batchFetcher F
 		}
 	}
 
-	legacyCost := LegacyCostForStats(msg.BatchDataStats)
-	msg.LegacyBatchGasCost = &legacyCost
+	msg.ResetLegacyCostFromBatchStats()
 	return nil
 }
 
@@ -319,6 +348,10 @@ type FallibleBatchFetcher func(batchNum uint64) ([]byte, error)
 
 // Wraps FallibleBatchFetcher into FallibleBatchFetcherWithParentBlock to ignore parentChainBlock
 func FromFallibleBatchFetcher(f FallibleBatchFetcher) FallibleBatchFetcherWithParentBlock {
+	// Nil stays nil, so FillInBatchGasFieldsWithParentBlock still skips the fill.
+	if f == nil {
+		return nil
+	}
 	return func(batchNum uint64, _ uint64) ([]byte, error) {
 		return f(batchNum)
 	}

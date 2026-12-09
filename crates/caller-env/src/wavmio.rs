@@ -12,6 +12,14 @@ use crate::{GuestPtr, MemAccess};
 #[derive(Debug)]
 pub struct WavmioError(pub String);
 
+impl core::fmt::Display for WavmioError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl core::error::Error for WavmioError {}
+
 impl From<String> for WavmioError {
     fn from(s: String) -> Self {
         Self(s)
@@ -79,6 +87,26 @@ pub fn set_global_state_u64(
         return Err("global write out of bounds in wavmio.setGlobalStateU64".into());
     };
     *g = val;
+    Ok(())
+}
+
+/// Writes the 32-byte target parent-chain block hash to guest memory.
+pub fn get_target_parent_chain_block_hash(
+    mem: &mut impl MemAccess,
+    input: &ValidationInput,
+    out_ptr: GuestPtr,
+) -> Result<(), WavmioError> {
+    mem.write_slice(out_ptr, &input.target_parent_chain_block_hash);
+    Ok(())
+}
+
+/// Writes the MEL config address, left-padded to 32 bytes, to guest memory.
+pub fn get_mel_config_address(
+    mem: &mut impl MemAccess,
+    input: &ValidationInput,
+    out_ptr: GuestPtr,
+) -> Result<(), WavmioError> {
+    mem.write_slice(out_ptr, &input.mel_config_address);
     Ok(())
 }
 
@@ -279,6 +307,8 @@ pub mod host {
     host_fn_wavmio!(fn set_global_state_bytes32(a: u32, b: GuestPtr) -> ());
     host_fn_wavmio!(fn get_global_state_u64(a: u32) -> u64);
     host_fn_wavmio!(fn set_global_state_u64(a: u32, b: u64) -> ());
+    host_fn_wavmio!(fn get_target_parent_chain_block_hash(a: GuestPtr) -> ());
+    host_fn_wavmio!(fn get_mel_config_address(a: GuestPtr) -> ());
     host_fn_wavmio!(fn read_inbox_message(a: u64, b: u32, c: GuestPtr) -> u32);
     host_fn_wavmio!(fn read_delayed_inbox_message(a: u64, b: u32, c: GuestPtr) -> u32);
     host_fn_wavmio!(fn resolve_keccak_preimage(a: GuestPtr, b: u32, c: GuestPtr) -> u32);

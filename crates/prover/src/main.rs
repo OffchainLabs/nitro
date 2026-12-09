@@ -73,10 +73,6 @@ struct Opts {
     #[arg(long)]
     last_send_root: Option<String>,
     #[arg(long)]
-    mel_state_root: Option<String>,
-    #[arg(long)]
-    mel_msg_hash: Option<String>,
-    #[arg(long)]
     inbox: Vec<PathBuf>,
     #[arg(long)]
     delayed_inbox: Vec<PathBuf>,
@@ -175,7 +171,12 @@ fn main() -> Result<()> {
         while !mach.is_halted() {
             mach.step_n(1 << 20)?;
         }
-        if opts.require_success && mach.get_status() != MachineStatus::Finished {
+        if opts.require_success
+            && !matches!(
+                mach.get_status(),
+                MachineStatus::Finished | MachineStatus::Yielded
+            )
+        {
             eprintln!("Machine didn't finish: {}", mach.get_status().red());
             std::process::exit(1);
         }
@@ -420,7 +421,7 @@ fn main() -> Result<()> {
         if opts.profile_sum_opcodes {
             println!("\n===Operations:");
             let mut ops_vector: Vec<_> = opcode_profile.iter().collect();
-            ops_vector.sort_by(|a, b| b.1.total_cycles.cmp(&a.1.total_cycles));
+            ops_vector.sort_by_key(|a| std::cmp::Reverse(a.1.total_cycles));
             let mut printed = 0;
             for (opcode, profile) in ops_vector {
                 println!(
@@ -457,7 +458,7 @@ fn main() -> Result<()> {
         if opts.profile_sum_funcs {
             println!("\n===Functions:");
             let mut func_vector: Vec<_> = func_profile.iter().collect();
-            func_vector.sort_by(|a, b| b.1.total_cycles.cmp(&a.1.total_cycles));
+            func_vector.sort_by_key(|a| std::cmp::Reverse(a.1.total_cycles));
             let mut printed = 0;
             for (&(module_num, func), profile) in func_vector {
                 let (module_name, name) = format_pc(module_num, func);
@@ -497,13 +498,21 @@ fn main() -> Result<()> {
         }
     }
 
-    if opts.require_success && mach.get_status() != MachineStatus::Finished {
+    if opts.require_success
+        && !matches!(
+            mach.get_status(),
+            MachineStatus::Finished | MachineStatus::Yielded
+        )
+    {
         eprintln!("Machine didn't finish: {}", mach.get_status().red());
         std::process::exit(1);
     }
 
     if let Some(expected) = expected_state {
-        if mach.get_status() != MachineStatus::Finished {
+        if !matches!(
+            mach.get_status(),
+            MachineStatus::Finished | MachineStatus::Yielded
+        ) {
             eprintln!("Machine did not finish: {}", mach.get_status().red());
             std::process::exit(1);
         }
@@ -540,25 +549,20 @@ fn initialize_machine(opts: &Opts) -> eyre::Result<Machine> {
         prepare_machine(json_inputs, opts.binary.clone())
     } else {
         let mut inbox_contents = HashMap::default();
-        let mut inbox_position = opts.inbox_position;
         let mut delayed_position = opts.delayed_inbox_position;
-        let inbox_header_len;
-        let delayed_header_len;
-        if opts.inbox_add_stub_headers {
-            inbox_header_len = INBOX_HEADER_LEN;
-            delayed_header_len = DELAYED_HEADER_LEN + 1;
-        } else {
-            inbox_header_len = 0;
-            delayed_header_len = 0;
-        }
 
-        for path in opts.inbox.clone() {
+        let (inbox_header_len, delayed_header_len) = if opts.inbox_add_stub_headers {
+            (INBOX_HEADER_LEN, DELAYED_HEADER_LEN + 1)
+        } else {
+            (0, 0)
+        };
+
+        for (inbox_position, path) in (opts.inbox_position..).zip(opts.inbox.clone()) {
             inbox_contents.insert(
                 (InboxIdentifier::Sequencer, inbox_position),
                 file_with_stub_header(&path, inbox_header_len)?,
             );
-            println!("read file {:?} to seq. inbox {}", &path, inbox_position);
-            inbox_position += 1;
+            println!("read file {:?} to seq. inbox {}", path, inbox_position);
         }
         for path in opts.delayed_inbox.clone() {
             inbox_contents.insert(
@@ -599,17 +603,10 @@ fn initialize_machine(opts: &Opts) -> eyre::Result<Machine> {
 
         let last_block_hash = decode_hex_arg(&opts.last_block_hash, "--last-block-hash")?;
         let last_send_root = decode_hex_arg(&opts.last_send_root, "--last-send-root")?;
-        let mel_state_root = decode_hex_arg(&opts.mel_state_root, "--mel-state-root")?;
-        let mel_msg_hash = decode_hex_arg(&opts.mel_msg_hash, "--mel-msg-hash")?;
 
         let global_state = GlobalState {
             u64_vals: [opts.inbox_position, opts.position_within_message],
-            bytes32_vals: [
-                last_block_hash,
-                last_send_root,
-                mel_state_root,
-                mel_msg_hash,
-            ],
+            bytes32_vals: [last_block_hash, last_send_root],
         };
 
         Machine::from_paths(

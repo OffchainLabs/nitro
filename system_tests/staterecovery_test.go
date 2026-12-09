@@ -13,7 +13,6 @@ import (
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/trie"
 
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/cmd/staterecovery"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
@@ -62,16 +61,13 @@ func TestRecreateMissingStates(t *testing.T) {
 		// For now Archive node should use HashScheme
 		cachingConfig.StateScheme = rawdb.HashScheme
 		cacheConfig := gethexec.DefaultCacheConfigFor(&cachingConfig)
-		bc, err := gethexec.GetBlockChain(executionDB, cacheConfig, builder.chainConfig, nil, &builder.execConfig.TxIndexer, builder.execConfig.ExposeMultiGas)
+		bc, err := gethexec.GetBlockChain(executionDB, cacheConfig, builder.chainConfig, nil, &builder.execConfig.TxIndexer)
 		Require(t, err)
 		err = staterecovery.RecreateMissingStates(ctx, executionDB, bc, cacheConfig, 1)
 		Require(t, err)
 	}()
 
-	nodeConfig2 := arbnode.ConfigDefaultL1NonSequencerTest()
-	nodeConfig2.MessageExtraction.Enable = true
 	testClient, cleanup := builder.Build2ndNode(t, &SecondNodeParams{
-		nodeConfig:  nodeConfig2,
 		stackConfig: builder.l2StackConfig,
 	})
 	defer cleanup()
@@ -90,7 +86,7 @@ func TestRecreateMissingStates(t *testing.T) {
 	triedb := bc.TrieDB()
 	for i := uint64(0); i <= currentBlock; i++ {
 		header := bc.GetHeaderByNumber(i)
-		_, err := bc.StateAt(header)
+		_, err := bc.StateAt(header.Root, header.Number, header.Time)
 		Require(t, err)
 		tr, err := trie.New(trie.TrieID(header.Root), triedb)
 		Require(t, err)

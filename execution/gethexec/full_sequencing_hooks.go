@@ -106,17 +106,35 @@ func (s *FullSequencingHooks) SequencedTxes() []TxResult {
 	return res
 }
 
-func (s *FullSequencingHooks) TxSucceeded() {
+func (s *FullSequencingHooks) TxSucceeded(exec arbos.TxExecution) {
 	if s.setLastTxResult(nil) {
 		queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
 		s.fetcher.OnTxInclusion(queueItem)
 		// Only successful txs consume the block's size budget.
 		s.sequencedTxsSizeSoFar += queueItem.txSize
+		if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
+			exec.Timeboosted = queueItem.isTimeboosted
+			signer := types.LatestSignerForChainID(exec.Tx.ChainId())
+			queueItem.answer(submissionResult{Receipt: marshalProvisionalReceipt(&exec, signer, s.currentPGARound())})
+		}
 	}
 }
 
+func (s *FullSequencingHooks) currentPGARound() uint64 {
+	if pgaOrderer, ok := s.fetcher.(*pgaTxOrderer); ok {
+		return pgaOrderer.CurrentRound()
+	}
+	return 0
+}
+
 func (s *FullSequencingHooks) TxFailed(err error) {
-	s.setLastTxResult(err)
+	if !s.setLastTxResult(err) {
+		return
+	}
+	queueItem := s.sequencedTxs[len(s.sequencedTxs)-1].queueItem
+	if queueItem.params.WaitMode == arbitrum_types.ProvisionalReceiptAtExecution {
+		queueItem.answer(submissionResult{Err: err})
+	}
 }
 
 // setLastTxResult records the result of the last pulled tx, reporting whether it was recorded.
@@ -145,12 +163,7 @@ func (s *FullSequencingHooks) TxAccepted(header *types.Header, tx *types.Transac
 		return
 	}
 
-	var pgaRound uint64
-	if pgaOrderer, ok := s.fetcher.(*pgaTxOrderer); ok {
-		pgaRound = pgaOrderer.CurrentRound()
-	}
-
-	msg, err := transactionfeed.BuildFeedMessage(header, tx, receipt, pgaRound)
+	msg, err := transactionfeed.BuildFeedMessage(header, tx, receipt, s.currentPGARound())
 	if err != nil {
 		log.Error("Transaction feed: failed to build message", "block", header.Number, "err", err)
 		return
@@ -160,18 +173,18 @@ func (s *FullSequencingHooks) TxAccepted(header *types.Header, tx *types.Transac
 
 // NextTxToSequence returns the next transaction to include in the block, or nil when the block is done.
 // The fetcher decides how to handle a tx too big for the remaining size or gas budget.
-func (s *FullSequencingHooks) NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
+func (s *FullSequencingHooks) NextTxToSequence(newHeader *types.Header, statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
 	// This is not supposed to happen, if so we have a bug
 	if n := len(s.sequencedTxs); n > 0 && errors.Is(s.sequencedTxs[n-1].err, txNotFinalized) {
 		return nil, nil, fmt.Errorf("NextTxToSequence called before the block processor reported tx %s's result", s.sequencedTxs[n-1].queueItem.tx.Hash())
 	}
-	item, finishReason := s.fetcher.NextQueueItem(statedb, s.maxSequencedTxsSize-s.sequencedTxsSizeSoFar, blockGasLeft)
+	item, finishReason := s.fetcher.NextQueueItem(newHeader, statedb, s.maxSequencedTxsSize-s.sequencedTxsSizeSoFar, blockGasLeft)
 	if finishReason != fetchedTx {
 		s.ordererStatus = finishReason
 		return nil, nil, nil
 	}
 	s.sequencedTxs = append(s.sequencedTxs, sequencedTx{queueItem: item, err: txNotFinalized})
-	return item.tx, item.options, nil
+	return item.tx, item.params.Conditional, nil
 }
 
 func (s *FullSequencingHooks) CanDiscardTx() bool {

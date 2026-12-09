@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -143,6 +144,10 @@ func (c *RPCClient) Store(ctx context.Context, message []byte, timeout uint64) (
 	if err != nil {
 		return nil, err
 	}
+	version, err := certificateVersion(storeResult.Version)
+	if err != nil {
+		return nil, err
+	}
 
 	rpcClientStoreStoredBytesCounter.Inc(int64(len(message)))
 	success = true
@@ -153,7 +158,7 @@ func (c *RPCClient) Store(ctx context.Context, message []byte, timeout uint64) (
 		SignersMask: uint64(storeResult.SignersMask),
 		Sig:         respSig,
 		KeysetHash:  common.BytesToHash(storeResult.KeysetHash),
-		Version:     byte(storeResult.Version),
+		Version:     version,
 	}, nil
 }
 
@@ -174,14 +179,25 @@ func (c *RPCClient) legacyStore(ctx context.Context, message []byte, timeout uin
 	if err != nil {
 		return nil, err
 	}
+	version, err := certificateVersion(ret.Version)
+	if err != nil {
+		return nil, err
+	}
 	return &anytrustutil.DataAvailabilityCertificate{
 		DataHash:    common.BytesToHash(ret.DataHash),
 		Timeout:     uint64(ret.Timeout),
 		SignersMask: uint64(ret.SignersMask),
 		Sig:         respSig,
 		KeysetHash:  common.BytesToHash(ret.KeysetHash),
-		Version:     byte(ret.Version),
+		Version:     version,
 	}, nil
+}
+
+func certificateVersion(version hexutil.Uint64) (byte, error) {
+	if version > math.MaxUint8 {
+		return 0, fmt.Errorf("AnyTrust server returned certificate version %d, which doesn't fit in a byte", version)
+	}
+	return byte(version), nil
 }
 
 func (c *RPCClient) String() string {

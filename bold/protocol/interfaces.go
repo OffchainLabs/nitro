@@ -20,7 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/bold/commitment/history"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -118,14 +118,26 @@ type AssertionCreatedInfo struct {
 	ParentAssertionHash AssertionHash
 	BeforeState         rollupgen.AssertionState
 	AfterState          rollupgen.AssertionState
-	InboxMaxCount       *big.Int
-	AfterInboxBatchAcc  common.Hash
-	AssertionHash       AssertionHash
-	WasmModuleRoot      common.Hash
-	ChallengeManager    common.Address
-	TransactionHash     common.Hash
-	CreationParentBlock uint64
-	CreationL1Block     uint64
+	// Generation is the generation of the contracts that emitted this
+	// assertion's AssertionCreated event. It says which config field is set:
+	// InboxMaxCount for v3_2_0, TargetParentChainBlockHash for mel0.
+	Generation ContractGeneration
+	// InboxMaxCount is the inbox position a child of this assertion must
+	// reach. It is the nextInboxPosition of the v3_2_0 config this assertion
+	// stores. A child that stops short of it is an overflow assertion. It is
+	// nil for a mel0 assertion.
+	InboxMaxCount *big.Int
+	// TargetParentChainBlockHash is the parent chain block a child of this
+	// assertion must target. It is the targetParentChainBlockHash of the mel0
+	// config this assertion stores. It is zero for a v3_2_0 assertion.
+	TargetParentChainBlockHash common.Hash
+	AfterInboxBatchAcc         common.Hash
+	AssertionHash              AssertionHash
+	WasmModuleRoot             common.Hash
+	ChallengeManager           common.Address
+	TransactionHash            common.Hash
+	CreationParentBlock        uint64
+	CreationL1Block            uint64
 }
 
 func (i AssertionCreatedInfo) ExecutionHash() common.Hash {

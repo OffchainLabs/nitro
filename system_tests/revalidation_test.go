@@ -66,7 +66,7 @@ func TestRevalidationForSpecifiedRange(t *testing.T) {
 	lastBlock, err := nodeB.Client.BlockByNumber(ctx, nil)
 	Require(t, err)
 	// message index is the same as the block number here
-	if !nodeB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), 5*time.Minute) {
+	if !nodeB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), 5*time.Minute) {
 		Fatal(t, "nodeB did not validate up to the chain head")
 	}
 
@@ -108,7 +108,7 @@ func TestRevalidationStartBatchDoesNotExist(t *testing.T) {
 	lastBlock, err := builder.L2.Client.BlockByNumber(ctx, nil)
 	Require(t, err)
 	// message index is the same as the block number here
-	if !builder.L2.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), time.Minute*2) {
+	if !builder.L2.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), time.Minute*2) {
 		Fatal(t, "validation did not progress past the bad revalidation start batch")
 	}
 }
@@ -131,6 +131,8 @@ func TestRevalidationDoesNotMoveValidationForward(t *testing.T) {
 	// 2nd node syncs the batches without validating any of them, so its last
 	// validated state stays at genesis while its inbox tracker moves ahead.
 	nodeBStack := testhelpers.CreateStackConfigForTest(t.TempDir())
+	// A memory database wouldn't survive the restart below.
+	nodeBStack.DBEngine = rawdb.DBPebble
 	nodeB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{stackConfig: nodeBStack})
 
 	builder.L2Info.GenerateAccount("BackgroundUser")
@@ -142,7 +144,6 @@ func TestRevalidationDoesNotMoveValidationForward(t *testing.T) {
 	// Restart on the same database, asking to start from a batch that exists but is
 	// ahead of the last validated state.
 	nodeConfig := arbnode.ConfigDefaultL1NonSequencerTest()
-	nodeConfig.MessageExtraction.Enable = builder.nodeConfig.MessageExtraction.Enable
 	nodeConfig.BlockValidator.Enable = true
 	nodeConfig.BlockValidator.Dangerous.Revalidation.StartBatch = 2
 	nodeC, cleanupC := builder.Build2ndNode(t, &SecondNodeParams{stackConfig: nodeBStack, nodeConfig: nodeConfig})
@@ -151,7 +152,7 @@ func TestRevalidationDoesNotMoveValidationForward(t *testing.T) {
 	lastBlock, err := nodeC.Client.BlockByNumber(ctx, nil)
 	Require(t, err)
 	// message index is the same as the block number here
-	if !nodeC.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), time.Minute) {
+	if !nodeC.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), time.Minute) {
 		Fatal(t, "validation did not progress after the refused revalidation range")
 	}
 }

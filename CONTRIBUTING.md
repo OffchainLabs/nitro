@@ -61,7 +61,7 @@ $ git remote -v (you should see mynitrorepo and upstream in the list of remotes)
 $ git checkout -b feature-in-progress-branch
 ```
 
-**7. Make improvements to the code.**
+**7. Make improvements to the code, following [STYLE.md](STYLE.md).**
 
 Each time you work on the code be sure that you are working on the branch that you have created as opposed to your local copy of the Nitro repo. Keeping your changes segregated in this branch will make it easier to merge your changes into the repo later.
 
@@ -71,7 +71,7 @@ $ git checkout feature-in-progress-branch
 
 **8. Test your changes.**
 
-Write unit tests or write a [system test](https://github.com/OffchainLabs/nitro/tree/master/system_tests) for your feature before shipping it.
+Write unit tests or write a system test for your feature before shipping it. New system tests go in [system tests v2](system_tests/v2/README.md), except the cases [system_tests/README.md](system_tests/README.md) names.
 
 **9. Add a changelog fragment.**
 

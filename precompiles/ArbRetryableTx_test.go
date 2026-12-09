@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -71,7 +70,7 @@ func testRetryableRedeem(t *testing.T, evm *vm.EVM, precompileCtx *Context, expe
 	Require(t, err)
 
 	retryAddress := common.HexToAddress("6e")
-	_, gasLeft, _, err := Precompiles()[retryAddress].Call(
+	_, gasLeft, err := Precompiles()[retryAddress].Call(
 		redeemCalldata,
 		retryAddress,
 		common.Address{},
@@ -107,7 +106,8 @@ func testRetryableRedeem(t *testing.T, evm *vm.EVM, precompileCtx *Context, expe
 }
 
 func TestRetryableRedeemLegacy(t *testing.T) {
-	evm := newMockEVMForTesting()
+	config59 := devTestChainConfigAt(params.ArbosVersion_59)
+	evm := newMockEVMForTestingWithConfigs(config59, config59)
 	precompileCtx := testContext(common.Address{}, evm)
 
 	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
@@ -121,8 +121,8 @@ func TestRetryableRedeemLegacy(t *testing.T) {
 }
 
 func TestRetryableRedeemLegacyArbOS60(t *testing.T) {
-	arbosVersion := params.ArbosVersion_MultiGasConstraintsVersion
-	evm := newMockEVMForTestingWithVersion(&arbosVersion)
+	// The state starts below ArbOS 60 while the EVM runs at 60.
+	evm := newMockEVMForTestingWithConfigs(devTestChainConfigAt(params.ArbosVersion_59), devTestChainConfigAt(params.ArbosVersion_60))
 	precompileCtx := testContext(common.Address{}, evm)
 
 	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
@@ -136,7 +136,8 @@ func TestRetryableRedeemLegacyArbOS60(t *testing.T) {
 }
 
 func TestRetryableRedeemWithGasConstraints(t *testing.T) {
-	evm := newMockEVMForTesting()
+	config59 := devTestChainConfigAt(params.ArbosVersion_59)
+	evm := newMockEVMForTestingWithConfigs(config59, config59)
 	precompileCtx := testContext(common.Address{}, evm)
 
 	for i := range uint64(l2pricing.GasConstraintsMaxNum) {
@@ -158,8 +159,8 @@ func TestRetryableRedeemWithGasConstraints(t *testing.T) {
 	testRetryableRedeem(t, evm, precompileCtx, true)
 }
 
-func TestRetryableRedeemWithGasConstraintsArbOSMultiGasConstraintsVersion(t *testing.T) {
-	arbosVersion := params.ArbosVersion_MultiGasConstraintsVersion
+func TestRetryableRedeemWithGasConstraintsArbOS60(t *testing.T) {
+	arbosVersion := params.ArbosVersion_60
 	evm := newMockEVMForTestingWithVersion(&arbosVersion)
 
 	precompileCtx := testContextWithVersion(common.Address{}, evm, arbosVersion)
@@ -178,44 +179,6 @@ func TestRetryableRedeemWithGasConstraintsArbOSMultiGasConstraintsVersion(t *tes
 
 	if model != l2pricing.GasModelSingleGasConstraints {
 		Fail(t, "should use single-gas constraints model")
-	}
-
-	testRetryableRedeem(t, evm, precompileCtx, false)
-}
-
-func TestRetryableRedeemWithMultiGasConstraints(t *testing.T) {
-	arbosVersion := params.ArbosVersion_MultiGasConstraintsVersion
-	evm := newMockEVMForTestingWithVersion(&arbosVersion)
-
-	precompileCtx := testContextWithVersion(common.Address{}, evm, arbosVersion)
-
-	for i := range 100 {
-		// #nosec G115
-		target := uint64((i + 1) * 1000000)
-		// #nosec G115
-		window := uint32((i + 1) * 10)
-		// #nosec G115
-		backlog := uint64((i + 1) * 500000)
-
-		weights := map[uint8]uint64{
-			uint8(multigas.ResourceKindComputation):        1,
-			uint8(multigas.ResourceKindStorageAccessRead):  2,
-			uint8(multigas.ResourceKindStorageAccessWrite): 3,
-			uint8(multigas.ResourceKindStorageGrowth):      4,
-			uint8(multigas.ResourceKindSingleDim):          5,
-			uint8(multigas.ResourceKindL2Calldata):         6,
-			uint8(multigas.ResourceKindWasmComputation):    7,
-		}
-
-		err := precompileCtx.State.L2PricingState().AddMultiGasConstraint(target, window, backlog, weights)
-		Require(t, err)
-	}
-
-	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
-	Require(t, err)
-
-	if model != l2pricing.GasModelMultiGasConstraints {
-		Fail(t, "should use multi-gas constraints model")
 	}
 
 	testRetryableRedeem(t, evm, precompileCtx, false)

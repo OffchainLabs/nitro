@@ -12,8 +12,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 )
 
 type GoGlobalState struct {
@@ -71,6 +71,8 @@ const (
 	MachineStatusRunning  MachineStatus = 0
 	MachineStatusFinished MachineStatus = 1
 	MachineStatusErrored  MachineStatus = 2
+	// 3 is TOO_FAR, which the contracts never use.
+	MachineStatusYielded MachineStatus = 4
 )
 
 type ExecutionState struct {

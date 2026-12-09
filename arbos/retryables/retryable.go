@@ -8,7 +8,6 @@ import (
 	"errors"
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -41,7 +40,7 @@ func InitializeRetryableState(sto *storage.Storage) error {
 
 func OpenRetryableState(sto *storage.Storage, statedb vm.StateDB, arbosVersion uint64) *RetryableState {
 	return &RetryableState{
-		retryables:   sto,
+		retryables:   sto.WithoutCache(),
 		TimeoutQueue: storage.OpenQueue(sto.OpenCachedSubStorage(timeoutQueueKey)),
 		ArbosVersion: arbosVersion,
 	}
@@ -269,7 +268,7 @@ func (rs *RetryableState) Keepalive(
 	newTimeout := timeout + RetryableLifetimeSeconds
 
 	// Pay in advance for the work needed to reap the duplicate from the timeout queue
-	return newTimeout, rs.retryables.Burner().Burn(multigas.ResourceKindComputation, RetryableReapPrice)
+	return newTimeout, rs.retryables.Burner().Burn(RetryableReapPrice)
 }
 
 func (retryable *Retryable) Equals(other *Retryable) (bool, error) { // for testing

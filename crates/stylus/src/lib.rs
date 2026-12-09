@@ -34,7 +34,7 @@ pub mod run;
 
 mod cache;
 mod evm_api;
-mod target_cache;
+pub mod target_cache;
 
 #[cfg(test)]
 mod test;
@@ -118,7 +118,6 @@ pub unsafe extern "C" fn stylus_activate(
     module_hash: *mut Bytes32,
     stylus_data: *mut StylusData,
     gas: *mut u64,
-    op_limit: u32,
 ) -> UserOutcomeKind {
     unsafe {
         let wasm = wasm.slice();
@@ -135,7 +134,6 @@ pub unsafe extern "C" fn stylus_activate(
             page_limit,
             debug,
             gas,
-            op_limit,
         ) {
             Ok(val) => val,
             Err(err) => return write_err(output, err),

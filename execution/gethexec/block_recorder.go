@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"testing"
 
 	"github.com/spf13/pflag"
 
@@ -185,6 +184,7 @@ func (r *BlockRecorder) RecordBlockCreation(
 			wasmTargets = append(wasmTargets, rawdb.LocalTarget())
 		}
 		block, _, _, err := arbos.ProduceBlock(
+			ctx,
 			msg.Message,
 			msg.DelayedMessagesRead,
 			prevHeader,
@@ -192,7 +192,6 @@ func (r *BlockRecorder) RecordBlockCreation(
 			chaincontext,
 			false,
 			core.NewMessageRecordingContext(wasmTargets),
-			false,
 		)
 		if err != nil {
 			return nil, err
@@ -331,7 +330,7 @@ func (r *BlockRecorder) preparedTrimBeyond(hdr *types.Header) {
 	}
 }
 
-func (r *BlockRecorder) TrimAllPrepared(t *testing.T) {
+func (r *BlockRecorder) TrimAllPrepared() {
 	r.preparedAddTrim(nil, 0)
 }
 

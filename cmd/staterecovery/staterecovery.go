@@ -10,6 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
@@ -69,11 +70,12 @@ func RecreateMissingStates(ctx context.Context, executionDB ethdb.Database, bc *
 		}
 		currentState, err := state.New(currentBlock.Root(), database)
 		if err != nil {
-			_, err := bc.Processor().Process(ctx, currentBlock, previousState, nil, vm.Config{})
+			_, err := bc.Processor().Process(ctx, currentBlock, previousState, nil, nil, vm.Config{}, nil)
 			if err != nil {
 				return fmt.Errorf("processing block %d failed: %w", current, err)
 			}
-			root, err := previousState.Commit(current, bc.Config().IsEIP158(currentBlock.Number()), false)
+			rules := types.RulesForHeader(bc.Config(), currentBlock.Header())
+			root, err := previousState.Commit(rules, current)
 			if err != nil {
 				return fmt.Errorf("StateDB commit failed, number %d root %v: %w", current, currentBlock.Root(), err)
 			}

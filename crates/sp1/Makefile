@@ -58,6 +58,8 @@ nitro-deps: # Build necessary nitro dependencies, including contract bindings an
 nitro-deps: $(BROTLI_LIB_DIR)/lib/libbrotlienc-static.a
 	@cd $(TOP) && $(MAKE) contracts
 	@cd $(TOP) && $(MAKE) test-go-deps
+	@# The recording tests boot an external geth binary as the L1.
+	@cd $(TOP) && $(MAKE) build-upstream-geth
 
 .PHONY: record-blocks
 record-blocks: # Run all block-recording system tests; artifacts go to $(BLOCK_INPUTS_DIR).
@@ -112,12 +114,17 @@ build: $(BROTLI_LIB_DIR)/lib/libbrotlienc-static.a
 		--output-folder $(OUTPUT_DIR)
 	@cp $(CURDIR)/target/release/replay-runner $(OUTPUT_DIR)
 
+# Execution mode for the `run` target; override with MODE=<fast|simulate|prove>.
+MODE ?= fast
+
 .PHONY: run
 run: # Validate $(BLOCK_INPUTS_DIR)/$(BLOCK).json with the SP1 replay runner (set BLOCK=<name>).
 	$(OUTPUT_DIR)/replay-runner \
 		--program $(OUTPUT_DIR)/dumped_replay_wasm.elf \
 		--stylus-compiler-program $(OUTPUT_DIR)/stylus-compiler-program.elf \
-		--block-file $(BLOCK_INPUTS_DIR)/$(BLOCK).json
+		--block-file $(BLOCK_INPUTS_DIR)/$(BLOCK).json \
+		--stylus-version 4 \
+		--mode $(MODE)
 
 .PHONY: test
 test: # Run the sp1 workspace unit tests.

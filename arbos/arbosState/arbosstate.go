@@ -100,8 +100,8 @@ func OpenArbosState(stateDB vm.StateDB, burner burn.Burner) (*ArbosState, error)
 		transactionFilterers:            addressSet.OpenAddressSet(backingStorage.OpenCachedSubStorage(transactionFiltererSubspace)),
 		filteredTransactions:            openFilteredTransactions(arbosVersion, stateDB, burner),
 		sendMerkle:                      merkleAccumulator.OpenMerkleAccumulator(backingStorage.OpenCachedSubStorage(sendMerkleSubspace)),
-		programs:                        programs.Open(arbosVersion, backingStorage.OpenSubStorage(programsSubspace)),
-		features:                        features.Open(backingStorage.OpenSubStorage(featuresSubspace)),
+		programs:                        programs.Open(arbosVersion, backingStorage.OpenCachedSubStorage(programsSubspace)),
+		features:                        features.Open(backingStorage.OpenCachedSubStorage(featuresSubspace)),
 		blockhashes:                     blockhash.OpenBlockhashes(backingStorage.OpenCachedSubStorage(blockhashesSubspace)),
 		chainId:                         backingStorage.OpenStorageBackedBigInt(uint64(chainIdOffset)),
 		chainConfig:                     backingStorage.OpenStorageBackedBytes(chainConfigSubspace),
@@ -534,6 +534,44 @@ func (state *ArbosState) UpgradeArbosVersion(
 		case params.ArbosVersion_61:
 			// ArbosVersion_MultiGasRefundFix: multi-dimensional gas bug fixes.
 			// No state changes needed.
+
+		case 62, 63, 64, 65, 66, 67, 68, 69:
+			// these versions are left to Orbit chains for custom upgrades.
+
+		case params.ArbosVersion_70:
+			p, err := state.Programs().Params()
+			ensure(err)
+			ensure(p.UpgradeToVersion(4))
+			ensure(p.Save(true))
+
+			// EIP-7997: deploy the deterministic CREATE2 factory where the
+			// address has no code. Chains that already have it keep their
+			// existing code and nonce.
+			if stateDB.GetCodeSize(params.DeterministicFactoryAddress) == 0 {
+				stateDB.SetNonce(params.DeterministicFactoryAddress, 1, tracing.NonceChangeUnspecified)
+				stateDB.SetCode(params.DeterministicFactoryAddress, params.DeterministicFactoryCode, tracing.CodeChangeUnspecified)
+			}
+			if firstTime {
+				ensure(state.l1PricingState.SetPerBatchGasCost(l1pricing.InitialPerBatchGasCostV70))
+			} else {
+				// chains raised their per batch charge before the fork to cover Glamsterdam storage costs
+				// that GlamsterdamCostForStats now charges itself so remove them here to avoid charging twice
+				increase := int64(arbostypes.GlamsterdamBatchPostingGasIncrease)
+				perBatchGasCost, err := state.l1PricingState.PerBatchGasCost()
+				ensure(err)
+				if perBatchGasCost > increase {
+					perBatchGasCost -= increase
+				} else {
+					perBatchGasCost = 0
+				}
+				ensure(state.l1PricingState.SetPerBatchGasCost(perBatchGasCost))
+			}
+			// the floor now counts tokens the EIP-7976 way so a chain still at the EIP-7623 price moves to the EIP-7976 price
+			gasFloorPerToken, err := state.l1PricingState.ParentGasFloorPerToken()
+			ensure(err)
+			if gasFloorPerToken == params.TxCostFloorPerToken {
+				ensure(state.l1PricingState.SetParentGasFloorPerToken(params.TxCostFloorPerToken7976))
+			}
 
 		default:
 			return fmt.Errorf(

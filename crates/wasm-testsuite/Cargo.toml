@@ -6,8 +6,8 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-arbutil = { path = "../arbutil" }
-prover = { path = "../prover" }
+arbutil = { package = "arb-util", path = "../arbutil" }
+prover = { package = "arb-prover", path = "../prover" }
 clap = { version = "4.4.8", features = ["derive"] }
 serde = { version = "1.0.130", features = ["derive", "rc"] }
 serde_json = "1.0.67"

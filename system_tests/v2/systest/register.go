@@ -7,41 +7,53 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/offchainlabs/nitro/util/containers"
-	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 // defaultCategory is the implicit category of tests without WithCategory.
 const defaultCategory = "default"
 
+// quarantineMode selects how schedule treats a quarantined test, one whose
+// name contains "Flaky" as in v1.
+type quarantineMode int
+
+const (
+	quarantineRun quarantineMode = iota
+	quarantineSkip
+	quarantineOnly
+)
+
+func isQuarantined(name string) bool { return strings.Contains(name, "Flaky") }
+
 // scheduleParams is schedule's input: filters, axis pins, matrix axes, and
 // feature toggles. The zero value schedules everything with test defaults.
 type scheduleParams struct {
-	Tests        map[string]bool
-	Categories   map[string]bool
-	ArbOS        containers.Option[uint64]
-	StateScheme  containers.Option[StateScheme]
-	DBEngine     containers.Option[DBEngine]
-	MatrixArbOS  []uint64
-	MatrixStates []StateScheme
-	MatrixDBs    []DBEngine
+	Tests            map[string]bool
+	Categories       map[string]bool
+	ArbOS            containers.Option[uint64]
+	StateScheme      containers.Option[StateScheme]
+	DBEngine         containers.Option[DBEngine]
+	MatrixArbOS      []uint64
+	MatrixStates     []StateScheme
+	MatrixDBs        []DBEngine
+	MatrixValidators []ValidatorKind
+	// MatrixExecClients defaults to reth alone when FollowerExec is set.
+	MatrixExecClients []execClient
 
 	AllCategories bool
-	// DefaultStateScheme is the ambient scheme used
-	// when neither the test nor StateScheme pins one; resolved by the params producer.
-	DefaultStateScheme containers.Option[StateScheme]
+	// FollowerExec is the arb-reth binary that a reth cell runs its follower on.
+	FollowerExec string
+	Quarantine   quarantineMode
 }
 
-// resolvedScheme returns the explicit StateScheme pin, else the ambient default.
-func (p scheduleParams) resolvedScheme() containers.Option[StateScheme] {
-	if p.StateScheme.IsSome() {
-		return p.StateScheme
-	}
-	return p.DefaultStateScheme
+func (p scheduleParams) resolvedScheme() StateScheme {
+	return p.StateScheme.UnwrapOr(StateSchemeHash)
 }
 
 // categoryEnabled reports whether a test's category should run: only listed
@@ -53,28 +65,26 @@ func (p scheduleParams) categoryEnabled(cat string) bool {
 	return p.Categories[cat]
 }
 
-// envDefaultScheme is the ambient state scheme when params pin none.
-func envDefaultScheme() containers.Option[StateScheme] {
-	if s := env.GetTestStateScheme(); s != "" {
-		return containers.Some(StateScheme(s))
-	}
-	return containers.None[StateScheme]()
+// Test registers scenario, named after its function with the testRun prefix removed, or by Named.
+// Call it from an init function in a suite package. A name containing "Flaky" quarantines the test:
+// TestRunner skips it by default, and runs only quarantined tests when -systest.flaky is set. Test
+// panics on conflicting options, a duplicate name, a closure or method value without Named, or a
+// call after Run or RunPackage has scheduled.
+func Test(scenario Scenario, opts ...TestOption) {
+	register(callerPackage(), scenario, opts)
 }
 
-// Test registers a test scenario. Collect into a package-level slice:
-//
-//	var transferTests = []systest.Scenario{systest.Test(testRunTransfer)}
-//
-// Naming convention: name the scenario func "testRunX"; the framework strips
-// the prefix to produce the test name ("Transfer"). Override with Named("X")
-// when the same scenario is registered under multiple configs or when the
-// func name doesn't follow the convention.
-//
-// Panics on duplicate names or on registration after schedule() — i.e.
-// after the TestRunner has started.
-func Test(scenario Scenario, opts ...TestOption) Scenario {
+// TestCase registers newScenario(params) as one test, named as Test would name newScenario with
+// caseName appended, so TestCase(testRunTipOrder, "Ascending", tips) registers TipOrderAscending.
+// No "/" joins the two, because -systest.tests globs can't match across one. Passing Named panics.
+func TestCase[P any](newScenario func(P) Scenario, caseName string, params P, opts ...TestOption) {
+	register(callerPackage(), newScenario(params), append([]TestOption{Named(derivedName(newScenario) + caseName)}, opts...))
+}
+
+func register(pkgPath string, scenario Scenario, opts []TestOption) {
 	b := newBuilder()
 	b.scenario = scenario
+	b.pkgPath = pkgPath
 	for _, o := range opts {
 		o(b)
 	}
@@ -95,7 +105,6 @@ func Test(scenario Scenario, opts ...TestOption) Scenario {
 	}
 	registry.names[name] = true
 	registry.items = append(registry.items, b)
-	return scenario
 }
 
 // testRegistry is the process-wide set of registered tests.
@@ -138,10 +147,10 @@ func schedule(sp scheduleParams) []scheduledTest {
 		if !match {
 			continue
 		}
-		// Mutate a copy, not the shared registry builder; clone() drops dims, restore for expansion.
-		b := orig.clone()
-		b.dims = orig.dims
-		out = append(out, expandMatrix(b, sp)...)
+		if sp.Quarantine == quarantineOnly && !isQuarantined(orig.name) {
+			continue
+		}
+		out = append(out, expandMatrix(orig, sp)...)
 	}
 	for p := range unmatchedTests {
 		panic(fmt.Sprintf("systest: tests pattern %q matched no registered test", p))
@@ -149,9 +158,38 @@ func schedule(sp scheduleParams) []scheduledTest {
 	for c := range unmatchedCategories {
 		panic(fmt.Sprintf("systest: category %q has no registered tests", c))
 	}
-	// Sort scenarios heaviest-first
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Spec.Weight > out[j].Spec.Weight })
+	// Lightest-first: heaviest-first measured slower than unweighted on today's
+	// wait-dominated scenarios. Revisit if CPU-bound ones land.
+	// Exclusive tests go last. The pool then drains once rather than before each one.
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i].Spec, out[j].Spec
+		if a.Exclusive != b.Exclusive {
+			return b.Exclusive
+		}
+		return a.Weight < b.Weight
+	})
 	return out
+}
+
+// callerPackage returns the import path of the package that called its
+// caller, such as the suite package whose init calls Test.
+func callerPackage() string {
+	pc, _, _, ok := runtime.Caller(2)
+	if !ok {
+		panic("systest: no caller to take a package from")
+	}
+	return funcPackage(runtime.FuncForPC(pc).Name())
+}
+
+// funcPackage returns the import path in a runtime function name such as
+// "github.com/x/pkg.init.0". The runtime writes a dot in the path's last
+// element as %2e, so the first dot after the last slash ends the path.
+func funcPackage(name string) string {
+	slash := strings.LastIndex(name, "/")
+	if dot := strings.Index(name[slash+1:], "."); dot >= 0 {
+		return name[:slash+1+dot]
+	}
+	return name
 }
 
 // scheduledTest is one resolved run produced by schedule. The runner iterates
@@ -159,9 +197,14 @@ func schedule(sp scheduleParams) []scheduledTest {
 type scheduledTest struct {
 	Spec       Spec
 	Scenario   Scenario
-	PostHooks  []Hook
+	Setups     []func(*Env)
+	Checks     []checkFunc
 	SkipReason string
-	overrides  overrides
+	// OptedOut means the test's own SkipOnRace, SkipOnStateSchemes, WithoutExternalFollower, or
+	// Flaky name skips this run, even when SkipReason names a conflict.
+	OptedOut  bool
+	pkgPath   string
+	overrides overrides
 }
 
 // maxWeight returns the heaviest weight among runnable scheduled tests, or 0

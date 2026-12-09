@@ -36,19 +36,19 @@ func countStateEntries(db ethdb.Iteratee) int {
 	return entries
 }
 
-func TestPruningDBSizeReductionFullModeWithoutParallelStorageTraversalFlaky(t *testing.T) {
+func TestPruningDBSizeReductionFullModeWithoutParallelStorageTraversal(t *testing.T) {
 	runPruningDBSizeReductionTest(t, "full", false)
 }
 
-func TestPruningDBSizeReductionFullModeWithParallelStorageTraversalFlaky(t *testing.T) {
+func TestPruningDBSizeReductionFullModeWithParallelStorageTraversal(t *testing.T) {
 	runPruningDBSizeReductionTest(t, "full", true)
 }
 
-func TestPruningDBSizeReductionMinimalModeWithoutParallelStorageTraversalFlaky(t *testing.T) {
+func TestPruningDBSizeReductionMinimalModeWithoutParallelStorageTraversal(t *testing.T) {
 	runPruningDBSizeReductionTest(t, "minimal", false)
 }
 
-func TestPruningDBSizeReductionMinimalModeWithParallelStorageTraversalFlaky(t *testing.T) {
+func TestPruningDBSizeReductionMinimalModeWithParallelStorageTraversal(t *testing.T) {
 	runPruningDBSizeReductionTest(t, "minimal", true)
 }
 
@@ -83,13 +83,15 @@ func runPruningDBSizeReductionTest(t *testing.T, mode string, pruneParallelStora
 		_, err := builder.L2.EnsureTxSucceeded(tx)
 		Require(t, err)
 	}
-	lastBlock, err := builder.L2.Client.BlockNumber(ctx)
-	Require(t, err)
 
 	l2cleanupDone = true
 	builder.StopL2ForRestart(ctx)
 	t.Log("stopped l2 node")
 
+	// The pruner keeps one recent state, at a fixed depth below the block the node stopped at.
+	// That block is read from the stopped database: a number read from the running node can be
+	// behind it, and the restarted node passes through that number while it is still replaying.
+	var headAtStop uint64
 	func() {
 		stack, err := node.New(builder.l2StackConfig)
 		Require(t, err)
@@ -99,6 +101,11 @@ func runPruningDBSizeReductionTest(t *testing.T, mode string, pruneParallelStora
 		executionDB, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", PebbleExtraOptions: persistentConfig.Pebble.ExtraOptions("l2chaindata")})
 		Require(t, err)
 		defer executionDB.Close()
+		headBlock := rawdb.ReadHeadBlock(executionDB)
+		if headBlock == nil {
+			Fatal(t, "the stopped node's database has no head block")
+		}
+		headAtStop = headBlock.NumberU64()
 		executionDBEntriesBeforePruning := countStateEntries(executionDB)
 
 		prand := testhelpers.NewPseudoRandomDataSource(t, 1)
@@ -121,7 +128,7 @@ func runPruningDBSizeReductionTest(t *testing.T, mode string, pruneParallelStora
 		initConfig.Prune = mode
 		initConfig.PruneParallelStorageTraversal = pruneParallelStorageTraversal
 		coreCacheConfig := gethexec.DefaultCacheConfigFor(&builder.execConfig.Caching)
-		err = pruning.PruneExecutionDB(ctx, executionDB, stack, &initConfig, coreCacheConfig, &persistentConfig, builder.L1.Client, *builder.L2.ConsensusNode.DeployInfo, false, builder.nodeConfig.MessageExtraction.Enable)
+		err = pruning.PruneExecutionDB(ctx, executionDB, stack, &initConfig, coreCacheConfig, &persistentConfig, builder.L1.Client, *builder.L2.ConsensusNode.DeployInfo, false)
 		Require(t, err)
 
 		for _, key := range testKeys {
@@ -142,22 +149,22 @@ func runPruningDBSizeReductionTest(t *testing.T, mode string, pruneParallelStora
 	testClient, cleanup := builder.Build2ndNode(t, &SecondNodeParams{stackConfig: builder.l2StackConfig})
 	defer cleanup()
 
-	currentBlock := waitForChainToCatchUp(t, ctx, testClient, lastBlock)
+	waitForChainToCatchUp(t, ctx, testClient, headAtStop)
 
 	bc := testClient.ExecNode.Backend.ArbInterface().BlockChain()
 	triedb := bc.TrieDB()
 	var start uint64
-	if currentBlock+1 >= builder.execConfig.Caching.BlockCount {
-		start = currentBlock + 1 - builder.execConfig.Caching.BlockCount
+	if headAtStop+1 >= builder.execConfig.Caching.BlockCount {
+		start = headAtStop + 1 - builder.execConfig.Caching.BlockCount
 	} else {
 		start = 0
 	}
-	for i := start; i <= currentBlock; i++ {
+	for i := start; i <= headAtStop; i++ {
 		header := bc.GetHeaderByNumber(i)
 		if header == nil {
 			t.Fatalf("missing header for block %d", i)
 		}
-		_, err := bc.StateAt(header)
+		_, err := bc.StateAt(header.Root, header.Number, header.Time)
 		Require(t, err)
 		tr, err := trie.New(trie.TrieID(header.Root), triedb)
 		Require(t, err)
@@ -169,7 +176,7 @@ func runPruningDBSizeReductionTest(t *testing.T, mode string, pruneParallelStora
 	}
 
 	tx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, common.Big1, nil)
-	err = testClient.Client.SendTransaction(ctx, tx)
+	err := testClient.Client.SendTransaction(ctx, tx)
 	Require(t, err)
 	_, err = testClient.EnsureTxSucceeded(tx)
 	Require(t, err)
@@ -295,7 +302,7 @@ func runPruningStateAvailabilityTest(t *testing.T, mode string) {
 		initConfig.Prune = mode
 
 		coreCacheConfig := gethexec.DefaultCacheConfigFor(&builder.execConfig.Caching)
-		err = pruning.PruneExecutionDBWithDistance(ctx, executionDB, stack, &initConfig, coreCacheConfig, &persistentConfig, builder.L1.Client, *builder.L2.ConsensusNode.DeployInfo, false, false, 100)
+		err = pruning.PruneExecutionDBWithDistance(ctx, executionDB, stack, &initConfig, coreCacheConfig, &persistentConfig, builder.L1.Client, *builder.L2.ConsensusNode.DeployInfo, false, 100)
 		Require(t, err)
 
 		// Delete the snapshot root so the 2nd node's blockchain initialization doesn't

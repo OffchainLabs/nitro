@@ -9,8 +9,5 @@ import (
 	"github.com/offchainlabs/nitro/system_tests/v2/systest"
 )
 
-func TestMain(m *testing.M) {
-	systest.RunTestMain(m)
-}
-
-func TestPending(t *testing.T) { systest.RunGroup(t, pendingBlockTests) }
+func TestMain(m *testing.M)      { systest.RunTestMain(m) }
+func TestScenarios(t *testing.T) { systest.RunPackage(t) }

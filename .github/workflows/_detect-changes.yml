@@ -7,21 +7,21 @@ on:
       rust_changed:
         description: 'True if Rust files changed.'
         value: ${{ jobs.changes.outputs.rust_changed }}
-      bold_legacy_changed:
-        description: 'True if Bold Legacy or related files changed.'
-        value: ${{ jobs.changes.outputs.bold_legacy_changed }}
       changelog_added:
         description: 'New changelog fragments.'
         value: ${{ jobs.changes.outputs.changelog_added }}
       code_changed:
-        description: 'True if any file other than CHANGELOG.md, changelog/**, or Nitro Reth files changed.'
+        description: 'True if any file other than CHANGELOG.md, changelog/**, or Nitro Reth files changed. Root Cargo.toml and Cargo.lock always count.'
         value: ${{ jobs.changes.outputs.code_changed }}
       nitro_reth_changed:
         description: 'True if Nitro Reth or related files changed.'
         value: ${{ jobs.changes.outputs.nitro_reth_changed }}
       reth_only:
-        description: 'True if only Nitro Reth and changelog files changed.'
+        description: 'True if Nitro Reth files changed and nothing else did besides changelog files and root Cargo.toml and Cargo.lock.'
         value: ${{ jobs.changes.outputs.reth_only }}
+      nitro_reth_bench_changed:
+        description: 'True if files that can move the nitro-reth PR benchmark changed.'
+        value: ${{ jobs.changes.outputs.nitro_reth_bench_changed }}
 
 permissions:
   contents: read
@@ -33,11 +33,11 @@ jobs:
     timeout-minutes: 10
     outputs:
       rust_changed: ${{ steps.changed.outputs.rust_any_changed == 'true' || steps.gitlinks.outputs.rust_changed == 'true' }}
-      bold_legacy_changed: ${{ steps.changed.outputs.bold_legacy_any_changed }}
       changelog_added: ${{ steps.changed.outputs.changelog_added_files }}
-      code_changed: ${{ steps.changed.outputs.code_any_changed == 'true' || steps.gitlinks.outputs.any_changed == 'true' }}
-      nitro_reth_changed: ${{ steps.changed.outputs.nitro_reth_any_changed }}
+      code_changed: ${{ steps.changed.outputs.code_any_changed == 'true' || steps.changed.outputs.cargo_any_changed == 'true' || steps.gitlinks.outputs.any_changed == 'true' }}
+      nitro_reth_changed: ${{ steps.changed.outputs.nitro_reth_any_changed == 'true' || steps.changed.outputs.cargo_any_changed == 'true' || steps.gitlinks.outputs.nitro_reth_changed == 'true' }}
       reth_only: ${{ steps.changed.outputs.nitro_reth_any_changed == 'true' && steps.changed.outputs.code_any_changed != 'true' && steps.gitlinks.outputs.any_changed != 'true' }}
+      nitro_reth_bench_changed: ${{ steps.changed.outputs.nitro_reth_bench_any_changed == 'true' || steps.gitlinks.outputs.nitro_reth_changed == 'true' }}
 
     steps:
       - name: Checkout
@@ -59,38 +59,136 @@ jobs:
               - 'Makefile'
               - '**.toml'
               - '**/Cargo.lock'
-              - '!nitro-reth/**'
+              - '!crates/arb-bench/**'
+              - '!crates/arb-stylus/**'
+              - '!crates/arbos/**'
+              - '!crates/arbos-types/**'
+              - '!crates/chain-state/**'
+              - '!crates/chainspec/**'
+              - '!crates/consensus/**'
+              - '!crates/context/**'
+              - '!crates/crypto/**'
+              - '!crates/da/**'
+              - '!crates/errors/**'
+              - '!crates/evm/**'
+              - '!crates/executor-tests/**'
+              - '!crates/fuzz/**'
+              - '!crates/geth-freezer/**'
+              - '!crates/inbox/**'
+              - '!crates/math/**'
+              - '!crates/mel/**'
+              - '!crates/node/**'
+              - '!crates/payload/**'
+              - '!crates/precompiles/**'
+              - '!crates/primitives/**'
+              - '!crates/rpc/**'
+              - '!crates/spec-tests/**'
+              - '!crates/state-root/**'
+              - '!crates/storage/**'
+              - '!crates/storage-errors/**'
+              - '!crates/test-harness/**'
+              - '!crates/test-utils/**'
+              - '!crates/txpool/**'
+              - '!crates/wavmio/**'
+              - '!bin/**'
               - '.github/workflows/_rust-tests.yml'
               - '.github/workflows/_detect-changes.yml'
-            bold_legacy:
-              - 'bold/legacy/**'
-              - '.github/workflows/_bold-legacy.yml'
             nitro_reth:
-              - 'nitro-reth/**'
+              - 'crates/**'
+              # Separate workspaces that the root Cargo workspace excludes.
+              - '!crates/langs/**'
+              - '!crates/sp1/**'
+              - '!crates/stylus/tests/**'
+              - '!crates/tools/**'
+              - '!crates/wasm-testsuite/**'
+              - 'bin/**'
+              - 'genesis/**'
+              - 'docs/nitro-reth/**'
+              - 'nitro-reth.Dockerfile'
+              - 'scripts/nitro-reth-docker-entrypoint.sh'
               - '.github/workflows/_nitro-reth*.yml'
               - '.github/workflows/_detect-changes.yml'
-              # Root submodules that nitro-reth symlinks into its tree, so
-              # pin bumps also run the reth suite.
-              - 'brotli'
-              - 'contracts'
-              - 'contracts-local/src/precompiles'
               # Root configs that nitro-reth builds inherit (no local copies),
-              # so toolchain/format bumps also run the reth suite.
-              - 'rust-toolchain.toml'
+              # so format, toolchain and Cargo config changes also run the reth suite.
               - 'rustfmt.toml'
-              # Root crates that nitro-reth path-depends.
-              - 'crates/arbutil/**'
-              - 'crates/brotli/**'
-              - 'crates/caller-env/**'
-              - 'crates/prover/**'
-              - 'crates/tools/wasmer/**'
+              - 'clippy.toml'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.config/nextest.toml'
+              - 'deny.toml'
+              - 'cmd/chaininfo/arbitrum_chain_info.json'
+              # arb-reth builds with this brotli script and setup action.
+              - 'scripts/build-brotli.sh'
+              - '.github/actions/nitro-reth-setup/**'
+            nitro_reth_bench:
+              - 'crates/**'
+              # Separate workspaces that the root Cargo workspace excludes.
+              - '!crates/langs/**'
+              - '!crates/sp1/**'
+              - '!crates/stylus/tests/**'
+              - '!crates/tools/**'
+              - '!crates/wasm-testsuite/**'
+              - 'bin/**'
+              - '.cargo/config.toml'
+              - 'genesis/**'
+              - 'cmd/chaininfo/arbitrum_chain_info.json'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'scripts/build-brotli.sh'
+              - '.github/actions/nitro-reth-setup/**'
+              - '.github/workflows/_nitro-reth-bench-pr.yml'
+              - '.github/workflows/_nitro-reth-build-release.yml'
+              - '.github/workflows/_nitro-reth-release.yml'
             changelog:
               - 'changelog/**.md'
+            # Nitro and Nitro Reth share the root manifest and lockfile, so a change
+            # to them runs both suites but never decides whether a PR is reth only.
+            cargo:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
             code:
               - '**'
               - '!CHANGELOG.md'
               - '!changelog/**'
-              - '!nitro-reth/**'
+              - '!Cargo.toml'
+              - '!Cargo.lock'
+              - '!crates/arb-bench/**'
+              - '!crates/arb-stylus/**'
+              - '!crates/arbos/**'
+              - '!crates/arbos-types/**'
+              - '!crates/chain-state/**'
+              - '!crates/chainspec/**'
+              - '!crates/consensus/**'
+              - '!crates/context/**'
+              - '!crates/crypto/**'
+              - '!crates/da/**'
+              - '!crates/errors/**'
+              - '!crates/evm/**'
+              - '!crates/executor-tests/**'
+              - '!crates/fuzz/**'
+              - '!crates/geth-freezer/**'
+              - '!crates/inbox/**'
+              - '!crates/math/**'
+              - '!crates/mel/**'
+              - '!crates/node/**'
+              - '!crates/payload/**'
+              - '!crates/precompiles/**'
+              - '!crates/primitives/**'
+              - '!crates/rpc/**'
+              - '!crates/spec-tests/**'
+              - '!crates/state-root/**'
+              - '!crates/storage/**'
+              - '!crates/storage-errors/**'
+              - '!crates/test-harness/**'
+              - '!crates/test-utils/**'
+              - '!crates/txpool/**'
+              - '!crates/wavmio/**'
+              - '!bin/**'
+              - '!genesis/**'
+              - '!docs/nitro-reth/**'
+              - '!nitro-reth.Dockerfile'
+              - '!scripts/nitro-reth-docker-entrypoint.sh'
               - '!.github/workflows/_nitro-reth*.yml'
 
       - name: Detect submodule pointer changes
@@ -111,10 +209,17 @@ jobs:
             | xargs -r git diff --name-only "$BASE_SHA" "$HEAD_SHA" --)
           any=false
           rust=false
+          reth=false
           while read -r path; do
             [ -n "$path" ] || continue
             any=true
             case "$path" in crates/*|contracts|brotli) rust=true ;; esac
+            # arb-reth builds from these submodules through symlinks, path deps,
+            # and the brotli static libs.
+            case "$path" in brotli|contracts|contracts-local/src/precompiles|crates/tools/wasmer) reth=true ;; esac
           done <<< "$changed"
-          echo "any_changed=$any" >> "$GITHUB_OUTPUT"
-          echo "rust_changed=$rust" >> "$GITHUB_OUTPUT"
+          {
+            echo "any_changed=$any"
+            echo "rust_changed=$rust"
+            echo "nitro_reth_changed=$reth"
+          } >> "$GITHUB_OUTPUT"

@@ -16,9 +16,13 @@ use std::{
 
 use arbutil::{Bytes32, Color, DebugColor, PreimageType, crypto, math};
 use brotli::Dictionary;
+use enum_iterator::Sequence;
 use eyre::{Result, WrapErr, bail, ensure, eyre};
 use fnv::FnvHashMap as HashMap;
 use lazy_static::lazy_static;
+use num_derive::FromPrimitive;
+#[cfg(feature = "native")]
+use num_traits::FromPrimitive as _;
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -98,6 +102,23 @@ pub fn argument_data_to_inbox(argument_data: u64) -> Option<InboxIdentifier> {
         0x1 => Some(InboxIdentifier::Delayed),
         _ => None,
     }
+}
+
+/// Selects the value `GetParentChainInput` copies out, via its argument data.
+/// Append-only: the numbering is baked into compiled replay binaries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Sequence, FromPrimitive)]
+pub enum ParentChainInput {
+    TargetParentChainBlockHash = 0,
+    /// Left-padded to 32 bytes.
+    MelConfigAddress = 1,
+}
+
+impl ParentChainInput {
+    /// Variants index a slot array, so they must stay numbered `0..COUNT`.
+    pub const COUNT: usize = <Self as Sequence>::CARDINALITY;
+    /// Served for a selector this machine does not know, and for any input the host never
+    /// set, so a replay binary can tell an absent input apart from a real value.
+    pub const ABSENT: Bytes32 = Bytes32([0xff; 32]);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -970,11 +991,9 @@ impl Module {
 // GlobalState holds:
 // bytes32 - last_block_hash
 // bytes32 - send_root
-// bytes32 - mel_state_hash
-// bytes32 - mel_message_hash
 // uint64 - inbox_position
 // uint64 - position_within_message
-pub const GLOBAL_STATE_BYTES32_NUM: usize = 4;
+pub const GLOBAL_STATE_BYTES32_NUM: usize = 2;
 pub const GLOBAL_STATE_U64_NUM: usize = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -999,9 +1018,8 @@ impl GlobalState {
     fn hash(&self) -> Bytes32 {
         let mut h = Keccak::v256();
         h.update(b"Global state:");
-        let end_idx = self.bytes32_last_non_zero_index();
-        for i in 0..=end_idx {
-            h.update(self.bytes32_vals[i].as_ref());
+        for val in self.bytes32_vals {
+            h.update(val.as_ref());
         }
         for item in self.u64_vals {
             h.update(&item.to_be_bytes());
@@ -1014,33 +1032,13 @@ impl GlobalState {
     #[cfg(feature = "native")]
     fn serialize(&self) -> Vec<u8> {
         let mut data = Vec::new();
-        let end_idx = self.bytes32_last_non_zero_index();
-        for i in 0..=end_idx {
-            data.extend(self.bytes32_vals[i]);
+        for val in self.bytes32_vals {
+            data.extend(val);
         }
         for item in self.u64_vals {
             data.extend(item.to_be_bytes())
         }
         data
-    }
-    /// Returns the index of the last non-zero bytes32 value, or 1 if all values
-    /// past index 1 are zero (and 1 also when every value is zero). Always
-    /// returns at least 1, so the first two slots (block_hash, send_root) are
-    /// always serialized — preserving the pre-MEL GlobalState hash format for
-    /// backwards compatibility.
-    fn bytes32_last_non_zero_index(&self) -> usize {
-        let last_non_zero_idx = self
-            .bytes32_vals
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|&(_, &val)| val != Bytes32::default())
-            .map(|(i, _)| i);
-
-        match last_non_zero_idx {
-            Some(idx) => std::cmp::max(1, idx),
-            None => 1,
-        }
     }
 }
 
@@ -1069,6 +1067,7 @@ pub enum MachineStatus {
     Finished,
     Errored,
     TooFar,
+    Yielded,
 }
 
 impl Display for MachineStatus {
@@ -1078,6 +1077,7 @@ impl Display for MachineStatus {
             Self::Finished => write!(f, "finished"),
             Self::Errored => write!(f, "errored"),
             Self::TooFar => write!(f, "too far"),
+            Self::Yielded => write!(f, "yielded"),
         }
     }
 }
@@ -1197,7 +1197,8 @@ pub struct Machine {
     inbox_contents: HashMap<(InboxIdentifier, u64), Vec<u8>>,
     first_too_far: u64, // Not part of machine hash
     preimage_resolver: PreimageResolverWrapper,
-    end_parent_chain_block_hash: Bytes32, // Used for MEL proving.
+    /// Indexed by `ParentChainInput`. Not part of the machine hash.
+    parent_chain_inputs: [Bytes32; ParentChainInput::COUNT],
     /// Linkable Stylus modules in compressed form. Not part of the machine hash.
     pub(crate) stylus_modules: HashMap<Bytes32, Vec<u8>>,
     initial_hash: Bytes32,
@@ -1807,7 +1808,7 @@ impl Machine {
             preimage_resolver: PreimageResolverWrapper::new(preimage_resolver),
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
-            end_parent_chain_block_hash: Bytes32::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             context: 0,
             debug_info,
         };
@@ -1841,7 +1842,7 @@ impl Machine {
             stylus_modules: Default::default(),
             initial_hash: Default::default(),
             context: Default::default(),
-            end_parent_chain_block_hash: Default::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             debug_info: Default::default(),
         }
     }
@@ -1879,7 +1880,7 @@ impl Machine {
             preimage_resolver: PreimageResolverWrapper::new(get_empty_preimage_resolver()),
             stylus_modules: HashMap::default(),
             initial_hash: Bytes32::default(),
-            end_parent_chain_block_hash: Bytes32::default(),
+            parent_chain_inputs: [ParentChainInput::ABSENT; ParentChainInput::COUNT],
             context: 0,
             debug_info: false,
         };
@@ -1949,8 +1950,7 @@ impl Machine {
         assert_eq!(self.modules.len(), new_state.modules.len());
 
         // Start mutating the machine. We must not return an error past this point.
-        for (module, new_module_state) in self.modules.iter_mut().zip(new_state.modules.into_iter())
-        {
+        for (module, new_module_state) in self.modules.iter_mut().zip(new_state.modules) {
             module.globals = new_module_state.globals.into_owned();
             module.memory = new_module_state.memory.into_owned();
         }
@@ -2709,12 +2709,13 @@ impl Machine {
                         self.global_state.u64_vals[idx] = val
                     }
                 }
-                Opcode::GetEndParentChainBlockHash => {
+                Opcode::GetParentChainInput => {
                     let ptr = value_stack.pop().unwrap().assume_u32();
-                    if !module
-                        .memory
-                        .store_slice_aligned(ptr.into(), &*self.end_parent_chain_block_hash)
-                    {
+                    let value = ParentChainInput::from_u64(inst.argument_data)
+                        .map_or(ParentChainInput::ABSENT, |input| {
+                            self.parent_chain_inputs[input as usize]
+                        });
+                    if !module.memory.store_slice_aligned(ptr.into(), &*value) {
                         error!();
                     }
                 }
@@ -2869,6 +2870,10 @@ impl Machine {
                 }
                 Opcode::HaltAndSetFinished => {
                     self.status = MachineStatus::Finished;
+                    break;
+                }
+                Opcode::HaltAndSetYielded => {
+                    self.status = MachineStatus::Yielded;
                     break;
                 }
                 Opcode::NewCoThread => {
@@ -3138,8 +3143,13 @@ impl Machine {
             MachineStatus::Finished => {
                 crypto::keccak_seq(&[b"Machine finished:", self.global_state.hash().as_ref()])
             }
-            MachineStatus::Errored => crypto::keccak_seq(&[b"Machine errored:"]),
+            MachineStatus::Errored => {
+                crypto::keccak_seq(&[b"Machine errored:", self.global_state.hash().as_ref()])
+            }
             MachineStatus::TooFar => crypto::keccak_seq(&[b"Machine too far:"]),
+            MachineStatus::Yielded => {
+                crypto::keccak_seq(&[b"Machine yielded:", self.global_state.hash().as_ref()])
+            }
         }
     }
 
@@ -3371,6 +3381,16 @@ impl Machine {
                     out!(mem_merkle.prove(idx).unwrap_or_default());
                 }
             }
+            GetParentChainInput => {
+                // Leaf contents then its merkle proof; no global state.
+                let ptr = value_stack.last().unwrap().assume_u32();
+                if let Some(mut idx) = usize::try_from(ptr).ok().filter(|x| x % 32 == 0) {
+                    // Prove the leaf this index is in
+                    idx /= Memory::LEAF_SIZE;
+                    out!(module.memory.get_leaf_data(idx));
+                    out!(mem_merkle.prove(idx).unwrap_or_default());
+                }
+            }
             ReadPreImage | ReadInboxMessage => {
                 let offset = value_stack.last().unwrap().assume_u32();
                 let ptr = value_stack.get(value_stack.len() - 2).unwrap().assume_u32();
@@ -3561,8 +3581,9 @@ impl Machine {
         self.global_state = gs;
     }
 
-    pub fn set_end_parent_chain_block_hash(&mut self, hash: Bytes32) {
-        self.end_parent_chain_block_hash = hash;
+    /// Addresses are passed already left-padded to 32 bytes.
+    pub fn set_parent_chain_input(&mut self, input: ParentChainInput, value: Bytes32) {
+        self.parent_chain_inputs[input as usize] = value;
     }
 
     pub fn set_preimage_resolver(&mut self, resolver: PreimageResolver) {
@@ -3626,113 +3647,392 @@ impl Machine {
 }
 
 #[cfg(test)]
-mod global_state_hash_tests {
+mod global_state_tests {
     use super::*;
+
+    #[test]
+    fn global_state_hash_matches_contract_hash() {
+        // GlobalState.sol computes keccak256(abi.encodePacked("Global state:",
+        // bytes32Vals[0], bytes32Vals[1], u64Vals[0], u64Vals[1])). Reproduce with:
+        //   cast keccak $(cast abi-encode --packed "f(string,bytes32,bytes32,uint64,uint64)" \
+        //     "Global state:" \
+        //     0xde00000000000000000000000000000000000000000000000000000000000000 \
+        //     0xad00000000000000000000000000000000000000000000000000000000000000 \
+        //     0x1234567887654321 0x1122334455667788)
+        let expected: Bytes32 = "13336c3f22b512850d046b0321a68dd4b5358d8b33145a543238fc0c2e9d22b1"
+            .parse()
+            .unwrap();
+        assert_eq!(sample_global_state().hash(), expected);
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn global_state_serialize_matches_contract_deserialize_layout() {
+        // Deserialize.globalState reads each bytes32 in order, then each u64 as
+        // 8 big-endian bytes.
+        let expected = hex::decode(
+            "de00000000000000000000000000000000000000000000000000000000000000\
+             ad00000000000000000000000000000000000000000000000000000000000000\
+             1234567887654321\
+             1122334455667788",
+        )
+        .unwrap();
+        assert_eq!(sample_global_state().serialize(), expected);
+    }
+
+    // The sample's field values are pairwise distinct, so transposing any two
+    // of them (e.g. block_hash/send_root or batch/pos_in_batch) fails the
+    // assertions below instead of passing unnoticed.
+    #[test]
+    fn go_global_state_from_global_state_maps_fields_in_order() {
+        let gs = sample_global_state();
+        let go_gs: validation::GoGlobalState = gs.clone().into();
+        assert_eq!(go_gs.block_hash, gs.bytes32_vals[0]);
+        assert_eq!(go_gs.send_root, gs.bytes32_vals[1]);
+        assert_eq!(go_gs.batch, gs.u64_vals[0]);
+        assert_eq!(go_gs.pos_in_batch, gs.u64_vals[1]);
+    }
+
+    #[test]
+    fn errored_machine_hash_commits_to_global_state() {
+        let global_state = GlobalState {
+            bytes32_vals: [bytes32(0x01), bytes32(0x02)],
+            u64_vals: [5, 6],
+        };
+
+        let wasm = wasmer::wat2wasm(
+            br#"
+        (module
+            (func (export "_start") unreachable)
+        )"#,
+        )
+        .unwrap();
+        let bin = binary::parse(&wasm, Path::new("")).unwrap();
+        let mut mach = Machine::from_binaries(
+            &[],
+            bin,
+            true,
+            false,
+            false,
+            false,
+            global_state.clone(),
+            Default::default(),
+            get_empty_preimage_resolver(),
+            None,
+            0,
+        )
+        .unwrap();
+        while !mach.is_halted() {
+            mach.step_n(1).unwrap();
+        }
+        assert_eq!(mach.get_status(), MachineStatus::Errored);
+
+        let expected = crypto::keccak_seq(&[b"Machine errored:", global_state.hash().as_ref()]);
+        assert_eq!(mach.hash(), expected);
+    }
+
+    #[test]
+    fn halt_and_set_yielded_halts_with_yielded_status() {
+        let wasm = wasmer::wat2wasm(
+            br#"
+        (module
+            (import "env" "wavm_halt_and_set_yielded" (func $yield))
+            (func $entry (call $yield) unreachable)
+            (start $entry)
+        )"#,
+        )
+        .unwrap();
+        let bin = binary::parse(&wasm, Path::new("")).unwrap();
+        let mut mach = Machine::from_binaries(
+            &[],
+            bin,
+            false,
+            true,
+            false,
+            false,
+            sample_global_state(),
+            Default::default(),
+            get_empty_preimage_resolver(),
+            None,
+            0,
+        )
+        .unwrap();
+        mach.step_n(1_000).unwrap();
+
+        assert_eq!(mach.get_status(), MachineStatus::Yielded);
+        let expected =
+            crypto::keccak_seq(&[b"Machine yielded:", sample_global_state().hash().as_ref()]);
+        assert_eq!(mach.hash(), expected);
+    }
+
+    // Needs the built libraries (`make build-wasm-libs`).
+    #[cfg(feature = "native")]
+    #[test]
+    fn host_io_halt_and_set_finished_and_yielded_set_the_status() -> Result<()> {
+        let names = ["soft-float", "wasi_stub", "host_io"];
+        let libs = names
+            .iter()
+            .map(|name| std::fs::read(format!("../../target/machines/latest/{name}.wasm")))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        for (import, expected) in [
+            ("haltAndSetFinished", MachineStatus::Finished),
+            ("haltAndSetYielded", MachineStatus::Yielded),
+        ] {
+            let wat = format!(
+                r#"(module
+                    (import "wavmio" "{import}" (func $halt))
+                    (func $entry (call $halt))
+                    (start $entry))"#
+            );
+            let wasm = wasmer::wat2wasm(wat.as_bytes())?;
+            let bin = binary::parse(&wasm, Path::new(""))?;
+            let libs = libs
+                .iter()
+                .zip(names)
+                .map(|(wasm, name)| parse(wasm, Path::new(name)))
+                .collect::<Result<Vec<_>>>()?;
+            let mut mach = Machine::from_binaries(
+                &libs,
+                bin,
+                false,
+                true,
+                false,
+                false,
+                sample_global_state(),
+                Default::default(),
+                get_empty_preimage_resolver(),
+                None,
+                0,
+            )?;
+            while !mach.is_halted() {
+                mach.step_n(1 << 20)?;
+            }
+            assert_eq!(mach.get_status(), expected, "{import}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn machine_hash_of_halted_statuses_matches_contract_hash() {
+        // keccak256(abi.encodePacked(prefix, globalStateHash)), as in Machine.sol.
+        let mut mach = Machine::new_finished(sample_global_state());
+        let finished: Bytes32 = "f92009cec991c3c962370fd4d2ef31605c6b89c18e4c68898abb0382bdb27ca4"
+            .parse()
+            .unwrap();
+        assert_eq!(mach.hash(), finished);
+
+        mach.status = MachineStatus::Yielded;
+        let yielded: Bytes32 = "8c4b24d0321cdd25e4ad2fecd2fa3e5267f0dbdf10dae9531131f9824619b830"
+            .parse()
+            .unwrap();
+        assert_eq!(mach.hash(), yielded);
+    }
+
+    // --- Helpers ---
+
+    fn sample_global_state() -> GlobalState {
+        GlobalState {
+            bytes32_vals: [bytes32(0xDE), bytes32(0xAD)],
+            u64_vals: [0x1234_5678_8765_4321, 0x1122_3344_5566_7788],
+        }
+    }
 
     fn bytes32(byte: u8) -> Bytes32 {
         let mut b = [0u8; 32];
         b[0] = byte;
         b.into()
     }
+}
 
-    // Recomputes hash() the way the pre-MEL 2-slot GlobalState did: always
-    // exactly two bytes32 followed by the u64 values. Every existing
-    // assertion proof was generated against this format, so hash() for a
-    // state with slots 2 and 3 zero must still match byte-for-byte.
-    fn legacy_two_slot_hash(gs: &GlobalState) -> Bytes32 {
-        let mut h = Keccak::v256();
-        h.update(b"Global state:");
-        h.update(gs.bytes32_vals[0].as_ref());
-        h.update(gs.bytes32_vals[1].as_ref());
-        for item in gs.u64_vals {
-            h.update(&item.to_be_bytes());
+#[cfg(all(test, feature = "native"))]
+mod parent_chain_input_tests {
+    use std::path::Path;
+
+    use super::*;
+
+    const BLOCK_HASH_PTR: u32 = 64;
+    const CONFIG_PTR: u32 = 128;
+
+    /// Calls each import once with its pointer, then halts. Both target leaves are
+    /// prefilled so an untouched leaf is distinguishable from a written one.
+    fn wat(block_hash_ptr: u32, config_ptr: u32) -> String {
+        format!(
+            r#"(module
+                (import "env" "wavm_get_target_parent_chain_block_hash" (func $get_block_hash (param i32)))
+                (import "env" "wavm_get_mel_config_address" (func $get_config (param i32)))
+                (import "env" "wavm_halt_and_set_finished" (func $halt))
+                (memory 1)
+                (data (i32.const {BLOCK_HASH_PTR}) "{value}")
+                (data (i32.const {CONFIG_PTR}) "{value}")
+                (func $entry
+                    (call $get_block_hash (i32.const {block_hash_ptr}))
+                    (call $get_config (i32.const {config_ptr}))
+                    (call $halt))
+                (start $entry))"#,
+            value = "\\ee".repeat(Memory::LEAF_SIZE),
+        )
+    }
+
+    fn build_machine(block_hash_ptr: u32, config_ptr: u32) -> Machine {
+        let wat = wat(block_hash_ptr, config_ptr);
+        let wasm = wasmer::wat2wasm(wat.as_bytes()).expect("wat2wasm");
+        let bin = binary::parse(&wasm, Path::new("parent-chain-input-test")).expect("parse");
+        Machine::from_binaries(
+            &[],
+            bin,
+            false,
+            true,
+            false,
+            false,
+            GlobalState::default(),
+            HashMap::default(),
+            get_empty_preimage_resolver(),
+            None,
+            0,
+        )
+        .expect("from_binaries")
+    }
+
+    fn block_hash() -> Bytes32 {
+        Bytes32(core::array::from_fn(|i| 0x80 + i as u8))
+    }
+
+    /// An address left-padded to a 32-byte leaf, as the host installs it.
+    fn config_leaf() -> Bytes32 {
+        let mut leaf = Bytes32::default();
+        for (i, byte) in leaf.0[12..].iter_mut().enumerate() {
+            *byte = 0x40 + i as u8;
         }
-        let mut out = [0u8; 32];
-        h.finalize(&mut out);
-        out.into()
+        leaf
     }
 
-    // Recomputes hash() including all 4 bytes32 slots unconditionally. Used
-    // as the golden vector for states where slot 3 is non-zero (so all four
-    // slots must be serialized).
-    fn full_four_slot_hash(gs: &GlobalState) -> Bytes32 {
-        let mut h = Keccak::v256();
-        h.update(b"Global state:");
-        for v in gs.bytes32_vals {
-            h.update(v.as_ref());
+    fn set_both(mach: &mut Machine) {
+        mach.set_parent_chain_input(ParentChainInput::TargetParentChainBlockHash, block_hash());
+        mach.set_parent_chain_input(ParentChainInput::MelConfigAddress, config_leaf());
+    }
+
+    fn run_to_completion(mach: &mut Machine) {
+        mach.step_n(1_000).expect("step_n");
+        assert!(mach.is_halted(), "machine did not halt");
+    }
+
+    fn leaf_at(mach: &Machine, ptr: u32) -> [u8; Memory::LEAF_SIZE] {
+        mach.main_module_memory()
+            .get_leaf_data(ptr as usize / Memory::LEAF_SIZE)
+    }
+
+    /// Steps until the next instruction is `GetParentChainInput` for `input`.
+    fn step_to_get_parent_chain_input(mach: &mut Machine, input: ParentChainInput) {
+        for _ in 0..1_000 {
+            if mach.is_halted() {
+                break;
+            }
+            if let Some(inst) = mach.get_next_instruction()
+                && inst.opcode == Opcode::GetParentChainInput
+                && inst.argument_data == input as u64
+            {
+                return;
+            }
+            mach.step_n(1).unwrap();
         }
-        for item in gs.u64_vals {
-            h.update(&item.to_be_bytes());
+        panic!("no GetParentChainInput instruction with argument {input:?} was reached");
+    }
+
+    #[test]
+    fn execute_writes_each_input_to_its_pointer() {
+        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), [0xee; Memory::LEAF_SIZE]);
+        assert_eq!(leaf_at(&mach, CONFIG_PTR), [0xee; Memory::LEAF_SIZE]);
+
+        set_both(&mut mach);
+        run_to_completion(&mut mach);
+
+        assert_eq!(mach.get_status(), MachineStatus::Finished);
+        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), block_hash().0);
+        assert_eq!(leaf_at(&mach, CONFIG_PTR), config_leaf().0);
+        // The leaf between the two targets is untouched.
+        assert_eq!(
+            leaf_at(&mach, BLOCK_HASH_PTR + Memory::LEAF_SIZE as u32),
+            [0u8; Memory::LEAF_SIZE]
+        );
+    }
+
+    #[test]
+    fn unknown_selector_serves_absent() {
+        let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+        set_both(&mut mach);
+        step_to_get_parent_chain_input(&mut mach, ParentChainInput::TargetParentChainBlockHash);
+
+        // Patch the instruction to a selector this machine does not know.
+        let pc = mach.pc;
+        let module = &mut mach.modules[pc.module()];
+        Arc::make_mut(&mut module.funcs)[pc.func()].code[pc.inst()].argument_data =
+            ParentChainInput::COUNT as u64;
+        mach.step_n(1).unwrap();
+
+        assert_eq!(leaf_at(&mach, BLOCK_HASH_PTR), ParentChainInput::ABSENT.0);
+    }
+
+    #[test]
+    fn context_is_preserved_across_clone() {
+        let mut original = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+        set_both(&mut original);
+
+        let mut cloned = original.clone();
+        original.set_parent_chain_input(
+            ParentChainInput::TargetParentChainBlockHash,
+            Bytes32::default(),
+        );
+        original.set_parent_chain_input(ParentChainInput::MelConfigAddress, Bytes32::default());
+        run_to_completion(&mut cloned);
+
+        assert_eq!(cloned.get_status(), MachineStatus::Finished);
+        assert_eq!(leaf_at(&cloned, BLOCK_HASH_PTR), block_hash().0);
+        assert_eq!(leaf_at(&cloned, CONFIG_PTR), config_leaf().0);
+    }
+
+    #[test]
+    fn misaligned_pointer_errors_the_machine() {
+        let mut mach = build_machine(BLOCK_HASH_PTR + 1, CONFIG_PTR);
+        set_both(&mut mach);
+        mach.step_n(1_000).expect("step_n");
+        assert_eq!(mach.get_status(), MachineStatus::Errored);
+        assert_eq!(
+            leaf_at(&mach, BLOCK_HASH_PTR),
+            [0xee; Memory::LEAF_SIZE],
+            "a rejected store must leave memory untouched"
+        );
+    }
+
+    #[test]
+    fn out_of_range_pointer_errors_the_machine() {
+        // Aligned but one past the end of the single page.
+        let mut mach = build_machine(BLOCK_HASH_PTR, Memory::PAGE_SIZE as u32);
+        set_both(&mut mach);
+        mach.step_n(1_000).expect("step_n");
+        assert_eq!(mach.get_status(), MachineStatus::Errored);
+    }
+
+    #[test]
+    fn proof_carries_the_target_leaf_then_its_merkle_proof() {
+        for (input, ptr) in [
+            (ParentChainInput::TargetParentChainBlockHash, BLOCK_HASH_PTR),
+            (ParentChainInput::MelConfigAddress, CONFIG_PTR),
+        ] {
+            let mut mach = build_machine(BLOCK_HASH_PTR, CONFIG_PTR);
+            set_both(&mut mach);
+            step_to_get_parent_chain_input(&mut mach, input);
+            let proof = mach.serialize_proof();
+
+            let idx = ptr as usize / Memory::LEAF_SIZE;
+            let mem = mach.main_module_memory();
+            let mut expected = Vec::new();
+            expected.extend(mem.get_leaf_data(idx));
+            expected.extend(mem.merkelize().prove(idx).unwrap_or_default());
+            assert!(
+                proof.ends_with(&expected),
+                "{input:?}: proof tail must be leaf || merkle proof"
+            );
         }
-        let mut out = [0u8; 32];
-        h.finalize(&mut out);
-        out.into()
-    }
-
-    #[test]
-    fn all_zeros_matches_legacy_two_slot_layout() {
-        let gs = GlobalState::default();
-        assert_eq!(gs.bytes32_last_non_zero_index(), 1);
-        assert_eq!(gs.serialize().len(), 2 * 32 + 2 * 8);
-        assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
-    }
-
-    #[test]
-    fn only_slot_0_set_matches_legacy() {
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[0] = bytes32(0xAA);
-        gs.u64_vals = [7, 11];
-        assert_eq!(gs.bytes32_last_non_zero_index(), 1);
-        assert_eq!(gs.serialize().len(), 2 * 32 + 2 * 8);
-        assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
-    }
-
-    #[test]
-    fn only_slot_1_set_matches_legacy() {
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[1] = bytes32(0xBB);
-        gs.u64_vals = [42, 0];
-        assert_eq!(gs.bytes32_last_non_zero_index(), 1);
-        assert_eq!(gs.serialize().len(), 2 * 32 + 2 * 8);
-        assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
-    }
-
-    #[test]
-    fn slot_2_set_extends_serialization_and_preserves_intermediate_zeros() {
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[0] = bytes32(0x01);
-        // intermediate slot 1 left zero on purpose
-        gs.bytes32_vals[2] = bytes32(0x03);
-        gs.u64_vals = [1, 2];
-        assert_eq!(gs.bytes32_last_non_zero_index(), 2);
-        let bytes = gs.serialize();
-        assert_eq!(bytes.len(), 3 * 32 + 2 * 8);
-        // slot 1 (the intermediate zero) must still be present in the prefix
-        assert_eq!(&bytes[32..64], &[0u8; 32]);
-        // and slot 2 should appear next
-        assert_eq!(&bytes[64..96], gs.bytes32_vals[2].as_slice());
-    }
-
-    #[test]
-    fn slot_3_set_serializes_all_four_slots() {
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[0] = bytes32(0x01);
-        gs.bytes32_vals[3] = bytes32(0x04);
-        gs.u64_vals = [5, 9];
-        assert_eq!(gs.bytes32_last_non_zero_index(), 3);
-        assert_eq!(gs.serialize().len(), 4 * 32 + 2 * 8);
-        assert_eq!(gs.hash(), full_four_slot_hash(&gs));
-    }
-
-    #[test]
-    fn padded_legacy_state_hashes_equal_unpadded_legacy_state() {
-        // {a, b, 0, 0} must hash identically to the pre-MEL {a, b} layout —
-        // this is the backwards-compatibility invariant that every existing
-        // on-chain assertion depends on.
-        let mut gs = GlobalState::default();
-        gs.bytes32_vals[0] = bytes32(0xDE);
-        gs.bytes32_vals[1] = bytes32(0xAD);
-        gs.u64_vals = [123, 456];
-        assert_eq!(gs.hash(), legacy_two_slot_hash(&gs));
     }
 }

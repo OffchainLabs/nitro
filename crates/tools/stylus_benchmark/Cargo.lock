@@ -103,13 +103,129 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
-name = "arbitrary"
-version = "1.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
+name = "arb-brotli"
+version = "0.1.0"
+dependencies = [
+ "lazy_static",
+ "num_enum",
+ "wasmer",
+]
 
 [[package]]
-name = "arbutil"
+name = "arb-caller-env"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-util",
+ "arb-validation",
+ "hex",
+ "k256",
+ "rand",
+ "rand_pcg",
+ "spin",
+ "tiny-keccak",
+ "wasmer",
+]
+
+[[package]]
+name = "arb-forward"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eyre",
+]
+
+[[package]]
+name = "arb-prover"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-forward",
+ "arb-util",
+ "arb-validation",
+ "bincode",
+ "bitvec",
+ "c-kzg",
+ "derivative",
+ "digest 0.10.7",
+ "enum-iterator",
+ "eyre",
+ "fnv",
+ "hex",
+ "lazy_static",
+ "libc",
+ "nom",
+ "num",
+ "num-derive",
+ "num-traits",
+ "parking_lot",
+ "rustc-demangle",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "sha2 0.10.9",
+ "smallvec",
+ "tiny-keccak",
+ "wasmer",
+ "wasmer-compiler-singlepass",
+ "wasmer-types",
+ "wasmer-vm",
+ "wasmparser 0.245.1",
+ "wat",
+]
+
+[[package]]
+name = "arb-prover-ffi"
+version = "0.1.0"
+dependencies = [
+ "arb-prover",
+ "arb-util",
+ "eyre",
+ "lazy_static",
+ "libc",
+ "lru",
+ "once_cell",
+ "static_assertions",
+]
+
+[[package]]
+name = "arb-stylus-native"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-caller-env",
+ "arb-prover",
+ "arb-prover-ffi",
+ "arb-user-host-trait",
+ "arb-util",
+ "clru",
+ "derivative",
+ "eyre",
+ "hex",
+ "lazy_static",
+ "parking_lot",
+ "rand",
+ "thiserror 2.0.18",
+ "wasmer",
+ "wasmer-compiler-cranelift",
+ "wasmer-compiler-singlepass",
+ "wasmer-types",
+ "wasmer-vm",
+]
+
+[[package]]
+name = "arb-user-host-trait"
+version = "0.1.0"
+dependencies = [
+ "arb-caller-env",
+ "arb-prover",
+ "arb-util",
+ "eyre",
+ "ruint2",
+]
+
+[[package]]
+name = "arb-util"
 version = "0.1.0"
 dependencies = [
  "digest 0.10.7",
@@ -119,10 +235,27 @@ dependencies = [
  "num_enum",
  "ruint2",
  "serde",
- "thiserror 1.0.69",
+ "thiserror 2.0.18",
  "tiny-keccak",
  "wasmparser 0.245.1",
 ]
+
+[[package]]
+name = "arb-validation"
+version = "0.1.0"
+dependencies = [
+ "arb-brotli",
+ "arb-util",
+ "serde",
+ "serde_json",
+ "serde_with",
+]
+
+[[package]]
+name = "arbitrary"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d036a3c4ab069c7b410a2ce876bd74808d2d0888a82667669f8e783a898bf1"
 
 [[package]]
 name = "autocfg"
@@ -231,23 +364,14 @@ dependencies = [
 
 [[package]]
 name = "blst"
-version = "0.3.15"
+version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fd49896f12ac9b6dcd7a5998466b9b58263a695a3dd1ecc1aaca2e12a90b080"
+checksum = "c20659f9bbee16cbbd2f7393e40ab6309f5a98f76a2eb57a995ec508b72387fe"
 dependencies = [
  "cc",
  "glob",
  "threadpool",
  "zeroize",
-]
-
-[[package]]
-name = "brotli"
-version = "0.1.0"
-dependencies = [
- "lazy_static",
- "num_enum",
- "wasmer",
 ]
 
 [[package]]
@@ -302,9 +426,9 @@ checksum = "6bd91ee7b2422bcb158d90ef4d14f75ef67f340943fc4149891dcce8f8b972a3"
 
 [[package]]
 name = "c-kzg"
-version = "2.1.1"
+version = "2.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7318cfa722931cb5fe0838b98d3ce5621e75f6a6408abc21721d80de9223f2e4"
+checksum = "38d04308254695569fdb9bfe3bacc1c91837a670d0806605eb82d63748fbd3a6"
 dependencies = [
  "blst",
  "cc",
@@ -313,23 +437,6 @@ dependencies = [
  "libc",
  "once_cell",
  "serde",
-]
-
-[[package]]
-name = "caller-env"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli",
- "hex",
- "k256",
- "rand",
- "rand_pcg",
- "sha2 0.10.9",
- "spin",
- "tiny-keccak",
- "validation",
- "wasmer",
 ]
 
 [[package]]
@@ -992,10 +1099,11 @@ dependencies = [
 
 [[package]]
 name = "eyre"
-version = "0.6.12"
+version = "0.6.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cd915d99f24784cdc19fd37ef22b97e3ff0ae756c7e492e9fbfe897d61e2aec"
+checksum = "c08309dbcc659c5549a24ddb9b27027640641b282ef5768267c7e675558986a3"
 dependencies = [
+ "autocfg",
  "indenter",
  "once_cell",
 ]
@@ -1060,14 +1168,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "forward"
-version = "0.1.0"
-dependencies = [
- "clap",
- "eyre",
-]
 
 [[package]]
 name = "funty"
@@ -1300,28 +1400,6 @@ name = "itoa"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "49f1f14873335454500d59611f1cf4a4b0f786f9ac11f4312a78e4cf2566695b"
-
-[[package]]
-name = "jit"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli",
- "caller-env",
- "clap",
- "eyre",
- "hex",
- "libc",
- "prover",
- "rand",
- "serde",
- "serde_json",
- "stylus",
- "thiserror 1.0.69",
- "validation",
- "wasmer",
- "wasmer-compiler-cranelift",
-]
 
 [[package]]
 name = "js-sys"
@@ -1790,58 +1868,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "prover"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "bincode",
- "bitvec",
- "brotli",
- "c-kzg",
- "derivative",
- "digest 0.10.7",
- "enum-iterator",
- "eyre",
- "fnv",
- "forward",
- "hex",
- "lazy_static",
- "libc",
- "nom",
- "num",
- "num-derive",
- "num-traits",
- "parking_lot",
- "rustc-demangle",
- "serde",
- "serde_json",
- "serde_with",
- "sha2 0.10.9",
- "smallvec",
- "tiny-keccak",
- "validation",
- "wasmer",
- "wasmer-compiler-singlepass",
- "wasmer-types",
- "wasmparser 0.245.1",
- "wat",
-]
-
-[[package]]
-name = "prover-ffi"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "eyre",
- "lazy_static",
- "libc",
- "lru",
- "once_cell",
- "prover",
- "static_assertions",
 ]
 
 [[package]]
@@ -2377,43 +2403,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "stylus"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli",
- "caller-env",
- "clru",
- "derivative",
- "eyre",
- "hex",
- "lazy_static",
- "parking_lot",
- "prover",
- "prover-ffi",
- "rand",
- "thiserror 1.0.69",
- "user-host-trait",
- "wasmer",
- "wasmer-compiler-cranelift",
- "wasmer-compiler-singlepass",
- "wasmer-types",
- "wasmer-vm",
-]
-
-[[package]]
 name = "stylus_benchmark"
 version = "0.1.0"
 dependencies = [
- "arbutil",
+ "arb-prover",
+ "arb-stylus-native",
+ "arb-util",
  "clap",
  "eyre",
- "jit",
- "prover",
  "rand",
  "strum",
  "strum_macros",
- "stylus",
  "wasmer",
  "wasmer-compiler-cranelift",
 ]
@@ -2671,17 +2671,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
-name = "user-host-trait"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "caller-env",
- "eyre",
- "prover",
- "ruint2",
-]
-
-[[package]]
 name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2692,17 +2681,6 @@ name = "uuid"
 version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8c5f0a0af699448548ad1a2fbf920fb4bee257eae39953ba95cb84891a0446a"
-
-[[package]]
-name = "validation"
-version = "0.1.0"
-dependencies = [
- "arbutil",
- "brotli",
- "serde",
- "serde_json",
- "serde_with",
-]
 
 [[package]]
 name = "version_check"

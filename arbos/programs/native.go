@@ -25,7 +25,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -57,33 +56,30 @@ type rustSlice = C.RustSlice
 // with cranelift (at the original or doubled stack size, depending on whether
 // this is the first overflow).
 type savedState struct {
-	gas          vm.GasBudget
-	usedMultiGas multigas.MultiGas
-	openPages    uint16
-	everPages    uint16
-	snapshot     int
+	gas       vm.GasBudget
+	openPages uint16
+	everPages uint16
+	snapshot  int
 }
 
-// saveState captures a checkpoint of the contract gas, multi-gas, Stylus page
-// counters, and a StateDB snapshot. Call restore() to revert to this checkpoint.
+// saveState captures a checkpoint of the contract gas, Stylus page counters,
+// and a StateDB snapshot. Call restore() to revert to this checkpoint.
 func saveState(scope *vm.ScopeContext, db vm.StateDB) savedState {
 	openPages, everPages := db.GetStylusPages()
 	return savedState{
-		gas:          scope.Contract.Gas,
-		usedMultiGas: scope.Contract.UsedMultiGas,
-		openPages:    openPages,
-		everPages:    everPages,
-		snapshot:     db.Snapshot(),
+		gas:       scope.Contract.Gas,
+		openPages: openPages,
+		everPages: everPages,
+		snapshot:  db.Snapshot(),
 	}
 }
 
 // restore reverts the StateDB to the saved snapshot and restores the contract
-// gas, multi-gas, and Stylus page counters. openWasmPages/everWasmPages are
-// not journaled, so RevertToSnapshot alone does not restore them.
+// gas and Stylus page counters. openWasmPages/everWasmPages are not journaled,
+// so RevertToSnapshot alone does not restore them.
 func (s *savedState) restore(scope *vm.ScopeContext, db vm.StateDB) {
 	db.RevertToSnapshot(s.snapshot)
 	scope.Contract.Gas = s.gas
-	scope.Contract.UsedMultiGas = s.usedMultiGas
 	db.SetStylusPages(s.openPages, s.everPages)
 }
 
@@ -212,16 +208,20 @@ func activateProgram(
 	burner burn.Burner,
 	runCtx *core.MessageRunContext,
 ) (*activationInfo, error) {
+	nodeConfig := GetStylusConfig(db)
+	if !runCtx.IsExecutedOnChain() && !nodeConfig.AllowOffchainActivation {
+		return nil, fmt.Errorf("%w: %w", ErrProgramActivation, ErrOffchainActivationNotAllowed)
+	}
+
 	moduleActivationMandatory := true
 	suppliedGas := burner.GasLeft()
 	gasLeft := suppliedGas
 	shouldAllowFallback := GetAllowFallback() && runCtx.IsExecutedOnChain()
 
-	nodeConfig := GetStylusConfig(db)
 	info, asmMap, err := activateProgramInternal(program, codehash, wasm, page_limit, stylusVersion, arbosVersionForGas, debug, &gasLeft, runCtx.WasmTargets(), moduleActivationMandatory, shouldAllowFallback, nodeConfig, runCtx)
 	if gasLeft < suppliedGas {
 		// Ignore the out-of-gas error because we want to return the error above
-		burner.Burn(multigas.ResourceKindComputation, suppliedGas-gasLeft) //nolint:errcheck
+		burner.Burn(suppliedGas - gasLeft) //nolint:errcheck
 	}
 	if err != nil {
 		return nil, err
@@ -241,7 +241,6 @@ func activateModule(
 	arbosVersionForGas uint64,
 	debug bool,
 	gasLeft *uint64,
-	op_limit uint32,
 ) (*activationInfo, []byte, error) {
 	output := &rustBytes{}
 	moduleHash := &bytes32{}
@@ -259,7 +258,6 @@ func activateModule(
 		moduleHash,
 		stylusData,
 		(*u64)(gasLeft),
-		u32(op_limit),
 	))
 
 	module, msg, err := status_mod.toResult(rustBytesIntoBytes(output), debug)
@@ -354,7 +352,7 @@ func activateProgramInternal(
 		go func() {
 			var err error
 			var module []byte
-			info, module, err = activateModule(addressForLogging, codehash, wasm, page_limit, stylusVersion, arbosVersionForGas, debug, gasLeft, uint32(nodeConfig.MaxWavmOps))
+			info, module, err = activateModule(addressForLogging, codehash, wasm, page_limit, stylusVersion, arbosVersionForGas, debug, gasLeft)
 			results <- result{target: rawdb.TargetWavm, asm: module, err: err}
 		}()
 	}
@@ -560,10 +558,14 @@ func doStylusCall(
 		evmData.encode(),
 		cbool(debug),
 		output,
-		(*u64)(&scope.Contract.Gas.RegularGas),
+		(*u64)(&scope.Contract.Gas.ExecutionGas),
 		u32(runCtx.WasmCacheTag()),
 	))
-	return status, rustBytesIntoBytes(output)
+	result := rustBytesIntoBytes(output)
+	if recovered := *evmApi.handlerPanic; recovered != nil {
+		panic(recovered)
+	}
+	return status, result
 }
 
 func callProgram(
@@ -652,7 +654,7 @@ func callProgram(
 		log.Warn("program failure", "err", err, "msg", msg, "program", address, "depth", depth)
 	}
 	if tracingInfo != nil {
-		tracingInfo.CaptureStylusExit(uint8(status), data, err, scope.Contract.Gas.RegularGas)
+		tracingInfo.CaptureStylusExit(uint8(status), data, err, scope.Contract.Gas.ExecutionGas)
 	}
 	return data, err
 }
@@ -775,6 +777,17 @@ func getCraneliftAsm(
 //export handleReqImpl
 func handleReqImpl(apiId usize, req_type u32, data *rustSlice, costPtr *u64, out_response *C.GoSliceData, out_raw_data *C.GoSliceData) {
 	api := getApi(apiId)
+	// A panic must not unwind through the calling Rust frames: their destructors would not run.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			*api.handlerPanic = recovered
+			api.writeAbortResponse(costPtr, out_response, out_raw_data)
+		}
+	}()
+	if *api.handlerPanic != nil {
+		api.writeAbortResponse(costPtr, out_response, out_raw_data)
+		return
+	}
 	reqData := readRustSlice(data)
 	reqType := RequestType(req_type - EvmApiMethodReqOffset)
 	response, raw_data, cost := api.handler(reqType, reqData)

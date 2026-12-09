@@ -27,15 +27,16 @@ import (
 var jitWasmMemoryUsage = metrics.NewRegisteredHistogram("jit/wasm/memoryusage", nil, metrics.NewBoundedHistogramSample())
 
 type JitMachine struct {
-	binary               string
 	process              *exec.Cmd
 	stdin                io.WriteCloser
 	wasmMemoryUsageLimit int
 	maxExecutionTime     time.Duration
 }
 
-func createJitMachine(jitBinary string, binaryPath string, cranelift bool, wasmMemoryUsageLimit int, maxExecutionTime time.Duration, _ common.Hash, fatalErrChan chan error) (*JitMachine, error) {
-	invocation := []string{"--binary", binaryPath}
+func createJitMachine(jitBinary string, machineDir string, cranelift bool, wasmMemoryUsageLimit int, maxExecutionTime time.Duration, _ common.Hash, fatalErrChan chan error) (*JitMachine, error) {
+	// jit takes replay.wasm and the library modules it was built with from this
+	// one directory, so the two cannot be drawn from different builds.
+	invocation := []string{"--machine-dir", machineDir}
 	if cranelift {
 		invocation = append(invocation, "--cranelift")
 	}
@@ -54,7 +55,6 @@ func createJitMachine(jitBinary string, binaryPath string, cranelift bool, wasmM
 	}()
 
 	machine := &JitMachine{
-		binary:               binaryPath,
 		process:              process,
 		stdin:                stdin,
 		wasmMemoryUsageLimit: wasmMemoryUsageLimit,
@@ -158,6 +158,14 @@ func (machine *JitMachine) prove(
 		return state, err
 	}
 	if err := writeExact(entry.StartState.SendRoot[:]); err != nil {
+		return state, err
+	}
+
+	// send the MEL parent-chain inputs, the address left-padded to 32 bytes
+	if err := writeExact(entry.TargetParentChainBlockHash[:]); err != nil {
+		return state, err
+	}
+	if err := writeExact(common.BytesToHash(entry.MelConfigAddress.Bytes()).Bytes()); err != nil {
 		return state, err
 	}
 

@@ -59,6 +59,28 @@ func InternalTxStartBlock(
 // but it doesn't need to be exact
 const FloorGasAdditionalTokens uint64 = 172
 
+const (
+	// EIP-7976 counts every calldata byte as TxTokenPerNonZeroByte tokens, including zero bytes.
+	glamsterdamFloorTokensPerByte = params.TxTokenPerNonZeroByte
+
+	// The report gives the batch length with its 40 byte header but the floor prices the L1 calldata
+	// which adds 228 bytes of selector and arguments to the batch data so it is 188 bytes longer
+	glamsterdamFloorGasAdditionalTokens = 188 * glamsterdamFloorTokensPerByte
+
+	glamsterdamFloorBaseGas = params.TxBaseCost2780 + params.ColdAccountAccessAmsterdam
+)
+
+func batchCalldataFloorGas(glamsterdam bool, gasFloorPerToken uint64, calldataLength uint64, calldataNonZeros uint64) uint64 {
+	if !glamsterdam {
+		return gasFloorPerToken*(calldataLength+calldataNonZeros*3+FloorGasAdditionalTokens) + params.TxGas
+	}
+	tokens := arbmath.SaturatingUAdd(
+		arbmath.SaturatingUMul(calldataLength, glamsterdamFloorTokensPerByte),
+		glamsterdamFloorGasAdditionalTokens,
+	)
+	return arbmath.SaturatingUAdd(arbmath.SaturatingUMul(gasFloorPerToken, tokens), glamsterdamFloorBaseGas)
+}
+
 func ApplyInternalTxUpdate(tx *types.ArbitrumInternalTx, state *arbosState.ArbosState, evm *vm.EVM) error {
 	if len(tx.Data) < 4 {
 		return fmt.Errorf("internal tx data is too short (only %v bytes, at least 4 required)", len(tx.Data))
@@ -78,11 +100,10 @@ func ApplyInternalTxUpdate(tx *types.ArbitrumInternalTx, state *arbosState.Arbos
 		// For ArbOS versions >= 40 we need to call ProcessParentBlockHash to fill
 		// the historyStorage with the block hash to support EIP-2935.
 		if state.ArbOSVersion() >= params.ArbosVersion_40 {
-			// A nil block access list is only valid below
-			// params.ArbosVersion_Amsterdam: ProcessParentBlockHash merges the
-			// EIP-7928 access list returned by StateDB.Finalise into it, and that
-			// list is nil below Amsterdam. Once ArbOS supports Amsterdam, a real
-			// accumulator must be threaded through here.
+			// ProcessParentBlockHash merges the EIP-7928 access list returned by
+			// StateDB.Finalise into the block access list only when
+			// params.Rules.IsEIP7928 is set. Arbitrum chains do not enable
+			// EIP-7928, so Finalise returns nil and a nil accumulator is safe.
 			core.ProcessParentBlockHash(prevHash, evm, nil)
 		}
 		l1BlockNumber := util.SafeMapGet[uint64](inputs, "l1BlockNumber")
@@ -156,7 +177,12 @@ func ApplyInternalTxUpdate(tx *types.ArbitrumInternalTx, state *arbosState.Arbos
 		batchExtraGas := util.SafeMapGet[uint64](inputs, "batchExtraGas")
 		l1BaseFeeWei := util.SafeMapGet[*big.Int](inputs, "l1BaseFeeWei")
 
-		gasSpent := arbostypes.LegacyCostForStats(&arbostypes.BatchDataStats{
+		glamsterdam := state.ArbOSVersion() >= params.ArbosVersion_Amsterdam
+		costForStats := arbostypes.LegacyCostForStats
+		if glamsterdam {
+			costForStats = arbostypes.GlamsterdamCostForStats
+		}
+		gasSpent := costForStats(&arbostypes.BatchDataStats{
 			Length:   batchCalldataLength,
 			NonZeros: batchCalldataNonZeros,
 		})
@@ -176,7 +202,7 @@ func ApplyInternalTxUpdate(tx *types.ArbitrumInternalTx, state *arbosState.Arbos
 			if err != nil {
 				log.Warn("failed reading gasFloorPerToken", "err", err)
 			}
-			floorGasSpent := gasFloorPerToken*(batchCalldataLength+batchCalldataNonZeros*3+FloorGasAdditionalTokens) + params.TxGas
+			floorGasSpent := batchCalldataFloorGas(glamsterdam, gasFloorPerToken, batchCalldataLength, batchCalldataNonZeros)
 			if floorGasSpent > gasSpent {
 				gasSpent = floorGasSpent
 			}

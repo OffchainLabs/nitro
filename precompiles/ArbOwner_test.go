@@ -6,6 +6,7 @@ package precompiles
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"testing"
 
@@ -21,13 +22,15 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func TestArbOwner(t *testing.T) {
-	evm := newMockEVMForTesting()
+	config60 := devTestChainConfigAt(params.ArbosVersion_60)
+	evm := newMockEVMForTestingWithConfigs(config60, config60)
 	caller := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
 	tracer := util.NewTracingInfo(evm, testhelpers.RandomAddress(), types.ArbosAddress, util.TracingDuringEVM)
 	state, err := arbosState.OpenArbosState(evm.StateDB, burn.NewSystemBurner(tracer, false))
@@ -38,7 +41,12 @@ func TestArbOwner(t *testing.T) {
 	addr2 := common.BytesToAddress(crypto.Keccak256([]byte{2})[:20])
 	addr3 := common.BytesToAddress(crypto.Keccak256([]byte{3})[:20])
 
-	prec := &ArbOwner{}
+	// The registered implementer carries the event emitters, which the owner
+	// set methods call from ArbOS 60.
+	prec, ok := Precompiles()[types.ArbOwnerAddress].Precompile().implementer.Interface().(*ArbOwner)
+	if !ok {
+		Fail(t, "ArbOwner precompile has an unexpected implementer")
+	}
 	gasInfo := &ArbGasInfo{}
 	callCtx := testContext(caller, evm)
 
@@ -172,23 +180,23 @@ func TestArbOwner(t *testing.T) {
 		Fail(t, "Expected", l2BaseFee, "got", retrievedL2BaseFee)
 	}
 
+	initialMaxWasmSize := uint32(256 * 1024)
 	params, err := state.Programs().Params()
 	Require(t, err)
 	maxWasmSize := params.MaxWasmSize
-	want := 128 * 1024 // Initial maxWasmSize
-	if maxWasmSize != uint32(want) {
-		Fail(t, "Got", maxWasmSize, "want", want)
+	if maxWasmSize != initialMaxWasmSize {
+		Fail(t, "Got", maxWasmSize, "want", initialMaxWasmSize)
 	}
 
-	want = 256 * 1024
-	params.MaxWasmSize = uint32(want)
+	want := 2 * initialMaxWasmSize
+	params.MaxWasmSize = want
 	if err := params.Save(true); err != nil {
 		Fail(t, err)
 	}
 	params, err = state.Programs().Params()
 	Require(t, err)
 	maxWasmSize = params.MaxWasmSize
-	if maxWasmSize != uint32(want) {
+	if maxWasmSize != want {
 		Fail(t, "Got", maxWasmSize, "want", want)
 	}
 
@@ -206,6 +214,48 @@ func TestArbOwner(t *testing.T) {
 	if !cdpi {
 		Fail(t)
 	}
+}
+
+func TestArbOwnerCalldataPriceIncrease7976And7981(t *testing.T) {
+	config70 := devTestChainConfigAt(params.ArbosVersion_70)
+	evm := newMockEVMForTestingWithConfigs(config70, config70)
+	caller := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
+	tracer := util.NewTracingInfo(evm, testhelpers.RandomAddress(), types.ArbosAddress, util.TracingDuringEVM)
+	state, err := arbosState.OpenArbosState(evm.StateDB, burn.NewSystemBurner(tracer, false))
+	Require(t, err)
+	Require(t, state.ChainOwners().Add(caller))
+
+	prec := &ArbOwner{}
+	pubPrec := &ArbOwnerPublic{}
+	callCtx := testContext(caller, evm)
+
+	check := func(want7623, want7976 bool, msg string) {
+		t.Helper()
+		got7623, err := pubPrec.IsCalldataPriceIncreaseEnabled(callCtx, evm)
+		Require(t, err)
+		got7976, err := pubPrec.IsCalldataPriceIncrease7976And7981Enabled(callCtx, evm)
+		Require(t, err)
+		if got7623 != want7623 || got7976 != want7976 {
+			Fail(t, msg, "7623:", got7623, "7976:", got7976)
+		}
+	}
+
+	check(false, false, "defaults")
+	if err := prec.SetCalldataPriceIncrease7976And7981(callCtx, evm, true); err == nil {
+		Fail(t, "enabling the EIP-7976 pricing without the EIP-7623 bit must fail")
+	}
+	check(false, false, "rejected enable")
+
+	Require(t, prec.SetCalldataPriceIncrease(callCtx, evm, true))
+	Require(t, prec.SetCalldataPriceIncrease7976And7981(callCtx, evm, true))
+	check(true, true, "both enabled")
+
+	Require(t, prec.SetCalldataPriceIncrease7976And7981(callCtx, evm, false))
+	check(true, false, "step down to the EIP-7623 floor")
+
+	Require(t, prec.SetCalldataPriceIncrease7976And7981(callCtx, evm, true))
+	Require(t, prec.SetCalldataPriceIncrease(callCtx, evm, false))
+	check(false, false, "disabling EIP-7623 clears EIP-7976")
 }
 
 func TestArbWasmActivationGas(t *testing.T) {
@@ -644,5 +694,45 @@ func TestArbOwnerSettersPersistedOnChain(t *testing.T) {
 	}
 	if after.MaxWasmSize != 256*1024 {
 		Fail(t, "MaxWasmSize not persisted on-chain: got", after.MaxWasmSize)
+	}
+}
+
+func TestSetFeatureFromTime(t *testing.T) {
+	const now = uint64(1_000_000)
+	const enableAt = now + FeatureEnableDelay
+	cases := []struct {
+		name      string
+		stored    uint64
+		timestamp uint64
+		want      error
+	}{
+		{"disabled, under the delay", 0, enableAt - 1, ErrDelay},
+		{"disabled, at the delay", 0, enableAt, nil},
+		{"scheduled past the delay, shortened under it", enableAt + 10, enableAt - 1, ErrDelay},
+		{"scheduled past the delay, shortened to it", enableAt + 10, enableAt, nil},
+		{"scheduled within the delay, moved earlier", enableAt, enableAt - 1, ErrBackward},
+		{"scheduled within the delay, kept", enableAt - 5, enableAt - 5, nil},
+		{"scheduled within the delay, moved later", enableAt - 5, enableAt - 4, nil},
+		{"already enabled, moved later", now - 1, now + 1, nil},
+		{"scheduled, disabled", enableAt, 0, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			field := storage.NewMemoryBacked(burn.NewSystemBurner(nil, false)).OpenStorageBackedUint64(0)
+			Require(t, field.Set(tc.stored))
+			err := setFeatureFromTime(field, now, tc.timestamp)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got error %v, want %v", err, tc.want)
+			}
+			want := tc.timestamp
+			if tc.want != nil {
+				want = tc.stored
+			}
+			got, err := field.Get()
+			Require(t, err)
+			if got != want {
+				t.Fatalf("stored %d, want %d", got, want)
+			}
+		})
 	}
 }

@@ -53,6 +53,7 @@ func NewRelay(config *Config, feedErrChan chan error) (*Relay, error) {
 		config.Chain.ID,
 		0,
 		&q,
+		nil, // the relay rebroadcasts the feed, so it must never be served the capped catchup window
 		confirmedSequenceNumberListener,
 		feedErrChan,
 		nil,
@@ -180,12 +181,12 @@ func L2ConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".id", L2ConfigDefault.ID, "L2 chain ID")
 }
 
-func ParseRelay(_ context.Context, args []string) (*Config, error) {
+func ParseRelay(ctx context.Context, args []string) (*Config, error) {
 	f := pflag.NewFlagSet("", pflag.ContinueOnError)
 
 	ConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +194,9 @@ func ParseRelay(_ context.Context, args []string) (*Config, error) {
 	var relayConfig Config
 	if err := confighelpers.EndCommonParse(k, &relayConfig); err != nil {
 		return nil, err
+	}
+	if relayConfig.Node.Feed.Input.Rest.Enable {
+		return nil, errors.New("--node.feed.input.rest.enable is not supported by the relay")
 	}
 
 	if relayConfig.Conf.Dump {

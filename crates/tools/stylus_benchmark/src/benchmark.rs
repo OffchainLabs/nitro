@@ -4,8 +4,10 @@
 use core::time::Duration;
 use std::str;
 
-use arbutil::evm::{EvmData, api::Ink};
-use jit::{machine::WasmEnv, program::JitConfig};
+use arbutil::evm::{
+    EvmData,
+    api::{Gas, Ink},
+};
 use prover::programs::{
     DEFAULT_SINGLEPASS_OUTPUT_SIZE_LIMIT,
     config::{CompileConfig, PricingParams},
@@ -14,12 +16,16 @@ use prover::programs::{
 use stylus::native;
 use wasmer::sys::Target;
 
+use crate::stylus_backend::exec_wasm;
+
 const EVM_API_METHOD_REQ_OFFSET: u32 = 0x10000000;
+
+const STYLUS_VERSION: u16 = 4;
 
 const NUMBER_OF_BENCHMARK_RUNS: u32 = 7;
 const NUMBER_OF_TOP_AND_BOTTOM_RUNS_TO_DISCARD: u32 = 2;
 
-fn check_result(req_type: u32, req_data: &Vec<u8>) {
+fn check_result(req_type: u32, req_data: &[u8]) {
     let _ = match str::from_utf8(req_data) {
         Ok(v) => v,
         Err(e) => panic!("Invalid UTF-8 sequence: {}", e),
@@ -36,39 +42,36 @@ fn check_result(req_type: u32, req_data: &Vec<u8>) {
 }
 
 fn run(compiled_module: Vec<u8>) -> (Duration, Ink) {
-    let calldata = Vec::from([0u8; 32]);
-    let evm_data = EvmData::default();
-    let config = JitConfig {
-        stylus: StylusConfig {
-            version: 2,
-            max_depth: 10000,
-            pricing: PricingParams { ink_price: 1 },
-        },
-        compile: CompileConfig::version(2, true),
+    let stylus = StylusConfig {
+        version: STYLUS_VERSION,
+        max_depth: 10000,
+        pricing: PricingParams { ink_price: 1 },
     };
 
-    let exec = &mut WasmEnv::default();
+    // The whole gas allowance, so a scenario is never cut short by metering.
+    let ink = stylus.pricing.gas_to_ink(Gas(u64::MAX));
 
-    let module = jit::program::launch_program_thread(
-        exec,
+    let mut program = exec_wasm(
         compiled_module.into(),
-        calldata,
-        config,
-        evm_data,
-        u64::MAX,
+        Vec::from([0u8; 32]),
+        CompileConfig::version(STYLUS_VERSION, true),
+        stylus,
+        EvmData::default(),
+        ink,
     )
     .unwrap();
 
-    let req_id = jit::program::start_program_with_wasm_env(exec, module).unwrap();
-    let msg = jit::program::get_last_msg(exec, req_id).unwrap();
-    if msg.req_type < EVM_API_METHOD_REQ_OFFSET {
-        let _ = jit::program::pop_with_wasm_env(exec);
-
-        let req_data = msg.req_data[8..].to_vec();
-        check_result(msg.req_type, &req_data);
-    } else {
+    program.wait_next_message().unwrap();
+    let (msg, _) = program.last_message().unwrap();
+    if msg.req_type >= EVM_API_METHOD_REQ_OFFSET {
+        // Scenarios are self-contained: a program that called out to the host
+        // would need its request answered before it could finish.
         panic!("unsupported request type {:?}", msg.req_type);
     }
+    program.wait_done().unwrap();
+
+    // A terminal request is gas_left followed by the program's return data.
+    check_result(msg.req_type, &msg.req_data[8..]);
 
     (msg.benchmark.elapsed_total, msg.benchmark.ink_total)
 }
@@ -78,7 +81,7 @@ pub fn benchmark(wat: Vec<u8>) -> eyre::Result<()> {
 
     let compiled_module = native::compile(
         &wasm,
-        2,
+        STYLUS_VERSION,
         true,
         Target::default(),
         false,

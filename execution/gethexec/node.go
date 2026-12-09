@@ -156,7 +156,6 @@ type Config struct {
 	BlockMetadataApiCacheSize   uint64                       `koanf:"block-metadata-api-cache-size"`
 	BlockMetadataApiBlocksLimit uint64                       `koanf:"block-metadata-api-blocks-limit"`
 	VmTrace                     LiveTracingConfig            `koanf:"vmtrace"`
-	ExposeMultiGas              bool                         `koanf:"expose-multi-gas"`
 	RPCServer                   rpcserver.Config             `koanf:"rpc-server"`
 	ConsensusRPCClient          rpcclient.ClientConfig       `koanf:"consensus-rpc-client" reload:"hot"`
 	DisableArbOwnerEthCall      bool                         `koanf:"disable-arbowner-ethcall"`
@@ -174,6 +173,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Sequencer.Validate(); err != nil {
+		return err
+	}
+	if err := c.TxPreChecker.Validate(); err != nil {
 		return err
 	}
 	if !c.Sequencer.Enable && c.ForwardingTarget == "" {
@@ -222,7 +224,6 @@ func ConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	programs.StylusTargetConfigAddOptions(prefix+".stylus-target", f)
 	f.Uint64(prefix+".block-metadata-api-cache-size", ConfigDefault.BlockMetadataApiCacheSize, "size (in bytes) of lru cache storing the blockMetadata to service arb_getRawBlockMetadata")
 	f.Uint64(prefix+".block-metadata-api-blocks-limit", ConfigDefault.BlockMetadataApiBlocksLimit, "maximum number of blocks allowed to be queried for blockMetadata per arb_getRawBlockMetadata query. Enabled by default, set 0 to disable the limit")
-	f.Bool(prefix+".expose-multi-gas", false, "experimental: expose multi-dimensional gas in transaction receipts")
 	f.Bool(prefix+".disable-arbowner-ethcall", ConfigDefault.DisableArbOwnerEthCall, "disable ArbOwner precompile calls outside on-chain execution (ethcall, gas estimation)")
 	f.Uint64(prefix+".legacy-zero-base-fee-until", ConfigDefault.LegacyZeroBaseFeeUntil, "orbit-chain compat: re-enables the pre-v3.7 behavior of treating ArbOS<=40 blocks with zero base fee as non-arbitrum, for blocks with unix timestamp strictly less than this value (0 disables; set to a timestamp past the last zero-basefee block on the chain)")
 	transactionfeed.ServerConfigAddOptions(prefix+".transaction-feed", f)
@@ -265,7 +266,6 @@ var ConfigDefault = Config{
 	BlockMetadataApiCacheSize:   100 * 1024 * 1024,
 	BlockMetadataApiBlocksLimit: 100,
 	VmTrace:                     DefaultLiveTracingConfig,
-	ExposeMultiGas:              false,
 	DisableArbOwnerEthCall:      false,
 	LegacyZeroBaseFeeUntil:      0,
 
@@ -303,6 +303,7 @@ type ExecutionNode struct {
 	ParentChain              *parent.ParentChain
 	ClassicOutbox            *ClassicOutboxRetriever
 	started                  atomic.Bool
+	stopped                  atomic.Bool
 	bulkBlockMetadataFetcher *BulkBlockMetadataFetcher
 	consensusRPCClient       *consensusrpcclient.ConsensusRPCClient
 	filteringReportRPCClient *FilteringReportRPCClient
@@ -375,7 +376,7 @@ func CreateExecutionNode(
 		filteringReportRPCClient = NewFilteringReportRPCClient(filteringReportConfigFetcher)
 	}
 
-	execEngine := NewExecutionEngine(l2BlockChain, options.syncTillBlock, config.ExposeMultiGas, config.TransactionFiltering.DisableDelayedSequencingFilter, addressChecker, filteringReportRPCClient, config.TransactionFiltering.FilteredTxFullRetryInterval)
+	execEngine := NewExecutionEngine(l2BlockChain, options.syncTillBlock, config.TransactionFiltering.DisableDelayedSequencingFilter, addressChecker, filteringReportRPCClient, config.TransactionFiltering.FilteredTxFullRetryInterval)
 	if config.EnablePrefetchBlock {
 		execEngine.EnablePrefetchBlock()
 	}
@@ -486,7 +487,8 @@ func CreateExecutionNode(
 	if config.TransactionFiltering.EnableETHCallFilter {
 		backendTxFilterer = &txFilterer{execEngine: execEngine, eventFilter: eventFilter}
 	}
-	backend, filterSystem, err := arbitrum.NewBackend(stack, &config.RPC, executionDB, arbInterface, filterConfig, config.Caching.StateScheme, backendTxFilterer)
+	scheme := l2BlockChain.TrieDB().Scheme()
+	backend, filterSystem, err := arbitrum.NewBackend(stack, &config.RPC, executionDB, arbInterface, filterConfig, scheme, backendTxFilterer)
 	if err != nil {
 		return nil, err
 	}
@@ -619,10 +621,6 @@ func (n *ExecutionNode) Initialize(ctx context.Context) error {
 		return fmt.Errorf("error initializing execution engine: %w", err)
 	}
 	n.ArbInterface.Initialize(n)
-	err = n.Backend.Start()
-	if err != nil {
-		return fmt.Errorf("error starting geth backend: %w", err)
-	}
 	err = n.TxPublisher.Initialize(ctx)
 	if err != nil {
 		return fmt.Errorf("error initializing transaction publisher: %w", err)
@@ -650,6 +648,11 @@ func (n *ExecutionNode) Start(ctxIn context.Context) error {
 
 	if n.started.Swap(true) {
 		return errors.New("already started")
+	}
+	// The backend spawns background workers (filtermaps indexer) that write to
+	// the chain database, so it must not start before the stack is up.
+	if err := n.Backend.Start(); err != nil {
+		return fmt.Errorf("error starting geth backend: %w", err)
 	}
 	if n.consensusRPCClient != nil {
 		if err := n.consensusRPCClient.Start(ctx); err != nil {
@@ -693,7 +696,19 @@ func (n *ExecutionNode) Start(ctxIn context.Context) error {
 }
 
 func (n *ExecutionNode) StopAndWait() {
+	// BlockChain.Stop and Backend.Stop are not safe to call twice, and a
+	// startup failure can leave both the failure unwind and the caller's own
+	// cleanup pointing at this node.
+	if n.stopped.Swap(true) {
+		return
+	}
 	if !n.started.Load() {
+		// The blockchain's background workers (tx indexer, snapshot generator)
+		// are launched by core.NewBlockChain, not by Start, so they are running
+		// even if this node never started. They write to the chain database, and
+		// a write against a closed database is a log.Crit or a panic, so they
+		// must be stopped before the caller closes it.
+		n.ArbInterface.BlockChain().Stop()
 		n.closeRecorder()
 		return
 	}
@@ -725,7 +740,7 @@ func (n *ExecutionNode) StopAndWait() {
 	if n.filteringReportRPCClient != nil {
 		n.filteringReportRPCClient.StopAndWait()
 	}
-	n.ArbInterface.BlockChain().Stop() // does nothing if not running
+	n.ArbInterface.BlockChain().Stop()
 	if err := n.Backend.Stop(); err != nil {
 		log.Error("backend stop", "err", err)
 	}
@@ -990,4 +1005,8 @@ func (n *ExecutionNode) InitializeTimeboost(ctx context.Context, chainConfig *pa
 
 func (n *ExecutionNode) WaitingForFilteredTx(t *testing.T) ([]common.Hash, bool) {
 	return n.ExecEngine.WaitingForFilteredTx(t)
+}
+
+func (n *ExecutionNode) SubscribeWaitingForFilteredTx(t *testing.T) (<-chan struct{}, func()) {
+	return n.ExecEngine.SubscribeWaitingForFilteredTx(t)
 }

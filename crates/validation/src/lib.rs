@@ -13,7 +13,7 @@ use alloc::{format, string::String};
 
 #[cfg(feature = "std")]
 use {
-    arbutil::{Bytes32, PreimageType},
+    arbutil::{Bytes20, Bytes32, PreimageType},
     serde::{Deserialize, Serialize},
     serde_with::{As, DisplayFromStr, base64::Base64},
     std::{
@@ -43,6 +43,10 @@ pub struct ValidationInput {
     pub sequencer_messages: Inbox,
     pub delayed_messages: Inbox,
     pub module_asms: BTreeMap<[u8; 32], Vec<u8>>,
+    /// MEL parent-chain inputs (`GetParentChainInput`): the target parent-chain block hash,
+    /// and the MEL config address left-padded to 32 bytes.
+    pub target_parent_chain_block_hash: [u8; 32],
+    pub mel_config_address: [u8; 32],
 }
 
 #[cfg(feature = "std")]
@@ -109,6 +113,8 @@ impl ValidationInput {
             sequencer_messages,
             delayed_messages,
             module_asms,
+            target_parent_chain_block_hash: req.target_parent_chain_block_hash.0,
+            mel_config_address: Bytes32::from(req.mel_config_address).0,
         })
     }
 }
@@ -216,6 +222,14 @@ pub struct ValidationRequest {
     pub debug_chain: bool,
     #[serde(rename = "max-user-wasmSize", default)]
     pub max_user_wasm_size: u64,
+    /// MEL parent-chain inputs. Recordings from before MEL carry neither, the
+    /// CI fixture `.github/workflows/testdata/block_inputs.json` among them.
+    #[serde(default, with = "As::<DisplayFromStr>")]
+    pub target_parent_chain_block_hash: Bytes32,
+    #[serde(default, with = "As::<DisplayFromStr>")]
+    pub mel_config_address: Bytes20,
+    #[serde(default)]
+    pub expected_end_state: Option<GoGlobalState>,
 }
 
 #[cfg(feature = "std")]
@@ -276,6 +290,9 @@ mod tests {
             user_wasms,
             debug_chain: false,
             max_user_wasm_size: 0,
+            target_parent_chain_block_hash: Bytes32([3u8; 32]),
+            mel_config_address: Bytes20([4u8; 20]),
+            expected_end_state: None,
         }
     }
 
@@ -287,6 +304,17 @@ mod tests {
         assert_eq!(input.small_globals, [100, 200]);
         assert_eq!(input.large_globals[0], [1u8; 32]);
         assert_eq!(input.large_globals[1], [2u8; 32]);
+    }
+
+    #[test]
+    fn from_request_populates_parent_chain_inputs() {
+        let req = make_request();
+        let input = ValidationInput::from_request(&req, "host").unwrap();
+
+        let mut padded_address = [0u8; 32];
+        padded_address[12..].fill(4);
+        assert_eq!(input.target_parent_chain_block_hash, [3u8; 32]);
+        assert_eq!(input.mel_config_address, padded_address);
     }
 
     #[test]

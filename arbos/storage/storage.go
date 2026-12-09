@@ -6,13 +6,14 @@ package storage
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
+	"sync"
 	"sync/atomic"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/lru"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/tracing"
@@ -20,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/ethereum/go-ethereum/triedb/hashdb"
@@ -55,7 +57,9 @@ type Storage struct {
 	db         vm.StateDB
 	storageKey []byte
 	burner     burn.Burner
-	hashCache  *lru.Cache[string, []byte]
+	// hashCache never evicts and stops inserting once full, so a storage whose sub-storage ids or
+	// slot keys come from chain data or calls must use WithoutCache, or those keys crowd out fixed ones.
+	hashCache *hashCache
 }
 
 const StorageReadCost = params.SloadGasEIP2200
@@ -65,8 +69,61 @@ const StorageCodeHashCost = params.ColdAccountAccessCostEIP2929
 
 const storageKeyCacheSize = 1024
 
-var storageHashCache = lru.NewCache[string, []byte](storageKeyCacheSize)
-var cacheFullLogged atomic.Bool
+const stackKeyLength = 96
+
+var storageHashCache = newHashCache(storageKeyCacheSize)
+
+var storageHashCacheSizeGauge = metrics.NewRegisteredGauge("arb/arbos/storage/hashcache/size/gauge", nil)
+
+// Readers use the map without the mutex, so a stored map is never modified; an insert stores a
+// modified copy.
+type hashCache struct {
+	entries  atomic.Pointer[map[string][]byte]
+	capacity int
+	mutex    sync.Mutex
+}
+
+func newHashCache(capacity int) *hashCache {
+	cache := &hashCache{capacity: capacity}
+	cache.entries.Store(&map[string][]byte{})
+	return cache
+}
+
+func (c *hashCache) keccak(data ...[]byte) []byte {
+	var buffer [stackKeyLength]byte
+	key := buffer[:0]
+	for _, chunk := range data {
+		key = append(key, chunk...)
+	}
+	entries := *c.entries.Load()
+	if hash, ok := entries[string(key)]; ok {
+		return hash
+	}
+	// Keccak256's arguments escape, so passing key or data would move buffer or the callers' keys to
+	// the heap on every call, hits included.
+	hash := crypto.Keccak256(bytes.Clone(key))
+	if len(entries) >= c.capacity {
+		return hash
+	}
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	current := *c.entries.Load()
+	if existing, ok := current[string(key)]; ok {
+		return existing
+	}
+	if len(current) >= c.capacity {
+		return hash
+	}
+	next := make(map[string][]byte, len(current)+1)
+	maps.Copy(next, current)
+	next[string(key)] = hash
+	c.entries.Store(&next)
+	storageHashCacheSizeGauge.Update(int64(len(next)))
+	if len(next) == c.capacity {
+		log.Warn("Storage hash cache is full, new storage keys will not be cached", "capacity", c.capacity, "lastKey", hexutil.Encode(key))
+	}
+	return hash
+}
 
 // KVStorage uses a Geth database to create an evm key-value store for an arbitrary account.
 func KVStorage(statedb vm.StateDB, burner burn.Burner, account common.Address) *Storage {
@@ -76,13 +133,14 @@ func KVStorage(statedb vm.StateDB, burner burn.Burner, account common.Address) *
 		db:         statedb,
 		storageKey: []byte{},
 		burner:     burner,
-		hashCache:  storageHashCache,
 	}
 }
 
 // NewGeth uses a Geth database to create an evm key-value store backed by the ArbOS state account.
 func NewGeth(statedb vm.StateDB, burner burn.Burner) *Storage {
-	return KVStorage(statedb, burner, types.ArbosStateAddress)
+	sto := KVStorage(statedb, burner, types.ArbosStateAddress)
+	sto.hashCache = storageHashCache
+	return sto
 }
 
 // FilteredTransactionsStorage creates an evm key-value store backed by the dedicated filtered tx state account.
@@ -119,8 +177,17 @@ func NewMemoryBackedStateDB() vm.StateDB {
 func (s *Storage) mapAddress(key common.Hash) common.Hash {
 	keyBytes := key.Bytes()
 	boundary := common.HashLength - 1
+	var pageHash []byte
+	if s.hashCache != nil {
+		pageHash = s.hashCache.keccak(s.storageKey, keyBytes[:boundary])
+	} else {
+		// Keccak256's arguments escape, so passing key's bytes to it here would move key to the heap
+		// for the whole function, cached path included.
+		page := key
+		pageHash = crypto.Keccak256(s.storageKey, page[:boundary])
+	}
 	mapped := make([]byte, 0, common.HashLength)
-	mapped = append(mapped, s.cachedKeccak(s.storageKey, keyBytes[:boundary])[:boundary]...)
+	mapped = append(mapped, pageHash[:boundary]...)
 	mapped = append(mapped, keyBytes[boundary])
 	return common.BytesToHash(mapped)
 }
@@ -137,7 +204,7 @@ func (s *Storage) Account() common.Address {
 }
 
 func (s *Storage) Get(key common.Hash) (common.Hash, error) {
-	err := s.burner.Burn(multigas.ResourceKindStorageAccessRead, StorageReadCost)
+	err := s.burner.Burn(StorageReadCost)
 	if err != nil {
 		return common.Hash{}, err
 	}
@@ -185,7 +252,7 @@ func (s *Storage) Set(key common.Hash, value common.Hash) error {
 		log.Error("Read-only burner attempted to mutate state", "key", key, "value", value)
 		return vm.ErrWriteProtection
 	}
-	err := s.burner.Burn(multigas.ResourceKindStorageAccessWrite, WriteCost(value))
+	err := s.burner.Burn(WriteCost(value))
 	if err != nil {
 		return err
 	}
@@ -238,9 +305,11 @@ func (s *Storage) OpenCachedSubStorage(id []byte) *Storage {
 		db:         s.db,
 		storageKey: s.cachedKeccak(s.storageKey, id),
 		burner:     s.burner,
-		hashCache:  storageHashCache,
+		hashCache:  s.hashCache,
 	}
 }
+
+// id goes through s's hash cache, so it must be fixed by code unless s is uncached.
 func (s *Storage) OpenSubStorage(id []byte) *Storage {
 	return &Storage{
 		account:    s.account,
@@ -249,6 +318,10 @@ func (s *Storage) OpenSubStorage(id []byte) *Storage {
 		burner:     s.burner,
 		hashCache:  nil,
 	}
+}
+
+func HashCacheSize() int {
+	return len(*storageHashCache.entries.Load())
 }
 
 // Returns shallow copy of Storage that won't use storage key hash cache.
@@ -334,7 +407,7 @@ func (s *Storage) ClearBytes() error {
 }
 
 func (s *Storage) GetCodeHash(address common.Address) (common.Hash, error) {
-	err := s.burner.Burn(multigas.ResourceKindStorageAccessRead, StorageCodeHashCost)
+	err := s.burner.Burn(StorageCodeHashCost)
 	if err != nil {
 		return common.Hash{}, err
 	}
@@ -351,7 +424,7 @@ func (s *Storage) Keccak(data ...[]byte) ([]byte, error) {
 		byteCount += uint64(len(part))
 	}
 	cost := 30 + 6*arbmath.WordsForBytes(byteCount)
-	if err := s.burner.Burn(multigas.ResourceKindComputation, cost); err != nil {
+	if err := s.burner.Burn(cost); err != nil {
 		return nil, err
 	}
 	return crypto.Keccak256(data...), nil
@@ -363,24 +436,13 @@ func (s *Storage) KeccakHash(data ...[]byte) (common.Hash, error) {
 }
 
 // Returns crypto.Keccak256 result for the given data
-// If available the result is taken from hash cache
-// otherwise crypto.Keccak256 is executed and its result is added to the cache and returned
-// note: the method doesn't burn gas, as it's only intended for generating storage subspace keys and mapping slot addresses
-// note: returned slice is not thread-safe
+// note: the method doesn't burn gas, as it's only intended for generating storage subspace keys
+// note: the returned slice is shared through the cache and must not be modified
 func (s *Storage) cachedKeccak(data ...[]byte) []byte {
 	if s.hashCache == nil {
 		return crypto.Keccak256(data...)
 	}
-	keyString := string(bytes.Join(data, []byte{}))
-	if hash, wasCached := s.hashCache.Get(keyString); wasCached {
-		return hash
-	}
-	hash := crypto.Keccak256(data...)
-	evicted := s.hashCache.Add(keyString, hash)
-	if evicted && cacheFullLogged.CompareAndSwap(false, true) {
-		log.Warn("Hash cache full, we didn't expect that. Some non-static storage keys may fill up the cache.")
-	}
-	return hash
+	return s.hashCache.keccak(data...)
 }
 
 type StorageSlot struct {
@@ -395,7 +457,7 @@ func (s *Storage) NewSlot(offset uint64) StorageSlot {
 }
 
 func (ss *StorageSlot) Get() (common.Hash, error) {
-	err := ss.burner.Burn(multigas.ResourceKindStorageAccessRead, StorageReadCost)
+	err := ss.burner.Burn(StorageReadCost)
 	if err != nil {
 		return common.Hash{}, err
 	}
@@ -410,7 +472,7 @@ func (ss *StorageSlot) Set(value common.Hash) error {
 		log.Error("Read-only burner attempted to mutate state", "value", value)
 		return vm.ErrWriteProtection
 	}
-	err := ss.burner.Burn(multigas.ResourceKindStorageAccessWrite, WriteCost(value))
+	err := ss.burner.Burn(WriteCost(value))
 	if err != nil {
 		return err
 	}

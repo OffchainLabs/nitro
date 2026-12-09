@@ -50,8 +50,10 @@ func simpleRedisLockTest(t *testing.T, redisKeySuffix string, chosen int, backgr
 	Require(t, redisClient.Del(ctx, redisKey).Err())
 
 	conf := &redislock.SimpleCfg{
-		Enable:          true,
-		LockoutDuration: test_delay * test_attempts * 10,
+		Enable: true,
+		// The assertions require the lock never to change hands, so the lease
+		// has to outlive the whole run under any scheduling stall.
+		LockoutDuration: time.Minute,
 		RefreshDuration: test_delay * 2,
 		Key:             redisKey,
 		BackgroundLock:  background,
@@ -91,7 +93,7 @@ func simpleRedisLockTest(t *testing.T, redisKeySuffix string, chosen int, backgr
 			if cntVal != test_attempts {
 				t.Fatalf("counter %d value %d", i, cntVal)
 			}
-			if successful > 0 {
+			if successful >= 0 {
 				t.Fatalf("counter %d and %d both positive", i, successful)
 			}
 			successful = i
@@ -117,7 +119,7 @@ func TestRedisLock7(t *testing.T) {
 	simpleRedisLockTest(t, "7", 7, false)
 }
 
-func TestRedisLockAnyFlaky(t *testing.T) {
+func TestRedisLockAny(t *testing.T) {
 	simpleRedisLockTest(t, "a", -1, false)
 }
 
@@ -183,4 +185,46 @@ func TestAttemptLockAndPeriodicallyRefreshIt(t *testing.T) {
 	}
 
 	release <- struct{}{}
+}
+
+// Regression test for a data race between StopAndWait setting stopping and
+// CouldAcquireLock reading it from the batch poster polling goroutine.
+// Deterministic under -race, unlike the system tests that only hit it when a
+// shutdown happens to overlap a poll.
+func TestRedisLockCouldAcquireLockDuringStopAndWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	redisClient, err := redisutil.RedisClientFromURL(redisutil.CreateTestRedis(ctx, t))
+	Require(t, err)
+	conf := &redislock.SimpleCfg{
+		Enable:          true,
+		LockoutDuration: time.Minute,
+		RefreshDuration: test_delay * 2,
+		Key:             test_redisKey_prefix + "CouldAcquireLockDuringStopAndWait",
+	}
+	lock, err := redislock.NewSimple(redisClient, func() *redislock.SimpleCfg { return conf }, prepareFalse)
+	Require(t, err)
+	lock.Start(ctx)
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if _, err := lock.CouldAcquireLock(ctx); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	lock.StopAndWait()
+	close(done)
+	wg.Wait()
 }

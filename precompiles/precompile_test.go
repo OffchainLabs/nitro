@@ -51,7 +51,7 @@ func TestEvents(t *testing.T) {
 	caller := common.HexToAddress("aaaaaaaabbbbbbbbccccccccdddddddd")
 	number := big.NewInt(0x9364)
 
-	output, gasLeft, _, err := contract.Call(
+	output, gasLeft, err := contract.Call(
 		data,
 		debugContractAddr,
 		caller,
@@ -194,6 +194,7 @@ func TestPrecompilesPerArbosVersion(t *testing.T) {
 		params.ArbosVersion_50: 9,
 		params.ArbosVersion_59: 2,
 		params.ArbosVersion_60: 22,
+		params.ArbosVersion_70: 11,
 	}
 
 	precompiles := Precompiles()

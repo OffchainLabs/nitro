@@ -1,0 +1,43 @@
+[package]
+name = "arb-os"
+authors = ["0xBloctopus", "Offchain Labs"]
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+name = "arbos"
+
+[dependencies]
+alloy-eips = { workspace = true }
+alloy-consensus = { workspace = true }
+alloy-primitives = { workspace = true, features = ["std", "map-foldhash"] }
+alloy-rlp = { workspace = true, features = ["derive"] }
+arb-chainspec = { workspace = true }
+arb-math = { workspace = true }
+arb-primitives = { workspace = true }
+arb-storage = { workspace = true }
+arbos-types = { workspace = true }
+revm = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+alloy-consensus = { workspace = true }
+arb-test-utils = { workspace = true }
+proptest = { workspace = true }
+revm-database = { workspace = true }
+revm-database-interface = { workspace = true }
+revm-state = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+brotli = { workspace = true, features = ["link"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+brotli = { workspace = true }

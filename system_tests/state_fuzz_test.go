@@ -26,7 +26,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbstate"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
@@ -72,7 +71,7 @@ func BuildBlock(
 	}
 
 	block, _, _, err := arbos.ProduceBlock(
-		l1Message, delayedMessagesRead, lastBlockHeader, statedb, chainContext, false, runCtx, false,
+		ctx, l1Message, delayedMessagesRead, lastBlockHeader, statedb, chainContext, false, runCtx,
 	)
 	return block, err
 }
@@ -159,7 +158,7 @@ func FuzzStateTransition(f *testing.F) {
 			return
 		}
 		executionDB := rawdb.NewMemoryDatabase()
-		chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+		chainConfig := devTestChainConfig()
 		serializedChainConfig, err := json.Marshal(chainConfig)
 		if err != nil {
 			panic(err)
@@ -259,5 +258,5 @@ func FuzzStateTransition(f *testing.F) {
 }
 
 func getChainConfig() *params.ChainConfig {
-	return chaininfo.ArbitrumDevTestChainConfig()
+	return devTestChainConfig()
 }

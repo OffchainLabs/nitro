@@ -1,5 +1,5 @@
 [package]
-name = "user-host"
+name = "arb-user-host"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -10,11 +10,12 @@ repository.workspace = true
 rust-version.workspace = true
 
 [lib]
+name = "user_host"
 crate-type = ["cdylib"]
 
 [dependencies]
 arbutil = { workspace = true }
-caller-env = { workspace = true, features = ["static_caller"] }
+caller-env = { workspace = true, features = ["activation", "static_caller"] }
 eyre = { workspace = true }
 fnv = { workspace = true }
 hex = { workspace = true }

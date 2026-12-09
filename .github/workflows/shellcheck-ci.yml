@@ -37,3 +37,27 @@ jobs:
 
       - name: Run CI version selector smoke tests
         run: ./scripts/test-ci-version-select.sh
+
+      - name: Run CI Python script tests
+        run: python3 -m unittest discover -s .github/workflows -p '*_test.py'
+
+  gotestsum-smoke:
+    name: Run gotestsum.sh smoke tests
+    runs-on: ubuntu-4
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - name: Install gotestsum
+        run: ./.github/workflows/ci-apt-install.sh gotestsum
+
+      - name: Run gotestsum.sh smoke tests
+        run: ./scripts/test-gotestsum.sh

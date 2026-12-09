@@ -39,9 +39,10 @@ var apiObjects sync.Map
 var apiIds atomic.Uintptr // atomic and sequential
 
 type NativeApi struct {
-	handler RequestHandler
-	cNative C.NativeRequestHandler
-	pinner  runtime.Pinner
+	handler      RequestHandler
+	cNative      C.NativeRequestHandler
+	pinner       runtime.Pinner
+	handlerPanic *any
 }
 
 func newApi(
@@ -61,7 +62,8 @@ func newApi(
 			handle_request_fptr: (*[0]byte)(C.handleReqWrap),
 			id:                  id,
 		},
-		pinner: runtime.Pinner{},
+		pinner:       runtime.Pinner{},
+		handlerPanic: new(any),
 	}
 	api.pinner.Pin(&api)
 	apiObjects.Store(apiId, api)
@@ -84,6 +86,13 @@ func getApi(id usize) NativeApi {
 func (api *NativeApi) drop() {
 	api.pinner.Unpin()
 	apiObjects.Delete(uintptr(api.cNative.id))
+}
+
+// Every Rust reader of a response rejects or ignores 0xff without panicking.
+func (api *NativeApi) writeAbortResponse(costPtr *u64, response *C.GoSliceData, rawData *C.GoSliceData) {
+	*costPtr = 0
+	api.pinAndRef([]byte{0xff}, response)
+	api.pinAndRef(nil, rawData)
 }
 
 // Pins a slice until program exit during the call to `drop`.

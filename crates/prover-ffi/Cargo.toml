@@ -1,5 +1,5 @@
 [package]
-name = "prover-ffi"
+name = "arb-prover-ffi"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true

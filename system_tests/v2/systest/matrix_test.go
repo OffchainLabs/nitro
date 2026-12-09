@@ -9,8 +9,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/params"
 
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/containers"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 )
 
 func TestPinMatrixConflictPanics(t *testing.T) {
@@ -28,6 +28,12 @@ func TestPinMatrixConflictPanics(t *testing.T) {
 		{"MatrixArbOS twice", []TestOption{MatrixArbOS(params.ArbosVersion_30), MatrixArbOS(params.ArbosVersion_40)}, "MatrixArbOS(...) applied twice"},
 		{"MatrixStateScheme twice", []TestOption{MatrixStateScheme(StateSchemeHash), MatrixStateScheme(StateSchemePath)}, "MatrixStateScheme(...) applied twice"},
 		{"MatrixDBEngine twice", []TestOption{MatrixDBEngine(DBEnginePebble), MatrixDBEngine(DBEngineLevelDB)}, "MatrixDBEngine(...) applied twice"},
+		{"WithValidatorKind then MatrixValidatorKind", []TestOption{WithValidatorKind(ValidatorArbitrator), MatrixValidatorKind(ValidatorJIT)}, "MatrixValidatorKind(...) conflicts with WithValidatorKind"},
+		{"MatrixValidatorKind then WithValidatorKind", []TestOption{MatrixValidatorKind(ValidatorJIT), WithValidatorKind(ValidatorArbitrator)}, `WithValidatorKind("arbitrator") conflicts with MatrixValidatorKind`},
+		{"MatrixValidatorKind twice", []TestOption{MatrixValidatorKind(ValidatorJIT), MatrixValidatorKind(ValidatorArbitrator)}, "MatrixValidatorKind(...) applied twice"},
+		{"WithDA then MatrixDA", []TestOption{WithDA(DAAnyTrust), MatrixDA(DAOnchain)}, "MatrixDA(...) conflicts with WithDA"},
+		{"MatrixDA then WithDA", []TestOption{MatrixDA(DAOnchain), WithDA(DAAnyTrust)}, `WithDA("anytrust") conflicts with MatrixDA`},
+		{"MatrixDA twice", []TestOption{MatrixDA(DAOnchain), MatrixDA(DAAnyTrust)}, "MatrixDA(...) applied twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -49,9 +55,14 @@ func TestMatrixOptionsRejectInvalidValues(t *testing.T) {
 	}{
 		{"MatrixStateScheme invalid", func() { _ = MatrixStateScheme(StateSchemeHash, "bogus") }, "MatrixStateScheme invalid"},
 		{"MatrixDBEngine invalid", func() { _ = MatrixDBEngine("rocksdb") }, "MatrixDBEngine invalid"},
+		{"MatrixValidatorKind invalid", func() { _ = MatrixValidatorKind("bogus") }, "MatrixValidatorKind invalid"},
 		{"MatrixArbOS duplicate", func() { _ = MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_30) }, "MatrixArbOS has duplicate"},
+		{"MatrixArbOS above MaxDebug", func() { _ = MatrixArbOS(params.ArbosVersion_30, params.MaxDebugArbosVersionSupported+1) }, "is above MaxDebugArbosVersionSupported"},
 		{"MatrixStateScheme duplicate", func() { _ = MatrixStateScheme(StateSchemeHash, StateSchemeHash) }, "MatrixStateScheme has duplicate"},
 		{"MatrixDBEngine duplicate", func() { _ = MatrixDBEngine(DBEnginePebble, DBEnginePebble) }, "MatrixDBEngine has duplicate"},
+		{"MatrixValidatorKind duplicate", func() { _ = MatrixValidatorKind(ValidatorJIT, ValidatorJIT) }, "MatrixValidatorKind has duplicate"},
+		{"MatrixDA invalid", func() { _ = MatrixDA("bogus") }, "MatrixDA invalid"},
+		{"MatrixDA duplicate", func() { _ = MatrixDA(DAAnyTrust, DAAnyTrust) }, "MatrixDA has duplicate"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -69,6 +80,8 @@ func TestMatrixOptionsPanicOnEmpty(t *testing.T) {
 		{"MatrixArbOS()", func() { _ = MatrixArbOS() }, "MatrixArbOS requires"},
 		{"MatrixStateScheme()", func() { _ = MatrixStateScheme() }, "MatrixStateScheme requires"},
 		{"MatrixDBEngine()", func() { _ = MatrixDBEngine() }, "MatrixDBEngine requires"},
+		{"MatrixValidatorKind()", func() { _ = MatrixValidatorKind() }, "MatrixValidatorKind requires"},
+		{"MatrixDA()", func() { _ = MatrixDA() }, "MatrixDA requires"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -111,6 +124,26 @@ func TestAxisVariantApply(t *testing.T) {
 			v.apply(b)
 			if b.dbEngine.IsNone() || b.dbEngine.Unwrap() != want[i] {
 				t.Errorf("variant %d: dbEngine=%v, want %q", i, b.dbEngine, want[i])
+			}
+		}
+	})
+	t.Run("MatrixDA", func(t *testing.T) {
+		want := []DAMode{DAOnchain, DAAnyTrust}
+		for i, v := range mkDAAxis(want) {
+			b := newBuilder()
+			v.apply(b)
+			if b.da.IsNone() || b.da.Unwrap() != want[i] {
+				t.Errorf("variant %d: da=%v, want %q", i, b.da, want[i])
+			}
+		}
+	})
+	t.Run("MatrixValidatorKind", func(t *testing.T) {
+		want := []ValidatorKind{ValidatorJIT, ValidatorArbitrator}
+		for i, v := range mkValidatorAxis(want) {
+			b := newBuilder()
+			v.apply(b)
+			if b.validator.IsNone() || b.validator.Unwrap() != want[i] {
+				t.Errorf("variant %d: validator=%v, want %v", i, b.validator, want[i])
 			}
 		}
 	})
@@ -161,6 +194,48 @@ func TestExpandMatrix(t *testing.T) {
 			wantNames: []string{"X/arbos30/hash", "X/arbos30/path", "X/arbos40/hash", "X/arbos40/path"},
 		},
 		{
+			name: "params validator axis goes last on a validating test",
+			setup: func(b *builder) {
+				b.sequencer.validates = true
+			},
+			sp:        scheduleParams{MatrixStates: []StateScheme{StateSchemeHash}, MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
+			wantNames: []string{"X/hash/jit", "X/hash/arbitrator"},
+		},
+		{
+			name:      "params validator axis skips a non-validating test",
+			setup:     func(*builder) {},
+			sp:        scheduleParams{MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
+			wantNames: []string{"X"},
+		},
+		{
+			name: "validator pin suppresses params validator axis",
+			setup: func(b *builder) {
+				b.sequencer.validates = true
+				WithValidatorKind(ValidatorArbitrator)(b)
+			},
+			sp:        scheduleParams{MatrixValidators: []ValidatorKind{ValidatorJIT, ValidatorArbitrator}},
+			wantNames: []string{"X"},
+		},
+		{
+			name: "one declared validator dim",
+			setup: func(b *builder) {
+				b.sequencer.validates = true
+				MatrixValidatorKind(ValidatorJIT, ValidatorArbitrator)(b)
+			},
+			sp:        scheduleParams{},
+			wantNames: []string{"X/jit", "X/arbitrator"},
+		},
+		{
+			name: "DA dim goes before the validator dim",
+			setup: func(b *builder) {
+				b.sequencer.validates = true
+				MatrixValidatorKind(ValidatorJIT, ValidatorArbitrator)(b)
+				MatrixDA(DAOnchain, DAAnyTrust)(b)
+			},
+			sp:        scheduleParams{},
+			wantNames: []string{"X/onchain/jit", "X/onchain/arbitrator", "X/anytrust/jit", "X/anytrust/arbitrator"},
+		},
+		{
 			name: "three dims",
 			setup: func(b *builder) {
 				MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b)
@@ -194,25 +269,28 @@ func TestExpandMatrix(t *testing.T) {
 func TestOverridesPropagateThroughExpansion(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
-	WithExecConfigOverride(func(*gethexec.Config) {})(b)
+	WithNodeConfig(func(*NodeConfig, *Env) {})(b)
 	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 1 {
 		t.Fatalf("expansion: got %d cells, want 1", len(out))
 	}
-	if got := len(out[0].overrides.Exec); got != 1 {
-		t.Fatalf("Exec overrides in expanded: got %d, want 1", got)
+	if got := len(out[0].overrides.NodeConfig); got != 1 {
+		t.Fatalf("NodeConfig hooks in expanded: got %d, want 1", got)
 	}
 }
 
-func TestMergeParamsFillsEnvDefaultScheme(t *testing.T) {
+func TestMergeParamsDefaultsSchemeToHash(t *testing.T) {
+	saved := *testflag.StateSchemeFlag
+	t.Cleanup(func() { *testflag.StateSchemeFlag = saved })
+	*testflag.StateSchemeFlag = string(StateSchemePath)
 	b := newBuilder()
 	b.name = "E"
-	out := expandMatrix(b, scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)})
+	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 1 {
 		t.Fatalf("got %d cells, want 1", len(out))
 	}
-	if out[0].Spec.StateScheme.UnwrapOr("") != StateSchemePath {
-		t.Fatalf("Spec.StateScheme = %q, want env default path", out[0].Spec.StateScheme.UnwrapOr(""))
+	if out[0].Spec.StateScheme.UnwrapOr("") != StateSchemeHash {
+		t.Fatalf("Spec.StateScheme = %q, want default hash", out[0].Spec.StateScheme.UnwrapOr(""))
 	}
 }
 
@@ -246,16 +324,16 @@ func TestExpandMatrixPropagatesPostHooks(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
 	MatrixArbOS(params.ArbosVersion_30, params.ArbosVersion_40)(b)
-	WithPostHook(func(*Env) error { return nil })(b)
-	WithPostHook(func(*Env) error { return nil })(b)
+	WithCheck(func(*Env) {})(b)
+	WithCheck(func(*Env) {})(b)
 
 	out := expandMatrix(b, scheduleParams{})
 	if len(out) != 2 {
 		t.Fatalf("got %d cells, want 2", len(out))
 	}
 	for _, cell := range out {
-		if len(cell.PostHooks) != 2 {
-			t.Fatalf("cell %q: got %d post-hooks, want 2", cell.Spec.Name, len(cell.PostHooks))
+		if len(cell.Checks) != 2 {
+			t.Fatalf("cell %q: got %d post-hooks, want 2", cell.Spec.Name, len(cell.Checks))
 		}
 	}
 }

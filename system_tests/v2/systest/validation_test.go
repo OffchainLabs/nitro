@@ -4,55 +4,142 @@
 package systest
 
 import (
+	"context"
 	"math/big"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/trie"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/pubsub"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/redisutil"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
+	"github.com/offchainlabs/nitro/validator/server_api"
+	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
 
-func TestWithValidationStampsBuilder(t *testing.T) {
+func TestValidatingSequencerStampsBuilder(t *testing.T) {
 	b := newBuilder()
 	WithL1()(b)
-	WithValidation()(b)
+	WithSequencer(Validates())(b)
 	b.validate()
-	if !b.validation {
+	if !b.sequencer.validates {
 		t.Error("validation not set")
 	}
-	if got := b.freeze("").Topology; got != TopologyL1L2 {
-		t.Errorf("topology = %v, want TopologyL1L2", got)
+	if s := b.freeze(""); !s.parentChain || s.followers != 0 {
+		t.Errorf("frozen parentChain = %v, followers = %d, want true and 0", s.parentChain, s.followers)
 	}
 	if w := b.weight(); w != weightMax {
 		t.Errorf("weight = %d, want weightMax (%d)", w, weightMax)
 	}
-	if len(b.postHooks) != 1 {
-		t.Errorf("postHooks = %d, want 1 (validateToHead)", len(b.postHooks))
+	if checks := expandedChecks(t, b); len(checks) != 1 {
+		t.Errorf("checks = %d, want 1 (validateToHead)", len(checks))
 	}
+}
+
+func TestValidatorPoolStartsEachKindOnce(t *testing.T) {
+	started := map[ValidatorKind]int{}
+	p := &validatorPool{
+		start: func(_ context.Context, kind ValidatorKind) (*valnodeHandle, error) {
+			started[kind]++
+			return &valnodeHandle{wsURL: "ws://" + string(kind)}, nil
+		},
+		nodes: map[ValidatorKind]*valnodeHandle{},
+	}
+	for range 2 {
+		url, err := p.endpoint(ValidatorJIT)
+		if err != nil || url != "ws://jit" {
+			t.Fatalf("endpoint(jit) = %q, %v", url, err)
+		}
+	}
+	if started[ValidatorArbitrator] != 0 {
+		t.Fatal("a JIT-only run started the arbitrator valnode")
+	}
+	url, err := p.endpoint(ValidatorArbitrator)
+	if err != nil || url != "ws://arbitrator" {
+		t.Fatalf("endpoint(arbitrator) = %q, %v", url, err)
+	}
+	if started[ValidatorJIT] != 1 || started[ValidatorArbitrator] != 1 {
+		t.Fatalf("starts = %v, want one per kind", started)
+	}
+}
+
+// expandedChecks returns the checks of b's first matrix cell, failing unless
+// validateToHead runs first.
+func expandedChecks(t *testing.T, b *builder) []checkFunc {
+	t.Helper()
+	checks := expandMatrix(b, scheduleParams{})[0].Checks
+	if len(checks) == 0 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf(validateToHead).Pointer() {
+		t.Fatal("validateToHead is not the first check")
+	}
+	return checks
 }
 
 func TestValidateToHead(t *testing.T) {
-	// Validation not requested → no-op (no validator needed).
-	if err := validateToHead(&Env{Spec: Spec{Validate: false}}); err != nil {
-		t.Errorf("Validate=false: want nil, got %v", err)
-	}
-	// Requested but the block validator isn't wired → hard error, never a silent pass.
-	if err := validateToHead(&Env{Spec: Spec{Validate: true}}); err == nil {
-		t.Error("Validate=true with nil validator: want error, got nil")
-	}
-	// Staking-validation topology validates even without Spec.Validate.
-	if err := validateToHead(&Env{Spec: Spec{Topology: TopologyStakingValidation}}); err == nil {
-		t.Error("staking-validation with nil validator: want error, got nil")
+	// An unwired block validator is a hard error, never a silent pass.
+	if err := validateToHead(&Env{}); err == nil {
+		t.Error("nil validator: want error, got nil")
 	}
 }
 
-func TestVerifyStakedIsTopologyGated(t *testing.T) {
-	// Only the staking-validation topology stakes; elsewhere the hook no-ops.
-	if err := verifyStaked(&Env{Spec: Spec{Topology: TopologyMultiNode}}); err != nil {
-		t.Errorf("non-staking topology: want nil, got %v", err)
+func TestWaitForValidationNeedsABlockValidator(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, consensus: &arbnode.Node{}}).WaitForValidation()
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower runs no block validator") {
+		t.Fatalf("failures = %q, want one naming the missing block validator", failures)
+	}
+}
+
+func TestValidateMessageNeedsAValnode(t *testing.T) {
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, consensus: &arbnode.Node{}}).ValidateMessage(1)
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower has no stateless validator") {
+		t.Fatalf("failures = %q, want one naming the missing valnode", failures)
+	}
+}
+
+func TestRecordBlockInputsNeedsAValnodeWithoutTheFlag(t *testing.T) {
+	defer func(enabled bool) { *testflag.RecordBlockInputsEnable = enabled }(*testflag.RecordBlockInputsEnable)
+	*testflag.RecordBlockInputsEnable = false
+	failures := recordFailures(func(e *Env) {
+		(&L2Handle{ChainHandle: ChainHandle{e: e, name: "follower"}, consensus: &arbnode.Node{}}).RecordBlockInputs(1)
+	})
+	if len(failures) != 1 || !strings.Contains(failures[0], "follower has no stateless validator") {
+		t.Fatalf("failures = %q, want one naming the missing valnode", failures)
+	}
+}
+
+func TestFollowerValidatesAddsOneHook(t *testing.T) {
+	for name, opts := range map[string][]TestOption{
+		"follower only":              {WithFollower(Validates())},
+		"two validating followers":   {WithFollower(Validates()), WithFollower(Validates())},
+		"validating sequencer first": {WithSequencer(Validates()), WithFollower(Validates())},
+		"validating sequencer last":  {WithFollower(Validates()), WithSequencer(Validates())},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range opts {
+				o(b)
+			}
+			b.validate()
+			if checks := expandedChecks(t, b); len(checks) != 1 {
+				t.Fatalf("checks = %d, want 1 (validateToHead)", len(checks))
+			}
+			if b.weight() != weightMax {
+				t.Fatalf("weight = %d, want weightMax (%d)", b.weight(), weightMax)
+			}
+		})
 	}
 }
 
@@ -74,68 +161,156 @@ func TestHasUsefulTx(t *testing.T) {
 	}
 }
 
-func TestConfigureValidationRejectsConflictingScheme(t *testing.T) {
-	execCfg := &gethexec.Config{}
-	execCfg.Caching.StateScheme = "path"
-	nodeCfg := &arbnode.Config{}
-	if err := configureValidation(execCfg, nodeCfg, "ws://unused"); err == nil {
-		t.Fatal("want error on a conflicting state-scheme override, got nil")
+func TestConfigureValidationRejectsEmptyValidationServerConfigs(t *testing.T) {
+	if err := configureValidation(&NodeConfig{Node: &arbnode.Config{}, Exec: &gethexec.Config{}}, "ws://unused", false, true); err == nil {
+		t.Fatal("want error, got nil")
 	}
 }
 
-func TestConfigureValidationRejectsEmptyServerConfigs(t *testing.T) {
-	if err := configureValidation(&gethexec.Config{}, &arbnode.Config{}, "ws://unused"); err == nil {
-		t.Fatal("want error when ValidationServerConfigs is empty, got nil")
+func TestConfigureValidationOnRequestLeavesTheBlockValidatorOff(t *testing.T) {
+	cfg := &NodeConfig{Node: arbnode.ConfigDefaultL1Test(), Exec: &gethexec.Config{RecordingDatabase: gethexec.DefaultBlockRecorderConfig}}
+	if err := configureValidation(cfg, "ws://valnode", false, false); err != nil {
+		t.Fatalf("configureValidation: %v", err)
+	}
+	if cfg.Node.BlockValidator.Enable {
+		t.Error("BlockValidator.Enable set on a node that validates on request")
+	}
+	if got := cfg.Node.BlockValidator.ValidationServerConfigs[0].URL; got != "ws://valnode" {
+		t.Errorf("valnode URL = %q, want ws://valnode", got)
+	}
+}
+
+func TestConfigureValidationRejectsEmptyValnodeURL(t *testing.T) {
+	if err := configureValidation(newNodeConfig(t, Spec{}, arbnode.ConfigDefaultL1Test(), nil), "", false, true); err == nil {
+		t.Fatal("want error, got nil")
 	}
 }
 
 func TestConfigureValidationSetsUpNode(t *testing.T) {
-	execCfg := &gethexec.Config{}
-	nodeCfg := arbnode.ConfigDefaultL1Test()
-	if err := configureValidation(execCfg, nodeCfg, "ws://valnode"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	cases := []struct {
+		name        string
+		scheme      StateScheme
+		chainTip    bool
+		wantMode    string
+		wantScheme  StateScheme
+		wantArchive bool
+	}{
+		{
+			name:        "legacy forces hash",
+			wantMode:    gethexec.BlockRecorderModeLegacy,
+			wantScheme:  StateSchemeHash,
+			wantArchive: true,
+		},
+		{
+			name:       "chain-tip on hash",
+			scheme:     StateSchemeHash,
+			chainTip:   true,
+			wantMode:   gethexec.BlockRecorderModeChainTip,
+			wantScheme: StateSchemeHash,
+		},
+		{
+			name:       "chain-tip on path",
+			scheme:     StateSchemePath,
+			chainTip:   true,
+			wantMode:   gethexec.BlockRecorderModeChainTip,
+			wantScheme: StateSchemePath,
+		},
 	}
-	if !execCfg.Caching.Archive {
-		t.Error("Caching.Archive not set")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			execCfg := &gethexec.Config{RecordingDatabase: gethexec.DefaultBlockRecorderConfig}
+			execCfg.Caching.StateScheme = string(c.scheme)
+			nodeCfg := arbnode.ConfigDefaultL1Test()
+			cfg := &NodeConfig{Node: nodeCfg, Exec: execCfg}
+			if err := configureValidation(cfg, "ws://valnode", c.chainTip, true); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := execCfg.RecordingDatabase.Mode; got != c.wantMode {
+				t.Errorf("RecordingDatabase.Mode = %q, want %q", got, c.wantMode)
+			}
+			if got := execCfg.Caching.StateScheme; got != string(c.wantScheme) {
+				t.Errorf("StateScheme = %q, want %q", got, c.wantScheme)
+			}
+			if execCfg.Caching.Archive != c.wantArchive {
+				t.Errorf("Caching.Archive = %v, want %v", execCfg.Caching.Archive, c.wantArchive)
+			}
+			if !nodeCfg.BlockValidator.Enable {
+				t.Error("BlockValidator.Enable not set")
+			}
+			if url := nodeCfg.BlockValidator.ValidationServerConfigs[0].URL; url != "ws://valnode" {
+				t.Errorf("ValidationServerConfigs[0].URL = %q, want ws://valnode", url)
+			}
+		})
 	}
-	if execCfg.Caching.StateScheme != string(validationScheme) {
-		t.Errorf("StateScheme = %q, want %q", execCfg.Caching.StateScheme, validationScheme)
-	}
-	if !nodeCfg.BlockValidator.Enable {
-		t.Error("BlockValidator.Enable not set")
-	}
-	if url := nodeCfg.BlockValidator.ValidationServerConfigs[0].URL; url != "ws://valnode" {
-		t.Errorf("ValidationServerConfigs[0].URL = %q, want ws://valnode", url)
-	}
-}
-
-func TestValidationSchemePinConflictPanics(t *testing.T) {
-	mustPanic(t, "validation requires hash", func() {
-		b := newBuilder()
-		WithL1()(b)
-		WithStateScheme(StateSchemePath)(b)
-		WithValidation()(b)
-		b.validate()
-	})
 }
 
 func TestValidationOptionPanics(t *testing.T) {
-	mustPanic(t, "WithValidation applied twice", func() {
+	mustPanic(t, "Validates given twice to one node", func() {
 		b := newBuilder()
-		WithValidation()(b)
-		WithValidation()(b)
+		WithSequencer(Validates())(b)
+		WithSequencer(Validates())(b)
 	})
-	mustPanic(t, "requires a parent chain", func() {
+}
+
+func TestValidatorStampsSpec(t *testing.T) {
+	for name, opts := range map[string][]TestOption{
+		"sequencer": {WithL1(), WithSequencer(Validates())},
+		"follower":  {WithFollower(Validates())},
+		"staker":    {WithFollower(Stakes())},
+	} {
 		b := newBuilder()
-		WithValidation()(b)
+		WithValidatorKind(ValidatorArbitrator)(b)
+		for _, o := range opts {
+			o(b)
+		}
+		b.validate()
+		if got := b.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorArbitrator {
+			t.Errorf("%s: validator = %v, want arbitrator", name, got)
+		}
+	}
+	jit := newBuilder()
+	WithL1()(jit)
+	WithSequencer(Validates())(jit)
+	if got := jit.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorJIT {
+		t.Errorf("default validator = %v, want jit", got)
+	}
+	WithValidatorKind(ValidatorJIT)(jit)
+	if got := jit.freeze("").validator; got.IsNone() || got.Unwrap() != ValidatorJIT {
+		t.Errorf("pinned validator = %v, want jit", got)
+	}
+	if got := newBuilder().freeze("").validator; got.IsSome() {
+		t.Errorf("non-validating validator = %v, want none", got.Unwrap())
+	}
+}
+
+func TestValidatorOptionPanics(t *testing.T) {
+	mustPanic(t, "WithValidatorKind invalid kind", func() {
+		WithValidatorKind("bogus")(newBuilder())
+	})
+	mustPanic(t, "WithValidatorKind applied twice", func() {
+		b := newBuilder()
+		WithValidatorKind(ValidatorJIT)(b)
+		WithValidatorKind(ValidatorArbitrator)(b)
+	})
+	mustPanic(t, "WithValidatorKind requires a validating node", func() {
+		b := newBuilder()
+		WithL1()(b)
+		WithFollower()(b)
+		WithValidatorKind(ValidatorArbitrator)(b)
+		b.validate()
+	})
+	mustPanic(t, "MatrixValidatorKind requires a validating node", func() {
+		b := newBuilder()
+		WithL1()(b)
+		MatrixValidatorKind(ValidatorJIT, ValidatorArbitrator)(b)
 		b.validate()
 	})
 }
 
 func TestValidationTopologyOrderIndependent(t *testing.T) {
 	for name, opts := range map[string][]TestOption{
-		"validation first": {WithValidation(), WithMultiNode()},
-		"topology first":   {WithMultiNode(), WithValidation()},
+		"validation first": {WithSequencer(Validates()), WithL1(), WithFollower()},
+		"topology first":   {WithL1(), WithFollower(), WithSequencer(Validates())},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBuilder()
@@ -143,71 +318,52 @@ func TestValidationTopologyOrderIndependent(t *testing.T) {
 				o(b)
 			}
 			b.validate()
-			if got := b.freeze("").Topology; got != TopologyMultiNode {
-				t.Fatalf("topology = %v, want TopologyMultiNode", got)
+			if s := b.freeze(""); !s.parentChain || s.followers != 1 {
+				t.Fatalf("frozen parentChain = %v, followers = %d, want true and 1", s.parentChain, s.followers)
 			}
 		})
 	}
 }
 
-func TestShouldSkipValidation(t *testing.T) {
+func TestBlockRecorderPerCell(t *testing.T) {
 	tests := []struct {
-		name       string
-		setup      func(*builder)
-		sp         scheduleParams
-		wantReason string
+		name         string
+		opts         []TestOption
+		sp           scheduleParams
+		wantChainTip bool
 	}{
-		{
-			name: "validation on resolved path cell",
-			setup: func(b *builder) {
-				b.validation = true
-				b.stateScheme = containers.Some(StateSchemePath)
-			},
-			sp:         scheduleParams{},
-			wantReason: "validation requires hash state scheme",
-		},
-		{
-			name: "validation on env-default path",
-			setup: func(b *builder) {
-				b.validation = true
-			},
-			sp:         scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)},
-			wantReason: "validation requires hash state scheme",
-		},
-		{
-			name: "staking-validation on forced path scheme",
-			setup: func(b *builder) {
-				WithStakingValidation()(b)
-			},
-			sp:         scheduleParams{StateScheme: containers.Some(StateSchemePath)},
-			wantReason: "validation requires hash state scheme",
-		},
-		{
-			name: "staking-validation on env-default path",
-			setup: func(b *builder) {
-				WithStakingValidation()(b)
-			},
-			sp:         scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)},
-			wantReason: "validation requires hash state scheme",
-		},
+		{"validation on pinned path", []TestOption{WithL1(), WithStateScheme(StateSchemePath), WithSequencer(Validates())}, scheduleParams{}, true},
+		{"validation on forced path", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{StateScheme: containers.Some(StateSchemePath)}, true},
+		{"staking-validation on forced path", []TestOption{WithFollower(Stakes())}, scheduleParams{StateScheme: containers.Some(StateSchemePath)}, true},
+		{"follower validation on forced path", []TestOption{WithFollower(Validates())}, scheduleParams{StateScheme: containers.Some(StateSchemePath)}, true},
+		{"validation on hash", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{StateScheme: containers.Some(StateSchemeHash)}, false},
+		{"validation on default hash", []TestOption{WithL1(), WithSequencer(Validates())}, scheduleParams{}, false},
+		{"no validation on path", []TestOption{WithL1(), WithStateScheme(StateSchemePath)}, scheduleParams{}, false},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
 			b := newBuilder()
-			c.setup(b)
-			got := b.shouldSkip(c.sp)
-			if got != c.wantReason {
-				t.Fatalf("got %q, want %q", got, c.wantReason)
+			for _, o := range c.opts {
+				o(b)
+			}
+			b.validate()
+			cell := expandMatrix(b, c.sp)[0]
+			if cell.SkipReason != "" {
+				t.Fatalf("skipped: %q", cell.SkipReason)
+			}
+			if cell.Spec.ChainTipRecorder != c.wantChainTip {
+				t.Fatalf("ChainTipRecorder = %v, want %v", cell.Spec.ChainTipRecorder, c.wantChainTip)
 			}
 		})
 	}
 }
 
-func TestMatrixPathCellDeclinesValidation(t *testing.T) {
+func TestMatrixPathCellValidatesOnChainTip(t *testing.T) {
 	b := newBuilder()
 	b.name = "M"
+	WithL1()(b)
 	MatrixStateScheme(StateSchemeHash, StateSchemePath)(b)
-	WithValidation()(b)
+	WithSequencer(Validates())(b)
 	dims := b.dims
 	clone := b.clone()
 	clone.dims = dims
@@ -217,63 +373,95 @@ func TestMatrixPathCellDeclinesValidation(t *testing.T) {
 		t.Fatalf("got %d cells, want 2", len(out))
 	}
 	for _, cell := range out {
-		switch cell.Spec.StateScheme.Unwrap() {
-		case StateSchemeHash:
-			if cell.SkipReason != "" {
-				t.Fatalf("hash cell skipped: %q", cell.SkipReason)
-			}
-			if !cell.Spec.Validate {
-				t.Fatal("hash cell lost validation")
-			}
-		case StateSchemePath:
-			if cell.SkipReason != "validation requires hash state scheme" {
-				t.Fatalf("path cell: SkipReason = %q, want validation-requires-hash", cell.SkipReason)
-			}
-		default:
-			t.Fatalf("unexpected cell scheme %q", cell.Spec.StateScheme.Unwrap())
+		if cell.SkipReason != "" || !cell.Spec.Validate {
+			t.Fatalf("%s: SkipReason = %q, Validate = %v", cell.Spec.Name, cell.SkipReason, cell.Spec.Validate)
+		}
+		onPath := cell.Spec.StateScheme.Unwrap() == StateSchemePath
+		if cell.Spec.ChainTipRecorder != onPath {
+			t.Fatalf("%s: ChainTipRecorder = %v, want %v", cell.Spec.Name, cell.Spec.ChainTipRecorder, onPath)
 		}
 	}
 }
 
-func TestStakingValidationSchemePinConflictPanics(t *testing.T) {
-	mustPanic(t, "validation requires hash", func() {
-		b := newBuilder()
-		WithStateScheme(StateSchemePath)(b)
-		WithStakingValidation()(b)
-		b.validate()
-	})
+func TestStakingNodeChecks(t *testing.T) {
+	for name, opts := range map[string][]TestOption{
+		"follower":  {WithFollower(Stakes())},
+		"sequencer": {WithSequencer(Stakes())},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range opts {
+				o(b)
+			}
+			b.validate()
+			if !b.hasParentChain() {
+				t.Fatal("Stakes didn't add the parent chain")
+			}
+			if w := b.weight(); w != weightMax {
+				t.Fatalf("weight = %d, want weightMax (%d)", w, weightMax)
+			}
+			checks := expandedChecks(t, b)
+			if len(checks) != 2 || reflect.ValueOf(checks[1]).Pointer() != reflect.ValueOf(verifyStaked).Pointer() {
+				t.Fatalf("checks = %d, want validateToHead then verifyStaked", len(checks))
+			}
+		})
+	}
 }
 
-func TestStakingValidationTopology(t *testing.T) {
+func TestStakingBesideDeclaredFollowers(t *testing.T) {
+	for name, opts := range map[string][]TestOption{
+		"a follower then a staker": {WithL1(), WithFollower(), WithFollower(Stakes())},
+		"a staker then a follower": {WithFollower(Stakes()), WithL1(), WithFollower()},
+		"two stakers":              {WithFollower(Stakes()), WithFollower(Stakes())},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBuilder()
+			for _, o := range opts {
+				o(b)
+			}
+			b.validate()
+			if len(b.followers) != 2 {
+				t.Fatalf("followers = %d, want 2", len(b.followers))
+			}
+		})
+	}
+}
+
+func TestHarnessChecksRunBeforeTheTestsOwn(t *testing.T) {
+	own := func(*Env) {}
 	b := newBuilder()
-	WithStakingValidation()(b)
-	if b.topology != TopologyStakingValidation {
-		t.Fatalf("topology = %v, want TopologyStakingValidation", b.topology)
+	WithCheck(own)(b)
+	WithFollower(Stakes())(b)
+	var got []uintptr
+	for _, h := range expandMatrix(b, scheduleParams{})[0].Checks {
+		got = append(got, reflect.ValueOf(h).Pointer())
 	}
-	if w := b.weight(); w != weightMax {
-		t.Fatalf("weight = %d, want weightMax (%d)", w, weightMax)
-	}
-	if len(b.postHooks) != 2 {
-		t.Fatalf("postHooks = %d, want 2 (validateToHead, verifyStaked)", len(b.postHooks))
+	want := []uintptr{reflect.ValueOf(validateToHead).Pointer(), reflect.ValueOf(verifyStaked).Pointer()}
+	if len(got) != 3 || !slices.Equal(got[:2], want) {
+		t.Fatalf("checks = %v, want validateToHead, verifyStaked %v, then the test's own", got, want)
 	}
 
-	// WithValidation must not downgrade a higher topology.
-	WithValidation()(b)
-	if b.topology != TopologyStakingValidation {
-		t.Fatalf("WithValidation downgraded topology to %v", b.topology)
+	b = newBuilder()
+	WithL1()(b)
+	WithCheck(own)(b)
+	checks := expandMatrix(b, scheduleParams{FollowerExec: "arb-reth"})[0].Checks
+	if len(checks) != 2 || reflect.ValueOf(checks[0]).Pointer() != reflect.ValueOf((*Env).waitFollowersSynced).Pointer() {
+		t.Fatalf("checks = %d, want waitFollowersSynced, then the test's own", len(checks))
 	}
 }
 
-func TestStakingValidationTopologyConflicts(t *testing.T) {
+func TestStakesConflicts(t *testing.T) {
 	cases := []struct {
 		name string
 		opts []TestOption
 		want string
 	}{
-		{"WithStakingValidation twice", []TestOption{WithStakingValidation(), WithStakingValidation()}, "WithStakingValidation applied twice"},
-		{"WithMultiNode then WithStakingValidation", []TestOption{WithMultiNode(), WithStakingValidation()}, "conflicts with another topology"},
-		{"WithStakingValidation then WithL1", []TestOption{WithStakingValidation(), WithL1()}, "conflicts with another topology"},
-		{"WithL1 then WithStakingValidation", []TestOption{WithL1(), WithStakingValidation()}, "conflicts with another topology"},
+		{"Stakes twice", []TestOption{WithFollower(Stakes(), Stakes())}, "Stakes given twice"},
+		{"Validates then Stakes", []TestOption{WithFollower(Validates(), Stakes())}, "Stakes implies Validates"},
+		{"Stakes then Validates", []TestOption{WithSequencer(Stakes()), WithSequencer(Validates())}, "Stakes implies Validates"},
+		{"Stakes with ExecutionClientOnly", []TestOption{WithFollower(Stakes(), ExecutionClientOnly())}, "Stakes conflicts with ExecutionClientOnly"},
+		{"fast confirmation without a staker", []TestOption{WithL1(), WithFastConfirmation(ValidatorConfirms())}, "requires a staking node"},
+		{"two fast confirmers", []TestOption{WithFollower(Stakes()), WithFastConfirmation(ValidatorConfirms()), WithFastConfirmation(SafeConfirms(1))}, "fast confirmation given twice"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -282,7 +470,43 @@ func TestStakingValidationTopologyConflicts(t *testing.T) {
 				for _, o := range c.opts {
 					o(b)
 				}
+				b.validate()
 			})
 		})
+	}
+}
+
+func TestSafeConfirmsRejectsNegativeExtraOwners(t *testing.T) {
+	mustPanic(t, "zero or more extra owners", func() { SafeConfirms(-1) })
+}
+
+func TestValidationHooksRejectAStoppedNode(t *testing.T) {
+	stopped := &L2Handle{ChainHandle: ChainHandle{name: "follower"}}
+	e := &Env{L2: &L2Handle{stop: func() {}}, L2Followers: []*L2Handle{stopped}}
+	for name, hook := range map[string]checkFunc{"validateToHead": validateToHead, "verifyStaked": verifyStaked} {
+		if err := hook(e); err == nil || !strings.Contains(err.Error(), "left follower stopped") {
+			t.Errorf("%s = %v, want the stopped-node error", name, err)
+		}
+	}
+}
+
+func TestCreateValidationStreams(t *testing.T) {
+	srv := miniredis.RunT(t)
+	root := common.HexToHash("0x01")
+	cfg := valnoderedis.TestValidationServerConfig
+	cfg.RedisURL = "redis://" + srv.Addr()
+	cfg.ModuleRoots = []string{root.Hex()}
+	if err := createValidationStreams(t.Context(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	client, err := redisutil.RedisClientFromURL(cfg.RedisURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, stream := range []string{server_api.RedisStreamForRoot(cfg.StreamPrefix, root), server_api.RedisBoldStreamForRoot(cfg.StreamPrefix, root)} {
+		if !pubsub.StreamExists(t.Context(), stream, client) {
+			t.Errorf("stream %s missing", stream)
+		}
 	}
 }

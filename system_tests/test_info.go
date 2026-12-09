@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"maps"
 	"math/big"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -69,19 +71,23 @@ type BlockchainTestInfo struct {
 	T           *testing.T
 	Signer      types.Signer
 	Accounts    map[string]*AccountInfo
+	accountsMu  sync.RWMutex
 	ArbInitData statetransfer.ArbosInitializationInfo
 	GasPrice    *big.Int
 	// The amount of gas needed for a simple transfer tx.
 	TransferGas uint64
+	// The exact gas consumed by a value transfer that creates its recipient.
+	NewAccountTransferGas uint64
 }
 
 func NewBlockChainTestInfo(t *testing.T, signer types.Signer, gasPrice *big.Int, transferGas uint64) *BlockchainTestInfo {
 	return &BlockchainTestInfo{
-		T:           t,
-		Signer:      signer,
-		Accounts:    make(map[string]*AccountInfo),
-		GasPrice:    new(big.Int).Set(gasPrice),
-		TransferGas: transferGas,
+		T:                     t,
+		Signer:                signer,
+		Accounts:              make(map[string]*AccountInfo),
+		GasPrice:              new(big.Int).Set(gasPrice),
+		TransferGas:           transferGas,
+		NewAccountTransferGas: transferGas,
 	}
 }
 
@@ -120,6 +126,8 @@ func (b *BlockchainTestInfo) GenerateAccount(name string) {
 	b.T.Helper()
 
 	privateKey := GetTestKeyForAccountName(b.T, name)
+	b.accountsMu.Lock()
+	defer b.accountsMu.Unlock()
 	if b.Accounts[name] != nil {
 		b.T.Fatal("account already exists")
 	}
@@ -131,13 +139,23 @@ func (b *BlockchainTestInfo) GenerateAccount(name string) {
 }
 
 func (b *BlockchainTestInfo) HasAccount(name string) bool {
+	b.accountsMu.RLock()
+	defer b.accountsMu.RUnlock()
 	return b.Accounts[name] != nil
+}
+
+// CopyAccounts returns a copy of Accounts that is safe to range over while
+// other goroutines add accounts.
+func (b *BlockchainTestInfo) CopyAccounts() map[string]*AccountInfo {
+	b.accountsMu.RLock()
+	defer b.accountsMu.RUnlock()
+	return maps.Clone(b.Accounts)
 }
 
 func (b *BlockchainTestInfo) GenerateGenesisAccount(name string, balance *big.Int) {
 	b.GenerateAccount(name)
 	b.ArbInitData.Accounts = append(b.ArbInitData.Accounts, statetransfer.AccountInitializationInfo{
-		Addr:       b.Accounts[name].Address,
+		Addr:       b.GetAddress(name),
 		EthBalance: new(big.Int).Set(balance),
 	})
 }
@@ -164,6 +182,8 @@ func (b *BlockchainTestInfo) GetGenesisAlloc() types.GenesisAlloc {
 }
 
 func (b *BlockchainTestInfo) SetContract(name string, address common.Address) {
+	b.accountsMu.Lock()
+	defer b.accountsMu.Unlock()
 	b.Accounts[name] = &AccountInfo{
 		PrivateKey: nil,
 		Address:    address,
@@ -171,6 +191,8 @@ func (b *BlockchainTestInfo) SetContract(name string, address common.Address) {
 }
 
 func (b *BlockchainTestInfo) SetFullAccountInfo(name string, info *AccountInfo) {
+	b.accountsMu.Lock()
+	defer b.accountsMu.Unlock()
 	b.Accounts[name] = &AccountInfo{
 		Address:    info.Address,
 		PrivateKey: info.PrivateKey,
@@ -180,6 +202,8 @@ func (b *BlockchainTestInfo) SetFullAccountInfo(name string, info *AccountInfo) 
 
 func (b *BlockchainTestInfo) GetAddress(name string) common.Address {
 	b.T.Helper()
+	b.accountsMu.RLock()
+	defer b.accountsMu.RUnlock()
 	info, ok := b.Accounts[name]
 	if !ok {
 		b.T.Fatal("not found account: ", name)
@@ -189,6 +213,8 @@ func (b *BlockchainTestInfo) GetAddress(name string) common.Address {
 
 func (b *BlockchainTestInfo) GetInfoWithPrivKey(name string) *AccountInfo {
 	b.T.Helper()
+	b.accountsMu.RLock()
+	defer b.accountsMu.RUnlock()
 	info, ok := b.Accounts[name]
 	if !ok {
 		b.T.Fatal("not found account: ", name)

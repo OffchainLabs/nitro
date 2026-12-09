@@ -4,6 +4,7 @@
 package arbos
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -122,6 +123,10 @@ type groupCheckpoint struct {
 	txCheckpoint         txCheckpoint
 }
 
+func (s *blockBuildState) hasActiveGroupCheckpoint() bool {
+	return s.activeGroupCP != nil
+}
+
 // saveGroupCheckpoint snapshots the loop state so the entire tx group can be
 // rolled back if a descendant redeem is filtered. header is passed separately
 // because only GasUsed is checkpointed; the rest of the header is immutable
@@ -178,6 +183,15 @@ func (s *blockBuildState) rollbackToGroupCheckpoint(header *types.Header, gasPoo
 
 func (s *blockBuildState) clearGroupCheckpoint() {
 	s.activeGroupCP = nil
+}
+
+// The L1 block number must come from ArbOS state: the header's copy is stale until FinalizeBlock.
+func (s *blockBuildState) txExecution(header *types.Header, tx *types.Transaction, receipt *types.Receipt) TxExecution {
+	l1BlockNumber, err := s.arbState.Blockhashes().L1BlockNumber()
+	if err != nil {
+		log.Error("failed to read the L1 block number from ArbOS state", "err", err, "block", header.Number)
+	}
+	return TxExecution{Header: header, Tx: tx, Receipt: receipt, L1BlockNumber: l1BlockNumber}
 }
 
 type L1Info struct {
@@ -253,16 +267,19 @@ type BlockFilter interface {
 type SequencingHooks interface {
 	TxFilter
 	BlockFilter
-	// NextTxToSequence returns the next tx to include, or nil when done.
-	NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error)
+	// NextTxToSequence returns the next tx to include, or nil when done. newHeader is the block
+	// under construction and statedb its live state, with the txs accepted so far applied.
+	NextTxToSequence(newHeader *types.Header, statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error)
 	// CanDiscardTx returns whether failed txs can be excluded from the block.
 	// This is a static property of the implementing type (true for sequencer, false for replay).
 	CanDiscardTx() bool
 	// SupportsGroupRollback returns whether the hooks support checkpointing and
 	// rolling back a group of transactions (user tx + its scheduled redeems).
 	SupportsGroupRollback() bool
-	// TxSucceeded records that the last user tx from NextTxToSequence executed successfully.
-	TxSucceeded()
+	// TxSucceeded records that the last user tx from NextTxToSequence executed successfully
+	// (for a tx with scheduled redeems: once its whole group did). exec points at live block
+	// state and must not be retained past the call.
+	TxSucceeded(exec TxExecution)
 	// TxFailed records an error for the last user tx from NextTxToSequence.
 	TxFailed(error)
 	// TxAccepted is called for each transaction appended to the block under construction
@@ -275,7 +292,7 @@ type NoopSequencingHooks struct {
 	scheduledTxsCount int
 }
 
-func (n *NoopSequencingHooks) NextTxToSequence(statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
+func (n *NoopSequencingHooks) NextTxToSequence(newHeader *types.Header, statedb *state.StateDB, blockGasLeft uint64) (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
 	// This is not supposed to happen, if so we have a bug
 	if n.scheduledTxsCount > len(n.txs) {
 		return nil, nil, errors.New("noopTxScheduler: requested too many transactions")
@@ -301,7 +318,7 @@ func (n *NoopSequencingHooks) BlockFilter(header *types.Header, db *state.StateD
 	return nil
 }
 
-func (n *NoopSequencingHooks) TxSucceeded() {}
+func (n *NoopSequencingHooks) TxSucceeded(TxExecution) {}
 
 func (n *NoopSequencingHooks) TxFailed(error) {}
 
@@ -315,6 +332,7 @@ func NewNoopSequencingHooks(txes types.Transactions) *NoopSequencingHooks {
 }
 
 func ProduceBlock(
+	ctx context.Context,
 	message *arbostypes.L1IncomingMessage,
 	delayedMessagesRead uint64,
 	lastBlockHeader *types.Header,
@@ -322,24 +340,27 @@ func ProduceBlock(
 	chainContext core.ChainContext,
 	isMsgForPrefetch bool,
 	runCtx *core.MessageRunContext,
-	exposeMultiGas bool,
 ) (*types.Block, *state.StateDB, types.Receipts, error) {
 	chainConfig := chainContext.Config()
 	lastArbosVersion := types.DeserializeHeaderExtraInformation(lastBlockHeader).ArbOSFormatVersion
-	txes, err := ParseL2Transactions(message, chainConfig.ChainID, lastArbosVersion)
+	txes, buildBlockOnError, err := ParseL2Transactions(message, chainConfig.ChainID, lastArbosVersion)
 	if err != nil {
-		log.Warn("error parsing incoming message", "err", err)
+		if !buildBlockOnError {
+			return nil, nil, nil, fmt.Errorf("%w: cannot proceed to process block", err)
+		}
+		log.Warn("error parsing incoming message, creating empty block", "err", err)
 		txes = types.Transactions{}
 	}
 	hooks := NewNoopSequencingHooks(txes)
 
 	return ProduceBlockAdvanced(
-		message.Header, delayedMessagesRead, lastBlockHeader, statedb, chainContext, hooks, isMsgForPrefetch, runCtx, exposeMultiGas, nil,
+		ctx, message.Header, delayedMessagesRead, lastBlockHeader, statedb, chainContext, hooks, isMsgForPrefetch, runCtx, nil,
 	)
 }
 
 // A bit more flexible than ProduceBlock for use in the sequencer.
 func ProduceBlockAdvanced(
+	ctx context.Context,
 	l1Header *arbostypes.L1IncomingMessageHeader,
 	delayedMessagesRead uint64,
 	lastBlockHeader *types.Header,
@@ -348,7 +369,6 @@ func ProduceBlockAdvanced(
 	sequencingHooks SequencingHooks,
 	isMsgForPrefetch bool,
 	runCtx *core.MessageRunContext,
-	exposeMultiGas bool,
 	addressChecker state.AddressChecker,
 ) (*types.Block, *state.StateDB, types.Receipts, error) {
 
@@ -372,10 +392,6 @@ func ProduceBlockAdvanced(
 	chainConfig := chainContext.Config()
 
 	l2Pricing := arbState.L2PricingState()
-	err = l2Pricing.CommitMultiGasFees()
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	baseFee, err := l2Pricing.BaseFeeWei()
 	if err != nil {
 		return nil, nil, nil, err
@@ -411,15 +427,21 @@ func ProduceBlockAdvanced(
 	}
 
 	emitGroupAccepted := func() {
-		if buildState.activeGroupCP == nil {
+		if !buildState.hasActiveGroupCheckpoint() {
 			log.Warn("emitGroupAccepted was called with no active group checkpoint")
 			return
 		}
+		sequencingHooks.TxSucceeded(buildState.txExecution(
+			header,
+			buildState.activeGroupCP.userTx,
+			buildState.receipts[buildState.activeGroupCP.receiptsLen],
+		))
 		// activeGroupCP.completeLen is the index in complete of the group's
 		// first tx
 		for i := buildState.activeGroupCP.completeLen; i < len(buildState.complete); i++ {
 			sequencingHooks.TxAccepted(header, buildState.complete[i], buildState.receipts[i])
 		}
+		buildState.clearGroupCheckpoint()
 	}
 
 	for {
@@ -446,13 +468,11 @@ func ProduceBlockAdvanced(
 			}
 		} else {
 			// Previous group (if any) completed successfully
-			if buildState.activeGroupCP != nil {
-				sequencingHooks.TxSucceeded()
+			if buildState.hasActiveGroupCheckpoint() {
 				emitGroupAccepted()
 			}
-			buildState.clearGroupCheckpoint()
 			var conditionalOptions *arbitrum_types.ConditionalOptions
-			tx, conditionalOptions, err = sequencingHooks.NextTxToSequence(statedb, buildState.blockGasLeft)
+			tx, conditionalOptions, err = sequencingHooks.NextTxToSequence(header, buildState.statedb, buildState.blockGasLeft)
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("error fetching next transaction to sequence, userTxsProcessed: %d, err: %w", buildState.userTxsProcessed, err)
 			}
@@ -544,8 +564,8 @@ func ProduceBlockAdvanced(
 			snap := buildState.statedb.Snapshot()
 			// The block access list index follows geth's convention of txIndex+1, with
 			// index 0 reserved for pre-execution system calls. It is only consumed when
-			// EIP-7928 block access lists are active, which for Arbitrum chains requires
-			// ArbOS >= params.ArbosVersion_Amsterdam; below that the value is inert.
+			// EIP-7928 block access lists are active; Arbitrum chains do not enable
+			// EIP-7928, so the value is inert.
 			// #nosec G115
 			buildState.statedb.SetTxContext(tx.Hash(), len(buildState.receipts), uint32(len(buildState.receipts)+1)) // the number of successful state transitions
 
@@ -562,8 +582,9 @@ func ProduceBlockAdvanced(
 			// tx's gas leaks into subsequent receipts via DeriveFields).
 			preTxGasPool := gethGas.Snapshot()
 			blockContext := core.NewEVMBlockContext(header, chainContext, &header.Coinbase)
-			evm := vm.NewEVM(blockContext, buildState.statedb, chainConfig, vm.Config{ExposeMultiGas: exposeMultiGas})
+			evm := vm.NewEVM(blockContext, buildState.statedb, chainConfig, vm.Config{})
 			receipt, _, result, err := core.ApplyTransactionWithResultFilter(
+				ctx,
 				evm,
 				gethGas,
 				buildState.statedb,
@@ -617,7 +638,7 @@ func ProduceBlockAdvanced(
 			// If a redeem was rejected by the address filter and we have an
 			// active group checkpoint, roll back the entire group (user tx + all
 			// redeems) to the pre-group state.
-			if !isUserTx && buildState.activeGroupCP != nil && errors.Is(err, state.ErrSeqFilter) {
+			if !isUserTx && buildState.hasActiveGroupCheckpoint() && errors.Is(err, state.ErrSeqFilter) {
 				// Capture everything before rollback — addressCheckerStateß
 				cp := buildState.activeGroupCP
 				_, filteredAddresses := buildState.statedb.IsAddressFiltered()
@@ -749,18 +770,16 @@ func ProduceBlockAdvanced(
 		buildState.receipts = append(buildState.receipts, receipt)
 
 		if isUserTx {
-			if buildState.activeGroupCP == nil {
-				sequencingHooks.TxSucceeded()
+			if !buildState.hasActiveGroupCheckpoint() {
+				sequencingHooks.TxSucceeded(buildState.txExecution(header, tx, receipt))
 				sequencingHooks.TxAccepted(header, tx, receipt)
 			}
 
 			buildState.userTxsProcessed++
 		} else if tx.Type() == types.ArbitrumInternalTxType {
 			sequencingHooks.TxAccepted(header, tx, receipt)
-		} else if buildState.activeGroupCP != nil && len(buildState.redeems) == 0 {
-			sequencingHooks.TxSucceeded()
+		} else if buildState.hasActiveGroupCheckpoint() && len(buildState.redeems) == 0 {
 			emitGroupAccepted()
-			buildState.clearGroupCheckpoint()
 		}
 	}
 
@@ -823,7 +842,8 @@ func FinalizeBlock(header *types.Header, statedb vm.StateDB, chainConfig *params
 	}
 
 	arbitrumHeader.UpdateHeaderWithInfo(header)
-	header.Root = statedb.IntermediateRoot(true)
+	rules := types.RulesForHeaderWithArbOSVersion(chainConfig, header, arbitrumHeader.ArbOSFormatVersion)
+	header.Root = statedb.IntermediateRoot(rules)
 }
 
 func postGenesisHeaderInfo(statedb vm.StateDB, header *types.Header) *types.HeaderInfo {

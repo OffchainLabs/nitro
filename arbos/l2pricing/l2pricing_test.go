@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/burn"
@@ -151,113 +150,6 @@ func TestGasConstraints(t *testing.T) {
 	Require(t, pricing.ClearGasConstraints())
 	if got := getConstraintsLength(t, pricing); got != 0 {
 		t.Fatalf("wrong number of constraints: got %v want 0", got)
-	}
-}
-
-func TestMultiGasConstraints(t *testing.T) {
-	pricing := PricingForTest(t)
-
-	// initially empty
-	length, err := pricing.MultiGasConstraintsLength()
-	Require(t, err)
-	if length != 0 {
-		t.Fatalf("wrong number of constraints: got %v want 0", length)
-	}
-
-	const n uint64 = 5
-	for i := range n {
-		weights := map[uint8]uint64{
-			uint8(multigas.ResourceKindComputation):       10 + i,
-			uint8(multigas.ResourceKindStorageAccessRead): 20 + i,
-		}
-		Require(t,
-			// #nosec G115
-			pricing.AddMultiGasConstraint(100*i+1, uint32(100*i+2), 100*i+3, weights),
-		)
-	}
-
-	length, err = pricing.MultiGasConstraintsLength()
-	Require(t, err)
-	if length != n {
-		t.Fatalf("wrong number of constraints: got %v want %v", length, n)
-	}
-
-	for i := range n {
-		c := pricing.OpenMultiGasConstraintAt(i)
-
-		target, err := c.Target()
-		Require(t, err)
-		if want := 100*i + 1; target != want {
-			t.Errorf("wrong target: got %v, want %v", target, want)
-		}
-
-		window, err := c.AdjustmentWindow()
-		Require(t, err)
-		// #nosec G115
-		if want := uint32(100*i + 2); window != want {
-			t.Errorf("wrong window: got %v, want %v", window, want)
-		}
-
-		backlog, err := c.Backlog()
-		Require(t, err)
-		if want := 100*i + 3; backlog != want {
-			t.Errorf("wrong backlog: got %v, want %v", backlog, want)
-		}
-
-		weights, err := c.GetResourceWeights()
-		Require(t, err)
-		if weights[multigas.ResourceKindComputation] != 10+i {
-			t.Errorf("wrong computation weight: got %v, want %v", weights[multigas.ResourceKindComputation], 10+i)
-		}
-		if weights[multigas.ResourceKindStorageAccessRead] != 20+i {
-			t.Errorf("wrong storage weight: got %v, want %v", weights[multigas.ResourceKindStorageAccessRead], 20+i)
-		}
-	}
-
-	Require(t, pricing.ClearMultiGasConstraints())
-	length, err = pricing.MultiGasConstraintsLength()
-	Require(t, err)
-	if length != 0 {
-		t.Fatalf("wrong number of constraints: got %v want 0", length)
-	}
-}
-
-func TestMultiGasConstraintsExponents(t *testing.T) {
-	pricing := PricingForTest(t)
-
-	// backlog=100, target=100, A=10 -> exponent = (100*1)/(10*100*1) = 1000 bips
-	err := pricing.AddMultiGasConstraint(
-		100,
-		10,
-		100,
-		map[uint8]uint64{
-			uint8(multigas.ResourceKindComputation): 1,
-		},
-	)
-	Require(t, err)
-
-	// backlog=200, target=40, A=20 -> exponent = (200*1)/(20*40*1) = 2500 bips
-	err = pricing.AddMultiGasConstraint(
-		40,
-		20,
-		200,
-		map[uint8]uint64{
-			uint8(multigas.ResourceKindStorageAccessWrite): 2,
-		},
-	)
-	Require(t, err)
-
-	exps, err := pricing.CalcMultiGasConstraintsExponents()
-	Require(t, err)
-
-	expected := arbmath.Bips(1000)
-	if exps[multigas.ResourceKindComputation] != expected {
-		t.Fatalf("wrong exponent: got %v, want %v", exps[multigas.ResourceKindComputation], expected)
-	}
-
-	expected = arbmath.Bips(2500)
-	if exps[multigas.ResourceKindStorageAccessWrite] != expected {
-		t.Fatalf("wrong exponent: got %v, want %v", exps[multigas.ResourceKindStorageAccessWrite], expected)
 	}
 }
 

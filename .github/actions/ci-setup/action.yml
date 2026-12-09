@@ -2,18 +2,26 @@
 name: Nitro CI Setup
 description: Common setup for Nitro CI jobs
 
+inputs:
+  cache-save:
+    description: >-
+      Whether this job saves the Go build cache. Pass "false" when a cheaper
+      job on the same commit already saves it.
+    required: false
+    default: "true"
+
 runs:
   using: composite
 
   steps:
     - name: Install dependencies
-      run: sudo apt update && sudo apt install -y build-essential cmake clang wabt gotestsum protobuf-compiler python3 jq curl wget uuid-runtime lld-14
+      run: '"${{ github.action_path }}/../../workflows/ci-apt-install.sh" build-essential cmake clang wabt gotestsum protobuf-compiler python3 jq curl wget uuid-runtime lld-14'
       shell: bash
 
     - name: Setup Node.js
       uses: actions/setup-node@v6
       with:
-        node-version: "24"
+        node-version-file: .nvmrc
 
     - name: Enable corepack (provides yarn)
       run: corepack enable
@@ -22,7 +30,7 @@ runs:
     - name: Setup Node.js with yarn cache
       uses: actions/setup-node@v6
       with:
-        node-version: "24"
+        node-version-file: .nvmrc
         cache: yarn
         cache-dependency-path: "**/yarn.lock"
 
@@ -47,25 +55,70 @@ runs:
       id: install-rust
       uses: ./.github/actions/install-rust
 
+    - name: Read tool versions
+      id: versions
+      run: |
+        foundry=$("$GITHUB_WORKSPACE/scripts/read-version.sh" FOUNDRY_VERSION)
+        echo "foundry=$foundry" >> "$GITHUB_OUTPUT"
+        cbindgen=$("$GITHUB_WORKSPACE/scripts/read-version.sh" CBINDGEN_VERSION)
+        echo "cbindgen=$cbindgen" >> "$GITHUB_OUTPUT"
+      shell: bash
+
+    # foundryup unpacks the binaries under ~/.foundry/versions and symlinks them
+    # into ~/.foundry/bin. Caching bin alone restores dangling symlinks.
+    - name: Cache Foundry
+      id: cache-foundry
+      uses: actions/cache@v5
+      with:
+        path: ~/.foundry
+        # A restore key would match an entry built for a different Foundry
+        # version. This key has to hit exactly.
+        key: ${{ runner.os }}-${{ runner.arch }}-foundry-home-${{ steps.versions.outputs.foundry }}
+
     - name: Setup Foundry
+      if: steps.cache-foundry.outputs.cache-hit != 'true'
       uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09  # v1.9.1
       with:
+        # This action's own cache covers ~/.foundry/cache, anvil's fork RPC
+        # cache, which nothing here writes.
         cache: false
-        version: v1.0.0
+        version: ${{ steps.versions.outputs.foundry }}
+
+    # A cache hit skips foundry-toolchain, which is what would otherwise set PATH.
+    - name: Put Foundry on PATH
+      run: echo "$HOME/.foundry/bin" >> "$GITHUB_PATH"
+      shell: bash
+
+    # A restore that cannot run would otherwise fail much later, inside make build-solidity.
+    - name: Check Foundry runs
+      run: forge --version
+      shell: bash
 
     - name: Install cbindgen
       uses: taiki-e/install-action@0abfcd587b70a713fdaa7fb502c885e2112acb15  # v2
       with:
-        tool: cbindgen@0.29
+        tool: cbindgen@${{ steps.versions.outputs.cbindgen }}
 
+    # github.sha makes the key unique per commit, so a restore-keys hit is the
+    # normal case here rather than a bug, and each commit saves a fresh entry.
+    # Exactly one of the next two steps runs; their keys must stay in sync.
     - name: Cache Go build
+      if: inputs.cache-save != 'false'
       uses: actions/cache@v5
       with:
         path: ~/.cache/go-build
-        # github.sha prevents exact-key hits, which would skip the save and
-        # let the cache go stale.
         key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
         # Stale restores are safe: the build cache is content-addressed.
+        restore-keys: |
+          ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-
+          ${{ runner.os }}-go-
+
+    - name: Restore Go build cache
+      if: inputs.cache-save == 'false'
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/.cache/go-build
+        key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
         restore-keys: |
           ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-
           ${{ runner.os }}-go-

@@ -1,0 +1,130 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+//! Not asking the host twice for the same preimage.
+//!
+//! The nodes near a trie's root are on every walk's path, and each host
+//! fetch costs one call per 32 bytes. Preimages are content-addressed, so
+//! the cache never invalidates; it lives as long as its resolver, one block.
+//! It wraps the resolver so every walk shares it.
+
+use std::cell::RefCell;
+
+use alloy_primitives::{B256, map::HashMap};
+
+use crate::{PreimageError, PreimageResolver, PreimageType};
+
+/// A [`PreimageResolver`] that remembers every preimage it has served.
+#[derive(Debug)]
+pub struct CachingResolver<R> {
+    inner: R,
+    seen: RefCell<HashMap<(PreimageType, B256), Vec<u8>>>,
+}
+
+impl<R> CachingResolver<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            seen: RefCell::default(),
+        }
+    }
+
+    /// The resolver a miss is forwarded to.
+    pub fn inner(&self) -> &R {
+        &self.inner
+    }
+
+    pub fn into_inner(self) -> R {
+        self.inner
+    }
+}
+
+impl<R: PreimageResolver> PreimageResolver for CachingResolver<R> {
+    /// Misses are not remembered; on the host one traps anyway.
+    fn resolve_typed_preimage(
+        &self,
+        preimage_type: PreimageType,
+        hash: B256,
+    ) -> Result<Vec<u8>, PreimageError> {
+        if let Some(bytes) = self.seen.borrow().get(&(preimage_type, hash)) {
+            return Ok(bytes.clone());
+        }
+        let bytes = self.inner.resolve_typed_preimage(preimage_type, hash)?;
+        self.seen
+            .borrow_mut()
+            .insert((preimage_type, hash), bytes.clone());
+        Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use alloy_primitives::{B256, keccak256};
+    use revm::Database;
+
+    use super::*;
+    use crate::{
+        BlockStateDb, PreimageResolver, PreimageType, Preimages,
+        db::fixture::*,
+        record_preimage,
+        test_utils::{CountingResolver, keccak_bucket, walk_recorded},
+    };
+
+    const HASH: B256 = B256::repeat_byte(0x11);
+
+    fn one_preimage() -> Preimages {
+        let mut preimages = Preimages::new();
+        record_preimage(&mut preimages, PreimageType::Keccak256, HASH, vec![1, 2, 3]);
+        record_preimage(&mut preimages, PreimageType::Sha2_256, HASH, vec![4, 5, 6]);
+        preimages
+    }
+
+    #[test]
+    fn the_cache_is_keyed_by_hashing_scheme_as_well_as_hash() {
+        let preimages = one_preimage();
+        let cache = CachingResolver::new(CountingResolver::new(preimages.clone()));
+
+        assert_eq!(
+            cache
+                .resolve_typed_preimage(PreimageType::Keccak256, HASH)
+                .unwrap(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            cache
+                .resolve_typed_preimage(PreimageType::Sha2_256, HASH)
+                .unwrap(),
+            vec![4, 5, 6]
+        );
+        assert_eq!(cache.inner().calls(), 2);
+    }
+
+    /// Two accounts share the top of the state trie. Through the cache, the
+    /// host is asked for each distinct node exactly once.
+    #[test]
+    fn walks_through_the_cache_fetch_each_distinct_node_once() {
+        let (preimages, last) = recorded(9);
+        let nodes = keccak_bucket(&preimages);
+        let state_root = fixture().state_root();
+        let distinct: HashSet<B256> = [ALICE, BOB]
+            .iter()
+            .flat_map(|address| {
+                walk_recorded(&nodes, state_root, keccak256(address)).expect("recorded")
+            })
+            .map(|node| keccak256(&node))
+            .collect();
+
+        let cache = CachingResolver::new(CountingResolver::new(preimages.clone()));
+        let mut db = BlockStateDb::open(cache, last).unwrap();
+        let opened = db.resolver().inner().calls();
+        db.basic(ALICE).unwrap();
+        db.basic(BOB).unwrap();
+
+        assert_eq!(
+            db.resolver().inner().calls() - opened,
+            distinct.len(),
+            "one host fetch per distinct node on the two paths"
+        );
+    }
+}

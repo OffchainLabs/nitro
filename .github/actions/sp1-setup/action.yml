@@ -1,0 +1,60 @@
+description: >
+  Common setup for SP1 jobs: submodules, CI basics, and the SP1 RISC-V
+  toolchain, plus LLVM for jobs that compile the wasmu.
+
+name: SP1 CI setup
+inputs:
+  client-id:
+    description: GitHub App client id for the submodule checkout
+    required: true
+  app-private-key:
+    description: GitHub App private key for the submodule checkout
+    required: true
+  llvm:
+    description: Install LLVM (needed by jobs that build the wasmu via replay-builder)
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/init-submodules
+      with:
+        client-id: ${{ inputs.client-id }}
+        app-private-key: ${{ inputs.app-private-key }}
+
+    - name: Setup CI
+      uses: ./.github/actions/ci-setup
+
+    - name: Ensure python points to python3
+      shell: bash
+      run: |
+        command -v python >/dev/null 2>&1 || sudo ln -s "$(command -v python3)" /usr/local/bin/python
+
+    - name: Setup LLVM
+      if: ${{ inputs.llvm == 'true' }}
+      uses: ZhongRuoyu/setup-llvm@v0
+      with:
+        llvm-version: 21
+
+    - name: Install LLVM link dependencies
+      if: ${{ inputs.llvm == 'true' }}
+      shell: bash
+      run: '"${{ github.action_path }}/../../workflows/ci-apt-install.sh" libzstd-dev'
+
+    # sp1up fetches from GitHub releases on every run. A transient error there fails the job.
+    # The step retries any failure because sp1up's exit status doesn't single out a download error.
+    - name: Install SP1 toolchain
+      shell: bash
+      run: |
+        attempts=3
+        for attempt in $(seq 1 "$attempts"); do
+          if make -C crates/sp1 install-sp1; then
+            exit 0
+          fi
+          echo "::warning::SP1 toolchain install attempt $attempt of $attempts failed"
+          if [ "$attempt" -lt "$attempts" ]; then
+            sleep 30
+          fi
+        done
+        echo "::error::SP1 toolchain install failed on all $attempts attempts"
+        exit 1

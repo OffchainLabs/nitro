@@ -180,8 +180,8 @@ func (c *NodeConfig) Validate() error {
 	if err := c.BlocksReExecutor.Validate(); err != nil {
 		return err
 	}
-	if c.Node.ValidatorRequired() && (c.Execution.Caching.StateScheme == rawdb.PathScheme) {
-		return errors.New("path cannot be used as execution.caching.state-scheme when validator is required")
+	if c.Node.ValidatorRequired() && (c.Execution.Caching.StateScheme == rawdb.PathScheme) && c.Execution.RecordingDatabase.Mode != gethexec.BlockRecorderModeChainTip {
+		return errors.New("path cannot be used as execution.caching.state-scheme when validator is required, unless execution.recording-database.mode is chain-tip")
 	}
 	if err := c.VersionAlerter.Validate(); err != nil {
 		return err
@@ -233,7 +233,7 @@ func ParseNodeWithVersion(ctx context.Context, args []string, version nitroversi
 
 	NodeConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParseWithVersion(f, args, version)
+	k, err := confighelpers.BeginCommonParseWithVersion(ctx, f, args, version)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -248,7 +248,7 @@ func ParseNodeWithVersion(ctx context.Context, args []string, version nitroversi
 		return nil, nil, err
 	}
 
-	err = confighelpers.ApplyOverrides(f, k)
+	err = confighelpers.ApplyOverrides(ctx, f, k)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -313,9 +313,6 @@ func ParseNodeWithVersion(ctx context.Context, args []string, version nitroversi
 		log.Info("retaining ability to lookup full transaction history as archive mode is enabled")
 		nodeConfig.Execution.TxIndexer.Enable = true
 		nodeConfig.Execution.TxIndexer.TxLookupLimit = 0
-	}
-	if err = nodeConfig.Persistent.Pebble.ResolveWithStateScheme(nodeConfig.Execution.Caching.StateScheme); err != nil {
-		return nil, nil, err
 	}
 	err = nodeConfig.Validate()
 	if err != nil {

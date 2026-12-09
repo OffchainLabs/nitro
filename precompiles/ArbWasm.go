@@ -4,7 +4,6 @@
 package precompiles
 
 import (
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -22,6 +21,8 @@ type ArbWasm struct {
 	ProgramActivatedGasCost        func(hash, hash, addr, huge, uint16) (uint64, error)
 	ProgramLifetimeExtended        func(ctx, mech, hash, huge) error
 	ProgramLifetimeExtendedGasCost func(hash, huge) (uint64, error)
+	ProgramDeactivated             func(ctx, mech, addr, hash) error
+	ProgramDeactivatedGasCost      func(addr, hash) (uint64, error)
 
 	ProgramNotWasmError           func() error
 	ProgramNotActivatedError      func() error
@@ -30,6 +31,9 @@ type ArbWasm struct {
 	ProgramUpToDateError          func() error
 	ProgramKeepaliveTooSoonError  func(age uint64) error
 	ProgramInsufficientValueError func(have, want huge) error
+
+	ProgramActivationNotPermittedError   func(caller addr) error
+	ProgramDeactivationNotPermittedError func(caller addr) error
 }
 
 // Compile a wasm program with the latest instrumentation
@@ -38,17 +42,31 @@ func (con ArbWasm) ActivateProgram(c ctx, evm mech, value huge, program addr) (u
 	runCtx := c.txProcessor.RunContext()
 	programs := c.State.Programs()
 
+	if c.State.ArbOSVersion() >= gethparams.ArbosVersion_70 {
+		codeHash, err := c.GetCodeHash(program)
+		if err != nil {
+			return 0, nil, err
+		}
+		permitted, err := programs.ActivationPermitted(c.caller, codeHash, evm.Context.Time)
+		if err != nil {
+			return 0, nil, err
+		}
+		if !permitted {
+			return 0, nil, con.ProgramActivationNotPermittedError(c.caller)
+		}
+	}
+
 	// charge the configurable activation gas upfront (default 0; raise to deter DOS or block activations entirely)
 	activationGas, err := programs.ActivationGas()
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := c.Burn(multigas.ResourceKindSingleDim, activationGas); err != nil {
+	if err := c.Burn(activationGas); err != nil {
 		return 0, nil, err
 	}
 
 	// charge a fixed cost up front to begin activation
-	if err := c.Burn(multigas.ResourceKindComputation, 1659168); err != nil {
+	if err := c.Burn(1659168); err != nil {
 		return 0, nil, err
 	}
 	version, codeHash, moduleHash, dataFee, takeAllGas, err := programs.ActivateProgram(evm, program, runCtx, debug)
@@ -78,6 +96,46 @@ func (con ArbWasm) CodehashKeepalive(c ctx, evm mech, value huge, codehash bytes
 		return err
 	}
 	return con.ProgramLifetimeExtended(c, evm, codehash, dataFee)
+}
+
+func (con ArbWasm) DeactivateCodehash(c ctx, evm mech, codehash bytes32) error {
+	permitted, err := con.mayDeactivate(c)
+	if err != nil {
+		return err
+	}
+	if !permitted {
+		return con.ProgramDeactivationNotPermittedError(c.caller)
+	}
+	emitEvent := func() error {
+		return con.ProgramDeactivated(c, evm, c.caller, codehash)
+	}
+	return c.State.Programs().DeactivateProgram(
+		emitEvent, evm.StateDB, codehash, evm.Context.Time, c.txProcessor.RunContext(), evm.ChainConfig().DebugMode(),
+	)
+}
+
+func (con ArbWasm) mayDeactivate(c ctx) (bool, error) {
+	deactivator, err := c.State.Programs().Deactivators().IsMember(c.caller)
+	if err != nil || deactivator {
+		return deactivator, err
+	}
+	return c.State.ChainOwners().IsMember(c.caller)
+}
+
+func (con ArbWasm) IsActivator(c ctx, _ mech, account addr) (bool, error) {
+	return c.State.Programs().Activators().IsMember(account)
+}
+
+func (con ArbWasm) AllActivators(c ctx, _ mech) ([]addr, error) {
+	return c.State.Programs().Activators().AllMembers(maxGetAllMembers)
+}
+
+func (con ArbWasm) IsDeactivator(c ctx, _ mech, account addr) (bool, error) {
+	return c.State.Programs().Deactivators().IsMember(account)
+}
+
+func (con ArbWasm) AllDeactivators(c ctx, _ mech) ([]addr, error) {
+	return c.State.Programs().Deactivators().AllMembers(maxGetAllMembers)
 }
 
 // Pays the data component of activation costs

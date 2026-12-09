@@ -46,13 +46,13 @@ jobs:
           no-cache: true
 
       # setup-emsdk prepends emscripten's bundled Node.js (14) to PATH, which
-      # shadows the Node 24 from ci-setup and breaks `npm install` in the build
+      # shadows the Node from ci-setup and breaks `npm install` in the build
       # steps below. emcc locates its own Node via EMSDK_NODE, so re-asserting
-      # Node 24 on PATH is safe.
-      - name: Restore Node 24 on PATH after emsdk
+      # the .nvmrc Node on PATH is safe.
+      - name: Restore Node on PATH after emsdk
         uses: actions/setup-node@v6
         with:
-          node-version: "24"
+          node-version-file: .nvmrc
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@0abfcd587b70a713fdaa7fb502c885e2112acb15  # v2
@@ -79,13 +79,13 @@ jobs:
         id: run-rust-tests
         continue-on-error: true
         run: >-
-          cargo nextest run -p arbutil -p prover -p jit -p stylus -p validator -p validation --release
+          cargo nextest run -p arb-util -p arb-prover -p arb-jit -p arb-stylus-native -p arb-validator -p arb-validation --release
           --profile ci --config-file nextest.toml
 
       # The rkyv-gated tests are compiled out of the default-features run
       # above, so run them in a dedicated pass.
       - name: Run validation tests (rkyv feature)
-        run: cargo test -p validation --features rkyv --release
+        run: cargo test -p arb-validation --features rkyv --release
 
       - name: Upload rust test results
         if: always()
@@ -122,8 +122,7 @@ jobs:
 
       - name: Run proof validation tests
         run: |
-          cd contracts-legacy
-          cp -r ../contracts/test/prover/proofs/* ./test/prover/proofs
+          cd contracts
           yarn install
           yarn build
           yarn build:forge:yul

@@ -37,13 +37,6 @@ jobs:
     uses: ./.github/workflows/_cargo-lock-check.yml
     secrets: inherit
 
-  # --- Run Bold Legacy challenge tests (not required by can_proceed) ---
-  bold-legacy:
-    needs: changes
-    if: needs.changes.outputs.bold_legacy_changed == 'true'
-    uses: ./.github/workflows/_bold-legacy.yml
-    secrets: inherit
-
   # --- Run Nitro Reth tests (not required by can_proceed) ---
   nitro-reth-tests:
     needs: changes
@@ -51,18 +44,40 @@ jobs:
     uses: ./.github/workflows/_nitro-reth-tests.yml
     secrets: inherit
 
+  # --- Build arb-reth once for spec tests, the PR bench, and systest-reth (not required by can_proceed) ---
+  nitro-reth-release:
+    needs: changes
+    if: needs.changes.outputs.nitro_reth_changed == 'true' || needs.changes.outputs.code_changed == 'true'
+    uses: ./.github/workflows/_nitro-reth-release.yml
+    secrets: inherit
+    with:
+      run-spec-tests: ${{ needs.changes.outputs.nitro_reth_changed == 'true' }}
+      run-systest-reth: true
+      run-bench: ${{ github.event_name == 'pull_request' && needs.changes.outputs.nitro_reth_bench_changed == 'true' }}
+      l1-fork: amsterdam
+
   # --- Full GO tests (not required by can_proceed) ---
   go-tests:
+    name: go-tests (l1-fork=${{ matrix.l1-fork }})
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [amsterdam]
     uses: ./.github/workflows/_standard-go-test-suite.yml
     secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
 
   # --- Record the tested tree so the merge queue can skip an identical re-run ---
   record-tested-tree:
     runs-on: ubuntu-4
     timeout-minutes: 10
-    needs: go-tests
+    needs: [go-tests, nitro-reth-release]
+    # The tree is recorded even when go-tests was skipped, because a merge group
+    # with the same tree has no Go change either.
+    if: ${{ !cancelled() && needs.nitro-reth-release.outputs.systest-reth-result == 'success' && contains(fromJSON('["success","skipped"]'), needs.go-tests.result) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -81,24 +96,17 @@ jobs:
           name: go-tests-passed-tree-${{ steps.tree.outputs.tree }}
           path: go-tests-passed
 
-  # --- MEL test modes: opt-in per-PR via the `test-mel` label. ---
-  # MEL triples runner contention on the go-tests runner pool; see _mel-go-test-suite.yml.
-  mel-tests:
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'test-mel')
-    uses: ./.github/workflows/_mel-go-test-suite.yml
-    secrets: inherit
-
   # --- Validation tests (not required by can_proceed) ---
   validation-tests:
     needs: changes
-    if: needs.changes.outputs.code_changed == 'true'
+    if: needs.changes.outputs.code_changed == 'true' || needs.changes.outputs.nitro_reth_changed == 'true'
     uses: ./.github/workflows/_validation-tests.yml
     secrets: inherit
 
   # --- Summarize test results (not required by can_proceed) ---
   codecov:
-    needs: [go-tests, rust-tests]
-    if: '!cancelled() && (needs.go-tests.result != ''skipped'' || needs.rust-tests.result != ''skipped'')'
+    needs: [go-tests, nitro-reth-release, rust-tests]
+    if: '!cancelled() && (needs.go-tests.result != ''skipped'' || needs.nitro-reth-release.result != ''skipped'' || needs.rust-tests.result != ''skipped'')'
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
     permissions:

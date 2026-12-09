@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/tracing"
@@ -23,39 +22,31 @@ import (
 
 type testBurner struct {
 	gasSupplied uint64
-	gasUsed     multigas.MultiGas
+	gasUsed     uint64
 }
 
 func newTestBurner(gasSupplied uint64) *testBurner {
 	return &testBurner{gasSupplied: gasSupplied}
 }
 
-func (b *testBurner) Burn(kind multigas.ResourceKind, amount uint64) error {
+func (b *testBurner) Burn(amount uint64) error {
 	if b.GasLeft() < amount {
 		return b.BurnOut()
 	}
-	b.gasUsed.SaturatingIncrementInto(kind, amount)
-	return nil
-}
-
-func (b *testBurner) BurnMultiGas(amount multigas.MultiGas) error {
-	if b.GasLeft() < amount.SingleGas() {
-		return b.BurnOut()
-	}
-	b.gasUsed.SaturatingAddInto(amount)
+	b.gasUsed += amount
 	return nil
 }
 
 func (b *testBurner) Burned() uint64 {
-	return b.gasUsed.SingleGas()
+	return b.gasUsed
 }
 
 func (b *testBurner) GasLeft() uint64 {
-	return b.gasSupplied - b.gasUsed.SingleGas()
+	return b.gasSupplied - b.gasUsed
 }
 
 func (b *testBurner) BurnOut() error {
-	b.gasUsed.SaturatingIncrementInto(multigas.ResourceKindComputation, b.GasLeft())
+	b.gasUsed = b.gasSupplied
 	return vm.ErrOutOfGas
 }
 
@@ -105,16 +96,16 @@ func TestGetWasmFromRootStylusRequiresMaxFragmentReadReserve(t *testing.T) {
 	require.NoError(t, err)
 	maxCost, err := fragmentReadGasCost(false, gethParams.DefaultMaxCodeSize)
 	require.NoError(t, err)
-	require.Greater(t, maxCost.SingleGas(), actualCost.SingleGas())
+	require.Greater(t, maxCost, actualCost)
 
-	burner := newTestBurner(actualCost.SingleGas())
+	burner := newTestBurner(actualCost)
 	charger, err := newFragmentReadCharger(burner, gethParams.DefaultMaxCodeSize)
 	require.NoError(t, err)
 
-	wasm, err := getWasmFromRootStylus(statedb, rootCode, 1<<20, 1, charger)
+	wasm, err := getWasmFromRootStylus(statedb, rootCode, 1<<20, 1, gethParams.ArbosVersion_70, charger)
 	require.Nil(t, wasm)
 	require.ErrorIs(t, err, vm.ErrOutOfGas)
-	require.Equal(t, actualCost.SingleGas(), burner.Burned())
+	require.Equal(t, actualCost, burner.Burned())
 	require.False(t, statedb.AddressInAccessList(fragmentAddr))
 }
 
@@ -125,18 +116,18 @@ func TestGetWasmFromRootStylusBurnsActualFragmentReadCostAfterPreflight(t *testi
 	require.NoError(t, err)
 	maxCost, err := fragmentReadGasCost(false, gethParams.DefaultMaxCodeSize)
 	require.NoError(t, err)
-	require.Greater(t, maxCost.SingleGas(), actualCost.SingleGas())
+	require.Greater(t, maxCost, actualCost)
 
-	burner := newTestBurner(maxCost.SingleGas())
+	burner := newTestBurner(maxCost)
 	charger, err := newFragmentReadCharger(burner, gethParams.DefaultMaxCodeSize)
 	require.NoError(t, err)
 
 	// #nosec G115
-	wasm, err := getWasmFromRootStylus(statedb, rootCode, uint32(len(expectedWasm)), 1, charger)
+	wasm, err := getWasmFromRootStylus(statedb, rootCode, uint32(len(expectedWasm)), 1, gethParams.ArbosVersion_70, charger)
 	require.NoError(t, err)
 	require.Equal(t, expectedWasm, wasm)
-	require.Equal(t, actualCost.SingleGas(), burner.Burned())
-	require.Equal(t, maxCost.SingleGas()-actualCost.SingleGas(), burner.GasLeft())
+	require.Equal(t, actualCost, burner.Burned())
+	require.Equal(t, maxCost-actualCost, burner.GasLeft())
 	require.True(t, statedb.AddressInAccessList(fragmentAddr))
 }
 
@@ -148,17 +139,46 @@ func TestGetWasmFromRootStylusUsesWarmFragmentReadCostWhenAddressIsWarm(t *testi
 	require.NoError(t, err)
 	maxCost, err := fragmentReadGasCost(true, gethParams.DefaultMaxCodeSize)
 	require.NoError(t, err)
-	require.Greater(t, maxCost.SingleGas(), actualCost.SingleGas())
+	require.Greater(t, maxCost, actualCost)
 
-	burner := newTestBurner(maxCost.SingleGas())
+	burner := newTestBurner(maxCost)
 	charger, err := newFragmentReadCharger(burner, gethParams.DefaultMaxCodeSize)
 	require.NoError(t, err)
 
 	// #nosec G115
-	wasm, err := getWasmFromRootStylus(statedb, rootCode, uint32(len(expectedWasm)), 1, charger)
+	wasm, err := getWasmFromRootStylus(statedb, rootCode, uint32(len(expectedWasm)), 1, gethParams.ArbosVersion_70, charger)
 	require.NoError(t, err)
 	require.Equal(t, expectedWasm, wasm)
-	require.Equal(t, actualCost.SingleGas(), burner.Burned())
-	require.Equal(t, maxCost.SingleGas()-actualCost.SingleGas(), burner.GasLeft())
+	require.Equal(t, actualCost, burner.Burned())
+	require.Equal(t, maxCost-actualCost, burner.GasLeft())
 	require.True(t, statedb.AddressInAccessList(fragmentAddr))
+}
+
+func TestGetWasmFromRootStylusSelfDestructedFragment(t *testing.T) {
+	statedb, rootCode, expectedWasm, fragmentAddr, fragmentCode := makeFragmentedRootForTest(t)
+	statedb.SelfDestruct(fragmentAddr)
+	// #nosec G115
+	maxSize := uint32(len(expectedWasm))
+
+	actualCost, err := fragmentReadGasCost(false, uint64(len(fragmentCode)))
+	require.NoError(t, err)
+	maxCost, err := fragmentReadGasCost(false, gethParams.DefaultMaxCodeSize)
+	require.NoError(t, err)
+	burner := newTestBurner(maxCost)
+	charger, err := newFragmentReadCharger(burner, gethParams.DefaultMaxCodeSize)
+	require.NoError(t, err)
+	wasm, err := getWasmFromRootStylus(statedb, rootCode, maxSize, 1, gethParams.ArbosVersion_70, charger)
+	require.NoError(t, err)
+	require.Empty(t, wasm)
+	require.Equal(t, actualCost, burner.Burned())
+
+	charger, err = newFragmentReadCharger(newTestBurner(maxCost), gethParams.DefaultMaxCodeSize)
+	require.NoError(t, err)
+	wasm, err = getWasmFromRootStylus(statedb, rootCode, maxSize, 1, gethParams.ArbosVersion_70-1, charger)
+	require.NoError(t, err)
+	require.Equal(t, expectedWasm, wasm)
+
+	wasm, err = getWasmFromRootStylus(statedb, rootCode, maxSize, 1, gethParams.ArbosVersion_70, nil)
+	require.NoError(t, err)
+	require.Equal(t, expectedWasm, wasm)
 }

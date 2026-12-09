@@ -9,6 +9,8 @@ go-ethereum/tests
 **/*.yml
 contracts/build
 contracts/cache/
+contracts-mel0/build
+contracts-mel0/cache/
 safe-smart-account/build/
 solgen/go
 **/node_modules
@@ -21,6 +23,10 @@ brotli/buildfiles/**/*
 
 # these are used by environment outside the docker:
 nitro-testnode/**/*
+docs/nitro-reth/arbitrum-reth-data/
+docs/nitro-reth/nitro-data/
+docs/nitro-reth/arbreth-data/
+docs/nitro-reth/.env
 
 # Arbitrator ignores
 crates/tools/module_roots

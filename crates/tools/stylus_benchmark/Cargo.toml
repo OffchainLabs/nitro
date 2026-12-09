@@ -5,12 +5,11 @@ edition = "2024"
 
 [dependencies]
 eyre = "0.6.12"
-jit = { path = "../../jit/" }
 wasmer = { path = "../wasmer/lib/api/" }
 wasmer-compiler-cranelift = { path = "../wasmer/lib/compiler-cranelift/" }
-arbutil = { path = "../../arbutil/" }
-prover = { path = "../../prover/", default-features = false, features = ["native"] }
-stylus = { path = "../../stylus/", default-features = false }
+arbutil = { package = "arb-util", path = "../../arbutil/" }
+prover = { package = "arb-prover", path = "../../prover/", default-features = false, features = ["native"] }
+stylus = { package = "arb-stylus-native", path = "../../stylus/", default-features = false }
 clap = { version = "4.4.8", features = ["derive"] }
 strum = "0.26"
 strum_macros = "0.26"

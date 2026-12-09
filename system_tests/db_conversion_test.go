@@ -26,10 +26,7 @@ func TestDatabaseConversion(t *testing.T) {
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
 	builder.l2StackConfig.DBEngine = "leveldb"
 	builder.l2StackConfig.Name = "db-conversion-test-l2"
-	// currently only HashScheme supports archive mode
-	if builder.execConfig.Caching.StateScheme == rawdb.HashScheme {
-		builder.execConfig.Caching.Archive = true
-	}
+	builder.execConfig.Caching.Archive = true
 	cleanup := builder.Build(t)
 	dataDir := builder.dataDir
 	defer cleanup()
@@ -54,6 +51,23 @@ func TestDatabaseConversion(t *testing.T) {
 			t.Fatal("deadline exceeded while waiting for last block")
 		}
 	}
+	finalizedBlockNumber := lastBlockNumber / 2
+	finalizedBlock := builder.L2.ExecNode.Backend.BlockChain().GetBlockByNumber(finalizedBlockNumber)
+	if finalizedBlock == nil {
+		t.Fatalf("unable to get block by number")
+	}
+	builder.L2.ExecNode.Backend.BlockChain().SetFinalized(finalizedBlock.Header())
+
+	// Poll for the background freezer to move finalized blocks to ancients.
+	// The freezer runs on a 1-minute interval; allow up to 90 seconds.
+	pollUntil(t, ctx, 90*time.Second, time.Second, "freezer to move finalized blocks to ancients", func() bool {
+		ancients, err := builder.L2.ExecNode.ExecutionDB.Ancients()
+		if err != nil {
+			t.Logf("Ancients() error (will retry): %v", err)
+			return false
+		}
+		return ancients == finalizedBlockNumber+1
+	})
 	user2Balance, err := builder.L2.Client.BalanceAt(ctx, builder.L2Info.GetAddress("User2"), block.Number())
 	Require(t, err, "could not get balance for last block")
 	ownerBalance, err := builder.L2.Client.BalanceAt(ctx, builder.L2Info.GetAddress("Owner"), block.Number())
@@ -88,6 +102,12 @@ func TestDatabaseConversion(t *testing.T) {
 	builder.RestartL2Node(t)
 	t.Log("restarted the node")
 
+	ancientsAfterRestart, err := builder.L2.ExecNode.ExecutionDB.Ancients()
+	Require(t, err)
+	if ancientsAfterRestart != finalizedBlockNumber+1 {
+		t.Fatal("unexpected ancients count after restart, have:", ancientsAfterRestart, "want:", finalizedBlockNumber+1)
+	}
+
 	blockAfterRestart, err := builder.L2.Client.BlockByNumber(ctx, nil)
 	Require(t, err)
 	user2BalanceAfterRestart := builder.L2.GetBalance(t, builder.L2Info.GetAddress("User2"))
@@ -116,7 +136,7 @@ func TestDatabaseConversion(t *testing.T) {
 	}
 	for ; i <= current.Number.Uint64(); i++ {
 		header := bc.GetHeaderByNumber(i)
-		_, err := bc.StateAt(header)
+		_, err := bc.StateAt(header.Root, header.Number, header.Time)
 		Require(t, err)
 		tr, err := trie.New(trie.TrieID(header.Root), triedb)
 		Require(t, err)

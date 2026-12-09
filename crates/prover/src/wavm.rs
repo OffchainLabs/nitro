@@ -209,8 +209,10 @@ pub enum Opcode {
     SwitchThread,
     /// Validates the DACertificate certificate before allowing ReadPreImage to access it
     ValidateCertificate,
-    /// Gets the end parent chain block hash for MEL
-    GetEndParentChainBlockHash,
+    /// Copies the `ParentChainInput` selected by argument data to the pointer on the stack
+    GetParentChainInput,
+    /// Stop executing the machine and move to the yielded status
+    HaltAndSetYielded,
 }
 
 impl Opcode {
@@ -325,7 +327,8 @@ impl Opcode {
             Opcode::NewCoThread => 0x8030,
             Opcode::PopCoThread => 0x8031,
             Opcode::SwitchThread => 0x8032,
-            Opcode::GetEndParentChainBlockHash => 0x8033,
+            Opcode::GetParentChainInput => 0x8033,
+            Opcode::HaltAndSetYielded => 0x8034,
         }
     }
 
@@ -339,7 +342,7 @@ impl Opcode {
                 | Opcode::ValidateCertificate
                 | Opcode::ReadPreImage
                 | Opcode::ReadInboxMessage
-                | Opcode::GetEndParentChainBlockHash
+                | Opcode::GetParentChainInput
         )
     }
 
@@ -559,6 +562,8 @@ impl Opcode {
             0x8030 => Opcode::NewCoThread,
             0x8031 => Opcode::PopCoThread,
             0x8032 => Opcode::SwitchThread,
+            0x8033 => Opcode::GetParentChainInput,
+            0x8034 => Opcode::HaltAndSetYielded,
 
             other => bail!("wavm decode: unknown opcode repr 0x{other:04X}"),
         })
@@ -1399,7 +1404,7 @@ mod tests {
     /// (the workspace pin) encodes enum variants by their declaration-order
     /// discriminant as little-endian `u32`, so reordering `Opcode` variants
     /// would silently shift every byte position in every committed `.wavm.br`
-    /// file on disk. This test fires at CI time if the first variants shift.
+    /// file on disk. This test fires at CI time if a pinned variant shifts.
     #[test]
     fn opcode_bincode_discriminants_are_pinned() {
         let cases: &[(Opcode, u32, &str)] = &[
@@ -1408,6 +1413,10 @@ mod tests {
             (Opcode::Return, 2, "Return"),
             (Opcode::Call, 3, "Call"),
             (Opcode::CallIndirect, 4, "CallIndirect"),
+            (Opcode::HaltAndSetFinished, 47, "HaltAndSetFinished"),
+            (Opcode::NewCoThread, 48, "NewCoThread"),
+            (Opcode::GetParentChainInput, 52, "GetParentChainInput"),
+            (Opcode::HaltAndSetYielded, 53, "HaltAndSetYielded"),
         ];
         for (op, expected_disc, label) in cases {
             let bytes = bincode::serialize(op).unwrap();

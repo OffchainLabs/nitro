@@ -6,6 +6,7 @@ package arbnode
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math/big"
 	"math/rand"
 	"testing"
@@ -115,14 +116,14 @@ func NewTransactionStreamerForTest(t *testing.T, ctx context.Context, ownerAddre
 	initReader := statetransfer.NewMemoryInitDataReader(&initData)
 
 	options := core.DefaultConfig().WithStateScheme(env.GetTestStateScheme())
-	bc, err := gethexec.WriteOrTestBlockChain(executionDB, options, initReader, chainConfig, nil, nil, arbostypes.TestInitMessage, &gethexec.ConfigDefault.TxIndexer, 0, false)
+	bc, err := gethexec.WriteOrTestBlockChain(executionDB, options, initReader, chainConfig, nil, nil, arbostypes.TestInitMessage, &gethexec.ConfigDefault.TxIndexer, 0)
 
 	if err != nil {
 		Fail(t, err)
 	}
 
 	transactionStreamerConfigFetcher := func() *TransactionStreamerConfig { return &DefaultTransactionStreamerConfig }
-	execEngine := gethexec.NewExecutionEngine(bc, 0, false, false, nil, nil, time.Second)
+	execEngine := gethexec.NewExecutionEngine(bc, 0, false, nil, nil, time.Second)
 	stylusTargetConfig := &programs.DefaultStylusTargetConfig
 	Require(t, stylusTargetConfig.Validate()) // pre-processes config (i.a. parses wasmTargets)
 	if err := execEngine.Initialize(gethexec.DefaultCachingConfig.StylusLRUCacheCapacity, &programs.DefaultStylusTargetConfig); err != nil {
@@ -136,7 +137,7 @@ func NewTransactionStreamerForTest(t *testing.T, ctx context.Context, ownerAddre
 	}
 
 	// Add the init message
-	err = inbox.AddFakeInitMessage()
+	err = inbox.AddFakeInitMessage(ctx)
 	if err != nil {
 		Fail(t, err)
 	}
@@ -241,7 +242,7 @@ func TestTransactionStreamer(t *testing.T) {
 				state.balances[dest].Add(state.balances[dest], value)
 			}
 
-			Require(t, inbox.AddMessages(state.numMessages, false, messages, nil))
+			Require(t, inbox.AddMessages(ctx, state.numMessages, false, messages, nil))
 
 			state.numMessages += arbutil.MessageIndex(len(messages))
 			prevBlockNumber := state.blockNumber
@@ -297,7 +298,7 @@ func TestTransactionStreamer(t *testing.T) {
 				Fail(t, "missing state block", state.blockNumber)
 			}
 			for acct, balance := range state.balances {
-				state, err := bc.StateAt(block.Header())
+				state, err := bc.StateAt(block.Root(), block.Number(), block.Time())
 				if err != nil {
 					Fail(t, "error getting block state", err)
 				}
@@ -318,4 +319,44 @@ func Require(t *testing.T, err error, printables ...interface{}) {
 func Fail(t *testing.T, printables ...interface{}) {
 	t.Helper()
 	testhelpers.FailImpl(t, printables...)
+}
+
+type unansweredMarkFeedStartClient struct {
+	*execClientWrapper
+	called chan struct{}
+}
+
+func (c *unansweredMarkFeedStartClient) MarkFeedStart(to arbutil.MessageIndex) containers.PromiseInterface[struct{}] {
+	close(c.called)
+	promise := containers.NewPromise[struct{}](nil)
+	return &promise
+}
+
+func TestAddMessagesAndEndBatchReturnsWhenCallerContextIsDone(t *testing.T) {
+	_, streamer, _, _ := NewTransactionStreamerForTest(t, t.Context(), common.Address{})
+	streamer.StopWaiter.Start(t.Context(), streamer)
+	defer streamer.StopAndWait()
+	wrapper, ok := streamer.execClient.(*execClientWrapper)
+	if !ok {
+		t.Fatalf("execClient is %T, want *execClientWrapper", streamer.execClient)
+	}
+	execClient := &unansweredMarkFeedStartClient{wrapper, make(chan struct{})}
+	streamer.execClient = execClient
+
+	callerCtx, cancelCaller := context.WithCancel(t.Context())
+	messages := []arbostypes.MessageWithMetadata{buildL2NormalMessage()}
+	done := make(chan error, 1)
+	go func() {
+		done <- streamer.AddMessagesAndEndBatch(callerCtx, 1, true, messages, nil, nil)
+	}()
+	waitForProcessedMessageCountSignal(t, execClient.called, "the MarkFeedStart request")
+	cancelCaller()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			Fail(t, "expected context.Canceled, got", err)
+		}
+	case <-time.After(processedMessageCountTestTimeout):
+		Fail(t, "AddMessagesAndEndBatch kept waiting on MarkFeedStart after its context was canceled")
+	}
 }

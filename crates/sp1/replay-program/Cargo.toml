@@ -11,7 +11,19 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+arbutil = { workspace = true }
+bytes = { workspace = true }
+caller-env = { workspace = true, features = ["activation", "brotli", "wasmer_traits"] }
+corosensei = { workspace = true }
+eyre = { workspace = true }
 hex = { workspace = true, features = ["alloc"] }
+once_cell = { workspace = true }
+prover = { workspace = true, features = ["native"] }
+rand = { workspace = true }
 replay-io = { workspace = true }
-sp1-zkvm = { workspace = true, features = ["may_dump_elf"] }
+sp1-zkvm = { workspace = true, features = ["may_dump_elf", "untrusted_programs"] }
+thiserror = { workspace = true }
+user-host-trait = { workspace = true }
 validation = { workspace = true, features = ["rkyv"] }
+wasmer = { workspace = true, features = ["baremetal", "unsafe-cothread"] }
+wasmer-vm = { workspace = true, features = ["baremetal"] }

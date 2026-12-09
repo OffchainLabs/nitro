@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -87,6 +88,58 @@ func TestWaitFor(t *testing.T) {
 	}
 }
 
+func TestWaitForWallClockReturnsAfterT(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	want := time.Now().Add(100 * time.Millisecond)
+	e.WaitForWallClock(want)
+	if time.Now().Before(want) {
+		t.Fatalf("returned before %v", want)
+	}
+	if tb.errCount() != 0 {
+		t.Fatalf("recorded %d errors, want none", tb.errCount())
+	}
+}
+
+func TestWaitForWallClockReturnsAtOnceForAPastTime(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	start := time.Now()
+	e.WaitForWallClock(start.Add(-time.Second))
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("waited %v for a time already past", waited)
+	}
+	if tb.errCount() != 0 {
+		t.Fatalf("recorded %d errors, want none", tb.errCount())
+	}
+}
+
+func TestWaitForWallClockFailsPastTheDeadline(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	e := &Env{t: tb, Ctx: ctx}
+	start := time.Now()
+	runIsolated(func() { e.WaitForWallClock(time.Now().Add(time.Hour)) })
+	if waited := time.Since(start); waited > 10*time.Second {
+		t.Fatalf("waited %v before failing", waited)
+	}
+	if tb.errCount() != 1 {
+		t.Fatalf("recorded %d errors, want 1", tb.errCount())
+	}
+}
+
+func TestWaitForWallClockFailsWhenCtxEndsFirst(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e := &Env{t: tb, Ctx: ctx}
+	runIsolated(func() { e.WaitForWallClock(time.Now().Add(time.Hour)) })
+	if tb.errCount() != 1 {
+		t.Fatalf("recorded %d errors, want 1", tb.errCount())
+	}
+}
+
 func TestEnvGoAssertionRecordsAndExits(t *testing.T) {
 	tb := &recordingT{}
 	e := &Env{t: tb, Ctx: context.Background()}
@@ -107,12 +160,298 @@ func TestEnvGoAssertionRecordsAndExits(t *testing.T) {
 // lateAssert runs e.Require on a goroutine and joins it; on a dead env the
 // guard must drop the failure and Goexit.
 func lateAssert(e *Env, msg string) {
+	runIsolated(func() { e.Require(errors.New(msg)) })
+}
+
+// runIsolated runs fn on its own goroutine and joins it, so a failed assertion
+// unwinds that goroutine via Goexit instead of killing the calling test.
+func runIsolated(fn func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.Require(errors.New(msg))
+		fn()
 	}()
 	<-done
+}
+
+func TestEnvGoGoexitCancelsCtx(t *testing.T) {
+	tb := &recordingT{}
+	e := newEnv(tb, context.Background(), Spec{})
+	e.Go(func() error {
+		tb.FailNow()
+		return nil
+	})
+	select {
+	case <-e.Ctx.Done():
+	case <-time.After(5 * time.Second): //nolint:forbidigo // deadline for a hang
+		t.Fatal("a Goexit in env.Go must cancel env.Ctx")
+	}
+	e.wait(context.Background())
+	if tb.errCount() != 0 {
+		t.Fatalf("FailNow already reported the failure, got %d extra errors: %v", tb.errCount(), tb.errors)
+	}
+}
+
+func TestGroupWorkerGoexitCancelsCtx(t *testing.T) {
+	tb := &recordingT{}
+	e := newEnv(tb, context.Background(), Spec{})
+	g := e.Group()
+	g.Go(func(context.Context) error {
+		tb.FailNow()
+		return nil
+	})
+	g.Go(func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	select {
+	case <-e.Ctx.Done():
+	case <-time.After(5 * time.Second): //nolint:forbidigo // deadline for a hang
+		t.Fatal("a Goexit in a Group worker must cancel env.Ctx")
+	}
+	g.Wait()
+	e.wait(context.Background())
+	if tb.errCount() != 0 {
+		t.Fatalf("FailNow already reported the failure, got %d extra errors: %v", tb.errCount(), tb.errors)
+	}
+}
+
+func TestGroupWaitJoinsEveryWorker(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	var finished atomic.Int64
+
+	g := e.Group()
+	for range 5 {
+		g.Go(func(context.Context) error { finished.Add(1); return nil })
+	}
+	g.Wait()
+
+	if got := finished.Load(); got != 5 {
+		t.Fatalf("Wait must join every worker, got %d of 5", got)
+	}
+	if tb.errCount() != 0 {
+		t.Fatalf("a clean group must not record errors, got %d: %v", tb.errCount(), tb.errors)
+	}
+}
+
+func TestGroupWaitReportsFirstErrorAndCancelsSiblings(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+
+	g := e.Group()
+	released := make(chan struct{})
+	g.Go(func(ctx context.Context) error {
+		<-ctx.Done() // only the sibling's failure can release this
+		close(released)
+		return ctx.Err()
+	})
+	g.Go(func(context.Context) error { return errors.New("worker failed") })
+
+	runIsolated(g.Wait)
+
+	select {
+	case <-released:
+	default:
+		t.Fatal("sibling did not observe group cancellation")
+	}
+	if tb.errCount() != 1 {
+		t.Fatalf("a worker error must record exactly 1 error, got %d: %v", tb.errCount(), tb.errors)
+	}
+	if !strings.Contains(tb.errors[0], "worker failed") {
+		t.Fatalf("report must name the worker error, got %q", tb.errors[0])
+	}
+}
+
+func TestGroupWaitReportsPanicAsError(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+
+	g := e.Group()
+	g.Go(func(context.Context) error { panic("boom") })
+	runIsolated(g.Wait)
+
+	if tb.errCount() != 1 {
+		t.Fatalf("a panicking worker must report exactly 1 error, got %d: %v", tb.errCount(), tb.errors)
+	}
+	if !strings.Contains(tb.errors[0], "boom") {
+		t.Fatalf("report must carry the panic value, got %q", tb.errors[0])
+	}
+}
+
+func TestGroupWaitSuppressesCtxErrorsAtShutdown(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e := &Env{t: tb, Ctx: ctx}
+
+	g := e.Group()
+	g.Go(func(context.Context) error { return context.Canceled })
+	runIsolated(g.Wait)
+
+	if tb.errCount() != 0 {
+		t.Fatalf("ctx errors during shutdown must be suppressed, got %d: %v", tb.errCount(), tb.errors)
+	}
+}
+
+func TestGroupWaitAbortsOnCtxCancelWithStuckWorker(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &Env{t: tb, Ctx: ctx}
+
+	g := e.Group()
+	release := make(chan struct{})
+	defer close(release)
+	g.Go(func(context.Context) error { <-release; return nil }) // ignores its ctx
+	cancel()
+
+	saved := envWaitTimeout
+	envWaitTimeout = 20 * time.Millisecond
+	defer func() { envWaitTimeout = saved }()
+
+	runIsolated(g.Wait) // must not block on errgroup alone
+
+	if tb.errCount() != 1 {
+		t.Fatalf("aborted wait must report exactly 1 error, got %d: %v", tb.errCount(), tb.errors)
+	}
+	if !strings.Contains(tb.errors[0], "ignored ctx") {
+		t.Fatalf("report must name the stuck workers, got %q", tb.errors[0])
+	}
+}
+
+// TestGroupWaitAbortKeepsCapturedError guards the one path where an error could
+// vanish: the join never completes, so Wait must fall back on what the group
+// already recorded.
+func TestGroupWaitAbortKeepsCapturedError(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &Env{t: tb, Ctx: ctx}
+
+	g := e.Group()
+	failed := make(chan struct{})
+	g.Go(func(context.Context) error { defer close(failed); return errors.New("send failed") })
+	<-failed
+	release := make(chan struct{})
+	defer close(release)
+	g.Go(func(context.Context) error { <-release; return nil }) // ignores its ctx
+	cancel()
+
+	saved := envWaitTimeout
+	envWaitTimeout = 20 * time.Millisecond
+	defer func() { envWaitTimeout = saved }()
+
+	runIsolated(g.Wait)
+
+	if tb.errCount() != 2 {
+		t.Fatalf("want the stuck-worker report and the captured error, got %d: %v", tb.errCount(), tb.errors)
+	}
+	if !strings.Contains(strings.Join(tb.errors, "\n"), "send failed") {
+		t.Fatalf("captured worker error must survive the abort, got %v", tb.errors)
+	}
+}
+
+// TestGroupErrorRecordedAfterWaitAbortsSurfacesAtTeardown covers the gap between
+// "Wait was called" and "Wait reported": the abort names the stuck worker while
+// firstErr is still nil, and the worker's error only lands afterwards.
+func TestGroupErrorRecordedAfterWaitAbortsSurfacesAtTeardown(t *testing.T) {
+	tb := &recordingT{}
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &Env{t: tb, Ctx: ctx}
+
+	g := e.Group()
+	release := make(chan struct{})
+	g.Go(func(context.Context) error { <-release; return errors.New("late failure") })
+	cancel()
+
+	saved := envWaitTimeout
+	envWaitTimeout = 20 * time.Millisecond
+	defer func() { envWaitTimeout = saved }()
+
+	runIsolated(g.Wait) // aborts on the stuck worker, nothing captured yet
+	close(release)      // record() lands before goWG.Done, so teardown sees it
+	envWaitTimeout = saved
+	e.wait(context.Background())
+
+	joined := strings.Join(tb.errors, "\n")
+	if tb.errCount() != 2 {
+		t.Fatalf("want the stuck-worker report and the late error, got %d: %v", tb.errCount(), tb.errors)
+	}
+	if !strings.Contains(joined, "late failure") || !strings.Contains(joined, "recorded after Wait returned") {
+		t.Fatalf("teardown must name the late error and why it was missed, got %v", tb.errors)
+	}
+}
+
+func TestGroupAfterTeardownIsDropped(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	e.wait(context.Background()) // env is now dead
+
+	reached := false
+	runIsolated(func() {
+		e.Group() // must Goexit rather than register or touch goWG
+		reached = true
+	})
+
+	if reached {
+		t.Error("env.Group after teardown must not return to its caller")
+	}
+	if tb.errCount() != 0 {
+		t.Errorf("dropping a post-teardown group must not report, got %v", tb.errors)
+	}
+}
+
+func TestUnwaitedGroupErrorSurfacesAtTeardown(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+
+	g := e.Group()
+	g.Go(func(context.Context) error { return errors.New("swallowed") })
+	e.wait(context.Background()) // scenario forgot g.Wait()
+
+	if tb.errCount() != 1 {
+		t.Fatalf("teardown must surface an unwaited group's error, got %d: %v", tb.errCount(), tb.errors)
+	}
+	if !strings.Contains(tb.errors[0], "swallowed") || !strings.Contains(tb.errors[0], "Wait was never called") {
+		t.Fatalf("report must name the error and the missing Wait, got %q", tb.errors[0])
+	}
+}
+
+// TestTeardownReportsLeakedGroupWorker proves group workers are counted by goWG,
+// so the existing leak reporting covers them.
+func TestTeardownReportsLeakedGroupWorker(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+
+	g := e.Group()
+	release := make(chan struct{})
+	defer close(release)
+	g.Go(func(context.Context) error { <-release; return nil })
+
+	saved := envWaitTimeout
+	envWaitTimeout = 20 * time.Millisecond
+	defer func() { envWaitTimeout = saved }()
+
+	e.wait(context.Background())
+
+	if tb.errCount() != 1 {
+		t.Fatalf("a leaked group worker must report exactly 1 error, got %d: %v", tb.errCount(), tb.errors)
+	}
+	if !strings.Contains(tb.errors[0], "still running") {
+		t.Fatalf("report must name the in-flight goroutine, got %q", tb.errors[0])
+	}
+}
+
+func TestGroupGoAfterWaitPanics(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+
+	g := e.Group()
+	g.Go(func(context.Context) error { return nil })
+	g.Wait()
+
+	mustPanic(t, "called after Wait", func() {
+		g.Go(func(context.Context) error { return nil })
+	})
 }
 
 func TestEnvGoRecoversAndReportsPanic(t *testing.T) {
@@ -150,11 +489,35 @@ func TestEnvGoSuppressesCtxErrorsOnlyAtShutdown(t *testing.T) {
 
 func TestEnvGoReportsRealError(t *testing.T) {
 	tb := &recordingT{}
-	e := &Env{t: tb}
+	e := newEnv(tb, context.Background(), Spec{})
 	e.Go(func() error { return errors.New("real failure") })
 	e.wait(context.Background())
 	if tb.errCount() != 1 {
 		t.Fatalf("real env.Go error should report exactly 1 error, got %d", tb.errCount())
+	}
+	if !errors.Is(e.Ctx.Err(), context.Canceled) {
+		t.Fatalf("real env.Go error must cancel env.Ctx, got %v", e.Ctx.Err())
+	}
+}
+
+func TestAssertionFailureCancelsCtx(t *testing.T) {
+	tb := &recordingT{}
+	e := newEnv(tb, context.Background(), Spec{})
+	e.Require(nil)
+	if e.Ctx.Err() != nil {
+		t.Fatalf("passing assertion must not cancel env.Ctx, got %v", e.Ctx.Err())
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.Require(errors.New("boom"))
+	}()
+	<-done
+	if !errors.Is(e.Ctx.Err(), context.Canceled) {
+		t.Fatalf("failed assertion must cancel env.Ctx, got %v", e.Ctx.Err())
+	}
+	if tb.errCount() != 1 {
+		t.Fatalf("want 1 recorded error, got %d", tb.errCount())
 	}
 }
 
@@ -233,8 +596,8 @@ func TestFollowerHelperOnSingleNodeEnvFails(t *testing.T) {
 	if tb.errCount() != 1 {
 		t.Fatalf("follower helper on a single-node env must record exactly 1 error, got %d", tb.errCount())
 	}
-	if !strings.Contains(tb.errors[0], "systest.WithMultiNode()") {
-		t.Fatalf("failure must point at WithMultiNode, got %q", tb.errors[0])
+	if !strings.Contains(tb.errors[0], "systest.WithFollower()") {
+		t.Fatalf("failure must point at WithFollower, got %q", tb.errors[0])
 	}
 }
 
@@ -251,6 +614,53 @@ func TestL1HelperOnL2OnlyEnvFails(t *testing.T) {
 	<-done
 	if tb.errCount() != 1 {
 		t.Fatalf("L1 helper on an L2-only env must record exactly 1 error, got %d", tb.errCount())
+	}
+	if !strings.Contains(tb.errors[0], "systest.WithL1()") {
+		t.Fatalf("failure must point at WithL1, got %q", tb.errors[0])
+	}
+}
+
+func TestL1HTTPEndpointWithoutOptionFails(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, L1: &L1Handle{}}
+	e.L1.e = e
+	runIsolated(func() { e.L1.HTTPEndpoint() })
+	if tb.errCount() != 1 {
+		t.Fatalf("HTTPEndpoint without OverHTTP must record exactly 1 error, got %d", tb.errCount())
+	}
+	if !strings.Contains(tb.errors[0], "systest.WithL1(systest.OverHTTP())") {
+		t.Fatalf("failure must point at OverHTTP, got %q", tb.errors[0])
+	}
+}
+
+// TestWaitForL1StateSatisfied asserts the wait returns before any parent-chain call.
+func TestWaitForL1StateSatisfied(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background(), L1: &L1Handle{}}
+	calls := 0
+	e.WaitForL1State("condition already true", func() bool {
+		calls++
+		return true
+	})
+	if tb.errCount() != 0 {
+		t.Fatalf("satisfied condition must not record errors, got %d", tb.errCount())
+	}
+	if calls != 1 {
+		t.Fatalf("satisfied condition must be evaluated once, got %d", calls)
+	}
+}
+
+func TestWaitForL1StateOnL2OnlyEnvFails(t *testing.T) {
+	tb := &recordingT{}
+	e := &Env{t: tb, Ctx: context.Background()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.WaitForL1State("never reached", func() bool { return true })
+	}()
+	<-done
+	if tb.errCount() != 1 {
+		t.Fatalf("L1 wait on an L2-only env must record exactly 1 error, got %d", tb.errCount())
 	}
 	if !strings.Contains(tb.errors[0], "systest.WithL1()") {
 		t.Fatalf("failure must point at WithL1, got %q", tb.errors[0])

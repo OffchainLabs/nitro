@@ -166,6 +166,40 @@ func (m *ArbitratorMachine) SetGlobalState(globalState validator.GoGlobalState) 
 	return nil
 }
 
+// SetTargetParentChainBlockHash sets the target parent-chain block hash served to the replay
+// machine. It does not change the machine hash.
+func (m *ArbitratorMachine) SetTargetParentChainBlockHash(hash common.Hash) error {
+	defer runtime.KeepAlive(m)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.frozen {
+		return errors.New("machine frozen")
+	}
+	hashBytes := [32]u8{}
+	for index, b := range hash {
+		hashBytes[index] = u8(b)
+	}
+	C.arbitrator_set_target_parent_chain_block_hash(m.ptr, &C.struct_Bytes32{hashBytes})
+	return nil
+}
+
+// SetMelConfigAddress sets the MEL config address served to the replay machine, left-padded
+// to 32 bytes. It does not change the machine hash.
+func (m *ArbitratorMachine) SetMelConfigAddress(address common.Address) error {
+	defer runtime.KeepAlive(m)
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.frozen {
+		return errors.New("machine frozen")
+	}
+	leaf := [32]u8{}
+	for index, b := range address {
+		leaf[32-len(address)+index] = u8(b)
+	}
+	C.arbitrator_set_mel_config_address(m.ptr, &C.struct_Bytes32{leaf})
+	return nil
+}
+
 func (m *ArbitratorMachine) GetGlobalState() validator.GoGlobalState {
 	defer runtime.KeepAlive(m)
 	m.mutex.Lock()

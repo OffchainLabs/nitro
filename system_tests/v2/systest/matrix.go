@@ -14,29 +14,35 @@ import (
 
 // Matrix expansion model
 //
-// A test can declare multiple axes (ArbOS version, state scheme, db engine).
+// A test can declare multiple axes (ArbOS version, state scheme, db engine, DA mode, validator).
 // The runner expands one scheduled test per cell in the cartesian product of
 // axis variants. Example: MatrixArbOS(30, 40) × MatrixStateScheme("hash") =
 // two scheduled tests (arbos30/hash, arbos40/hash).
 //
 // scheduleParams matrix axes can supply variants at runtime;
 // they override a declared axis on the same key unless the test pinned the
-// axis with WithArbOS / WithStateScheme / WithDBEngine.
+// axis with WithArbOS / WithStateScheme / WithDBEngine / WithValidatorKind. No param
+// supplies DA modes, and only params supply the execution client.
+// The validator axis applies only to a test that validates.
 
 // axis identifies one matrix dimension over which a test can be expanded.
-// Possible values: ArbOS version, state scheme, db engine. Used as the key
-// into builder.dims so pin/matrix conflict detection is a single map lookup.
+// Possible values: ArbOS version, state scheme, db engine, DA mode, validator, execution
+// client. Used as the key into builder.dims so pin/matrix conflict detection is a single
+// map lookup.
 type axis int
 
 const (
 	axisArbOS axis = iota
 	axisStateScheme
 	axisDBEngine
+	axisValidator
+	axisDA
+	axisExecClient
 )
 
 // axisOrder is the deterministic iteration order for matrix expansion —
 // guarantees stable subtest names across runs.
-var axisOrder = []axis{axisArbOS, axisStateScheme, axisDBEngine}
+var axisOrder = []axis{axisArbOS, axisStateScheme, axisDBEngine, axisDA, axisValidator, axisExecClient}
 
 // axisVariant is one value along an axis: a display name plus a mutator that
 // applies the value to a cloned builder during expansion.
@@ -78,6 +84,42 @@ func mkDBEngineAxis(es []DBEngine) []axisVariant {
 	return out
 }
 
+func mkDAAxis(ms []DAMode) []axisVariant {
+	var out []axisVariant
+	for _, m := range ms {
+		out = append(out, axisVariant{
+			name:  string(m),
+			apply: func(b *builder) { applyDA(b, m) },
+		})
+	}
+	return out
+}
+
+func mkValidatorAxis(ks []ValidatorKind) []axisVariant {
+	var out []axisVariant
+	for _, k := range ks {
+		out = append(out, axisVariant{
+			name:  string(k),
+			apply: func(b *builder) { b.validator = containers.Some(k) },
+		})
+	}
+	return out
+}
+
+func mkExecClientAxis(cs []execClient, rethPath string) []axisVariant {
+	var out []axisVariant
+	for _, c := range cs {
+		if c == execClientReth && rethPath == "" {
+			panic("systest: a reth run needs -systest.follower-exec")
+		}
+		out = append(out, axisVariant{
+			name:  string(c),
+			apply: func(b *builder) { b.useExecClient(c, rethPath) },
+		})
+	}
+	return out
+}
+
 func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 	dims := effectiveAxes(base, sp)
 
@@ -106,12 +148,17 @@ func expandMatrix(base *builder, sp scheduleParams) []scheduledTest {
 			parts = append(parts, v.name)
 		}
 		clone.mergeParams(sp)
+		checks := append(clone.harnessChecks(), clone.checks...)
+		reason, optedOut := clone.shouldSkip(sp)
 		out = append(out, scheduledTest{
 			Spec:       clone.freeze(strings.Join(parts, "/")),
 			Scenario:   base.scenario,
-			PostHooks:  clone.postHooks,
-			SkipReason: clone.shouldSkip(sp),
-			overrides:  overrides{Node: clone.nodeOverrides, Exec: clone.execOverrides, Stack: clone.stackOverrides, InitData: clone.initDataOverrides, ChainConfig: clone.chainConfigOverrides},
+			Setups:     clone.setups,
+			Checks:     checks,
+			SkipReason: reason,
+			OptedOut:   optedOut,
+			pkgPath:    base.pkgPath,
+			overrides:  overrides{NodeConfig: clone.nodeConfig, Sequencer: clone.sequencer, InitData: clone.initDataOverrides, ChainConfig: clone.chainConfigOverrides, RollupConfig: clone.rollupConfigOverrides, Followers: clone.followers, L3Followers: clone.l3Followers, L3RollupConfig: clone.l3RollupConfig, preBuilds: clone.preBuilds, coordinator: clone.coordinator},
 		})
 	}
 	return out
@@ -139,6 +186,16 @@ func effectiveAxes(base *builder, sp scheduleParams) [][]axisVariant {
 	}
 	if len(sp.MatrixDBs) > 0 && base.dbEngine.IsNone() {
 		replaceAxis(axisDBEngine, "db-engine", mkDBEngineAxis(sp.MatrixDBs))
+	}
+	if len(sp.MatrixValidators) > 0 && base.validator.IsNone() && base.usesValnode() {
+		replaceAxis(axisValidator, "validator", mkValidatorAxis(sp.MatrixValidators))
+	}
+	clients := sp.MatrixExecClients
+	if len(clients) == 0 && sp.FollowerExec != "" {
+		clients = []execClient{execClientReth}
+	}
+	if len(clients) > 0 {
+		merged[axisExecClient] = mkExecClientAxis(clients, sp.FollowerExec)
 	}
 	var out [][]axisVariant
 	for _, ax := range axisOrder {

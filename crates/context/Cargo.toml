@@ -1,0 +1,23 @@
+[package]
+name = "arb-context"
+authors = ["0xBloctopus", "Offchain Labs"]
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+alloy-primitives = { workspace = true, features = ["std"] }
+arb-primitives = { workspace = true }
+arb-storage = { workspace = true }
+arbos = { workspace = true }
+lru = { workspace = true }
+parking_lot = { workspace = true }
+revm = { workspace = true }
+
+[lints]
+workspace = true

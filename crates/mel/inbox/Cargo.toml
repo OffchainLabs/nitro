@@ -1,0 +1,27 @@
+[package]
+name = "arb-mel-inbox"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+name = "mel_inbox"
+
+[dependencies]
+arb-chain-state = { workspace = true }
+arb-inbox = { workspace = true }
+arbos-types = { workspace = true }
+mel-chain-storage = { workspace = true }
+
+alloy-primitives = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+mel-chain-storage = { workspace = true, features = ["test-utils"] }
+brotli = { workspace = true, features = ["cc_brotli"] }
+
+[lints]
+workspace = true

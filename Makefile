@@ -55,12 +55,43 @@ endif
 # runs lint through `make lint`; see .github/actions/lint-go). GOTOOLCHAIN
 # makes every go invocation under make use exactly this toolchain — the
 # `toolchain` directive in go.mod only upgrades older installs, never
-# downgrades newer ones. Bump these two and go.mod's toolchain together.
-export GOTOOLCHAIN := go1.25.12
-GOLANGCI_LINT_VERSION := v2.5.0
+# downgrades newer ones. go.mod's go line stands in for the toolchain line,
+# which cmd/go drops when the two are equal.
+# Docker's Rust stages copy the Makefile without go.mod.
+ifneq ($(wildcard go.mod),)
+go_toolchain := $(shell awk '/^go /{g="go"$$2} /^toolchain /{t=$$2} END{print (t ? t : g)}' go.mod)
+ifeq ($(go_toolchain),)
+$(error Cannot read the Go version from go.mod)
+endif
+export GOTOOLCHAIN := $(go_toolchain)
+endif
+GOLANGCI_LINT_VERSION := v2.15.0
 golangci_lint := target/bin/golangci-lint
-upstream_geth_version ?= glamsterdam-devnet-8
-upstream_geth_toolchain ?= auto
+# The external geth builds with the repo's Go, as on CI's runners, rather than
+# whatever Go is installed, unless geth's go.mod requires a newer one.
+upstream_geth_toolchain ?= $(go_toolchain)+auto
+# External L1 fork presets, read from l1-forks.json — also read by the
+# system-test harness and checked by CI, whose workflows name the presets they
+# run. The file is an ordered list; its first entry is the local default
+# preset. Each entry's geth pin is looked up by name in the
+# $(output_root)/bin/l1-%/geth pattern rule below. Amsterdam is the fork under
+# development and the preset CI runs; osaka stays for the parent-chain tests
+# that skip once the parent chain reaches Amsterdam.
+# Only the preset under test is built, following the variable the tests read.
+upstream_geth_fork ?= $(or $(NITRO_TEST_L1_FORK),$(shell jq -r '.[0].name' l1-forks.json))
+# Recursively expanded: output_root is defined further down.
+upstream_geth_binaries = $(output_root)/bin/l1-$(upstream_geth_fork)/geth
+
+# The contracts Docker stage has no jq. sed reads one checkout per line, so each "checkout"
+# key in solgen/generations.json must be on its own line.
+contract_checkouts := $(shell sed -n 's/.*"checkout": *"\([^"]*\)".*/\1/p' solgen/generations.json 2>/dev/null)
+checkout_key_count := $(shell grep -o '"checkout"' solgen/generations.json 2>/dev/null | wc -l)
+
+define check_contract_checkouts
+@test -n "$(strip $(contract_checkouts))" || { echo "no checkouts found in solgen/generations.json"; exit 1; }
+@test $(words $(contract_checkouts)) -eq $(strip $(checkout_key_count)) || { echo "solgen/generations.json must keep each \"checkout\" key on its own line"; exit 1; }
+@for dir in $(contract_checkouts); do test -d $$dir/src || { echo "$$dir is not checked out; run: git submodule update --init $$dir"; exit 1; }; done
+endef
 
 UNAME_S := $(shell uname -s)
 
@@ -87,7 +118,13 @@ color_reset = "\e[0;0m"
 done = "%bdone!%b\n" $(color_pink) $(color_reset)
 
 replay_wasm=$(output_latest)/replay.wasm
-unified_replay_wasm=$(output_latest)/unified_replay.wasm
+# nitro-reth's MEL replay: arb-replay built with `mel`.
+mel_replay_wasm=$(output_root)/machines/mel/replay.wasm
+# nitro-reth's replay in a machine directory of its own: jit takes the guest and the
+# library modules it links from one directory, so the libraries are linked in beside it.
+reth_replay_wasm=$(output_root)/machines/reth/replay.wasm
+reth_machine_libs=$(patsubst %, $(output_root)/machines/reth/%.wasm, forward wasi_stub host_io soft-float arbcompress arbcrypto user_host program_exec)
+reth_proof_machine=$(output_root)/machines/reth/machine.v2.wavm.br
 
 arb_brotli_files = $(wildcard crates/brotli/src/*.* crates/brotli/src/*/*.* crates/brotli/*.toml crates/brotli/*.rs) .make/cbrotli-lib .make/cbrotli-wasm
 
@@ -222,6 +259,10 @@ push: lint test-go .make/fmt
 	@printf "%bdone building %s%b\n" $(color_pink) $$(expr $$(echo $? | wc -w) - 1) $(color_reset)
 	@printf "%bready for push!%b\n" $(color_pink) $(color_reset)
 
+.PHONY: pr-rust ## Check formatting, then run clippy and the Rust tests.
+pr-rust: lint-rust test-rust
+	@printf $(done)
+
 ##@ Build
 
 .PHONY: all ## Build primary artifacts and generated proofs.
@@ -229,7 +270,7 @@ all: build build-replay-env test-gen-proofs
 	@touch .make/all
 
 .PHONY: build ## Build Nitro binaries.
-build: $(patsubst %,$(output_root)/bin/%, nitro deploy relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode)
+build: $(patsubst %,$(output_root)/bin/%, nitro relay daprovider anytrustserver autonomous-auctioneer bidder-client anytrusttool blobtool el-proxy mockexternalsigner seq-coordinator-invalidate nitro-val seq-coordinator-manager dbconv genesis-generator transaction-filterer filtering-report stylus-raw-deploycode transaction-feed-client)
 	@printf $(done)
 
 .PHONY: build-node-deps ## Build dependencies needed by Nitro node binaries.
@@ -238,17 +279,16 @@ build-node-deps: $(go_source) build-prover-header build-prover-lib build-jit .ma
 .PHONY: test-go-deps ## Build dependencies required by Go tests.
 test-go-deps: \
 	build-replay-env \
-	build-unified-replay-env \
+	$(mel_replay_wasm) \
 	build-validation-server \
+	$(upstream_geth_binaries) \
 	$(stylus_test_wasms) \
 	$(arbitrator_stylus_lib) \
 	$(arbitrator_generated_header) \
-	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const)
+	$(patsubst %,$(arbitrator_cases)/%.wasm, global-state read-inboxmsg-10 global-state-wrapper const errored parent-chain-inputs-wavmio)
 
-.PHONY: build-upstream-geth ## Install the configured upstream geth used to run external L1
-build-upstream-geth:
-	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath target/bin) \
-		go install github.com/ethereum/go-ethereum/cmd/geth@$(upstream_geth_version)
+.PHONY: build-upstream-geth ## Install the per-fork upstream geth binaries used to run external L1
+build-upstream-geth: $(upstream_geth_binaries)
 
 .PHONY: build-prover-header ## Build the prover generated header.
 build-prover-header: $(arbitrator_generated_header)
@@ -268,17 +308,21 @@ build-validation-server: $(validation_server)
 .PHONY: build-replay-env ## Build the replay environment.
 build-replay-env: $(prover_bin) $(arbitrator_jit) $(arbitrator_wasm_libs) $(replay_wasm) $(output_latest)/machine.v2.wavm.br
 
-.PHONY: build-unified-replay-env ## Build the unified replay environment.
-build-unified-replay-env: $(unified_replay_wasm) $(output_latest)/unified_machine.wavm.br
-
-.PHONY: build-unified-wasm-bin ## Build the unified replay WASM binary.
-build-unified-wasm-bin: $(unified_replay_wasm)
-
 .PHONY: build-wasm-libs ## Build arbitrator WASM libraries.
 build-wasm-libs: $(arbitrator_wasm_libs)
 
 .PHONY: build-wasm-bin ## Build the replay WASM binary.
 build-wasm-bin: $(replay_wasm)
+
+.PHONY: build-mel-machine ## Build nitro-reth's MEL replay wasm and its libraries.
+build-mel-machine: $(mel_replay_wasm) $(arbitrator_wasm_libs)
+
+.PHONY: build-reth-machine ## Build nitro-reth's replay wasm into a machine directory the arbitrator and jit run.
+build-reth-machine: $(reth_replay_wasm) $(reth_machine_libs) $(reth_proof_machine)
+
+.PHONY: download-published-machine ## Download the newest consensus machine the Dockerfile ships, for systest's WithPublishedMachine.
+download-published-machine:
+	./scripts/download-published-machine.sh
 
 .PHONY: build-solidity ## Build Solidity contracts.
 build-solidity: .make/solidity
@@ -297,6 +341,16 @@ fmt: format
 
 .PHONY: lint ## Run linters.
 lint: .make/lint
+	@printf $(done)
+
+.PHONY: fmt-rust ## Check Rust formatting.
+fmt-rust:
+	cargo +nightly fmt -- --check
+	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
+
+.PHONY: lint-rust ## Check formatting and run clippy on the whole workspace.
+lint-rust: fmt-rust
+	cargo clippy --workspace --all-targets -- -D warnings
 	@printf $(done)
 
 .PHONY: lint-fix ## Run linters and apply automatic fixes.
@@ -377,7 +431,7 @@ clean:
 	rm -f crates/wasm-libraries/forward/*.wat
 	rm -rf crates/stylus/tests/target/ crates/stylus/tests/*/*.wasm
 	rm -rf brotli/buildfiles
-	@rm -rf contracts/build contracts/cache solgen/go/
+	@rm -rf $(patsubst %,%/build,$(contract_checkouts)) $(patsubst %,%/cache,$(contract_checkouts)) solgen/go/
 	@rm -rf contracts-legacy/build contracts-legacy/cache
 	@rm -rf contracts-local/out contracts-local/forge-cache
 	@rm -f .make/*
@@ -416,11 +470,19 @@ check-license-headers:
 
 # regular build rules
 
+# One pinned upstream geth per fork preset, installed into its own directory so
+# system_tests can pick the binary matching the fork under test. Rebuilt only
+# when a pin moves in l1-forks.json, so this can sit in test-go-deps without
+# re-running `go install` on every test invocation.
+$(output_root)/bin/l1-%/geth: $(DEP_PREDICATE) l1-forks.json
+	pin=$$(jq -re --arg name '$*' 'first(.[] | select(.name == $$name)) | .gethPin' l1-forks.json) \
+		|| { echo "l1-forks.json has no entry named '$*' with a gethPin" >&2; exit 1; }; \
+	mkdir -p $(dir $@) && \
+	GOTOOLCHAIN=$(upstream_geth_toolchain) GOBIN=$(abspath $(dir $@)) \
+		go install github.com/ethereum/go-ethereum/cmd/geth@$$pin
+
 $(output_root)/bin/nitro: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/nitro"
-
-$(output_root)/bin/deploy: $(DEP_PREDICATE) build-node-deps
-	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/deploy"
 
 $(output_root)/bin/relay: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/relay"
@@ -445,6 +507,9 @@ $(output_root)/bin/anytrusttool: $(DEP_PREDICATE) build-node-deps
 
 $(output_root)/bin/blobtool: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/blobtool"
+
+$(output_root)/bin/transaction-feed-client: $(DEP_PREDICATE) build-node-deps
+	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/transaction-feed-client"
 
 $(output_root)/bin/genesis-generator: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/genesis-generator"
@@ -474,15 +539,40 @@ $(output_root)/bin/stylus-raw-deploycode: $(DEP_PREDICATE) build-node-deps
 	go build $(GOLANG_PARAMS) -o $@ "$(CURDIR)/cmd/stylus-raw-deploycode"
 
 # recompile wasm, but don't change timestamp unless files differ
-$(replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
+# The rule always runs, because $(go_source) misses many of replay's Go sources, go-ethereum's among them.
+$(replay_wasm): $(DEP_PREDICATE) FORCE .make/solgen
 	mkdir -p `dirname $(replay_wasm)`
-	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/replay/...
-	./scripts/remove_reference_types.sh $@
+	GOOS=wasip1 GOARCH=wasm go build -o $@.new ./cmd/replay/...
+	./scripts/remove_reference_types.sh $@.new
+	rm $@.new.wat
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 
-$(unified_replay_wasm): $(DEP_PREDICATE) $(go_source) .make/solgen
-	mkdir -p `dirname $(unified_replay_wasm)`
-	GOOS=wasip1 GOARCH=wasm go build -o $@ ./cmd/unified-replay/...
-	./scripts/remove_reference_types.sh $@
+FORCE:
+
+# The rule always runs, because Cargo tracks arb-replay's dependencies and a hand-written list would miss some.
+$(mel_replay_wasm): $(DEP_PREDICATE) FORCE
+	mkdir -p `dirname $@`
+	cargo build -p arb-replay --release --target wasm32-wasip1 --features mel
+	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@.new
+	./scripts/remove_reference_types.sh $@.new
+	rm $@.new.wat
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+
+$(reth_replay_wasm): $(DEP_PREDICATE) FORCE
+	mkdir -p `dirname $@`
+	cargo build -p arb-replay --release --target wasm32-wasip1
+	cargo run -q -p arb-replay-abi -- $(wasm32_wasi)/arb-replay.wasm $@.new
+	./scripts/remove_reference_types.sh $@.new
+	rm -f $@.new.wat
+	cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+
+$(output_root)/machines/reth/%.wasm: $(output_latest)/%.wasm
+	mkdir -p `dirname $@`
+	ln -sf ../latest/$(notdir $@) $@
+
+$(reth_proof_machine): $(DEP_PREDICATE) $(prover_bin) $(reth_replay_wasm) $(reth_machine_libs)
+	$(prover_bin) $(reth_replay_wasm) --generate-binaries $(dir $@) \
+	$(patsubst %,-l %, $(reth_machine_libs))
 
 $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
 	mkdir -p `dirname $(prover_bin)`
@@ -491,17 +581,17 @@ $(prover_bin): $(DEP_PREDICATE) $(rust_prover_files)
 
 $(arbitrator_stylus_lib): $(DEP_PREDICATE) $(stylus_files)
 	mkdir -p `dirname $(arbitrator_stylus_lib)`
-	cargo build --profile $(CARGO_PROFILE) --lib -p stylus ${CARGOFLAGS}
+	cargo build --profile $(CARGO_PROFILE) --lib -p arb-stylus-native ${CARGOFLAGS}
 	install target/$(CARGO_PROFILE)/libstylus.a $@
 
 $(arbitrator_jit): $(DEP_PREDICATE) $(jit_files)
 	mkdir -p `dirname $(arbitrator_jit)`
-	cargo build --profile $(CARGO_PROFILE) -p jit ${CARGOFLAGS}
+	cargo build --profile $(CARGO_PROFILE) -p arb-jit ${CARGOFLAGS}
 	install target/$(CARGO_PROFILE)/jit $@
 
 $(validation_server): $(DEP_PREDICATE) $(validator_files)
 	mkdir -p `dirname $(validation_server)`
-	cargo build --profile $(CARGO_PROFILE) -p validator ${CARGOFLAGS}
+	cargo build --profile $(CARGO_PROFILE) -p arb-validator ${CARGOFLAGS}
 	install target/$(CARGO_PROFILE)/validator $@
 
 $(arbitrator_cases)/rust/$(wasm32_wasi)/%.wasm: $(arbitrator_cases)/rust/src/bin/%.rs $(arbitrator_cases)/rust/src/lib.rs $(arbitrator_cases)/rust/.cargo/config.toml
@@ -514,11 +604,11 @@ $(arbitrator_cases)/go/testcase.wasm: $(arbitrator_cases)/go/*.go .make/solgen
 $(arbitrator_generated_header): $(DEP_PREDICATE) $(stylus_files)
 	@echo creating ${PWD}/$(arbitrator_generated_header)
 	mkdir -p `dirname $(arbitrator_generated_header)`
-	cd crates/stylus && cbindgen --config cbindgen.toml --crate stylus --output ../../$(arbitrator_generated_header)
+	cd crates/stylus && cbindgen --config cbindgen.toml --crate arb-stylus-native --output ../../$(arbitrator_generated_header)
 	@touch -c $@ # cargo might decide to not rebuild the header
 
 $(output_latest)/wasi_stub.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,wasi-stub)
-	cargo build --release --target wasm32-unknown-unknown --config $(wasm_lib_cargo) --package wasi-stub
+	cargo build --release --target wasm32-unknown-unknown --config $(wasm_lib_cargo) --package arb-wasi-stub
 	install $(wasm32_unknown)/wasi_stub.wasm $@
 	./scripts/remove_reference_types.sh $@
 
@@ -561,49 +651,45 @@ $(output_latest)/soft-float.wasm: $(DEP_PREDICATE) \
 		--export wavm__f64_promote_f32
 
 $(output_latest)/host_io.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,host-io) $(wasm_lib_go_abi)
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package host-io
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-host-io
 	install $(wasm32_wasi)/host_io.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/user_host.wasm: $(DEP_PREDICATE) $(wasm_lib_user_host) $(rust_prover_files) $(output_latest)/forward_stub.wasm .make/machines
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package user-host
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-user-host
 	install $(wasm32_wasi)/user_host.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/program_exec.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,program-exec) $(rust_prover_files) .make/machines
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package program-exec
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-program-exec
 	install $(wasm32_wasi)/program_exec.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/user_test.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,user-test) $(rust_prover_files) .make/machines
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package user-test
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-user-test
 	install $(wasm32_wasi)/user_test.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/arbcompress.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps,brotli) $(wasm_lib_go_abi)
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arbcompress
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-compress
 	install $(wasm32_wasi)/arbcompress.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/arbcrypto.wasm: $(DEP_PREDICATE) $(call wasm_lib_deps) $(wasm_lib_go_abi)
-	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arbcrypto
+	cargo build --release --target wasm32-wasip1 --config $(wasm_lib_cargo) --package arb-crypto-wasm
 	install $(wasm32_wasi)/arbcrypto.wasm $@
 	./scripts/remove_reference_types.sh $@
 
 $(output_latest)/forward.wasm: $(DEP_PREDICATE) $(wasm_lib_forward) .make/machines
-	cargo run --release --package forward -- --path $(forward_dir)/forward.wat
+	cargo run --release --package arb-forward -- --path $(forward_dir)/forward.wat
 	wat2wasm $(wasm_lib)/forward/forward.wat -o $@
 
 $(output_latest)/forward_stub.wasm: $(DEP_PREDICATE) $(wasm_lib_forward) .make/machines
-	cargo run --release --package forward -- --path $(forward_dir)/forward_stub.wat --stub
+	cargo run --release --package arb-forward -- --path $(forward_dir)/forward_stub.wat --stub
 	wat2wasm $(wasm_lib)/forward/forward_stub.wat -o $@
 
 $(output_latest)/machine.v2.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator_wasm_libs) $(replay_wasm)
 	$(prover_bin) $(replay_wasm) --generate-binaries $(output_latest) \
-	$(patsubst %,-l $(output_latest)/%.wasm, forward soft-float wasi_stub host_io user_host arbcompress arbcrypto program_exec)
-
-$(output_latest)/unified_machine.wavm.br: $(DEP_PREDICATE) $(prover_bin) $(arbitrator_wasm_libs) $(unified_replay_wasm)
-	$(prover_bin) $(unified_replay_wasm) --generate-binaries $(output_latest) --until-hostio-bin-filename="unified-until-host-io-state.bin" --brotli-wavm-machine-filename="unified_machine.wavm.br" --module-root-filename="unified-module-root.txt" \
 	$(patsubst %,-l $(output_latest)/%.wasm, forward soft-float wasi_stub host_io user_host arbcompress arbcrypto program_exec)
 
 $(arbitrator_cases)/%.wasm: $(arbitrator_cases)/%.wat
@@ -704,6 +790,11 @@ contracts/test/prover/proofs/read-inboxmsg-10.json:
 contracts/test/prover/proofs/global-state.json:
 	echo "[]" > $@
 
+# TODO(NIT-5831): generate real proofs once the OSP serves 0x8033. The case
+# needs wasi_stub and host_io linked, like the rust-%.json rule above.
+contracts/test/prover/proofs/parent-chain-inputs-wavmio.json:
+	echo "[]" > $@
+
 contracts/test/prover/proofs/forward-test.json: $(arbitrator_cases)/forward-test.wasm $(arbitrator_tests_forward_deps) $(prover_bin)
 	$(prover_bin) $< -o $@ --allow-hostapi $(patsubst %,-l %, $(arbitrator_tests_forward_deps))
 
@@ -735,8 +826,7 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 
 .make/fmt: $(DEP_PREDICATE) build-node-deps .make/yarndeps .make/golangci-lint-$(GOLANGCI_LINT_VERSION) $(ORDER_ONLY_PREDICATE) .make
 	$(golangci_lint) fmt
-	cargo +nightly fmt -- --check
-	cargo +nightly fmt --manifest-path crates/wasm-testsuite/Cargo.toml -- --check
+	$(MAKE) fmt-rust
 	forge fmt --root contracts-local
 	@touch $@
 
@@ -745,26 +835,28 @@ contracts/test/prover/proofs/%.json: $(arbitrator_cases)/%.wasm $(prover_bin)
 	@touch $@
 
 .make/test-rust: $(DEP_PREDICATE) wasm-ci-build $(ORDER_ONLY_PREDICATE) .make
-	cargo test --release
+	cargo test --workspace --release
 	@touch $@
 
-.make/solgen: $(DEP_PREDICATE) solgen/gen.go .make/solidity $(ORDER_ONLY_PREDICATE) .make
-	mkdir -p solgen/go/
+# Stale packages must not survive a regenerate.
+.make/solgen: $(DEP_PREDICATE) solgen/gen.go solgen/generations.json .make/solidity $(ORDER_ONLY_PREDICATE) .make
+	rm -rf solgen/go/
 	go run solgen/gen.go
 	@touch $@
 
-.make/solidity: $(DEP_PREDICATE) safe-smart-account/contracts/*/*.sol safe-smart-account/contracts/*.sol contracts/src/*/*.sol contracts-legacy/src/*/*.sol contracts-local/src/*/*.sol .make/yarndeps $(ORDER_ONLY_PREDICATE) .make
+.make/solidity: $(DEP_PREDICATE) safe-smart-account/contracts/*/*.sol safe-smart-account/contracts/*.sol $(wildcard $(patsubst %,%/src/*/*.sol,$(contract_checkouts)) $(patsubst %,%/src/*/*/*.sol,$(contract_checkouts))) contracts-legacy/src/*/*.sol contracts-local/src/*/*.sol .make/yarndeps $(ORDER_ONLY_PREDICATE) .make
+	$(check_contract_checkouts)
 	npm --prefix safe-smart-account run build
-	yarn --cwd contracts build
-	yarn --cwd contracts build:forge:yul
+	for dir in $(contract_checkouts); do yarn --cwd $$dir build && yarn --cwd $$dir build:forge:yul || exit 1; done
 	yarn --cwd contracts-legacy build
 	yarn --cwd contracts-legacy build:forge:yul
 	+make -C contracts-local build
 	@touch $@
 
-.make/yarndeps: $(DEP_PREDICATE) */package.json */yarn.lock $(ORDER_ONLY_PREDICATE) .make
-	npm --prefix safe-smart-account ci
-	yarn --cwd contracts install
+.make/yarndeps: $(DEP_PREDICATE) */package.json */yarn.lock solgen/generations.json $(ORDER_ONLY_PREDICATE) .make
+	$(check_contract_checkouts)
+	./scripts/npm-ci-bounded.sh --prefix safe-smart-account
+	for dir in $(contract_checkouts); do yarn --cwd $$dir install || exit 1; done
 	yarn --cwd contracts-legacy install
 	+make -C contracts-local install
 	@touch $@

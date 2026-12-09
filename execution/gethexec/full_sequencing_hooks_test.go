@@ -13,16 +13,35 @@ import (
 
 	"github.com/ethereum/go-ethereum/core/types"
 
+	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/transactionfeed"
 )
 
-// recordingBroadcaster records the feed messages broadcast through TxAccepted.
 type recordingBroadcaster struct {
-	msgs []*transactionfeed.TransactionFeedMessage
+	msgs         []*transactionfeed.TransactionFeedMessage
+	pgaRoundEnds []*transactionfeed.PGARoundEndMessage
 }
 
 func (r *recordingBroadcaster) BroadcastTransaction(msg *transactionfeed.TransactionFeedMessage) {
 	r.msgs = append(r.msgs, msg)
+}
+
+func (r *recordingBroadcaster) BroadcastPGARoundEnd(msg *transactionfeed.PGARoundEndMessage) {
+	r.pgaRoundEnds = append(r.pgaRoundEnds, msg)
+}
+
+func (r *recordingBroadcaster) requirePGARoundEnds(t *testing.T, blockNumber uint64, pgaRounds ...uint64) {
+	t.Helper()
+	if len(r.pgaRoundEnds) != len(pgaRounds) {
+		t.Fatalf("broadcast %d PGARoundEnds, want %d", len(r.pgaRoundEnds), len(pgaRounds))
+	}
+	for i, wantRound := range pgaRounds {
+		msg := r.pgaRoundEnds[i]
+		if msg.PGARound != wantRound || msg.BlockNumber != blockNumber {
+			t.Errorf("PGARoundEnd %d = (round %d, block %d), want (round %d, block %d)",
+				i, msg.PGARound, msg.BlockNumber, wantRound, blockNumber)
+		}
+	}
 }
 
 // TestFullSequencingHooksTxAcceptedReportsPGARound covers the feed's round attribution
@@ -33,7 +52,7 @@ func TestFullSequencingHooksTxAcceptedReportsPGARound(t *testing.T) {
 			makePGAQueueItem(t, 1, 0),
 		}
 		orderer := newTestPGATxOrderer(newStubOrdererSequencer(items...))
-		if !orderer.StartBlock(nil) {
+		if !orderer.StartBlock() {
 			t.Fatal("StartBlock = false, want true")
 		}
 		feed := &recordingBroadcaster{}
@@ -44,7 +63,7 @@ func TestFullSequencingHooksTxAcceptedReportsPGARound(t *testing.T) {
 
 		pull := func() *types.Transaction {
 			t.Helper()
-			tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
+			tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64)
 			if err != nil || tx == nil {
 				t.Fatalf("NextTxToSequence = (%v, %v), want a tx", tx, err)
 			}
@@ -52,13 +71,13 @@ func TestFullSequencingHooksTxAcceptedReportsPGARound(t *testing.T) {
 		}
 
 		tx := pull()
-		hooks.TxSucceeded()
+		hooks.TxSucceeded(arbos.TxExecution{Receipt: receipt})
 		hooks.TxAccepted(header, tx, receipt)
 
 		// Round 1 expires: the leftover is pulled and accepted in round 2.
 		time.Sleep(testPGARoundLength + time.Millisecond)
 		tx = pull()
-		hooks.TxSucceeded()
+		hooks.TxSucceeded(arbos.TxExecution{Receipt: receipt})
 		hooks.TxAccepted(header, tx, receipt)
 
 		if len(feed.msgs) != 2 {
@@ -82,11 +101,11 @@ func TestFullSequencingHooksTxAcceptedNonPGARoundIsZero(t *testing.T) {
 	header := &types.Header{Number: big.NewInt(testBlockNumber), BaseFee: big.NewInt(testBaseFee)}
 	receipt := &types.Receipt{Status: types.ReceiptStatusSuccessful, EffectiveGasPrice: big.NewInt(testBaseFee)}
 
-	tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
+	tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64)
 	if err != nil || tx == nil {
 		t.Fatalf("NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{Receipt: receipt})
 	hooks.TxAccepted(header, tx, receipt)
 
 	if len(feed.msgs) != 1 {
@@ -115,15 +134,15 @@ func TestFullSequencingHooksNotifyFetcherOnSuccessOnly(t *testing.T) {
 	fetcher := &spyTxFetcher{fixedTxFetcher: fixedTxFetcher{items: []txQueueItem{item0, item1}}}
 	hooks := MakeSequencingHooks(fetcher, math.MaxInt, nil, nil)
 
-	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
+	if tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64); err != nil || tx == nil {
 		t.Fatalf("first NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{})
 	if len(fetcher.inclusions) != 1 || fetcher.inclusions[0].tx.Nonce() != 0 {
 		t.Fatalf("inclusions after TxSucceeded = %v, want just the nonce-0 tx", queueItemNonces(fetcher.inclusions))
 	}
 
-	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
+	if tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64); err != nil || tx == nil {
 		t.Fatalf("second NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
 	hooks.TxFailed(errors.New("intrinsic gas too low"))
@@ -143,7 +162,7 @@ func TestFullSequencingHooksTxResultLifecycle(t *testing.T) {
 
 	pull := func() {
 		t.Helper()
-		tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
+		tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64)
 		if err != nil || tx == nil {
 			t.Fatalf("NextTxToSequence = (%v, %v), want a tx", tx, err)
 		}
@@ -151,7 +170,7 @@ func TestFullSequencingHooksTxResultLifecycle(t *testing.T) {
 
 	failure := errors.New("intrinsic gas too low")
 	pull()
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{})
 	pull()
 	hooks.TxFailed(failure)
 	pull() // never finalized
@@ -180,18 +199,18 @@ func TestFullSequencingHooksLateFailureOverridesSuccess(t *testing.T) {
 	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil)
 
 	rollback := errors.New("group rolled back")
-	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
+	if tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64); err != nil || tx == nil {
 		t.Fatalf("first NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{})
 	hooks.TxFailed(rollback)
 
 	failure := errors.New("intrinsic gas too low")
-	if tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64); err != nil || tx == nil {
+	if tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64); err != nil || tx == nil {
 		t.Fatalf("second NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
 	hooks.TxFailed(failure)
-	hooks.TxSucceeded()
+	hooks.TxSucceeded(arbos.TxExecution{})
 
 	results := hooks.SequencedTxes()
 	if len(results) != 2 {
@@ -214,14 +233,14 @@ func TestFullSequencingHooksFailedTxDoesNotConsumeBudget(t *testing.T) {
 	fits.txSize = 20
 	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{failed, fits}}, 25, nil, nil)
 
-	tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
+	tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64)
 	if err != nil || tx.Nonce() != 0 {
 		t.Fatalf("first NextTxToSequence = (%v, %v), want nonce 0", tx, err)
 	}
 	hooks.TxFailed(errors.New("intrinsic gas too low"))
 
 	// The failed tx's 20 bytes must not count against the 25-byte budget.
-	tx, _, err = hooks.NextTxToSequence(nil, math.MaxUint64)
+	tx, _, err = hooks.NextTxToSequence(nil, nil, math.MaxUint64)
 	if err != nil || tx == nil || tx.Nonce() != 1 {
 		t.Fatalf("second NextTxToSequence = (%v, %v), want nonce 1", tx, err)
 	}
@@ -234,12 +253,12 @@ func TestFullSequencingHooksFailsOnUnreportedResult(t *testing.T) {
 	item1, _ := makeTestQueueItem(t, 1, testBaseFee)
 	hooks := MakeSequencingHooks(&fixedTxFetcher{items: []txQueueItem{item0, item1}}, math.MaxInt, nil, nil)
 
-	tx, _, err := hooks.NextTxToSequence(nil, math.MaxUint64)
+	tx, _, err := hooks.NextTxToSequence(nil, nil, math.MaxUint64)
 	if err != nil || tx == nil {
 		t.Fatalf("first NextTxToSequence = (%v, %v), want a tx", tx, err)
 	}
 	// The pulled tx's result is never reported.
-	tx, _, err = hooks.NextTxToSequence(nil, math.MaxUint64)
+	tx, _, err = hooks.NextTxToSequence(nil, nil, math.MaxUint64)
 	if err == nil {
 		t.Fatalf("second NextTxToSequence = (%v, nil), want an error", tx)
 	}

@@ -14,34 +14,115 @@ permissions:
 jobs:
   # Only run on schedule
   tests-scheduled:
+    name: tests-scheduled (l1-fork=${{ matrix.l1-fork }})
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     strategy:
       fail-fast: false
       matrix:
-        test-mode: [legacychallenge, long, challenge-A, challenge-B, l3challenge, execution-spec-tests, pebble-a, pebble-b]
+        l1-fork: [amsterdam]
+    uses: ./.github/workflows/_nightly-go-test-suite.yml
+    secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
+
+  # The spec suite runs against a dockerized nitro-devnode (`--dev`, no L1
+  # listener) and never starts the external L1, so it sits outside the fork
+  # matrix and runs once. The leaf still requires an l1-fork; it is inert for
+  # this mode.
+  execution-spec-tests:
+    name: execution-spec-tests
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
     uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
     with:
-      run-name: ${{ matrix.test-mode }}
-      run-legacy-challenge: ${{ matrix.test-mode == 'legacychallenge' }}
-      run-long: ${{ matrix.test-mode == 'long' }}
-      run-challenge-a: ${{ matrix.test-mode == 'challenge-A' }}
-      run-challenge-b: ${{ matrix.test-mode == 'challenge-B' }}
-      run-l3challenge: ${{ matrix.test-mode == 'l3challenge' }}
-      run-execution-spec-tests: ${{ matrix.test-mode == 'execution-spec-tests' }}
-      run-pebble-a: ${{ matrix.test-mode == 'pebble-a' }}
-      run-pebble-b: ${{ matrix.test-mode == 'pebble-b' }}
+      run-name: execution-spec-tests
+      l1-fork: amsterdam
+      run-execution-spec-tests: true
 
-  # MEL test modes are gated out of default CI; run them nightly so master
-  # coverage is preserved without blocking every PR.
-  mel-tests-scheduled:
+  # Both tests assert on parent-chain behavior Amsterdam has already moved past,
+  # so they skip on amsterdam and the job names the one they need.
+  parent-chain-osaka:
+    name: parent-chain-osaka (l1-fork=osaka)
     if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
-    uses: ./.github/workflows/_mel-go-test-suite.yml
+    uses: ./.github/workflows/_go-tests.yml
     secrets: inherit
+    with:
+      run-name: parent-chain-osaka
+      l1-fork: osaka
+      run-filtered: true
+      test-filter: '^(TestParentChainEthConfigForkTransition|TestParentChainNonEIP7623)$'
+      test-packages: './system_tests'
+
+  # Each checked preset in l1-forks.json pins the external L1 geth its tests
+  # run; fail (and thereby page Slack via notify-on-failure) when upstream has
+  # something newer.
+  geth-pin-freshness:
+    name: geth-pin-freshness (l1-fork=${{ matrix.l1-fork }})
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    strategy:
+      fail-fast: false
+      matrix:
+        l1-fork: [amsterdam]
+    runs-on: ubuntu-4
+    timeout-minutes: 5
+    steps:
+      - name: Checkout l1-forks.json
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: l1-forks.json
+          sparse-checkout-cone-mode: false
+
+      - name: Compare the pinned geth with the newest upstream candidate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          L1_FORK: ${{ matrix.l1-fork }}
+        run: |
+          PINNED=$(jq -re --arg name "$L1_FORK" 'first(.[] | select(.name == $name)) | .gethPin' l1-forks.json) \
+            || { echo "::error::l1-forks.json has no entry named '$L1_FORK' with a gethPin"; exit 1; }
+          if [[ "$PINNED" == v[0-9]* ]]; then
+            latest=$(gh api repos/ethereum/go-ethereum/releases/latest --jq .tag_name)
+          else
+            # A devnet preset pins a branch, not a tag, and the series advances
+            # by the trailing number rather than by anything semver can order.
+            latest=$(gh api "repos/ethereum/go-ethereum/git/matching-refs/heads/${PINNED%-*}-" \
+              --jq '.[].ref' | sed 's|refs/heads/||' | sort -V | tail -1)
+          fi
+          if [ -z "$latest" ]; then
+            echo "::error::found nothing upstream to compare against the pin $PINNED"
+            exit 1
+          fi
+          echo "pinned: $PINNED, newest upstream: $latest"
+          if [ "$PINNED" != "$latest" ]; then
+            echo "::error::External L1 geth pin $PINNED is behind $latest; bump the gethPin of the '$L1_FORK' preset in l1-forks.json (the dev-genesis fork-schedule test guards the bump)"
+            exit 1
+          fi
+
+  # An advisory can land against an unchanged lockfile, so this runs on a
+  # schedule and reports through notify-on-failure rather than gating pull
+  # requests.
+  cargo-audit:
+    name: cargo-audit
+    if: github.event_name != 'schedule' || github.repository == 'OffchainLabs/nitro-private' || github.repository == 'OffchainLabs/nitro'
+    runs-on: ubuntu-4
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Cargo.lock and the audit ignore list
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /Cargo.lock
+            /.cargo/audit.toml
+          sparse-checkout-cone-mode: false
+
+      - uses: taiki-e/install-action@0abfcd587b70a713fdaa7fb502c885e2112acb15  # v2.75.7
+        with:
+          tool: cargo-audit
+
+      - run: cargo-audit audit
 
   # --- Upload nightly test results to Codecov for flaky-test tracking ---
   codecov:
-    needs: [tests-scheduled, mel-tests-scheduled]
+    needs: [tests-scheduled, execution-spec-tests, parent-chain-osaka]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/_codecov.yml
     secrets: inherit
@@ -52,10 +133,10 @@ jobs:
 
   notify-on-failure:
     name: Notify Slack on failure
-    needs: [tests-scheduled, mel-tests-scheduled]
+    needs: [tests-scheduled, execution-spec-tests, geth-pin-freshness, parent-chain-osaka, cargo-audit]
     runs-on: ubuntu-4
     timeout-minutes: 10
-    if: ${{ failure() }}
+    if: ${{ failure() && github.event_name == 'schedule' }}
     env:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:

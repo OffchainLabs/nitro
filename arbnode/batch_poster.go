@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -121,7 +122,6 @@ type BatchPoster struct {
 	seqInboxABI        *abi.ABI
 	seqInboxAddr       common.Address
 	bridgeAddr         common.Address
-	gasRefunderAddr    common.Address
 	building           *buildingBatch
 	dapWriters         []daprovider.Writer
 	dapReaders         *daprovider.DAProviderRegistry
@@ -141,10 +141,28 @@ type BatchPoster struct {
 	ethDAFallbackRemaining int         // when >0, use EthDA and decrement; when 0, use altDA
 	currentWriterIndex     int         // index of DA writer to use (reset to 0 after success)
 
-	accessList   func(SequencerInboxAccs, AfterDelayedMessagesRead uint64) types.AccessList
 	parentChain  *parent.ParentChain
 	checkEip7623 bool
 	useEip7623   bool
+
+	clockOffsetForTest atomic.Int64 // a time.Duration, added by AdvanceClockForTest
+}
+
+// now is the clock the MaxDelay and MaxEmptyBatchDelay checks read.
+func (b *BatchPoster) now() time.Time {
+	return time.Now().Add(time.Duration(b.clockOffsetForTest.Load()))
+}
+
+// AdvanceClockForTest moves the clock the MaxDelay and MaxEmptyBatchDelay checks read forward by d,
+// because a test parent chain stamps its blocks ahead of wall clock. The method panics outside a test binary.
+func (b *BatchPoster) AdvanceClockForTest(_ *testing.T, d time.Duration) {
+	if !testing.Testing() {
+		panic("AdvanceClockForTest called outside a test binary")
+	}
+	if d < 0 {
+		panic(fmt.Sprintf("AdvanceClockForTest can't move the clock back by %v", -d))
+	}
+	b.clockOffsetForTest.Add(int64(d))
 }
 
 type l1BlockBound int
@@ -199,7 +217,6 @@ type BatchPosterConfig struct {
 	ParentChainWallet              genericconf.WalletConfig          `koanf:"parent-chain-wallet"`
 	L1BlockBound                   string                            `koanf:"l1-block-bound" reload:"hot"`
 	L1BlockBoundBypass             time.Duration                     `koanf:"l1-block-bound-bypass" reload:"hot"`
-	UseAccessLists                 bool                              `koanf:"use-access-lists" reload:"hot"`
 	GasEstimateBaseFeeMultipleBips arbmath.UBips                     `koanf:"gas-estimate-base-fee-multiple-bips"`
 	Dangerous                      BatchPosterDangerousConfig        `koanf:"dangerous"`
 	ReorgResistanceMargin          time.Duration                     `koanf:"reorg-resistance-margin" reload:"hot"`
@@ -284,7 +301,6 @@ func BatchPosterConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.String(prefix+".redis-url", DefaultBatchPosterConfig.RedisUrl, "if non-empty, the Redis URL to store queued transactions in")
 	f.String(prefix+".l1-block-bound", DefaultBatchPosterConfig.L1BlockBound, "only post messages to batches when they're within the max future block/timestamp as of this L1 block tag (\"safe\", \"finalized\", \"latest\", or \"ignore\" to ignore this check)")
 	f.Duration(prefix+".l1-block-bound-bypass", DefaultBatchPosterConfig.L1BlockBoundBypass, "post batches even if not within the layer 1 future bounds if we're within this margin of the max delay")
-	f.Bool(prefix+".use-access-lists", DefaultBatchPosterConfig.UseAccessLists, "post batches with access lists to reduce gas usage (disabled for L3s)")
 	f.Uint64(prefix+".gas-estimate-base-fee-multiple-bips", uint64(DefaultBatchPosterConfig.GasEstimateBaseFeeMultipleBips), "for gas estimation, use this multiple of the basefee (measured in basis points) as the max fee per gas")
 	f.Duration(prefix+".reorg-resistance-margin", DefaultBatchPosterConfig.ReorgResistanceMargin, "do not post batch if its within this duration from layer 1 minimum bounds. Requires l1-block-bound option not be set to \"ignore\"")
 	f.Bool(prefix+".check-batch-correctness", DefaultBatchPosterConfig.CheckBatchCorrectness, "setting this to true will run the batch against an inbox multiplexer and verifies that it produces the correct set of messages")
@@ -322,7 +338,6 @@ var DefaultBatchPosterConfig = BatchPosterConfig{
 	ParentChainWallet:              DefaultBatchPosterL1WalletConfig,
 	L1BlockBound:                   "",
 	L1BlockBoundBypass:             time.Hour,
-	UseAccessLists:                 true,
 	RedisLock:                      redislock.DefaultCfg,
 	GasEstimateBaseFeeMultipleBips: arbmath.OneInUBips * 3 / 2,
 	ReorgResistanceMargin:          10 * time.Minute,
@@ -362,7 +377,6 @@ var TestBatchPosterConfig = BatchPosterConfig{
 	ParentChainWallet:                  DefaultBatchPosterL1WalletConfig,
 	L1BlockBound:                       "",
 	L1BlockBoundBypass:                 time.Hour,
-	UseAccessLists:                     true,
 	RedisLock:                          redislock.TestCfg,
 	GasEstimateBaseFeeMultipleBips:     arbmath.OneInUBips * 3 / 2,
 	CheckBatchCorrectness:              true,
@@ -440,7 +454,6 @@ func NewBatchPoster(ctx context.Context, opts *BatchPosterOpts) (*BatchPoster, e
 		seqInbox:           seqInbox,
 		seqInboxABI:        seqInboxABI,
 		seqInboxAddr:       opts.DeployInfo.SequencerInbox,
-		gasRefunderAddr:    opts.Config().gasRefunder,
 		bridgeAddr:         opts.DeployInfo.Bridge,
 		dapWriters:         opts.DAPWriters,
 		redisLock:          redisLock,
@@ -472,23 +485,6 @@ func NewBatchPoster(ctx context.Context, opts *BatchPosterOpts) (*BatchPoster, e
 		})
 	if err != nil {
 		return nil, err
-	}
-	// Dataposter sender may be external signer address, so we should initialize
-	// access list after initializing dataposter.
-	b.accessList = func(SequencerInboxAccs, AfterDelayedMessagesRead uint64) types.AccessList {
-		if !b.config().UseAccessLists || opts.L1Reader.IsParentChainArbitrum() {
-			// Access lists cost gas instead of saving gas when posting to L2s,
-			// because data is expensive in comparison to computation.
-			return nil
-		}
-		return AccessList(&AccessListOpts{
-			SequencerInboxAddr:       opts.DeployInfo.SequencerInbox,
-			DataPosterAddr:           b.dataPoster.Sender(),
-			BridgeAddr:               opts.DeployInfo.Bridge,
-			GasRefunderAddr:          opts.Config().gasRefunder,
-			SequencerInboxAccs:       SequencerInboxAccs,
-			AfterDelayedMessagesRead: AfterDelayedMessagesRead,
-		})
 	}
 	return b, nil
 }
@@ -527,79 +523,6 @@ func (b *simulatedMuxBackend) ReadDelayedInbox(seqNum uint64) (*arbostypes.L1Inc
 		return b.delayedInbox[pos].Message, nil
 	}
 	return nil, fmt.Errorf("error serving ReadDelayedInbox, all delayed messages were read. Requested delayed message position:%d, Total delayed messages: %d", pos, len(b.delayedInbox))
-}
-
-type AccessListOpts struct {
-	SequencerInboxAddr       common.Address
-	BridgeAddr               common.Address
-	DataPosterAddr           common.Address
-	GasRefunderAddr          common.Address
-	SequencerInboxAccs       uint64
-	AfterDelayedMessagesRead uint64
-}
-
-// AccessList returns access list (contracts, storage slots) for batchposter.
-func AccessList(opts *AccessListOpts) types.AccessList {
-	l := types.AccessList{
-		types.AccessTuple{
-			Address: opts.SequencerInboxAddr,
-			StorageKeys: []common.Hash{
-				common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000000"), // totalDelayedMessagesRead
-				common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000001"), // bridge
-				common.HexToHash("0x000000000000000000000000000000000000000000000000000000000000000a"), // maxTimeVariation
-				// ADMIN_SLOT from OpenZeppelin, keccak-256 hash of
-				// "eip1967.proxy.admin" subtracted by 1.
-				common.HexToHash("0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103"),
-				// IMPLEMENTATION_SLOT from OpenZeppelin,  keccak-256 hash
-				// of "eip1967.proxy.implementation" subtracted by 1.
-				common.HexToHash("0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"),
-				// isBatchPoster[batchPosterAddr]; for mainnnet it's: "0xa10aa54071443520884ed767b0684edf43acec528b7da83ab38ce60126562660".
-				common.Hash(arbutil.PaddedKeccak256(opts.DataPosterAddr.Bytes(), []byte{3})),
-			},
-		},
-		types.AccessTuple{
-			Address: opts.BridgeAddr,
-			StorageKeys: []common.Hash{
-				common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000006"), // delayedInboxAccs.length
-				common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000007"), // sequencerInboxAccs.length
-				common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000009"), // sequencerInbox
-				common.HexToHash("0x000000000000000000000000000000000000000000000000000000000000000a"), // sequencerReportedSubMessageCount
-				// ADMIN_SLOT from OpenZeppelin, keccak-256 hash of
-				// "eip1967.proxy.admin" subtracted by 1.
-				common.HexToHash("0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103"),
-				// IMPLEMENTATION_SLOT from OpenZeppelin,  keccak-256 hash
-				// of "eip1967.proxy.implementation" subtracted by 1.
-				common.HexToHash("0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"),
-				// These below may change when transaction is actually executed:
-				// - delayedInboxAccs[delayedInboxAccs.length - 1]
-				// - delayedInboxAccs.push(...);
-			},
-		},
-	}
-
-	for _, v := range []struct{ slotIdx, val uint64 }{
-		{7, opts.SequencerInboxAccs - 1},       // - sequencerInboxAccs[sequencerInboxAccs.length - 1]; (keccak256(7, sequencerInboxAccs.length - 1))
-		{7, opts.SequencerInboxAccs},           // - sequencerInboxAccs.push(...); (keccak256(7, sequencerInboxAccs.length))
-		{6, opts.AfterDelayedMessagesRead - 1}, // - delayedInboxAccs[afterDelayedMessagesRead - 1]; (keccak256(6, afterDelayedMessagesRead - 1))
-	} {
-		sb := arbutil.SumBytes(arbutil.PaddedKeccak256([]byte{byte(v.slotIdx)}), new(big.Int).SetUint64(v.val).Bytes())
-		l[1].StorageKeys = append(l[1].StorageKeys, common.Hash(sb))
-	}
-
-	if (opts.GasRefunderAddr != common.Address{}) {
-		l = append(l, types.AccessTuple{
-			Address: opts.GasRefunderAddr,
-			StorageKeys: []common.Hash{
-				common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000004"), // CommonParameters.{maxRefundeeBalance, extraGasMargin, calldataCost, maxGasTip}
-				common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000005"), // CommonParameters.{maxGasCost, maxSingleGasUsage}
-				// allowedContracts[msg.sender]; for mainnet it's: "0x7686888b19bb7b75e46bb1aa328b65150743f4899443d722f0adf8e252ccda41".
-				common.Hash(arbutil.PaddedKeccak256(opts.SequencerInboxAddr.Bytes(), []byte{1})),
-				// allowedRefundees[refundee]; for mainnet it's: "0xe85fd79f89ff278fc57d40aecb7947873df9f0beac531c8f71a98f630e1eab62".
-				common.Hash(arbutil.PaddedKeccak256(opts.DataPosterAddr.Bytes(), []byte{2})),
-			},
-		})
-	}
-	return l
 }
 
 type txInfo struct {
@@ -1272,12 +1195,11 @@ func (b *BatchPoster) encodeAddBatch(
 var ErrNormalGasEstimationFailed = errors.New("normal gas estimation failed")
 
 type estimateGasParams struct {
-	From         common.Address   `json:"from"`
-	To           *common.Address  `json:"to"`
-	Data         hexutil.Bytes    `json:"data"`
-	MaxFeePerGas *hexutil.Big     `json:"maxFeePerGas"`
-	AccessList   types.AccessList `json:"accessList"`
-	BlobHashes   []common.Hash    `json:"blobVersionedHashes,omitempty"`
+	From         common.Address  `json:"from"`
+	To           *common.Address `json:"to"`
+	Data         hexutil.Bytes   `json:"data"`
+	MaxFeePerGas *hexutil.Big    `json:"maxFeePerGas"`
+	BlobHashes   []common.Hash   `json:"blobVersionedHashes,omitempty"`
 }
 
 type OverrideAccount struct {
@@ -1312,7 +1234,6 @@ func (b *BatchPoster) estimateGasSimple(
 	ctx context.Context,
 	realData []byte,
 	realBlobs []kzg4844.Blob,
-	realAccessList types.AccessList,
 ) (uint64, error) {
 
 	config := b.config()
@@ -1334,7 +1255,6 @@ func (b *BatchPoster) estimateGasSimple(
 		Data:         realData,
 		MaxFeePerGas: (*hexutil.Big)(maxFeePerGas),
 		BlobHashes:   realBlobHashes,
-		AccessList:   realAccessList,
 	}, "latest")
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrNormalGasEstimationFailed, err)
@@ -1349,7 +1269,6 @@ func (b *BatchPoster) estimateGasForFutureTx(
 	sequencerMessage []byte,
 	delayedMessagesBefore uint64,
 	delayedMessagesAfter uint64,
-	realAccessList types.AccessList,
 	usingBlobs bool,
 	delayProof *bridgegen.DelayProof,
 ) (uint64, error) {
@@ -1380,9 +1299,6 @@ func (b *BatchPoster) estimateGasForFutureTx(
 		Data:         data,
 		MaxFeePerGas: (*hexutil.Big)(maxFeePerGas),
 		BlobHashes:   blobHashes,
-		// This isn't perfect because we're probably estimating the batch at a different sequence number,
-		// but it should overestimate rather than underestimate which is fine.
-		AccessList: realAccessList,
 	}
 	// slot 0 in the SequencerInbox smart contract holds totalDelayedMessagesRead -
 	// This is the number of delayed messages that sequencer knows were processed
@@ -1674,7 +1590,7 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 			}
 		}
 		// #nosec G115
-		timeSinceMsg := time.Since(time.Unix(int64(msg.Message.Header.Timestamp), 0))
+		timeSinceMsg := b.now().Sub(time.Unix(int64(msg.Message.Header.Timestamp), 0))
 		if (msg.Message.Header.Kind != arbostypes.L1MessageType_BatchPostingReport) ||
 			(config.MaxEmptyBatchDelay > 0 && timeSinceMsg >= config.MaxEmptyBatchDelay) {
 			b.building.haveUsefulMessage = true
@@ -1699,13 +1615,13 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 	if b.building.firstUsefulMsg != nil {
 		// #nosec G115
 		feeEscalationBaseTime = time.Unix(int64(b.building.firstUsefulMsg.Message.Header.Timestamp), 0)
-		if time.Since(feeEscalationBaseTime) >= config.MaxDelay {
+		if b.now().Sub(feeEscalationBaseTime) >= config.MaxDelay {
 			forcePostBatch = true
 		}
 	} else if b.building.firstDelayedMsg != nil && config.MaxEmptyBatchDelay > 0 {
 		// #nosec G115
 		feeEscalationBaseTime = time.Unix(int64(b.building.firstDelayedMsg.Message.Header.Timestamp), 0)
-		if time.Since(feeEscalationBaseTime) >= config.MaxEmptyBatchDelay {
+		if b.now().Sub(feeEscalationBaseTime) >= config.MaxEmptyBatchDelay {
 			forcePostBatch = true
 			b.building.haveUsefulMessage = true
 		}
@@ -1909,7 +1825,6 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 			return false, fmt.Errorf("produced %v blobs for batch but a block can only hold %v (compressed batch was %v bytes long)", len(kzgBlobs), int(maxBlobGasPerBlock)/params.BlobTxBlobGasPerBlob, len(sequencerMsg))
 		}
 	}
-	accessList := b.accessList(batchPosition.NextSeqNum, b.building.segments.delayedMsg)
 	var gasLimit uint64
 	if b.config().Dangerous.FixedGasLimit != 0 {
 		gasLimit = b.config().Dangerous.FixedGasLimit
@@ -1925,7 +1840,7 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 		}
 
 		if useSimpleEstimation {
-			gasLimit, err = b.estimateGasSimple(ctx, data, kzgBlobs, accessList)
+			gasLimit, err = b.estimateGasSimple(ctx, data, kzgBlobs)
 		} else {
 			// When there are previous batches queued up in the dataPoster, we override the delayed message count in the sequencer inbox
 			// so it accepts the corresponding delay proof. Otherwise, the gas estimation would revert.
@@ -1935,7 +1850,7 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 			} else if b.building.firstNonDelayedMsg != nil {
 				delayedMsgBefore = b.building.firstNonDelayedMsg.DelayedMessagesRead
 			}
-			gasLimit, err = b.estimateGasForFutureTx(ctx, sequencerMsg, delayedMsgBefore, b.building.segments.delayedMsg, accessList, len(kzgBlobs) > 0, delayProof)
+			gasLimit, err = b.estimateGasForFutureTx(ctx, sequencerMsg, delayedMsgBefore, b.building.segments.delayedMsg, len(kzgBlobs) > 0, delayProof)
 		}
 	}
 	if err != nil {
@@ -2002,7 +1917,6 @@ func (b *BatchPoster) MaybePostSequencerBatch(ctx context.Context) (bool, error)
 		gasLimit,
 		new(big.Int),
 		kzgBlobs,
-		accessList,
 	)
 	if err != nil {
 		return false, err
@@ -2103,10 +2017,10 @@ func (b *BatchPoster) Start(ctxIn context.Context) {
 	b.LaunchThread(b.pollForReverts)
 	b.LaunchThread(b.pollForL1PriceData)
 	commonEphemeralErrorHandler := util.NewEphemeralErrorHandler(time.Minute, "", 0)
-	exceedMaxMempoolSizeEphemeralErrorHandler := util.NewEphemeralErrorHandler(5*time.Minute, dataposter.ErrExceedsMaxMempoolSize.Error(), time.Minute)
-	storageRaceEphemeralErrorHandler := util.NewEphemeralErrorHandler(5*time.Minute, storage.ErrStorageRace.Error(), time.Minute)
-	normalGasEstimationFailedEphemeralErrorHandler := util.NewEphemeralErrorHandler(5*time.Minute, ErrNormalGasEstimationFailed.Error(), time.Minute)
-	accumulatorNotFoundEphemeralErrorHandler := util.NewEphemeralErrorHandler(5*time.Minute, AccumulatorNotFoundErr.Error(), time.Minute)
+	exceedMaxMempoolSizeEphemeralErrorHandler := util.NewEphemeralErrorHandlerWithSentinel(5*time.Minute, dataposter.ErrExceedsMaxMempoolSize, time.Minute)
+	storageRaceEphemeralErrorHandler := util.NewEphemeralErrorHandlerWithSentinel(5*time.Minute, storage.ErrStorageRace, time.Minute)
+	normalGasEstimationFailedEphemeralErrorHandler := util.NewEphemeralErrorHandlerWithSentinel(5*time.Minute, ErrNormalGasEstimationFailed, time.Minute)
+	accumulatorNotFoundEphemeralErrorHandler := util.NewEphemeralErrorHandlerWithSentinel(5*time.Minute, AccumulatorNotFoundErr, time.Minute)
 	nonceTooHighEphemeralErrorHandler := util.NewEphemeralErrorHandler(5*time.Minute, core.ErrNonceTooHigh.Error(), time.Minute)
 	resetAllEphemeralErrs := func() {
 		commonEphemeralErrorHandler.Reset()

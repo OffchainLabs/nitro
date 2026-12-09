@@ -27,8 +27,8 @@ import (
 	"github.com/offchainlabs/nitro/bold/testing/mocks/state-provider"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/mocksgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 )
 
 type backendKind uint8
@@ -116,7 +116,8 @@ func defaultProtocolParams() protocolParams {
 	}
 }
 
-func TestEndToEnd_SmokeTestFlaky(t *testing.T) {
+func TestEndToEnd_SmokeTest(t *testing.T) {
+	t.Parallel()
 	timeCfg := defaultTimeParams()
 	timeCfg.blockTime = time.Second
 	runEndToEndTest(t, &e2eConfig{
@@ -133,7 +134,8 @@ func TestEndToEnd_SmokeTestFlaky(t *testing.T) {
 	})
 }
 
-func TestEndToEnd_TwoEvilValidatorsFlaky(t *testing.T) {
+func TestEndToEnd_TwoEvilValidators(t *testing.T) {
+	t.Parallel()
 	protocolCfg := defaultProtocolParams()
 	timeCfg := defaultTimeParams()
 	timeCfg.assertionPostingInterval = time.Hour
@@ -151,7 +153,8 @@ func TestEndToEnd_TwoEvilValidatorsFlaky(t *testing.T) {
 	})
 }
 
-func TestEndToEnd_ManyEvilValidatorsFlaky(t *testing.T) {
+func TestEndToEnd_ManyEvilValidators(t *testing.T) {
+	t.Parallel()
 	protocolCfg := defaultProtocolParams()
 	timeCfg := defaultTimeParams()
 	timeCfg.assertionPostingInterval = time.Hour
@@ -246,6 +249,8 @@ func runEndToEndTest(t *testing.T, cfg *e2eConfig) {
 		challenge.StackWithHeaderProvider(shp),
 	}
 
+	validatorBackend := tickerMinedBackend{bk.Client()}
+
 	name := "honest"
 	txOpts := accounts[1]
 	//nolint:gocritic
@@ -253,7 +258,7 @@ func runEndToEndTest(t *testing.T, cfg *e2eConfig) {
 		baseStackOpts,
 		challenge.StackWithName(name),
 	)
-	honestChain := setupAssertionChain(t, ctx, bk.Client(), rollupAddr.Rollup, txOpts)
+	honestChain := setupAssertionChain(t, ctx, validatorBackend, rollupAddr.Rollup, txOpts)
 	honestManager, err := challenge.NewChallengeStack(honestChain, honestStateManager, honestOpts...)
 	require.NoError(t, err)
 
@@ -289,7 +294,7 @@ func runEndToEndTest(t *testing.T, cfg *e2eConfig) {
 			baseStackOpts,
 			challenge.StackWithName(name),
 		)
-		evilChain := setupAssertionChain(t, ctx, bk.Client(), rollupAddr.Rollup, evilTxOpts)
+		evilChain := setupAssertionChain(t, ctx, validatorBackend, rollupAddr.Rollup, evilTxOpts)
 		evilManager, err := challenge.NewChallengeStack(evilChain, evilStateManager, evilOpts...)
 		require.NoError(t, err)
 		evilChallengeManagers[i] = evilManager

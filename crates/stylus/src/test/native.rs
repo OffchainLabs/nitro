@@ -344,6 +344,7 @@ fn test_module_mod() -> Result<()> {
     let module = native.module().info();
 
     assert_eq!(module.all_functions()?, binary.all_functions()?);
+    assert_eq!(module.local_functions()?, binary.local_functions()?);
     assert_eq!(module.all_signatures()?, binary.all_signatures()?);
 
     let check = |name: &str| {
@@ -369,7 +370,7 @@ fn test_heap() -> Result<()> {
 
     let (mut compile, config, _) = test_configs();
     compile.bounds.heap_bound = Pages(128);
-    compile.pricing.costs = |_, _| 0;
+    compile.pricing.costs = |_, _, _| 0;
 
     let extra: u8 = rand::random::<u8>() % 128;
 
@@ -416,7 +417,7 @@ fn test_heap_allocate_max_pages() -> Result<()> {
     // no divergence is possible there.)
     let (mut compile, config, ink) = test_configs();
     compile.bounds.heap_bound = Pages(128);
-    compile.pricing.costs = |_, _| 0;
+    compile.pricing.costs = |_, _, _| 0;
 
     let (mut native, _) = TestInstance::new_with_evm("tests/memory3.wat", &compile, config)?;
     let outcome = native.run_main(&[], config, ink)?;
@@ -433,7 +434,7 @@ fn test_heap_allocate_max_pages() -> Result<()> {
 fn test_memory_grow_overflow_compatibility() -> Result<()> {
     let (mut compile, config, _) = test_configs();
     compile.bounds.heap_bound = Pages(128);
-    compile.pricing.costs = |_, _| 0;
+    compile.pricing.costs = |_, _, _| 0;
 
     let make_runner = |arbos_version: u64| -> Result<(TestInstance, TestEvmApi, u16)> {
         let (evm, mut evm_data) = TestEvmApi::new(compile.clone());

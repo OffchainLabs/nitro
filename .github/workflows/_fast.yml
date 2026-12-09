@@ -15,6 +15,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Check the Dockerfile's Node image against .nvmrc
+        run: |
+          node=$(cat .nvmrc)
+          grep -q "^FROM node:${node#v}[.-]" Dockerfile || {
+            echo "::error file=Dockerfile::No FROM node: line matches .nvmrc's ${node}"
+            exit 1
+          }
+
       - uses: ./.github/actions/init-submodules
         with:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
@@ -22,6 +30,9 @@ jobs:
 
       - name: Setup CI
         uses: ./.github/actions/ci-setup
+
+      - name: Check that CI installs what check-build.sh requires
+        run: ./scripts/check-build.sh
 
       - name: Build
         run: make -j8 build test-go-deps

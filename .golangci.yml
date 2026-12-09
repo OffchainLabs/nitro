@@ -3,6 +3,7 @@ linters:
   enable:
     - asciicheck
     - errorlint
+    - forbidigo
     - gocritic
     - gosec
     - nilerr
@@ -11,6 +12,10 @@ linters:
   settings:
     errcheck:
       check-type-assertions: true
+    forbidigo:
+      forbid:
+        - pattern: ^time\.(After|AfterFunc|NewTicker|NewTimer|Sleep|Tick)$
+          msg: wait on the condition with a systest helper such as WaitForReceipt, WaitForFollowersSync, or WaitForL1State, or with env.WaitFor if none fits
     gocritic:
       disabled-checks:
         - ifElseChain
@@ -50,11 +55,15 @@ linters:
       - linters:
           - staticcheck
         path: _test\.go
+      - linters:
+          - forbidigo
+        path-except: ^system_tests/v2/
       # only lint unused parameters, not results or constant arguments
       - linters:
           - unparam
         text: '- result .+ is (always|never)|always receives'
     paths:
+      - node_modules
       - go-ethereum
       - fastcache
       - third_party$

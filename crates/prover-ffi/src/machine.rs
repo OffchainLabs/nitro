@@ -11,7 +11,10 @@ use std::{
 use arbutil::Bytes32;
 use prover::{
     Machine,
-    machine::{GlobalState, MachineStatus, argument_data_to_inbox, get_empty_preimage_resolver},
+    machine::{
+        GlobalState, MachineStatus, ParentChainInput, argument_data_to_inbox,
+        get_empty_preimage_resolver,
+    },
 };
 use static_assertions::const_assert_eq;
 
@@ -24,6 +27,7 @@ pub const ARBITRATOR_MACHINE_STATUS_RUNNING: u8 = 0;
 pub const ARBITRATOR_MACHINE_STATUS_FINISHED: u8 = 1;
 pub const ARBITRATOR_MACHINE_STATUS_ERRORED: u8 = 2;
 pub const ARBITRATOR_MACHINE_STATUS_TOO_FAR: u8 = 3;
+pub const ARBITRATOR_MACHINE_STATUS_YIELDED: u8 = 4;
 
 // Unfortunately, cbindgen doesn't support constants with non-literal values, so we assert that
 // they're correct.
@@ -42,6 +46,10 @@ const_assert_eq!(
 const_assert_eq!(
     ARBITRATOR_MACHINE_STATUS_TOO_FAR,
     MachineStatus::TooFar as u8,
+);
+const_assert_eq!(
+    ARBITRATOR_MACHINE_STATUS_YIELDED,
+    MachineStatus::Yielded as u8,
 );
 
 #[unsafe(no_mangle)]
@@ -280,20 +288,35 @@ pub unsafe extern "C" fn arbitrator_set_global_state(mach: *mut Machine, gs: Glo
     }
 }
 
-/// Sets the inclusive ending parent-chain block hash for the range of parent-chain blocks over
-/// which MEL message extraction will execute.
+/// Sets the target parent-chain block hash served by `wavm_get_target_parent_chain_block_hash`.
 ///
 /// # Safety
 /// `mach` must point to a valid, non-null `Machine`. `block_hash` must point to a readable,
 /// 32-byte-aligned `Bytes32`; the callee dereferences and copies it. Passing a null or unaligned
 /// `block_hash` is undefined behavior.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn arbitrator_set_end_parent_chain_block_hash(
+pub unsafe extern "C" fn arbitrator_set_target_parent_chain_block_hash(
     mach: *mut Machine,
     block_hash: *const Bytes32,
 ) {
     unsafe {
-        (*mach).set_end_parent_chain_block_hash(*block_hash);
+        (*mach).set_parent_chain_input(ParentChainInput::TargetParentChainBlockHash, *block_hash);
+    }
+}
+
+/// Sets the MEL config address served by `wavm_get_mel_config_address`, left-padded to 32 bytes.
+///
+/// # Safety
+/// `mach` must point to a valid, non-null `Machine`. `address` must point to a readable,
+/// 32-byte-aligned `Bytes32`; the callee dereferences and copies it. Passing a null or unaligned
+/// `address` is undefined behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn arbitrator_set_mel_config_address(
+    mach: *mut Machine,
+    address: *const Bytes32,
+) {
+    unsafe {
+        (*mach).set_parent_chain_input(ParentChainInput::MelConfigAddress, *address);
     }
 }
 

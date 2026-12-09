@@ -77,6 +77,9 @@ fn transfer_validation_input() -> Result<(), Box<dyn std::error::Error>> {
         ]),
 
         module_asms: BTreeMap::from([([3u8; 32], vec![20, 21, 22]), ([4u8; 32], vec![30, 31, 32])]),
+
+        target_parent_chain_block_hash: [5u8; 32],
+        mel_config_address: [6u8; 32],
     };
 
     let (mut reader, mut writer) = pipe()?;

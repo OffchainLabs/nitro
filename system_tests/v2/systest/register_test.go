@@ -4,6 +4,7 @@
 package systest
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/params"
@@ -29,10 +30,14 @@ func stubRegistry(t *testing.T, bs ...*builder) {
 func TestScheduleDoesNotMutateRegistry(t *testing.T) {
 	b := newBuilder()
 	b.name = "X"
+	WithL1()(b)
 	stubRegistry(t, b)
 
-	_ = schedule(scheduleParams{})
-	if b.validation || len(b.postHooks) != 0 || b.topology != TopologyL2Only {
+	out := schedule(scheduleParams{FollowerExec: "arb-reth"})
+	if len(out) != 1 || out[0].Spec.FollowerExec != "arb-reth" || out[0].Spec.followers != 1 {
+		t.Fatalf("scheduled copy not upgraded: %+v", out)
+	}
+	if b.sequencer.validates || b.followerExec != "" || len(b.checks) != 0 || b.topology() != TopologyL1L2 {
 		t.Fatalf("schedule mutated the shared registry builder: %+v", b)
 	}
 }
@@ -78,17 +83,53 @@ func TestScheduleRejectsDeadCategory(t *testing.T) {
 	schedule(scheduleParams{Categories: map[string]bool{"ghost": true}})
 }
 
-func TestScheduleSortsHeaviestFirst(t *testing.T) {
+func TestScheduleQuarantine(t *testing.T) {
+	cases := []struct {
+		name        string
+		p           scheduleParams
+		wantRun     []string
+		wantSkipped []string
+	}{
+		{"run schedules both", scheduleParams{Quarantine: quarantineRun}, []string{"Stable", "SyncFlaky"}, nil},
+		{"skip keeps the quarantined test as a skip", scheduleParams{Quarantine: quarantineSkip}, []string{"Stable"}, []string{"SyncFlaky"}},
+		{"only drops the rest", scheduleParams{Quarantine: quarantineOnly}, []string{"SyncFlaky"}, nil},
+		{"only with a tests pattern for a stable test", scheduleParams{Quarantine: quarantineOnly, Tests: map[string]bool{"Stable": true}}, nil, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stable := newBuilder()
+			stable.name = "Stable"
+			flaky := newBuilder()
+			flaky.name = "SyncFlaky"
+			stubRegistry(t, stable, flaky)
+
+			var run, skipped []string
+			for _, it := range schedule(c.p) {
+				if it.SkipReason != "" {
+					skipped = append(skipped, it.Spec.Name)
+				} else {
+					run = append(run, it.Spec.Name)
+				}
+			}
+			if !slices.Equal(run, c.wantRun) || !slices.Equal(skipped, c.wantSkipped) {
+				t.Fatalf("run %v, skipped %v; want run %v, skipped %v", run, skipped, c.wantRun, c.wantSkipped)
+			}
+		})
+	}
+}
+
+func TestScheduleSortsLightestFirst(t *testing.T) {
 	light1 := newBuilder()
 	light1.name = "Light1"
 	heavy := newBuilder()
 	heavy.name = "Heavy"
-	WithMultiNode()(heavy)
+	WithL1()(heavy)
+	WithFollower()(heavy)
 	light2 := newBuilder()
 	light2.name = "Light2"
 	stakingValidation := newBuilder()
 	stakingValidation.name = "Max"
-	WithStakingValidation()(stakingValidation)
+	WithFollower(Stakes())(stakingValidation)
 	stubRegistry(t, light1, heavy, light2, stakingValidation)
 
 	out := schedule(scheduleParams{})
@@ -96,15 +137,36 @@ func TestScheduleSortsHeaviestFirst(t *testing.T) {
 		t.Fatalf("got %d scheduled tests, want 4", len(out))
 	}
 	for i := 1; i < len(out); i++ {
-		if out[i-1].Spec.Weight < out[i].Spec.Weight {
-			t.Fatalf("not heaviest-first at index %d", i)
+		if out[i-1].Spec.Weight > out[i].Spec.Weight {
+			t.Fatalf("not lightest-first at index %d", i)
 		}
 	}
-	if out[0].Spec.Name != "Max" {
-		t.Fatalf("want Max first, got %q", out[0].Spec.Name)
+	if out[3].Spec.Name != "Max" {
+		t.Fatalf("want Max last, got %q", out[3].Spec.Name)
 	}
-	if out[2].Spec.Name != "Light1" || out[3].Spec.Name != "Light2" {
-		t.Fatalf("equal-weight tests not stable: got %q, %q", out[2].Spec.Name, out[3].Spec.Name)
+	if out[0].Spec.Name != "Light1" || out[1].Spec.Name != "Light2" {
+		t.Fatalf("equal-weight tests not stable: got %q, %q", out[0].Spec.Name, out[1].Spec.Name)
+	}
+}
+
+func TestScheduleSortsExclusiveLast(t *testing.T) {
+	exclusive := newBuilder()
+	exclusive.name = "Exclusive"
+	WithExclusive()(exclusive)
+	stakingValidation := newBuilder()
+	stakingValidation.name = "Max"
+	WithFollower(Stakes())(stakingValidation)
+	light := newBuilder()
+	light.name = "Light"
+	stubRegistry(t, exclusive, stakingValidation, light)
+
+	out := schedule(scheduleParams{})
+	var got []string
+	for _, it := range out {
+		got = append(got, it.Spec.Name)
+	}
+	if len(got) != 3 || got[0] != "Light" || got[1] != "Max" || got[2] != "Exclusive" {
+		t.Fatalf("got order %v, want [Light Max Exclusive]", got)
 	}
 }
 
@@ -179,13 +241,12 @@ func TestCategoryEnabled(t *testing.T) {
 }
 
 func TestResolvedSchemePrecedence(t *testing.T) {
-	p := scheduleParams{StateScheme: containers.Some(StateSchemeHash), DefaultStateScheme: containers.Some(StateSchemePath)}
-	if got := p.resolvedScheme(); got.UnwrapOr("") != StateSchemeHash {
-		t.Fatalf("resolvedScheme = %q, want explicit pin %q over env default", got.UnwrapOr(""), StateSchemeHash)
+	p := scheduleParams{StateScheme: containers.Some(StateSchemePath)}
+	if got := p.resolvedScheme(); got != StateSchemePath {
+		t.Fatalf("resolvedScheme = %q, want pin %q over the hash default", got, StateSchemePath)
 	}
-	p = scheduleParams{DefaultStateScheme: containers.Some(StateSchemePath)}
-	if got := p.resolvedScheme(); got.UnwrapOr("") != StateSchemePath {
-		t.Fatalf("resolvedScheme = %q, want env default %q", got.UnwrapOr(""), StateSchemePath)
+	if got := (scheduleParams{}).resolvedScheme(); got != StateSchemeHash {
+		t.Fatalf("resolvedScheme = %q, want default %q", got, StateSchemeHash)
 	}
 }
 
@@ -207,4 +268,58 @@ func TestMaxWeight(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTestRecordsCallerPackage(t *testing.T) {
+	stubRegistry(t)
+
+	Test(testRunFoo)
+	const want = "github.com/offchainlabs/nitro/system_tests/v2/systest"
+	if got := registry.items[0].pkgPath; got != want {
+		t.Fatalf("pkgPath = %q, want %q", got, want)
+	}
+	if got := schedule(scheduleParams{})[0].pkgPath; got != want {
+		t.Fatalf("scheduled pkgPath = %q, want %q", got, want)
+	}
+}
+
+func TestFuncPackage(t *testing.T) {
+	for name, want := range map[string]string{
+		"github.com/x/pkg.init.0":        "github.com/x/pkg",
+		"github.com/x/pkg.fn.func1":      "github.com/x/pkg",
+		"github.com/x/pkg.TestCase[...]": "github.com/x/pkg",
+		"github.com/x/pkg.(*T).M":        "github.com/x/pkg",
+		"main.main":                      "main",
+		"gopkg.in/yaml%2ev3.Marshal":     "gopkg.in/yaml%2ev3",
+	} {
+		if got := funcPackage(name); got != want {
+			t.Errorf("funcPackage(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func testRunWithTips(tips []uint64) Scenario { return func(*Env) {} }
+
+func TestTestCaseNamesAfterFactory(t *testing.T) {
+	stubRegistry(t)
+
+	TestCase(testRunWithTips, "Ascending", []uint64{1, 2})
+	TestCase(testRunWithTips, "Descending", []uint64{2, 1})
+	if !registry.names["WithTipsAscending"] || !registry.names["WithTipsDescending"] {
+		t.Fatalf("want WithTipsAscending and WithTipsDescending, got %v", registry.names)
+	}
+	mustPanic(t, "duplicate", func() {
+		TestCase(testRunWithTips, "Ascending", []uint64{3})
+	})
+}
+
+func TestTestCaseRejectsNamedAndSlash(t *testing.T) {
+	stubRegistry(t)
+
+	mustPanic(t, "Named applied twice", func() {
+		TestCase(testRunWithTips, "X", nil, Named("Other"))
+	})
+	mustPanic(t, "must not contain '/'", func() {
+		TestCase(testRunWithTips, "a/b", nil)
+	})
 }

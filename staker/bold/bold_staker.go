@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/node"
@@ -30,8 +31,8 @@ import (
 	"github.com/offchainlabs/nitro/bold/protocol/sol"
 	"github.com/offchainlabs/nitro/bold/state"
 	"github.com/offchainlabs/nitro/daprovider"
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker"
 	legacystaker "github.com/offchainlabs/nitro/staker/legacy"
 	"github.com/offchainlabs/nitro/util"
@@ -48,20 +49,6 @@ var (
 	boldStakerBalanceGauge      = metrics.GetOrRegisterGaugeFloat64("arb/staker/balance", nil)
 	boldStakerAmountStakedGauge = metrics.GetOrRegisterGauge("arb/staker/amount_staked", nil)
 )
-
-var assertionCreatedId common.Hash
-
-func init() {
-	rollupAbi, err := rollupgen.RollupCoreMetaData.GetAbi()
-	if err != nil {
-		panic(err)
-	}
-	assertionCreatedEvent, ok := rollupAbi.Events["AssertionCreated"]
-	if !ok {
-		panic("RollupCore ABI missing AssertionCreated event")
-	}
-	assertionCreatedId = assertionCreatedEvent.ID
-}
 
 type BoldConfig struct {
 	// How often to post assertions onchain.
@@ -358,7 +345,7 @@ func (b *BOLDStaker) Initialize(ctx context.Context) error {
 			latestStaked,
 		)
 		if err != nil {
-			return err
+			return fmt.Errorf("reading assertion creation info for rollup %v latestStakedOrConfirmed=%v: %w", b.rollupAddress, common.Hash(latestStaked), err)
 		}
 		onchainValidState := protocol.GoGlobalStateFromSolidity(assertion.AfterState.GlobalState)
 		if validState == nil {
@@ -471,7 +458,7 @@ func (b *BOLDStaker) getLatestState(ctx context.Context, confirmed bool) (arbuti
 	if err != nil {
 		return 0, nil, fmt.Errorf("error getting latest %s: %w", assertionType, err)
 	}
-	caughtUp, count, err := staker.GlobalStateToMsgCount(b.inboxTracker, b.inboxStreamer, validator.GoGlobalState(globalState))
+	caughtUp, count, err := staker.GlobalStateToMsgCount(ctx, b.inboxTracker, b.inboxStreamer, validator.GoGlobalState(globalState))
 	if err != nil {
 		if errors.Is(err, staker.ErrGlobalStateNotInChain) {
 			return 0, nil, fmt.Errorf("latest %s assertion of %v not yet in our node: %w", assertionType, globalState, err)
@@ -485,7 +472,7 @@ func (b *BOLDStaker) getLatestState(ctx context.Context, confirmed bool) (arbuti
 		return 0, nil, nil
 	}
 
-	processedCount, err := b.inboxStreamer.GetProcessedMessageCount()
+	processedCount, err := b.inboxStreamer.GetProcessedMessageCount(ctx)
 	if err != nil {
 		log.Error("error getting processed message count", "err", err)
 		return 0, nil, nil
@@ -589,7 +576,6 @@ func newBOLDChallengeManager(
 	}
 	assertionChainOpts := []sol.Opt{
 		sol.WithRpcHeadBlockNumber(config.blockNum),
-		sol.WithParentChainBlockCreationTime(config.ParentChainBlockTime),
 	}
 	if config.DelegatedStaking.Enable && config.DelegatedStaking.CustomWithdrawalAddress != "" {
 		withdrawalAddr := common.HexToAddress(config.DelegatedStaking.CustomWithdrawalAddress)
@@ -740,35 +726,21 @@ func ReadBoldAssertionCreationInfo(
 	rollupAddress common.Address,
 	assertionHash common.Hash,
 ) (*protocol.AssertionCreatedInfo, error) {
-	var creationBlock uint64
-	var topics [][]common.Hash
-	if assertionHash == (common.Hash{}) {
-		rollupDeploymentBlock, err := rollup.RollupDeploymentBlock(&bind.CallOpts{Context: ctx})
-		if err != nil {
-			return nil, err
-		}
-		if !rollupDeploymentBlock.IsUint64() {
-			return nil, errors.New("rollup deployment block was not a uint64")
-		}
-		creationBlock = rollupDeploymentBlock.Uint64()
-	} else {
-		var b [32]byte
-		copy(b[:], assertionHash[:])
-		assertionCreationBlock, err := rollup.GetAssertionCreationBlockForLogLookup(&bind.CallOpts{Context: ctx}, b)
-		if err != nil {
-			return nil, err
-		}
-		if !assertionCreationBlock.IsUint64() {
-			return nil, errors.New("assertion creation block was not a uint64")
-		}
-		creationBlock = assertionCreationBlock.Uint64()
+	var b [32]byte
+	copy(b[:], assertionHash[:])
+	assertionCreationBlock, err := rollup.GetAssertionCreationBlockForLogLookup(&bind.CallOpts{Context: ctx}, b)
+	if err != nil {
+		return nil, err
 	}
-	topics = [][]common.Hash{{assertionCreatedId}, {assertionHash}}
-	var query = ethereum.FilterQuery{
+	if !assertionCreationBlock.IsUint64() {
+		return nil, errors.New("assertion creation block was not a uint64")
+	}
+	creationBlock := assertionCreationBlock.Uint64()
+	query := ethereum.FilterQuery{
 		FromBlock: new(big.Int).SetUint64(creationBlock),
 		ToBlock:   new(big.Int).SetUint64(creationBlock),
 		Addresses: []common.Address{rollupAddress},
-		Topics:    topics,
+		Topics:    [][]common.Hash{sol.AssertionCreatedTopics(), {assertionHash}},
 	}
 	logs, err := client.FilterLogs(ctx, query)
 	if err != nil {
@@ -780,29 +752,21 @@ func ReadBoldAssertionCreationInfo(
 	if len(logs) > 1 {
 		return nil, errors.New("found multiple instances of requested node")
 	}
-	ethLog := logs[0]
-	parsedLog, err := rollup.ParseAssertionCreated(ethLog)
+	return parseAssertionCreatedLog(ctx, client, logs[0])
+}
+
+func parseAssertionCreatedLog(
+	ctx context.Context,
+	client bind.ContractBackend,
+	ethLog ethtypes.Log,
+) (*protocol.AssertionCreatedInfo, error) {
+	info, err := sol.DecodeAssertionCreated(ethLog)
 	if err != nil {
 		return nil, err
 	}
-	afterState := parsedLog.Assertion.AfterState
-	creationL1Block, err := arbutil.CorrespondingL1BlockNumber(ctx, client, ethLog.BlockNumber)
+	info.CreationL1Block, err = arbutil.CorrespondingL1BlockNumber(ctx, client, ethLog.BlockNumber)
 	if err != nil {
 		return nil, err
 	}
-	return &protocol.AssertionCreatedInfo{
-		ConfirmPeriodBlocks: parsedLog.ConfirmPeriodBlocks,
-		RequiredStake:       parsedLog.RequiredStake,
-		ParentAssertionHash: protocol.AssertionHash{Hash: parsedLog.ParentAssertionHash},
-		BeforeState:         parsedLog.Assertion.BeforeState,
-		AfterState:          afterState,
-		InboxMaxCount:       parsedLog.InboxMaxCount,
-		AfterInboxBatchAcc:  parsedLog.AfterInboxBatchAcc,
-		AssertionHash:       protocol.AssertionHash{Hash: parsedLog.AssertionHash},
-		WasmModuleRoot:      parsedLog.WasmModuleRoot,
-		ChallengeManager:    parsedLog.ChallengeManager,
-		TransactionHash:     ethLog.TxHash,
-		CreationParentBlock: ethLog.BlockNumber,
-		CreationL1Block:     creationL1Block,
-	}, nil
+	return info, nil
 }

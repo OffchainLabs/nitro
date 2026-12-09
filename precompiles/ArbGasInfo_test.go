@@ -7,7 +7,8 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
+	"github.com/stretchr/testify/require"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/util/testhelpers"
@@ -141,28 +143,49 @@ func TestGetPricesInArbGas(t *testing.T) {
 	}
 }
 
-func TestGetMultiGasPricingConstraintsOrder(t *testing.T) {
-	t.Parallel()
+// The multi-gas methods are kept as stubs that answer, and charge, as if no
+// multi-gas constraints were ever configured.
+func TestMultiGasPrecompileStubs(t *testing.T) {
+	for _, version := range []uint64{params.ArbosVersion_60, params.ArbosVersion_61} {
+		arbosVersion := version
+		evm := newMockEVMForTestingWithVersion(&arbosVersion)
+		evm.Context.BaseFee = big.NewInt(12345)
+		callCtx := testContextWithVersion(common.Address{}, evm, arbosVersion)
+		state, err := arbosState.OpenArbosState(evm.StateDB, callCtx)
+		Require(t, err)
+		callCtx.State = state
+		arbGasInfo := &ArbGasInfo{}
+		arbOwner := &ArbOwner{}
 
-	evm, state, callCtx, arbGasInfo := setupArbGasInfo(t)
-	state.L2PricingState().ArbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
+		gasBefore := callCtx.GasLeft()
+		constraints, err := arbGasInfo.GetMultiGasPricingConstraints(callCtx, evm)
+		Require(t, err)
+		require.Empty(t, constraints)
+		require.Equal(t, storage.StorageReadCost, gasBefore-callCtx.GasLeft())
 
-	Require(t, state.L2PricingState().AddMultiGasConstraint(
-		20_000_000, 10, 100_000,
-		map[uint8]uint64{
-			uint8(multigas.ResourceKindStorageAccessRead):  3,
-			uint8(multigas.ResourceKindStorageAccessWrite): 5,
-			uint8(multigas.ResourceKindComputation):        1,
-		},
-	))
-
-	results, err := arbGasInfo.GetMultiGasPricingConstraints(callCtx, evm)
-	Require(t, err)
-
-	resources := results[0].Resources
-	for i := 1; i < len(resources); i++ {
-		if resources[i-1].Resource >= resources[i].Resource {
-			t.Fatal("resources not sorted by resource kind")
+		stateBaseFee, err := state.L2PricingState().BaseFeeWei()
+		Require(t, err)
+		require.NotZero(t, stateBaseFee.Cmp(evm.Context.BaseFee))
+		want := evm.Context.BaseFee
+		expectedGas := uint64(l2pricing.MultiGasResourceKinds * storage.StorageReadCost)
+		if version < params.ArbosVersion_61 {
+			want = stateBaseFee
+			expectedGas += storage.StorageReadCost
 		}
+		gasBefore = callCtx.GasLeft()
+		fees, err := arbGasInfo.GetMultiGasBaseFee(callCtx, evm)
+		Require(t, err)
+		require.Len(t, fees, l2pricing.MultiGasResourceKinds)
+		for _, fee := range fees {
+			require.Zero(t, fee.Cmp(want))
+		}
+		require.Equal(t, expectedGas, gasBefore-callCtx.GasLeft())
+
+		nonEmpty := []MultiGasConstraint{{TargetPerSec: 1, AdjustmentWindowSecs: 1}}
+		require.Error(t, arbOwner.SetMultiGasPricingConstraints(callCtx, evm, nonEmpty))
+		// ArbOS 60 and 61 ignore the error of their second count read, so clearing
+		// succeeds with gas for just one read.
+		callCtx.gasSupplied = callCtx.gasUsed + storage.StorageReadCost
+		require.NoError(t, arbOwner.SetMultiGasPricingConstraints(callCtx, evm, nil))
 	}
 }

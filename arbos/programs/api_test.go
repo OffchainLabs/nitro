@@ -20,7 +20,7 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-func TestApiClosuresMultiGas_GetBytes32(t *testing.T) {
+func TestApiClosures_GetBytes32(t *testing.T) {
 	// EVM + state setup
 	statedb, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	evm := vm.NewEVM(vm.BlockContext{}, statedb, params.TestChainConfig, vm.Config{})
@@ -33,19 +33,13 @@ func TestApiClosuresMultiGas_GetBytes32(t *testing.T) {
 	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(contractGas, 0), nil)
 	scope := &vm.ScopeContext{Contract: contract}
 
-	// Execute handler to update contract multi-gas usage
 	handler := newApiClosures(evm, nil, scope, &MemoryModel{}, nil, nil)
-	_, _, expectedCost := handler(GetBytes32, key[:])
+	_, _, gotCost := handler(GetBytes32, key[:])
 
 	statedb_testing, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	storageAccessGas := vm.WasmStateLoadCost(statedb_testing, acting, key)
 
-	require.Equal(t, expectedCost, storageAccessGas.SingleGas(), "storage-access single gas mismatch")
-	require.Equal(t, storageAccessGas, scope.Contract.UsedMultiGas, "contract used multigas mismatch")
-
-	if gotTotal := scope.Contract.UsedMultiGas.SingleGas(); gotTotal != expectedCost {
-		t.Fatalf("total multigas mismatch: got %d, want %d", gotTotal, expectedCost)
-	}
+	require.Equal(t, storageAccessGas, gotCost, "storage-access gas mismatch")
 }
 
 // buildAddPagesTestHandler is the shared setup used by newTestHandler (exercises

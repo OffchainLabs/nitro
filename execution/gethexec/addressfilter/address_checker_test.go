@@ -4,9 +4,9 @@
 package addressfilter
 
 import (
-	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -41,7 +41,6 @@ func TestHashedAddressCheckerSimple(t *testing.T) {
 	storeHashes(t, store, filterSetID, salt, HashingSchemeStringInput, []common.Hash{hash, hash2}, "test")
 
 	checker := NewHashedAddressChecker(NewHashStoreSet([]*HashStore{store}), 4, 8192)
-	checker.Start(context.Background())
 
 	// Tx 1: filtered address
 	state1 := mustState(t, checker.NewTxState())
@@ -100,7 +99,6 @@ func TestHashedAddressCheckerSimple(t *testing.T) {
 		/* workerCount */ 1,
 		/* queueSize */ 0,
 	)
-	overflowChecker.Start(context.Background())
 
 	// Tx 6: synchronous call
 	overflowState := mustState(t, overflowChecker.NewTxState())
@@ -135,7 +133,6 @@ func TestHashedAddressCheckerHeavy(t *testing.T) {
 	storeHashes(t, store, filterSetID, salt, HashingSchemeStringInput, filteredHashes, "heavy")
 
 	checker := NewHashedAddressChecker(NewHashStoreSet([]*HashStore{store}), 4, 8192)
-	checker.Start(context.Background())
 
 	const txCount = 100
 	const touchesPerTx = 100
@@ -155,7 +152,7 @@ func TestHashedAddressCheckerHeavy(t *testing.T) {
 				if i%10 == 0 {
 					state.TouchAddress(&filter.FilteredAddressWithReason{Address: filteredAddrs[i%filteredCount], FilterReason: filter.FilterReason{Reason: filter.ReasonFrom, EventRuleMatch: nil}})
 				} else {
-					addr := common.BytesToAddress([]byte{byte(200 + i*tx)})
+					addr := common.BytesToAddress([]byte{byte(200 + i*tx)}) // #nosec G115
 					state.TouchAddress(&filter.FilteredAddressWithReason{Address: addr, FilterReason: filter.FilterReason{Reason: filter.ReasonFrom, EventRuleMatch: nil}})
 				}
 			}
@@ -181,4 +178,78 @@ func TestHashedAddressCheckerHeavy(t *testing.T) {
 		0,
 		"expected at least some transactions to be filtered under load",
 	)
+}
+
+func newCheckerWithOneFilteredAddress(t *testing.T, workerCount, queueSize int) (*HashedAddressChecker, common.Address) {
+	t.Helper()
+	salt := uuid.New()
+	addrFiltered := common.HexToAddress("0xdead000000000000000000000000000000000001")
+	hash := HashStringInputWithPrefix(GetHashStringInputPrefix(salt), addrFiltered)
+	store := NewHashStore(100)
+	storeHashes(t, store, uuid.New(), salt, HashingSchemeStringInput, []common.Hash{hash}, "test")
+	return NewHashedAddressChecker(NewHashStoreSet([]*HashStore{store}), workerCount, queueSize), addrFiltered
+}
+
+func TestNewHashedAddressCheckerRejectsNoWorkers(t *testing.T) {
+	store := NewHashStoreSet([]*HashStore{NewHashStore(100)})
+	for _, workerCount := range []int{0, -1} {
+		require.Panics(t, func() { NewHashedAddressChecker(store, workerCount, 8192) }, "workerCount %d", workerCount)
+	}
+}
+
+func touch(state *HashedAddressCheckerState, addr common.Address) {
+	state.TouchAddress(&filter.FilteredAddressWithReason{Address: addr, FilterReason: filter.FilterReason{Reason: filter.ReasonFrom, EventRuleMatch: nil}})
+}
+
+// isFilteredWithin reports a hang as a test error instead of blocking. It's safe to call off the
+// test goroutine.
+func isFilteredWithin(t *testing.T, state *HashedAddressCheckerState, timeout time.Duration) (bool, []filter.FilteredAddressRecord, bool) {
+	t.Helper()
+	type result struct {
+		filtered bool
+		records  []filter.FilteredAddressRecord
+	}
+	done := make(chan result, 1)
+	go func() {
+		filtered, records := state.IsFiltered()
+		done <- result{filtered, records}
+	}()
+	select {
+	case r := <-done:
+		return r.filtered, r.records, true
+	case <-time.After(timeout):
+		t.Errorf("IsFiltered did not return within %v", timeout)
+		return false, nil, false
+	}
+}
+
+func TestHashedAddressCheckerSaturatedQueue(t *testing.T) {
+	// One slot for 50 senders keeps most of them blocked on the send.
+	checker, addrFiltered := newCheckerWithOneFilteredAddress(t, 2, 1)
+
+	const txCount = 50
+	const touchesPerTx = 50
+	states := make([]*HashedAddressCheckerState, txCount)
+	for tx := range states {
+		states[tx] = mustState(t, checker.NewTxState())
+	}
+	var done sync.WaitGroup
+	for tx, state := range states {
+		done.Go(func() {
+			for i := range touchesPerTx {
+				if tx%2 == 0 && i == touchesPerTx/2 {
+					touch(state, addrFiltered)
+				} else {
+					touch(state, common.BytesToAddress([]byte{0xbe, byte(tx), byte(i)})) // #nosec G115
+				}
+			}
+			filtered, records, ok := isFilteredWithin(t, state, 10*time.Second)
+			if !ok {
+				return
+			}
+			assert.Equal(t, tx%2 == 0, filtered, "tx %d", tx)
+			assert.Equal(t, filtered, len(records) > 0, "tx %d filtered without a record", tx)
+		})
+	}
+	done.Wait()
 }

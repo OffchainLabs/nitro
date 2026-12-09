@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"strings"
 	gotesting "testing"
 	"time"
 
@@ -38,9 +39,9 @@ import (
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/mocksgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker/bold"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util"
@@ -48,14 +49,17 @@ import (
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
+// The Batch>1 (pre-BoLD migration) path requires a real BOLDUpgradeAction
+// migration against a legacy rollup, which this harness cannot reproduce.
 func TestValidateGenesisAssertion(t *gotesting.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
 	var transferGas = util.NormalizeL2GasForL1GasInitial(800_000, params.GWei) // include room for aggregator L1 costs
-	l2chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	l2chainConfig := devTestChainConfig()
 	l2info := NewBlockChainTestInfo(
 		t,
 		types.NewArbitrumSigner(types.NewLondonSigner(l2chainConfig.ChainID)), big.NewInt(l2pricing.InitialBaseFeeWei*2),
@@ -140,6 +144,34 @@ func TestValidateGenesisAssertionWithBuilder(t *gotesting.T) {
 	Require(t, err)
 }
 
+// A rollup address pointing at something that isn't an initialized rollup must
+// not be mistaken for a migrated chain and waved through.
+func TestGetAndValidateGenesisAssertion_Uninitialized(t *gotesting.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	owner := builder.L1Info.GetDefaultTransactOpts("RollupOwner", ctx)
+	bareAddr, tx, _, err := rollupgen.DeployRollupUserLogic(&owner, builder.L1.Client)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, builder.L1.Client, tx)
+	Require(t, err)
+
+	fakeAddrs := &chaininfo.RollupAddresses{Rollup: bareAddr, Bridge: builder.addresses.Bridge}
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
+
+	err = nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L2.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, fakeAddrs, builder.L1.Client, true)
+	if err == nil {
+		t.Fatal("expected error for uninitialized rollup, got nil")
+	}
+	if !strings.Contains(err.Error(), "reports chainId") {
+		t.Fatalf("expected the error to name the chainId mismatch, got: %v", err)
+	}
+}
+
 func createCompleteTestNodeOnL1(
 	t *gotesting.T,
 	ctx context.Context,
@@ -201,11 +233,12 @@ func setupL1WithRollupAddresses(
 	}
 	nodeConfig.ParentChainReader.OldHeaderTimeout = time.Minute * 10
 	if chainConfig == nil {
-		chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+		chainConfig = devTestChainConfig()
 	}
 	nodeConfig.BatchPoster.DataPoster.MaxMempoolTransactions = 18
 	// The external harness registers its process cleanup directly on the test.
-	extL1 := CreateExternalL1(t, ctx, ExternalL1Params{GethBinary: externalL1Binary(t)})
+	fork := externall1.ResolveFork(t)
+	extL1 := CreateExternalL1(t, ctx, ExternalL1Params{Fork: fork})
 	l1info, l1client = extL1.Info, extL1.Client
 
 	var err error
@@ -228,12 +261,15 @@ func setupL1WithRollupAddresses(
 	startingBal := big.NewInt(params.Ether)
 	startingBal.Mul(startingBal, big.NewInt(100))
 
+	// These transfers create their recipients, so the limit must cover the
+	// selected fork's account-creation cost.
+	transferGas := max(uint64(30000), l1info.NewAccountTransferGas)
 	SendWaitTestTransactions(t, ctx, l1client, []*types.Transaction{
-		l1info.PrepareTx("Faucet", "RollupOwner", 30000, startingBal, nil),
-		l1info.PrepareTx("Faucet", "Sequencer", 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTx("Faucet", "User", 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTxTo("Faucet", &asserterOpts.From, 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTx("Faucet", "EvilAsserter", 30000, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "RollupOwner", transferGas, startingBal, nil),
+		l1info.PrepareTx("Faucet", "Sequencer", transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "User", transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTxTo("Faucet", &asserterOpts.From, transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "EvilAsserter", transferGas, big.NewInt(9223372036854775807), nil),
 	})
 
 	l1TransactionOpts := l1info.GetDefaultTransactOpts("RollupOwner", ctx)
@@ -426,7 +462,7 @@ func deployContractsOnly(
 		challenge_testing.WithNumBigStepLevels(uint8(3)),       // TODO: Hardcoded.
 		challenge_testing.WithConfirmPeriodBlocks(uint64(120)), // TODO: Hardcoded.
 	)
-	config, err := json.Marshal(chaininfo.ArbitrumDevTestChainConfig())
+	config, err := json.Marshal(devTestChainConfig())
 	Require(t, err)
 	cfg.ChainConfig = string(config)
 

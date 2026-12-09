@@ -1,0 +1,82 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use alloy_primitives::{Address, U256};
+use arbos::tx_processor::{EndTxFeeDistribution, EndTxNormalParams, TxProcessor};
+
+/// ArbOS hooks state backed by `TxProcessor`.
+#[derive(Debug)]
+pub struct ArbOsHooks {
+    /// Per-transaction processor state.
+    pub tx_proc: TxProcessor,
+    /// Current ArbOS version.
+    pub arbos_version: u64,
+    /// Network fee account from ArbOS state.
+    pub network_fee_account: Address,
+    /// Infrastructure fee account from ArbOS state.
+    pub infra_fee_account: Address,
+    /// Minimum L2 base fee from L2 pricing state.
+    pub min_base_fee: U256,
+    /// Per-block gas limit from L2 pricing state.
+    pub per_block_gas_limit: u64,
+    /// Per-tx gas limit from L2 pricing state (ArbOS v50+).
+    pub per_tx_gas_limit: u64,
+    /// Block coinbase (poster address).
+    pub coinbase: Address,
+    /// Whether calldata pricing increase feature is enabled (ArbOS >= 40 + feature flag).
+    pub calldata_pricing_increase_enabled: bool,
+    /// Whether tip collection is enabled (ArbOS >= 60 + state flag).
+    /// When true, the priority-fee tip is paid to coinbase rather than dropped.
+    pub collect_tips_enabled: bool,
+}
+
+impl ArbOsHooks {
+    pub fn new(
+        coinbase: Address,
+        arbos_version: u64,
+        network_fee_account: Address,
+        infra_fee_account: Address,
+        min_base_fee: U256,
+        per_block_gas_limit: u64,
+        per_tx_gas_limit: u64,
+        calldata_pricing_increase_enabled: bool,
+        collect_tips_enabled: bool,
+    ) -> Self {
+        Self {
+            tx_proc: TxProcessor::new(coinbase),
+            arbos_version,
+            network_fee_account,
+            infra_fee_account,
+            min_base_fee,
+            per_block_gas_limit,
+            per_tx_gas_limit,
+            coinbase,
+            calldata_pricing_increase_enabled,
+            collect_tips_enabled,
+        }
+    }
+
+    /// Compute the end-of-tx fee distribution for a normal transaction.
+    pub fn compute_end_tx_fees(
+        &self,
+        gas_used: u64,
+        gas_price: U256,
+        base_fee: U256,
+    ) -> EndTxFeeDistribution {
+        self.tx_proc
+            .compute_end_tx_fee_distribution(&EndTxNormalParams {
+                gas_used,
+                gas_price,
+                base_fee,
+                coinbase: self.coinbase,
+                network_fee_account: self.network_fee_account,
+                infra_fee_account: self.infra_fee_account,
+                min_base_fee: self.min_base_fee,
+                arbos_version: self.arbos_version,
+            })
+    }
+
+    pub fn drop_tip(&self) -> bool {
+        self.tx_proc
+            .drop_tip_with_collect(self.arbos_version, self.collect_tips_enabled)
+    }
+}

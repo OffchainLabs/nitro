@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/gob"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/consensus"
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/execution/gethexec"
@@ -36,12 +38,16 @@ var defaultForwarderConfig = gethexec.ForwarderConfig{
 	RetryInterval:         3 * time.Millisecond,
 }
 
+// l1ClockLeadAllowed is how far L1 time may run ahead of the wall clock before
+// the sequencer refuses to sequence. An AdvanceTime warp keeps L1 ahead for good.
+const l1ClockLeadAllowed = 365 * 24 * time.Hour
+
 var defaultSequencerConfig = gethexec.SequencerConfig{
 	Enable:                       true,
 	MaxBlockSpeed:                10 * time.Millisecond,
 	PollInterval:                 10 * time.Millisecond,
 	MaxRevertGasReject:           params.TxGas + 10000,
-	MaxAcceptableTimestampDelta:  time.Hour,
+	MaxAcceptableTimestampDelta:  l1ClockLeadAllowed,
 	SenderWhitelist:              []string{},
 	Forwarder:                    defaultForwarderConfig,
 	QueueSize:                    128,
@@ -51,6 +57,7 @@ var defaultSequencerConfig = gethexec.SequencerConfig{
 	MaxTxDataSize:                95000,
 	NonceFailureCacheSize:        1024,
 	NonceFailureCacheExpiry:      time.Second,
+	RejectNoopReplacements:       true,
 	ExpectedSurplusSoftThreshold: "default",
 	ExpectedSurplusHardThreshold: "default",
 	ExpectedSurplusGasPriceMode:  "CalldataPrice",
@@ -69,7 +76,6 @@ func defaultExecConfig(t *testing.T, stateScheme containers.Option[StateScheme])
 	cfg.ParentChainReader = headerreader.TestConfig
 	cfg.ForwardingTarget = "null"
 	cfg.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
-	cfg.ExposeMultiGas = true
 	cfg.TransactionFiltering.EnableETHCallFilter = false // v1 parity
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("invalid exec config: %v", err)
@@ -81,7 +87,11 @@ func configureConsensusExecutionOverRPC(execCfg *gethexec.Config, nodeCfg *arbno
 	if stackCfg.WSHost == "" {
 		stackCfg.WSHost = "localhost"
 	}
-	stackCfg.WSModules = append(stackCfg.WSModules, consensus.RPCNamespace, execution.RPCNamespace)
+	for _, ns := range []string{consensus.RPCNamespace, execution.RPCNamespace} {
+		if !slices.Contains(stackCfg.WSModules, ns) {
+			stackCfg.WSModules = append(stackCfg.WSModules, ns)
+		}
+	}
 	nodeCfg.RPCServer.Enable = true
 	nodeCfg.RPCServer.Public = true
 	nodeCfg.RPCServer.Authenticated = false
@@ -113,18 +123,44 @@ func (f *configFetcher[T]) Started() bool         { return true }
 // repopulated. CAUTION: any new config field that isn't reconstructed by
 // Validate() will be silently zeroed across the clone boundary.
 func cloneConfig[T any](cfg *T) *T {
+	out := gobCopy(cfg)
+	if v, ok := any(out).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			panic(fmt.Sprintf("cloneConfig: Validate %T: %v", *out, err))
+		}
+	}
+	return out
+}
+
+func gobCopy[T any](cfg *T) *T {
 	var buf bytes.Buffer
 	if err := gob.NewEncoder(&buf).Encode(cfg); err != nil {
-		panic(fmt.Sprintf("cloneConfig: gob encode %T: %v", *cfg, err))
+		panic(fmt.Sprintf("gobCopy: gob encode %T: %v", *cfg, err))
 	}
 	var out T
 	if err := gob.NewDecoder(&buf).Decode(&out); err != nil {
-		panic(fmt.Sprintf("cloneConfig: gob decode %T: %v", out, err))
-	}
-	if v, ok := any(&out).(interface{ Validate() error }); ok {
-		if err := v.Validate(); err != nil {
-			panic(fmt.Sprintf("cloneConfig: Validate %T: %v", out, err))
-		}
+		panic(fmt.Sprintf("gobCopy: gob decode %T: %v", out, err))
 	}
 	return &out
+}
+
+// NodeConfig is one L2 node's configuration.
+type NodeConfig struct {
+	Node  *arbnode.Config  // consensus
+	Exec  *gethexec.Config // execution
+	Stack *node.Config     // geth stack: data directory, DB engine, HTTP, and WS
+	// Rollup is the rollup contracts this node reads, the deployed ones by default
+	// and nil without a parent chain.
+	Rollup *chaininfo.RollupAddresses
+
+	TrieNoAsyncFlush    bool
+	NoHistoryIndexDelay bool
+}
+
+func cloneRollup(addrs *chaininfo.RollupAddresses) *chaininfo.RollupAddresses {
+	if addrs == nil {
+		return nil
+	}
+	clone := *addrs
+	return &clone
 }

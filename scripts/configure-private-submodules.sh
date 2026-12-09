@@ -57,9 +57,6 @@ if [ ! -f .gitmodules ]; then
   exit 1
 fi
 
-# Absolute path to the repo root so the hook installer can resolve
-# scripts/pre-push-private-check.sh regardless of where the hook is run
-# from (parent or submodule).
 repo_root=$(pwd -P)
 hook_script="${repo_root}/scripts/pre-push-private-check.sh"
 
@@ -74,59 +71,104 @@ hook_script="${repo_root}/scripts/pre-push-private-check.sh"
 prefers_ssh=0
 detect_prefers_ssh
 
-# install_pre_push_hook <target-git-dir>
-#
-# Writes a one-line shell hook that execs pre-push-private-check.sh. If
-# an existing hook is present and wasn't installed by us (no sentinel),
-# skip with a warning rather than clobber a developer's own hook — they
-# can integrate the check manually by sourcing / calling the script.
-install_pre_push_hook() {
-  tgt_git_dir=$1
-  tgt_hooks_dir="${tgt_git_dir}/hooks"
-  tgt_hook="${tgt_hooks_dir}/pre-push"
-  sentinel="# nitro-private: pre-push-private-check"
+# warn_guard_not_installed <what-failed>
+# Shared so both install failures describe the same resulting state the same way.
+warn_guard_not_installed() {
+  echo "WARNING: $1." >&2
+  echo "         The pre-push guard is not installed, so pushes from this checkout are" >&2
+  echo "         unguarded and 'make check-submodules' will keep reporting it." >&2
+  echo "         Make that path writable, then re-run 'make init-submodules'." >&2
+}
 
+# install_pre_push_hook <target-hook-path>
+#
+# Writes a shell hook that locates pre-push-private-check.sh in the tree being
+# pushed and execs it. If an existing hook is present and wasn't installed by
+# us (no sentinel), skip with a warning rather than clobber a developer's own
+# hook — they can integrate the check manually by sourcing / calling it.
+install_pre_push_hook() {
+  tgt_hook=$1
+  tgt_hooks_dir=$(dirname "$tgt_hook")
+  sentinel=$HOOK_SENTINEL
+
+  # Not fatal: the hook resolves the script from whichever tree is pushed.
   if [ ! -x "$hook_script" ]; then
-    echo "ERROR: $hook_script missing or not executable" >&2
-    return 1
+    echo "WARNING: $hook_script is missing or not executable; the guard will not" >&2
+    echo "         run for pushes from this checkout until that is fixed." >&2
   fi
 
-  mkdir -p "$tgt_hooks_dir" || {
-    echo "ERROR: failed to create $tgt_hooks_dir" >&2
-    return 1
-  }
+  # Warn for the same reason the write failure below does: a hooks dir we
+  # cannot create must not strand the run with the routing half applied.
+  # Something already at the path is a different fault and stays fatal —
+  # shell cannot read errno, so it is separated by testing after mkdir fails.
+  if ! mkdir -p "$tgt_hooks_dir" 2>/dev/null; then
+    if [ -e "$tgt_hooks_dir" ] || [ -L "$tgt_hooks_dir" ]; then
+      echo "ERROR: $tgt_hooks_dir exists and is not a directory." >&2
+      return 1
+    fi
+    warn_guard_not_installed "could not create $tgt_hooks_dir"
+    return 0
+  fi
 
   if [ -e "$tgt_hook" ] && ! grep -qF "$sentinel" "$tgt_hook" 2>/dev/null; then
     echo "WARNING: $tgt_hook exists and wasn't installed by this script; leaving it alone." >&2
-    echo "         Integrate '$hook_script \"\$@\"' into your hook to re-enable the private-push guard." >&2
+    echo "         To re-enable the guard, call scripts/pre-push-private-check.sh from your" >&2
+    echo "         hook, resolved against 'git rev-parse --show-toplevel' rather than a fixed path." >&2
     return 0
   fi
 
   # Write atomically (tmp + mv) so a killed script never leaves a
   # half-written hook that would break all future pushes.
   tmp="${tgt_hook}.tmp.$$"
-  cat > "$tmp" <<EOF
+  write_rc=0
+  # Suppressed so the shell's own redirect error is not a second message for
+  # the failure warned about below; ahead of the redirect because zsh reports
+  # a failed one to whatever stderr the left-to-right pass has open by then.
+  cat 2>/dev/null > "$tmp" <<EOF || write_rc=$?
 #!/bin/sh
 $sentinel
 # Installed by scripts/configure-private-submodules.sh.
 # Blocks accidental pushes to public OffchainLabs remotes from a
 # -private workspace. See the target script for the bypass knobs.
-exec "$hook_script" "\$@"
+#
+# Resolved at push time, not baked in: every worktree shares this one hook, so
+# a fixed path would run some other tree's guard. Superproject first, which is
+# the workspace when the push comes from a submodule.
+for _top in \\
+  "\$(git rev-parse --show-superproject-working-tree 2>/dev/null)" \\
+  "\$(git rev-parse --show-toplevel 2>/dev/null)"
+do
+  [ -n "\$_top" ] && [ -x "\$_top/scripts/pre-push-private-check.sh" ] || continue
+  exec "\$_top/scripts/pre-push-private-check.sh" "\$@"
+done
+
+# Inert in the unrelated trees a machine-wide core.hooksPath drags in; refused
+# inside a nitro-private workspace, where silence would drop the guard.
+_origin=\$(git config --get remote.origin.url 2>/dev/null | tr '[:upper:]' '[:lower:]')
+case "\${_origin%/}" in
+  *offchainlabs/nitro-private|*offchainlabs/nitro-private.git)
+    echo "pre-push: scripts/pre-push-private-check.sh not found in this workspace; refusing." >&2
+    echo "  Restore it, or bypass with 'git push --no-verify'." >&2
+    exit 1
+    ;;
+esac
+exit 0
 EOF
-  chmod +x "$tmp"
-  mv "$tmp" "$tgt_hook"
+  # A hooks dir we cannot write — root-owned, most likely — must not take the
+  # rest of the run down with it; check-submodules reports the gap afterwards.
+  if [ "$write_rc" -ne 0 ] || ! chmod +x "$tmp" 2>/dev/null || ! mv "$tmp" "$tgt_hook" 2>/dev/null; then
+    warn_guard_not_installed "could not install the pre-push guard at $tgt_hook"
+    rm -f "$tmp" 2>/dev/null || :
+    return 0
+  fi
 }
 
 # Parent-scope hook: protects the nitro-private repo itself from an
 # accidental push to OffchainLabs/nitro. Submodule-scope hooks are
 # installed inside the submodule loop below (only reachable once the
 # submodule has been initialized).
-parent_git_dir=$(git rev-parse --git-dir)
-case "$parent_git_dir" in
-  /*) ;;
-  *) parent_git_dir="${repo_root}/${parent_git_dir}" ;;
-esac
-install_pre_push_hook "$parent_git_dir"
+parent_hook=$(parent_pre_push_hook_path)
+install_pre_push_hook "$parent_hook"
 
 # Clear only the insteadof keys we manage, not the whole url.<base> section
 # (which may hold unrelated keys like pushInsteadOf). Input-file checks
@@ -358,7 +400,7 @@ while IFS= read -r key; do
         /*) ;;
         *) sub_git_dir="${repo_root}/${path}/${sub_git_dir}" ;;
       esac
-      install_pre_push_hook "$sub_git_dir"
+      install_pre_push_hook "${sub_git_dir}/hooks/pre-push"
     fi
   elif [ "$submodule_initialized" = "1" ]; then
     # Not in conf: drop any submodule-local rule / pushurl we may have

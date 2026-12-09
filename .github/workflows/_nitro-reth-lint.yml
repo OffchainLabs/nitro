@@ -15,67 +15,63 @@ jobs:
     name: rustfmt
     runs-on: ocl-4cpu-16ram
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
       # Any cargo invocation (fmt included) loads the manifests of the whole
       # local path-dep closure, which includes the wasmer submodule.
-      - uses: ./.github/actions/init-submodules
+      - uses: ./.github/actions/nitro-reth-setup
         with:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
+          toolchain: nightly
           components: rustfmt
-      # Plain fmt (not --all): --all would also format the path-based deps,
-      # i.e. crates/{prover,arbutil,brotli} and the vendored wasmer.
+      # Plain fmt formats every workspace member, root crates included, and `--all`
+      # would also format the vendored wasmer.
       - run: cargo +nightly fmt --check
 
   clippy:
-    name: clippy
+    name: clippy & cargo deny
     runs-on: ocl-16cpu-64ram
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/init-submodules
+      - uses: ./.github/actions/nitro-reth-setup
         with:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
-      - name: Install build deps
-        run: sudo apt-get update && sudo apt-get install -y build-essential clang libclang-dev cmake
-      - uses: dtolnay/rust-toolchain@1.93
-        with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@0abfcd587b70a713fdaa7fb502c885e2112acb15  # v2.75.7
         with:
-          workspaces: nitro-reth
+          tool: cargo-deny
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo deny check bans licenses sources
 
   wasm-check:
     name: Check wasm-buildability
     runs-on: ocl-4cpu-16ram
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/init-submodules
+      - uses: ./.github/actions/nitro-reth-setup
         with:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
-      - uses: dtolnay/rust-toolchain@1.93
-        with:
           targets: wasm32-wasip1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: nitro-reth
       - run: cargo wasm-check
+      # The macOS-lies guard: a local `cargo check` can pass a wasm tree that still
+      # contains C (clang headers mask the missing WASI sysroot), so require the
+      # dependency tree of every listed crate to be free of -sys crates.
+      - name: No C dependencies in the wasm trees
+        run: |
+          set -euo pipefail
+          bad=0
+          for c in $(grep -oE '"-p", "[a-z0-9-]+"' .cargo/config.toml | cut -d'"' -f4); do
+            if cargo tree -p "$c" -e normal --target wasm32-wasip1 | grep -E -- '-sys v'; then
+              echo "::error::$c pulls a -sys crate into its wasm dependency tree"
+              bad=1
+            fi
+          done
+          exit $bad
 
   docs:
     name: docs
@@ -83,30 +79,51 @@ jobs:
     timeout-minutes: 45
     env:
       RUSTDOCFLAGS: "-D warnings"
-    defaults:
-      run:
-        working-directory: nitro-reth
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/init-submodules
+      - uses: ./.github/actions/nitro-reth-setup
         with:
           client-id: ${{ vars.NITRO_CI_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.NITRO_CI_APP_PRIVATE_KEY }}
-      - name: Install build deps
-        run: sudo apt-get update && sudo apt-get install -y build-essential clang libclang-dev cmake
-      - uses: dtolnay/rust-toolchain@1.93
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: nitro-reth
       - run: cargo doc --workspace --no-deps
 
   guardrails:
     name: guardrails
     runs-on: ocl-4cpu-16ram
     timeout-minutes: 5
-    defaults:
-      run:
-        working-directory: nitro-reth
+    env:
+      RETH_CRATES: >-
+        crates/arb-bench/
+        crates/arb-stylus/
+        crates/arbos/
+        crates/arbos-types/
+        crates/chain-state/
+        crates/chainspec/
+        crates/consensus/
+        crates/context/
+        crates/crypto/
+        crates/da/
+        crates/errors/
+        crates/evm/
+        crates/executor-tests/
+        crates/fuzz/
+        crates/geth-freezer/
+        crates/inbox/
+        crates/math/
+        crates/mel/
+        crates/node/
+        crates/payload/
+        crates/precompiles/
+        crates/primitives/
+        crates/rpc/
+        crates/spec-tests/
+        crates/state-root/
+        crates/storage/
+        crates/storage-errors/
+        crates/test-harness/
+        crates/test-utils/
+        crates/txpool/
+        crates/wavmio/
     steps:
       - uses: actions/checkout@v6
 
@@ -116,9 +133,9 @@ jobs:
         run: |
           set -e
           matches=$(grep -rnE 'const\s+[A-Z_0-9]+\s*:\s*\[\s*u8\s*;\s*4\s*\]\s*=' \
-            crates/arb-precompiles/src/ || true)
+            crates/precompiles/src/ || true)
           if [ -n "$matches" ]; then
-            echo "Hand-written function-selector constants are not allowed in arb-precompiles/src/."
+            echo "Hand-written function-selector constants are not allowed in precompiles/src/."
             echo "Precompile selectors must come from the sol!-generated SolCall::SELECTOR."
             echo "$matches"
             exit 1
@@ -129,9 +146,9 @@ jobs:
         continue-on-error: true
         run: |
           set -e
-          matches=$(grep -rn 'thread_local!' crates/arb-precompiles/src/ || true)
+          matches=$(grep -rn 'thread_local!' crates/precompiles/src/ || true)
           if [ -n "$matches" ]; then
-            echo "thread_local! is not allowed in crates/arb-precompiles/src/."
+            echo "thread_local! is not allowed in crates/precompiles/src/."
             echo "Handlers must read state via the ctx parameter threaded through register_arb_precompiles."
             echo "$matches"
             exit 1
@@ -144,32 +161,32 @@ jobs:
         continue-on-error: true
         run: |
           set -e
-          matches=$(grep -rnE 'static\s+[A-Za-z0-9_]+.*(Mutex|RwLock|OnceCell)' crates/arb-precompiles/src/ || true)
+          matches=$(grep -rnE 'static\s+[A-Za-z0-9_]+.*(Mutex|RwLock|OnceCell)' crates/precompiles/src/ || true)
           if [ -n "$matches" ]; then
-            echo "Top-level static state (Mutex/RwLock/OnceCell) is not allowed in crates/arb-precompiles/src/."
+            echo "Top-level static state (Mutex/RwLock/OnceCell) is not allowed in crates/precompiles/src/."
             echo "Per-block and per-tx state must be threaded through ArbPrecompileCtx."
             echo "$matches"
             exit 1
           fi
 
       - name: no Result<_, ()> in core crates
-        # Blocks Result<_, ()> in arbos/arb-evm/arb-precompiles: callers cannot
+        # Blocks Result<_, ()> in arbos/evm/arb-precompiles: callers cannot
         # diagnose failures from a bare () error.
         id: no-unit-error-results
         continue-on-error: true
         run: |
           set -e
           matches=$(grep -rnE 'Result<.*,\s*\(\)\s*>' \
-            crates/arbos/src/ crates/arb-evm/src/ crates/arb-precompiles/src/ || true)
+            crates/arbos/src/ crates/evm/src/ crates/precompiles/src/ || true)
           if [ -n "$matches" ]; then
-            echo "Result<_, ()> is not allowed in arbos/arb-evm/arb-precompiles source."
+            echo "Result<_, ()> is not allowed in arbos/evm/arb-precompiles source."
             echo "Use a typed error enum so callers can match on the failure mode."
             echo "$matches"
             exit 1
           fi
 
       - name: no Result<_, String> in core crates
-        # Blocks Result<_, String> in arbos/arb-evm/arb-precompiles. The single
+        # Blocks Result<_, String> in arbos/evm/arb-precompiles. The single
         # surviving site is revm's PrecompileProvider::run, whose return type is
         # forced upstream and matches on `Self::Output`.
         id: no-string-error-results
@@ -177,10 +194,10 @@ jobs:
         run: |
           set -e
           matches=$(grep -rnE 'Result<.*,\s*String\s*>' \
-            crates/arbos/src/ crates/arb-evm/src/ crates/arb-precompiles/src/ \
+            crates/arbos/src/ crates/evm/src/ crates/precompiles/src/ \
             | grep -v 'Self::Output' || true)
           if [ -n "$matches" ]; then
-            echo "Result<_, String> is not allowed in arbos/arb-evm/arb-precompiles source."
+            echo "Result<_, String> is not allowed in arbos/evm/arb-precompiles source."
             echo "Use a typed error enum (thiserror) so callers can match on the failure mode."
             echo "The single allowed survivor is revm's PrecompileProvider::run signature,"
             echo "which returns Result<Option<Self::Output>, String> and is filtered above."
@@ -195,9 +212,9 @@ jobs:
         continue-on-error: true
         run: |
           set -e
-          matches=$(grep -rnE 'unsafe\s*\{\s*&mut\s*\*' crates/arb-evm/src/ || true)
+          matches=$(grep -rnE 'unsafe\s*\{\s*&mut\s*\*' crates/evm/src/ || true)
           if [ -n "$matches" ]; then
-            echo "Raw unsafe { &mut * ... } derefs are not allowed in crates/arb-evm/src/."
+            echo "Raw unsafe { &mut * ... } derefs are not allowed in crates/evm/src/."
             echo "Use Storage::state_mut() or another typed accessor that owns the SAFETY invariant."
             echo "$matches"
             exit 1
@@ -209,7 +226,7 @@ jobs:
         continue-on-error: true
         run: |
           set -e
-          matches=$(grep -rnE 'as\s*\*mut\s*State<' crates/ --include='*.rs' \
+          matches=$(grep -rnE 'as\s*\*mut\s*State<' $RETH_CRATES --include='*.rs' \
             | grep -v '^crates/arb-stylus/' || true)
           if [ -n "$matches" ]; then
             echo "Raw `as *mut State<...>` casts are not allowed outside crates/arb-stylus/."
@@ -224,7 +241,7 @@ jobs:
         continue-on-error: true
         run: |
           set -e
-          matches=$(grep -rn '_via_backend' crates/ --include='*.rs' || true)
+          matches=$(grep -rn '_via_backend' $RETH_CRATES --include='*.rs' || true)
           if [ -n "$matches" ]; then
             echo "The _via_backend suffix is not allowed; the StorageBackend API is the single path."
             echo "$matches"
@@ -239,7 +256,7 @@ jobs:
         run: |
           set -e
           matches=$(grep -rnE '(with_active|install_active|clear_active|ACTIVE_CTX)' \
-            crates/ --include='*.rs' || true)
+            $RETH_CRATES --include='*.rs' || true)
           if [ -n "$matches" ]; then
             echo "ACTIVE_CTX helpers (with_active/install_active/clear_active) are not allowed."
             echo "ArbPrecompileCtx is threaded through handler signatures; no ambient state."

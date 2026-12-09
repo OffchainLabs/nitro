@@ -16,7 +16,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -44,7 +43,7 @@ type ArbosPrecompile interface {
 		readOnly bool,
 		gasSupplied uint64,
 		evm *vm.EVM,
-	) (output []byte, gasLeft uint64, usedMultiGas multigas.MultiGas, err error)
+	) (output []byte, gasLeft uint64, err error)
 
 	Precompile() *Precompile
 	Name() string
@@ -367,7 +366,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 				// an error occurred during gascost()
 				return []reflect.Value{emitCost[1]}
 			}
-			if err := callerCtx.Burn(multigas.ResourceKindHistoryGrowth, cost); err != nil {
+			if err := callerCtx.Burn(cost); err != nil {
 				// the user has run out of gas
 				return []reflect.Value{reflect.ValueOf(vm.ErrOutOfGas)}
 			}
@@ -537,8 +536,8 @@ func Precompiles() map[addr]ArbosPrecompile {
 	ArbGasInfo.methodsByName["GetMaxTxGasLimit"].arbosVersion = params.ArbosVersion_50
 	ArbGasInfo.methodsByName["GetMaxBlockGasLimit"].arbosVersion = params.ArbosVersion_50
 	ArbGasInfo.methodsByName["GetGasPricingConstraints"].arbosVersion = params.ArbosVersion_50
-	ArbGasInfo.methodsByName["GetMultiGasPricingConstraints"].arbosVersion = params.ArbosVersion_60
-	ArbGasInfo.methodsByName["GetMultiGasBaseFee"].arbosVersion = params.ArbosVersion_60
+	ArbGasInfo.methodsByName["GetMultiGasPricingConstraints"].arbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
+	ArbGasInfo.methodsByName["GetMultiGasBaseFee"].arbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
 	insert(MakePrecompile(precompilesgen.ArbAggregatorMetaData, &ArbAggregator{Address: types.ArbAggregatorAddress}))
 	insert(MakePrecompile(precompilesgen.ArbStatisticsMetaData, &ArbStatistics{Address: types.ArbStatisticsAddress}))
 
@@ -548,7 +547,6 @@ func Precompiles() map[addr]ArbosPrecompile {
 		}
 		return &Context{
 			gasSupplied: gasLimit,
-			gasUsed:     multigas.ZeroGas(),
 		}
 	}
 
@@ -576,6 +574,9 @@ func Precompiles() map[addr]ArbosPrecompile {
 		method.arbosVersion = ArbWasm.arbosVersion
 	}
 	ArbWasm.methodsByName["ActivationGas"].arbosVersion = params.ArbosVersion_59
+	for _, method := range []string{"DeactivateCodehash", "IsActivator", "AllActivators", "IsDeactivator", "AllDeactivators"} {
+		ArbWasm.methodsByName[method].arbosVersion = params.ArbosVersion_70
+	}
 
 	ArbWasmCacheImpl := &ArbWasmCache{Address: types.ArbWasmCacheAddress}
 	ArbWasmCache := insert(MakePrecompile(precompilesgen.ArbWasmCacheMetaData, ArbWasmCacheImpl))
@@ -623,7 +624,7 @@ func Precompiles() map[addr]ArbosPrecompile {
 	ArbOwner.methodsByName["SetBrotliCompressionLevel"].arbosVersion = params.ArbosVersion_20
 	ArbOwner.methodsByName["SetGasPricingConstraints"].arbosVersion = params.ArbosVersion_50
 	ArbOwner.methodsByName["SetGasBacklog"].arbosVersion = params.ArbosVersion_50
-	ArbOwner.methodsByName["SetMultiGasPricingConstraints"].arbosVersion = params.ArbosVersion_60
+	ArbOwner.methodsByName["SetMultiGasPricingConstraints"].arbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
 	ArbOwner.methodsByName["SetMaxStylusContractFragments"].arbosVersion = params.ArbosVersion_60
 	ArbOwner.methodsByName["SetCollectTips"].arbosVersion = params.ArbosVersion_60
 	stylusMethods := []string{
@@ -648,6 +649,11 @@ func Precompiles() map[addr]ArbosPrecompile {
 
 	ArbOwner.methodsByName["SetCalldataPriceIncrease"].arbosVersion = params.ArbosVersion_40
 	ArbOwnerPublic.methodsByName["IsCalldataPriceIncreaseEnabled"].arbosVersion = params.ArbosVersion_40
+	ArbOwner.methodsByName["SetCalldataPriceIncrease7976And7981"].arbosVersion = params.ArbosVersion_70
+	ArbOwnerPublic.methodsByName["IsCalldataPriceIncrease7976And7981Enabled"].arbosVersion = params.ArbosVersion_70
+	for _, method := range []string{"AddWasmActivator", "RemoveWasmActivator", "AddWasmDeactivator", "RemoveWasmDeactivator"} {
+		ArbOwner.methodsByName[method].arbosVersion = params.ArbosVersion_70
+	}
 
 	ArbOwner.methodsByName["SetWasmMaxSize"].arbosVersion = params.ArbosVersion_40
 	ArbOwner.methodsByName["SetWasmActivationGas"].arbosVersion = params.ArbosVersion_59
@@ -732,51 +738,51 @@ func (p *Precompile) Call(
 	readOnly bool,
 	gasSupplied uint64,
 	evm *vm.EVM,
-) (output []byte, gasLeft uint64, multiGasUsed multigas.MultiGas, err error) {
+) (output []byte, gasLeft uint64, err error) {
 	arbosVersion := arbosState.ArbOSVersion(evm.StateDB)
 
 	if arbosVersion < p.arbosVersion {
 		// the precompile isn't yet active, so treat this call as if it were to a contract that doesn't exist
-		return []byte{}, gasSupplied, multigas.ZeroGas(), nil
+		return []byte{}, gasSupplied, nil
 	}
 
 	if len(input) < 4 {
 		// ArbOS precompiles always have canonical method selectors
-		return nil, 0, multigas.ComputationGas(gasSupplied), vm.ErrExecutionReverted
+		return nil, 0, vm.ErrExecutionReverted
 	}
 	id := *(*[4]byte)(input)
 	method, ok := p.methods[id]
 	if !ok || arbosVersion < method.arbosVersion || (method.maxArbosVersion > 0 && arbosVersion > method.maxArbosVersion) {
 		// method does not exist or hasn't yet been activated
-		return nil, 0, multigas.ComputationGas(gasSupplied), vm.ErrExecutionReverted
+		return nil, 0, vm.ErrExecutionReverted
 	}
 
 	if method.purity >= view && actingAsAddress != p.address {
 		// should not access precompile superpowers when not acting as the precompile
-		return nil, 0, multigas.ComputationGas(gasSupplied), vm.ErrExecutionReverted
+		return nil, 0, vm.ErrExecutionReverted
 	}
 
 	if method.purity >= write && readOnly {
 		// tried to write to global state in read-only mode
-		return nil, 0, multigas.ComputationGas(gasSupplied), vm.ErrExecutionReverted
+		return nil, 0, vm.ErrExecutionReverted
 	}
 
 	if method.purity < payable && value.Sign() != 0 {
 		// tried to pay something that's non-payable
-		return nil, 0, multigas.ComputationGas(gasSupplied), vm.ErrExecutionReverted
+		return nil, 0, vm.ErrExecutionReverted
 	}
 
 	callerCtx, err := makeContext(p, method, caller, gasSupplied, evm)
 	if err != nil {
-		return nil, 0, multigas.ComputationGas(gasSupplied), err
+		return nil, 0, err
 	}
 
 	// len(input) must be at least 4 because of the check near the start of this function
 	// #nosec G115
 	argsCost := params.CopyGas * arbmath.WordsForBytes(uint64(len(input)-4))
-	if err := callerCtx.Burn(multigas.ResourceKindL2Calldata, argsCost); err != nil {
+	if err := callerCtx.Burn(argsCost); err != nil {
 		// user cannot afford the argument data supplied
-		return nil, 0, multigas.ComputationGas(gasSupplied), vm.ErrExecutionReverted
+		return nil, 0, vm.ErrExecutionReverted
 	}
 
 	reflectArgs := []reflect.Value{
@@ -800,7 +806,7 @@ func (p *Precompile) Call(
 	args, err := method.template.Inputs.Unpack(input[4:])
 	if err != nil {
 		// calldata does not match the method's signature
-		return nil, 0, multigas.ComputationGas(gasSupplied), vm.ErrExecutionReverted
+		return nil, 0, vm.ErrExecutionReverted
 	}
 	for _, arg := range args {
 		converted := reflect.ValueOf(arg).Convert(method.handler.Type.In(len(reflectArgs)))
@@ -814,22 +820,22 @@ func (p *Precompile) Call(
 		errRet, ok := reflectResult[resultCount].Interface().(error)
 		if !ok {
 			log.Error("final precompile return value must be error")
-			return nil, callerCtx.GasLeft(), callerCtx.gasUsed, vm.ErrExecutionReverted
+			return nil, callerCtx.GasLeft(), vm.ErrExecutionReverted
 		}
 		var solErr *SolError
 		isSolErr := errors.As(errRet, &solErr)
 		if isSolErr {
 			resultCost := params.CopyGas * arbmath.WordsForBytes(uint64(len(solErr.data)))
-			if err := callerCtx.Burn(multigas.ResourceKindComputation, resultCost); err != nil {
+			if err := callerCtx.Burn(resultCost); err != nil {
 				// user cannot afford the result data returned
-				return nil, 0, callerCtx.gasUsed, vm.ErrExecutionReverted
+				return nil, 0, vm.ErrExecutionReverted
 			}
-			return solErr.data, callerCtx.GasLeft(), callerCtx.gasUsed, vm.ErrExecutionReverted
+			return solErr.data, callerCtx.GasLeft(), vm.ErrExecutionReverted
 		}
 		if errors.Is(errRet, programs.ErrProgramActivation) {
 			// Ensure we burn all remaining gas
 			callerCtx.BurnOut() //nolint:errcheck
-			return nil, 0, callerCtx.gasUsed, errRet
+			return nil, 0, errRet
 		}
 		if !errors.Is(errRet, vm.ErrOutOfGas) {
 			log.Debug(
@@ -839,11 +845,11 @@ func (p *Precompile) Call(
 		}
 		// nolint:errorlint
 		if arbosVersion >= params.ArbosVersion_11 || errRet == vm.ErrExecutionReverted {
-			return nil, callerCtx.GasLeft(), callerCtx.gasUsed, vm.ErrExecutionReverted
+			return nil, callerCtx.GasLeft(), vm.ErrExecutionReverted
 		}
 		// Preserve behavior with old versions which would zero out gas on this type of error
 		callerCtx.BurnOut() //nolint:errcheck
-		return nil, 0, callerCtx.gasUsed, errRet
+		return nil, 0, errRet
 	}
 	result := make([]interface{}, resultCount)
 	for i := 0; i < resultCount; i++ {
@@ -853,16 +859,16 @@ func (p *Precompile) Call(
 	encoded, err := method.template.Outputs.PackValues(result)
 	if err != nil {
 		log.Error("could not encode precompile result", "err", err)
-		return nil, callerCtx.GasLeft(), callerCtx.gasUsed, vm.ErrExecutionReverted
+		return nil, callerCtx.GasLeft(), vm.ErrExecutionReverted
 	}
 
 	resultCost := params.CopyGas * arbmath.WordsForBytes(uint64(len(encoded)))
-	if err := callerCtx.Burn(multigas.ResourceKindComputation, resultCost); err != nil {
+	if err := callerCtx.Burn(resultCost); err != nil {
 		// user cannot afford the result data returned
-		return nil, 0, callerCtx.gasUsed, vm.ErrExecutionReverted
+		return nil, 0, vm.ErrExecutionReverted
 	}
 
-	return encoded, callerCtx.GasLeft(), callerCtx.gasUsed, nil
+	return encoded, callerCtx.GasLeft(), nil
 }
 
 func (p *Precompile) Precompile() *Precompile {

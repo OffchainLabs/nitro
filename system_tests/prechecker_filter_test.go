@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/cmd/filtering-report/forwarder"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
@@ -182,16 +183,32 @@ func requireFilteredAddressWithReason(t *testing.T, report *addressfilter.Filter
 	return nil
 }
 
-// checkPrecheckerReportFields asserts FilteredTxReport invariants specific to the prechecker reporter.
-func checkPrecheckerReportFields(t *testing.T, ctx context.Context, builder *NodeBuilder, report *addressfilter.FilteredTxReport, tx *types.Transaction) {
+// sendRejectedViaForwarder requires the forwarder's prechecker to reject tx and returns the prechecker's
+// report, after asserting the FilteredTxReport invariants specific to the prechecker reporter.
+func sendRejectedViaForwarder(
+	t *testing.T, ctx context.Context, builder *NodeBuilder, forwarder *TestClient,
+	endpoint *forwarder.MockExternalEndpoint, tx *types.Transaction, what string,
+) *addressfilter.FilteredTxReport {
 	t.Helper()
+	forwarderHeadBeforeSend, err := forwarder.Client.BlockNumber(ctx)
+	require.NoError(t, err)
+	err = forwarder.Client.SendTransaction(ctx, tx)
+	if !isFilteredError(err) {
+		t.Fatalf("expected prechecker to reject %s, got: %v", what, err)
+	}
+
+	report := endpoint.NextReport(t)
 	CheckCommonReportFields(t, ctx, builder, report, tx)
 	require.False(t, report.IsDelayed, "prechecker must not flag tx as delayed")
 	require.Nil(t, report.DelayedReportData, "prechecker must not populate delayed payload")
 	require.Equal(t, uint64(0), report.PositionInBlock, "prechecker has no in-block position")
-	headNum, err := builder.L2.Client.BlockNumber(ctx)
+	forwarderHeadAfterReport, err := forwarder.Client.BlockNumber(ctx)
 	require.NoError(t, err)
-	require.Equal(t, headNum+1, report.BlockNumber, "prechecker tx is not yet sequenced; report block should be head+1")
+	// The forwarder can gain blocks between its head read before the send and the one after the report.
+	// Any block in that range is a valid parent for the report.
+	require.Greater(t, report.BlockNumber, forwarderHeadBeforeSend, "prechecker must build on the forwarder's head, not an older block")
+	require.LessOrEqual(t, report.BlockNumber, forwarderHeadAfterReport+1, "prechecker must build on a block the forwarder has")
+	return report
 }
 
 // TestPrecheckerFilterDirectAddress verifies the forwarder's prechecker rejects txs sent to/from a
@@ -215,27 +232,15 @@ func TestPrecheckerFilterDirectAddress(t *testing.T) {
 
 	// tx TO filtered address via forwarder should be rejected and reported with ReasonTo
 	txTo := builder.L2Info.PrepareTx("NormalUser", "FilteredUser", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
-	err := forwarder.Client.SendTransaction(ctx, txTo)
-	if !isFilteredError(err) {
-		t.Fatalf("expected filtered error for tx TO filtered address, got: %v", err)
-	}
+	report := sendRejectedViaForwarder(t, ctx, builder, forwarder, externalEndpoint, txTo, "tx TO filtered address")
 	builder.L2Info.GetInfoWithPrivKey("NormalUser").Nonce.Store(0)
-
-	report := externalEndpoint.NextReport(t)
-	checkPrecheckerReportFields(t, ctx, builder, report, txTo)
 	rec := requireFilteredAddressWithReason(t, report, filteredAddr, filter.ReasonTo)
 	require.Nil(t, rec.EventRuleMatch, "from/to filter must not carry event-rule payload")
 
 	// tx FROM filtered address via forwarder should be rejected and reported with ReasonFrom
 	txFrom := builder.L2Info.PrepareTx("FilteredUser", "NormalUser", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
-	err = forwarder.Client.SendTransaction(ctx, txFrom)
-	if !isFilteredError(err) {
-		t.Fatalf("expected filtered error for tx FROM filtered address, got: %v", err)
-	}
+	report = sendRejectedViaForwarder(t, ctx, builder, forwarder, externalEndpoint, txFrom, "tx FROM filtered address")
 	builder.L2Info.GetInfoWithPrivKey("FilteredUser").Nonce.Store(0)
-
-	report = externalEndpoint.NextReport(t)
-	checkPrecheckerReportFields(t, ctx, builder, report, txFrom)
 	rec = requireFilteredAddressWithReason(t, report, filteredAddr, filter.ReasonFrom)
 	require.Nil(t, rec.EventRuleMatch, "from/to filter must not carry event-rule payload")
 
@@ -244,7 +249,7 @@ func TestPrecheckerFilterDirectAddress(t *testing.T) {
 	_, fundReceipt = builder.L2.TransferBalance(t, "Owner", "AnotherUser", big.NewInt(1e18), builder.L2Info)
 	waitForForwarderSync(t, ctx, forwarder, fundReceipt.BlockNumber.Uint64())
 	txClean := builder.L2Info.PrepareTx("NormalUser", "AnotherUser", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
-	err = forwarder.Client.SendTransaction(ctx, txClean)
+	err := forwarder.Client.SendTransaction(ctx, txClean)
 	Require(t, err)
 	_, err = builder.L2.EnsureTxSucceeded(txClean)
 	Require(t, err)
@@ -344,13 +349,7 @@ func TestPrecheckerFilterEvents(t *testing.T) {
 	auth.NoSend = true      // build-only; explicit SendTransaction below captures the filter rejection
 	txFiltered, err := contractOnForwarder.EmitTransfer(&auth, auth.From, filteredAddr)
 	Require(t, err, "building EmitTransfer tx")
-	err = forwarder.Client.SendTransaction(ctx, txFiltered)
-	if !isFilteredError(err) {
-		t.Fatalf("expected event-rule filtered error, got: %v", err)
-	}
-
-	report := externalEndpoint.NextReport(t)
-	checkPrecheckerReportFields(t, ctx, builder, report, txFiltered)
+	report := sendRejectedViaForwarder(t, ctx, builder, forwarder, externalEndpoint, txFiltered, "Transfer event to filtered address")
 	rec := requireFilteredAddressWithReason(t, report, filteredAddr, filter.ReasonEventRule)
 	require.NotNil(t, rec.EventRuleMatch, "event-rule reason must carry EventRuleMatch")
 	require.Equal(t, "Transfer(address,address,uint256)", rec.EventRuleMatch.MatchedEvent)
@@ -396,13 +395,7 @@ func TestPrecheckerFilterManualRedeem(t *testing.T) {
 	// Build redeem tx and send through forwarder -- prechecker should reject
 	redeemTx := buildForwarderRedeemTx(t, ctx, builder, forwarder, "Redeemer", ticketId, 1_000_000)
 
-	err := forwarder.Client.SendTransaction(ctx, redeemTx)
-	if !isFilteredError(err) {
-		t.Fatalf("expected prechecker to reject manual redeem touching filtered address, got: %v", err)
-	}
-
-	report := externalEndpoint.NextReport(t)
-	checkPrecheckerReportFields(t, ctx, builder, report, redeemTx)
+	report := sendRejectedViaForwarder(t, ctx, builder, forwarder, externalEndpoint, redeemTx, "manual redeem touching filtered address")
 	// Outer tx targets ArbRetryableTx; the scheduled inner redeem tx has tx.To = contractAddr,
 	// which `touchAddresses` records as ReasonTo. The inner execution is a top-level state-transition
 	// call (not an opcode), so ReasonCallTarget does not fire here.
@@ -410,12 +403,12 @@ func TestPrecheckerFilterManualRedeem(t *testing.T) {
 	require.Nil(t, rec.EventRuleMatch, "from/to filter must not carry event-rule payload")
 }
 
-// TestPrecheckerFilterContractTriggeredRedeemFlaky verifies that the forwarder's
+// TestPrecheckerFilterContractTriggeredRedeem verifies that the forwarder's
 // prechecker catches a redeem triggered by an intermediary contract. The user's
 // outer tx targets a wrapper contract (not filtered), which internally calls
 // ArbRetryableTx.redeem(). The redeem's inner execution touches the filtered
 // destination contract.
-func TestPrecheckerFilterContractTriggeredRedeemFlaky(t *testing.T) {
+func TestPrecheckerFilterContractTriggeredRedeem(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -555,13 +548,7 @@ func TestPrecheckerFilterContractCall(t *testing.T) {
 	auth.NoSend = true      // build-only; explicit SendTransaction below captures the filter rejection
 	tx, err := wrapperOnForwarder.CallTarget(&auth, filteredTargetAddr)
 	Require(t, err, "building CallTarget tx")
-	err = forwarder.Client.SendTransaction(ctx, tx)
-	if !isFilteredError(err) {
-		t.Fatalf("expected post-execution filtered error, got: %v", err)
-	}
-
-	report := externalEndpoint.NextReport(t)
-	checkPrecheckerReportFields(t, ctx, builder, report, tx)
+	report := sendRejectedViaForwarder(t, ctx, builder, forwarder, externalEndpoint, tx, "call to filtered target")
 	rec := requireFilteredAddressWithReason(t, report, filteredTargetAddr, filter.ReasonCallTarget)
 	require.Nil(t, rec.EventRuleMatch, "call-target reason must not carry EventRuleMatch")
 }
