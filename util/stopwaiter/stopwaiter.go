@@ -154,8 +154,19 @@ func (s *StopWaiterSafe) stopAndWaitImpl(warningTimeout time.Duration) error {
 		children = st.GetTakenChildren()
 		s.RUnlock()
 	}
+	st := s.RLock()
+	parentName := st.Name
+	s.RUnlock()
 	for i := len(children) - 1; i >= 0; i-- {
-		children[i].StopAndWait()
+		child := children[i]
+		index := i
+		start := time.Now()
+		warning := time.AfterFunc(warningTimeout, func() {
+			log.Warn("taking too long to stop tracked child", "name", parentName,
+				"childIndex", index, "childType", reflect.TypeOf(child).String(), "elapsed[s]", time.Since(start).Seconds())
+		})
+		child.StopAndWait()
+		warning.Stop()
 	}
 	s.StopOnly()
 	if !s.Started() {
