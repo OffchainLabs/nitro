@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbtest
 
@@ -10,14 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/ethclient"
+
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/redisutil"
 )
 
@@ -25,48 +26,63 @@ var transferAmount = big.NewInt(1e12) // amount of ether to use for transactions
 
 const nodesCount = 5 // number of testnodes to create in tests
 
-func TestStaticForwarder(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+func TestInactiveSequencerProducesNoBlocks(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ipcPath := tmpPath(t, "test.ipc")
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.nodeConfig.BatchPoster.Enable = false
-	builder.l2StackConfig.IPCPath = ipcPath
-	cleanupA := builder.Build(t)
-	defer cleanupA()
-
-	clientA := builder.L2.Client
-
-	nodeConfigB := arbnode.ConfigDefaultL1Test()
-	execConfigB := gethexec.ConfigDefaultTest()
-	execConfigB.Sequencer.Enable = false
-	nodeConfigB.Sequencer = false
-	nodeConfigB.DelayedSequencer.Enable = false
-	execConfigB.Forwarder.RedisUrl = ""
-	execConfigB.ForwardingTarget = ipcPath
-	nodeConfigB.BatchPoster.Enable = false
-
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{
-		nodeConfig: nodeConfigB,
-		execConfig: execConfigB,
-	})
-	defer cleanupB()
-	clientB := testClientB.Client
+	builder.execConfig.Sequencer.MaxBlockSpeed = time.Millisecond * 100
+	cleanup := builder.Build(t)
+	defer cleanup()
 
 	builder.L2Info.GenerateAccount("User2")
-	tx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, transferAmount, nil)
-	err := clientB.SendTransaction(ctx, tx)
+
+	// Pause the sequencer: IsActive() must report false, which gates triggerSequencing.
+	builder.L2.ExecNode.Pause()
+	if builder.L2.ExecNode.IsActive() {
+		t.Fatal("paused sequencer should not be active")
+	}
+
+	blockBefore, err := builder.L2.Client.BlockNumber(ctx)
 	Require(t, err)
 
-	_, err = builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
+	// Submit a tx while paused. It sits in the queue; SendTransaction blocks until
+	// the sequencer is active again, so run it in the background.
+	tx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
+	sendErr := make(chan error, 1)
+	go func() { sendErr <- builder.L2.Client.SendTransaction(ctx, tx) }()
 
-	l2balance, err := clientA.BalanceAt(ctx, builder.L2Info.GetAddress("User2"), nil)
+	// Give the sequencer several block intervals; no block should be produced while inactive.
+	time.Sleep(2 * time.Second)
+	blockWhilePaused, err := builder.L2.Client.BlockNumber(ctx)
 	Require(t, err)
+	if blockWhilePaused != blockBefore {
+		t.Fatalf("no blocks should be produced while inactive: before=%d, while paused=%d", blockBefore, blockWhilePaused)
+	}
+	balance, err := builder.L2.Client.BalanceAt(ctx, builder.L2Info.GetAddress("User2"), nil)
+	Require(t, err)
+	if balance.Sign() != 0 {
+		t.Fatalf("tx must not be sequenced while inactive, balance=%s", balance.String())
+	}
 
-	if l2balance.Cmp(transferAmount) != 0 {
-		Fatal(t, "Unexpected balance:", l2balance)
+	// Activate: the queued tx must now be sequenced.
+	builder.L2.ExecNode.Activate()
+	if !builder.L2.ExecNode.IsActive() {
+		t.Fatal("activated sequencer should be active")
+	}
+
+	select {
+	case err := <-sendErr:
+		Require(t, err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("timeout waiting for SendTransaction to return after activation")
+	}
+	_, err = EnsureTxSucceeded(ctx, builder.L2.Client, tx)
+	Require(t, err)
+	balance, err = builder.L2.Client.BalanceAt(ctx, builder.L2Info.GetAddress("User2"), nil)
+	Require(t, err)
+	if balance.Cmp(big.NewInt(1e12)) != 0 {
+		t.Fatalf("tx should be sequenced after activation, balance=%s", balance.String())
 	}
 }
 
@@ -110,7 +126,7 @@ func createForwardingNode(t *testing.T, builder *NodeBuilder, ipcPath string, re
 	nodeConfig.Sequencer = false
 	nodeConfig.DelayedSequencer.Enable = false
 	nodeConfig.BatchPoster.Enable = false
-	execConfig := gethexec.ConfigDefaultTest()
+	execConfig := builder.ExecConfigDefaultTest(t, true)
 	execConfig.Sequencer.Enable = false
 	execConfig.Forwarder.RedisUrl = redisUrl
 	execConfig.ForwardingTarget = fallbackPath
@@ -171,7 +187,7 @@ func waitForSequencerLockout(ctx context.Context, node *arbnode.Node, duration t
 		case <-time.After(duration):
 			return fmt.Errorf("no sequencer was chosen")
 		default:
-			if c, err := node.SeqCoordinator.CurrentChosenSequencer(ctx); err == nil && c != "" {
+			if c, err := node.SeqCoordinator.RedisCoordinator().CurrentChosenSequencer(ctx); err == nil && c != "" {
 				return nil
 			}
 			time.Sleep(100 * time.Millisecond)
@@ -179,28 +195,12 @@ func waitForSequencerLockout(ctx context.Context, node *arbnode.Node, duration t
 	}
 }
 
-// stopNodes blocks and waits until all nodes are stopped.
-func stopNodes(nodes []*arbnode.Node) {
-	var wg sync.WaitGroup
-	for _, node := range nodes {
-		if node != nil {
-			wg.Add(1)
-			n := node
-			go func() {
-				n.StopAndWait()
-				wg.Done()
-			}()
-		}
-	}
-	wg.Wait()
-}
-
 func user(suffix string, idx int) string {
 	return fmt.Sprintf("User%s_%d", suffix, idx)
 }
 
 // tryWithTimeout calls function f() repeatedly foruntil it succeeds.
-func tryWithTimeout(ctx context.Context, f func() error, duration time.Duration) error {
+func tryWithTimeout(f func() error, duration time.Duration) error {
 	for {
 		select {
 		case <-time.After(duration):
@@ -238,15 +238,16 @@ func TestRedisForwarder(t *testing.T) {
 	var seqNodes []*arbnode.Node
 	var seqClients []*ethclient.Client
 	for _, path := range nodePaths {
-		testClientSeq, _ := createSequencer(t, builder, path, redisUrl)
+		testClientSeq, cleanupTestSeq := createSequencer(t, builder, path, redisUrl)
+		t.Cleanup(cleanupTestSeq)
 		seqNodes = append(seqNodes, testClientSeq.ConsensusNode)
 		seqClients = append(seqClients, testClientSeq.Client)
 	}
-	defer stopNodes(seqNodes)
 
 	for i := range seqClients {
 		userA := user("A", i)
 		builder.L2Info.GenerateAccount(userA)
+		// #nosec G115
 		tx := builder.L2Info.PrepareTx("Owner", userA, builder.L2Info.TransferGas, big.NewInt(1e12+int64(builder.L2Info.TransferGas)*builder.L2Info.GasPrice.Int64()), nil)
 		err := fallbackClient.SendTransaction(ctx, tx)
 		Require(t, err)
@@ -264,7 +265,7 @@ func TestRedisForwarder(t *testing.T) {
 		tx := builder.L2Info.PrepareTx(userA, userB, builder.L2Info.TransferGas, transferAmount, nil)
 
 		sendFunc := func() error { return forwardingClient.SendTransaction(ctx, tx) }
-		if err := tryWithTimeout(ctx, sendFunc, gethexec.DefaultTestForwarderConfig.UpdateInterval*10); err != nil {
+		if err := tryWithTimeout(sendFunc, DefaultTestForwarderConfig.UpdateInterval*10); err != nil {
 			t.Fatalf("Client: %v, error sending transaction: %v", i, err)
 		}
 		_, err := EnsureTxSucceeded(ctx, seqClients[i], tx)
@@ -296,7 +297,7 @@ func TestRedisForwarderFallbackNoRedis(t *testing.T) {
 			ipcPath:              fallbackIpcPath,
 			redisUrl:             redisUrl,
 			enableSecCoordinator: false,
-		})
+		}).WithDatabase(rawdb.DBPebble)
 	cleanup := builder.Build(t)
 	defer cleanup()
 	fallbackClient := builder.L2.Client
@@ -309,7 +310,7 @@ func TestRedisForwarderFallbackNoRedis(t *testing.T) {
 	builder.L2Info.GenerateAccount(user)
 	tx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, transferAmount, nil)
 	sendFunc := func() error { return forwardingClient.SendTransaction(ctx, tx) }
-	err := tryWithTimeout(ctx, sendFunc, gethexec.DefaultTestForwarderConfig.UpdateInterval*10)
+	err := tryWithTimeout(sendFunc, DefaultTestForwarderConfig.UpdateInterval*10)
 	Require(t, err)
 
 	_, err = builder.L2.EnsureTxSucceeded(tx)

@@ -1,24 +1,16 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbnode
 
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math/big"
 	"math/rand"
 	"testing"
 	"time"
-
-	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/arbos/l2pricing"
-	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/statetransfer"
-
-	"github.com/offchainlabs/nitro/util/arbmath"
-	"github.com/offchainlabs/nitro/util/testhelpers"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
@@ -26,20 +18,89 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/arbos/l2pricing"
+	"github.com/offchainlabs/nitro/arbos/programs"
+	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
+	"github.com/offchainlabs/nitro/execution"
+	"github.com/offchainlabs/nitro/execution/gethexec"
+	"github.com/offchainlabs/nitro/statetransfer"
+	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 type execClientWrapper struct {
-	*gethexec.ExecutionEngine
-	t *testing.T
+	ExecutionEngine *gethexec.ExecutionEngine
+	t               *testing.T
 }
 
-func (w *execClientWrapper) Pause()                     { w.t.Error("not supported") }
-func (w *execClientWrapper) Activate()                  { w.t.Error("not supported") }
-func (w *execClientWrapper) ForwardTo(url string) error { w.t.Error("not supported"); return nil }
+var _ execution.ExecutionClient = (*execClientWrapper)(nil)
 
-func NewTransactionStreamerForTest(t *testing.T, ownerAddress common.Address) (*gethexec.ExecutionEngine, *TransactionStreamer, ethdb.Database, *core.BlockChain) {
-	chainConfig := params.ArbitrumDevTestChainConfig()
+func (w *execClientWrapper) MarkFeedStart(to arbutil.MessageIndex) containers.PromiseInterface[struct{}] {
+	markFeedStartWithReturn := func(to arbutil.MessageIndex) (struct{}, error) {
+		w.ExecutionEngine.MarkFeedStart(to)
+		return struct{}{}, nil
+	}
+	return containers.NewReadyPromise(markFeedStartWithReturn(to))
+}
+
+func (w *execClientWrapper) ShouldTriggerMaintenance() containers.PromiseInterface[bool] {
+	return containers.NewReadyPromise(false, nil)
+}
+
+func (w *execClientWrapper) MaintenanceStatus() containers.PromiseInterface[*execution.MaintenanceStatus] {
+	return containers.NewReadyPromise(&execution.MaintenanceStatus{}, nil)
+}
+
+func (w *execClientWrapper) TriggerMaintenance() containers.PromiseInterface[struct{}] {
+	return containers.NewReadyPromise(struct{}{}, nil)
+}
+
+func (w *execClientWrapper) SetFinalityData(
+	safeFinalityData *arbutil.FinalityData,
+	finalizedFinalityData *arbutil.FinalityData,
+	validatedFinalityData *arbutil.FinalityData,
+) containers.PromiseInterface[struct{}] {
+	return containers.NewReadyPromise(struct{}{}, nil)
+}
+
+func (w *execClientWrapper) SetConsensusSyncData(syncData *execution.ConsensusSyncData) containers.PromiseInterface[struct{}] {
+	return containers.NewReadyPromise(struct{}{}, nil)
+}
+
+func (w *execClientWrapper) DigestMessage(num arbutil.MessageIndex, msg *arbostypes.MessageWithMetadata, msgForPrefetch *arbostypes.MessageWithMetadata) containers.PromiseInterface[*execution.MessageResult] {
+	return containers.NewReadyPromise(w.ExecutionEngine.DigestMessage(num, msg, msgForPrefetch))
+}
+
+func (w *execClientWrapper) Reorg(count arbutil.MessageIndex, newMessages []arbostypes.MessageWithMetadataAndBlockInfo) containers.PromiseInterface[[]*execution.MessageResult] {
+	return containers.NewReadyPromise(w.ExecutionEngine.Reorg(count, newMessages))
+}
+
+func (w *execClientWrapper) HeadMessageIndex() containers.PromiseInterface[arbutil.MessageIndex] {
+	return containers.NewReadyPromise(w.ExecutionEngine.HeadMessageIndex())
+}
+
+func (w *execClientWrapper) ResultAtMessageIndex(pos arbutil.MessageIndex) containers.PromiseInterface[*execution.MessageResult] {
+	return containers.NewReadyPromise(w.ExecutionEngine.ResultAtMessageIndex(pos))
+}
+
+func (w *execClientWrapper) Start(ctx context.Context) error {
+	return nil
+}
+
+func (w *execClientWrapper) ArbOSVersionForMessageIndex(msgIdx arbutil.MessageIndex) containers.PromiseInterface[uint64] {
+	return w.ExecutionEngine.ArbOSVersionForMessageIndex(msgIdx)
+}
+
+func (w *execClientWrapper) StopAndWait() {}
+
+func NewTransactionStreamerForTest(t *testing.T, ctx context.Context, ownerAddress common.Address) (*gethexec.ExecutionEngine, *TransactionStreamer, ethdb.Database, *core.BlockChain) {
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 
 	initData := statetransfer.ArbosInitializationInfo{
 		Accounts: []statetransfer.AccountInitializationInfo{
@@ -50,34 +111,38 @@ func NewTransactionStreamerForTest(t *testing.T, ownerAddress common.Address) (*
 		},
 	}
 
-	chainDb := rawdb.NewMemoryDatabase()
-	arbDb := rawdb.NewMemoryDatabase()
+	executionDB := rawdb.NewMemoryDatabase()
+	consensusDB := rawdb.NewMemoryDatabase()
 	initReader := statetransfer.NewMemoryInitDataReader(&initData)
 
-	bc, err := gethexec.WriteOrTestBlockChain(chainDb, nil, initReader, chainConfig, arbostypes.TestInitMessage, gethexec.ConfigDefaultTest().TxLookupLimit, 0)
+	options := core.DefaultConfig().WithStateScheme(env.GetTestStateScheme())
+	bc, err := gethexec.WriteOrTestBlockChain(executionDB, options, initReader, chainConfig, nil, nil, arbostypes.TestInitMessage, &gethexec.ConfigDefault.TxIndexer, 0)
 
 	if err != nil {
 		Fail(t, err)
 	}
 
 	transactionStreamerConfigFetcher := func() *TransactionStreamerConfig { return &DefaultTransactionStreamerConfig }
-	execEngine, err := gethexec.NewExecutionEngine(bc)
-	if err != nil {
+	execEngine := gethexec.NewExecutionEngine(bc, 0, false, nil, nil, time.Second)
+	stylusTargetConfig := &programs.DefaultStylusTargetConfig
+	Require(t, stylusTargetConfig.Validate()) // pre-processes config (i.a. parses wasmTargets)
+	if err := execEngine.Initialize(gethexec.DefaultCachingConfig.StylusLRUCacheCapacity, &programs.DefaultStylusTargetConfig); err != nil {
 		Fail(t, err)
 	}
-	execSeq := &execClientWrapper{execEngine, t}
-	inbox, err := NewTransactionStreamer(arbDb, bc.Config(), execSeq, nil, make(chan error, 1), transactionStreamerConfigFetcher)
+	execClient := &execClientWrapper{execEngine, t}
+	execSeq := containers.None[execution.ExecutionSequencer]()
+	inbox, err := NewTransactionStreamer(ctx, consensusDB, bc.Config(), execClient, execSeq, nil, make(chan error, 1), transactionStreamerConfigFetcher)
 	if err != nil {
 		Fail(t, err)
 	}
 
 	// Add the init message
-	err = inbox.AddFakeInitMessage()
+	err = inbox.AddFakeInitMessage(ctx)
 	if err != nil {
 		Fail(t, err)
 	}
 
-	return execEngine, inbox, arbDb, bc
+	return execEngine, inbox, consensusDB, bc
 }
 
 type blockTestState struct {
@@ -90,13 +155,15 @@ type blockTestState struct {
 func TestTransactionStreamer(t *testing.T) {
 	ownerAddress := common.HexToAddress("0x1111111111111111111111111111111111111111")
 
-	exec, inbox, _, bc := NewTransactionStreamerForTest(t, ownerAddress)
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	exec, inbox, _, bc := NewTransactionStreamerForTest(t, ctx, ownerAddress)
+
 	err := inbox.Start(ctx)
 	Require(t, err)
-	exec.Start(ctx)
+	err = exec.Start(ctx)
+	Require(t, err)
 
 	maxExpectedGasCost := big.NewInt(l2pricing.InitialBaseFeeWei)
 	maxExpectedGasCost.Mul(maxExpectedGasCost, big.NewInt(2100*2))
@@ -115,7 +182,10 @@ func TestTransactionStreamer(t *testing.T) {
 	for i := 1; i < 100; i++ {
 		if i%10 == 0 {
 			reorgTo := rand.Int() % len(blockStates)
-			err := inbox.ReorgTo(blockStates[reorgTo].numMessages)
+			if blockStates[reorgTo].numMessages == 0 {
+				Fail(t, "invalid reorg target")
+			}
+			err := inbox.ReorgAt(blockStates[reorgTo].numMessages)
 			if err != nil {
 				Fail(t, err)
 			}
@@ -172,7 +242,7 @@ func TestTransactionStreamer(t *testing.T) {
 				state.balances[dest].Add(state.balances[dest], value)
 			}
 
-			Require(t, inbox.AddMessages(state.numMessages, false, messages))
+			Require(t, inbox.AddMessages(ctx, state.numMessages, false, messages, nil))
 
 			state.numMessages += arbutil.MessageIndex(len(messages))
 			prevBlockNumber := state.blockNumber
@@ -228,12 +298,12 @@ func TestTransactionStreamer(t *testing.T) {
 				Fail(t, "missing state block", state.blockNumber)
 			}
 			for acct, balance := range state.balances {
-				state, err := bc.StateAt(block.Root())
+				state, err := bc.StateAt(block.Root(), block.Number(), block.Time())
 				if err != nil {
 					Fail(t, "error getting block state", err)
 				}
 				haveBalance := state.GetBalance(acct)
-				if balance.Cmp(haveBalance) != 0 {
+				if balance.Cmp(haveBalance.ToBig()) != 0 {
 					t.Error("unexpected balance for account", acct, "; expected", balance, "got", haveBalance)
 				}
 			}
@@ -249,4 +319,44 @@ func Require(t *testing.T, err error, printables ...interface{}) {
 func Fail(t *testing.T, printables ...interface{}) {
 	t.Helper()
 	testhelpers.FailImpl(t, printables...)
+}
+
+type unansweredMarkFeedStartClient struct {
+	*execClientWrapper
+	called chan struct{}
+}
+
+func (c *unansweredMarkFeedStartClient) MarkFeedStart(to arbutil.MessageIndex) containers.PromiseInterface[struct{}] {
+	close(c.called)
+	promise := containers.NewPromise[struct{}](nil)
+	return &promise
+}
+
+func TestAddMessagesAndEndBatchReturnsWhenCallerContextIsDone(t *testing.T) {
+	_, streamer, _, _ := NewTransactionStreamerForTest(t, t.Context(), common.Address{})
+	streamer.StopWaiter.Start(t.Context(), streamer)
+	defer streamer.StopAndWait()
+	wrapper, ok := streamer.execClient.(*execClientWrapper)
+	if !ok {
+		t.Fatalf("execClient is %T, want *execClientWrapper", streamer.execClient)
+	}
+	execClient := &unansweredMarkFeedStartClient{wrapper, make(chan struct{})}
+	streamer.execClient = execClient
+
+	callerCtx, cancelCaller := context.WithCancel(t.Context())
+	messages := []arbostypes.MessageWithMetadata{buildL2NormalMessage()}
+	done := make(chan error, 1)
+	go func() {
+		done <- streamer.AddMessagesAndEndBatch(callerCtx, 1, true, messages, nil, nil)
+	}()
+	waitForProcessedMessageCountSignal(t, execClient.called, "the MarkFeedStart request")
+	cancelCaller()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			Fail(t, "expected context.Canceled, got", err)
+		}
+	case <-time.After(processedMessageCountTestTimeout):
+		Fail(t, "AddMessagesAndEndBatch kept waiting on MarkFeedStart after its context was canceled")
+	}
 }

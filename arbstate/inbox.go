@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbstate
 
@@ -11,20 +11,18 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/crypto/kzg4844"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/offchainlabs/nitro/arbcompress"
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/l1pricing"
-	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/das/dastree"
-	"github.com/offchainlabs/nitro/util/blobs"
+	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/zeroheavy"
 )
 
@@ -40,92 +38,148 @@ type InboxBackend interface {
 	ReadDelayedInbox(seqNum uint64) (*arbostypes.L1IncomingMessage, error)
 }
 
-type BlobReader interface {
-	GetBlobs(
-		ctx context.Context,
-		batchBlockHash common.Hash,
-		versionedHashes []common.Hash,
-	) ([]kzg4844.Blob, error)
-	Initialize(ctx context.Context) error
+// DapReaderSource provides read access to DA providers by header byte.
+// Both *daprovider.DAProviderRegistry and wrappers like blobReaderOverride satisfy this.
+type DapReaderSource interface {
+	GetReader(headerByte byte) daprovider.Reader
 }
 
-type sequencerMessage struct {
-	minTimestamp         uint64
-	maxTimestamp         uint64
-	minL1Block           uint64
-	maxL1Block           uint64
-	afterDelayedMessages uint64
-	segments             [][]byte
+// blobReaderOverride wraps a DapReaderSource and overrides blob reads
+// with a custom reader. This is used for batch correctness checking where
+// we need to use a simulated blob reader for not-yet-posted blobs.
+type blobReaderOverride struct {
+	base       DapReaderSource
+	blobReader daprovider.Reader
 }
 
-const MaxDecompressedLen int = 1024 * 1024 * 16 // 16 MiB
-const maxZeroheavyDecompressedLen = 101*MaxDecompressedLen/100 + 64
+func (r *blobReaderOverride) GetReader(headerByte byte) daprovider.Reader {
+	if headerByte == daprovider.BlobHashesHeaderFlag && r.blobReader != nil {
+		return r.blobReader
+	}
+	if r.base == nil {
+		return nil
+	}
+	return r.base.GetReader(headerByte)
+}
+
+// NewBlobReaderOverride returns a DapReaderSource that delegates all reads
+// to base except for blob reads, which use the provided blobReader instead.
+func NewBlobReaderOverride(base DapReaderSource, blobReader daprovider.Reader) DapReaderSource {
+	return &blobReaderOverride{base: base, blobReader: blobReader}
+}
+
+// lint:require-exhaustive-initialization
+type SequencerMessage struct {
+	MinTimestamp         uint64
+	MaxTimestamp         uint64
+	MinL1Block           uint64
+	MaxL1Block           uint64
+	AfterDelayedMessages uint64
+	Segments             [][]byte
+}
+
 const MaxSegmentsPerSequencerMessage = 100 * 1024
-const MinLifetimeSecondsForDataAvailabilityCert = 7 * 24 * 60 * 60 // one week
 
-var (
-	ErrNoBlobReader          = errors.New("blob batch payload was encountered but no BlobReader was configured")
-	ErrInvalidBlobDataFormat = errors.New("blob batch data is not a list of hashes as expected")
-)
+// SequencerMessageHeaderSize is the length of the header every sequencer message starts with: five
+// big-endian uint64s, matching SequencerInbox.packHeader's HEADER_LENGTH.
+const SequencerMessageHeaderSize = 40
 
-func parseSequencerMessage(ctx context.Context, batchNum uint64, batchBlockHash common.Hash, data []byte, daProviders []DataAvailabilityProvider, keysetValidationMode KeysetValidationMode) (*sequencerMessage, error) {
-	if len(data) < 40 {
-		return nil, errors.New("sequencer message missing L1 header")
+// ParseSequencerMessageHeader decodes the header a sequencer message starts with, leaving Segments
+// empty, and returns the payload that follows it.
+//
+// Split out so that a caller needing one header field — afterDelayedMessages, say — does not have
+// to restate the offsets. Returning the payload keeps the one place that applies the offset here,
+// rather than every caller re-slicing past a length it did not check.
+func ParseSequencerMessageHeader(data []byte) (*SequencerMessage, []byte, error) {
+	if len(data) < SequencerMessageHeaderSize {
+		return nil, nil, errors.New("sequencer message missing L1 header")
 	}
-	parsedMsg := &sequencerMessage{
-		minTimestamp:         binary.BigEndian.Uint64(data[:8]),
-		maxTimestamp:         binary.BigEndian.Uint64(data[8:16]),
-		minL1Block:           binary.BigEndian.Uint64(data[16:24]),
-		maxL1Block:           binary.BigEndian.Uint64(data[24:32]),
-		afterDelayedMessages: binary.BigEndian.Uint64(data[32:40]),
-		segments:             [][]byte{},
+	parsedMsg := &SequencerMessage{
+		MinTimestamp:         binary.BigEndian.Uint64(data[:8]),
+		MaxTimestamp:         binary.BigEndian.Uint64(data[8:16]),
+		MinL1Block:           binary.BigEndian.Uint64(data[16:24]),
+		MaxL1Block:           binary.BigEndian.Uint64(data[24:32]),
+		AfterDelayedMessages: binary.BigEndian.Uint64(data[32:SequencerMessageHeaderSize]),
+		Segments:             [][]byte{},
 	}
-	payload := data[40:]
+	return parsedMsg, data[SequencerMessageHeaderSize:], nil
+}
+
+func ParseSequencerMessage(ctx context.Context, batchNum uint64, batchBlockHash common.Hash, data []byte, dapReaders DapReaderSource, keysetValidationMode daprovider.KeysetValidationMode, chainConfig *params.ChainConfig) (*SequencerMessage, error) {
+	parsedMsg, payload, err := ParseSequencerMessageHeader(data)
+	if err != nil {
+		return nil, err
+	}
 
 	// Stage 0: Check if our node is out of date and we don't understand this batch type
 	// If the parent chain sequencer inbox smart contract authenticated this batch,
 	// an unknown header byte must mean that this node is out of date,
 	// because the smart contract understands the header byte and this node doesn't.
-	if len(payload) > 0 && IsL1AuthenticatedMessageHeaderByte(payload[0]) && !IsKnownHeaderByte(payload[0]) {
-		return nil, fmt.Errorf("%w: batch has unsupported authenticated header byte 0x%02x", arbosState.ErrFatalNodeOutOfDate, payload[0])
+	if len(payload) > 0 && daprovider.IsL1AuthenticatedMessageHeaderByte(payload[0]) && !daprovider.IsKnownHeaderByte(payload[0]) {
+		return nil, fmt.Errorf("%w: batch number %d has unsupported authenticated header byte 0x%02x", arbosState.ErrFatalNodeOutOfDate, batchNum, payload[0])
 	}
 
 	// Stage 1: Extract the payload from any data availability header.
-	// It's important that multiple DAS strategies can't both be invoked in the same batch,
-	// as these headers are validated by the sequencer inbox and not other DASs.
-	// We try to extract payload from the first occuring valid DA provider in the daProviders list
-	if len(payload) > 0 {
-		foundDA := false
-		var err error
-		for _, provider := range daProviders {
-			if provider != nil && provider.IsValidHeaderByte(payload[0]) {
-				payload, err = provider.RecoverPayloadFromBatch(ctx, batchNum, batchBlockHash, data, nil, keysetValidationMode)
-				if err != nil {
+	// It's important that multiple DA strategies can't both be invoked in the same batch,
+	// as these headers are validated by the sequencer inbox and not other DA providers.
+	// Use the registry to find the appropriate reader for the header byte
+	if len(payload) > 0 && dapReaders != nil {
+		dapReader := dapReaders.GetReader(payload[0])
+		if dapReader != nil {
+			promise := dapReader.RecoverPayload(batchNum, batchBlockHash, data)
+			result, err := promise.Await(ctx)
+			if err != nil {
+				// Matches the way keyset validation was done inside AnyTrust readers i.e logging the error
+				//  But other daproviders might just want to return the error
+				if daprovider.IsAnyTrustMessageHeaderByte(payload[0]) && strings.Contains(err.Error(), daprovider.ErrSeqMsgValidation.Error()) {
+					if keysetValidationMode == daprovider.KeysetPanicIfInvalid {
+						panic(err.Error())
+					} else {
+						log.Error(err.Error())
+					}
+				} else if daprovider.IsDACertificateMessageHeaderByte(payload[0]) && daprovider.IsCertificateValidationError(err) {
+					log.Error("Certificate validation of sequencer batch failed, treating it as an empty batch", "batch", batchNum, "error", err)
+					payload = nil
+				} else {
 					return nil, err
 				}
-				if payload == nil {
+			} else {
+				payload = result.Payload
+			}
+			if payload == nil {
+				return parsedMsg, nil
+			}
+		} else {
+			// No reader found for this header byte - check if it's a known type
+			if daprovider.IsAnyTrustMessageHeaderByte(payload[0]) {
+				if len(payload) < 33 {
+					// Too short to be a valid AnyTrust certificate (need at least 1 header byte + 32 keyset hash).
+					log.Warn("AnyTrust message too short to contain a valid certificate, treating as empty batch", "batch", batchNum, "payloadLength", len(payload))
 					return parsedMsg, nil
 				}
-				foundDA = true
-				break
+				return nil, fmt.Errorf("no AnyTrust reader configured for AnyTrust message (header byte 0x%02x)", payload[0])
+			} else if daprovider.IsBlobHashesHeaderByte(payload[0]) {
+				return nil, daprovider.ErrNoBlobReader
+			} else if daprovider.IsDACertificateMessageHeaderByte(payload[0]) {
+				return nil, fmt.Errorf("no DACertificate reader configured for certificate message (header byte 0x%02x)", payload[0])
 			}
-		}
-
-		if !foundDA {
-			if IsDASMessageHeaderByte(payload[0]) {
-				log.Error("No DAS Reader configured, but sequencer message found with DAS header")
-			} else if IsBlobHashesHeaderByte(payload[0]) {
-				return nil, ErrNoBlobReader
-			}
+			// Otherwise it's not a DA message, continue processing
 		}
 	}
 
 	// At this point, `payload` has not been validated by the sequencer inbox at all.
 	// It's not safe to trust any part of the payload from this point onwards.
+	var uncompressedBatchSizeLimit uint64
+	if chainConfig != nil {
+		uncompressedBatchSizeLimit = chainConfig.MaxUncompressedBatchSize()
+	} else { // In case chainConfig is nil, fall back to params default (e.g. in tests or for the genesis block)
+		uncompressedBatchSizeLimit = params.DefaultMaxUncompressedBatchSize
+	}
 
 	// Stage 2: If enabled, decode the zero heavy payload (saves gas based on calldata charging).
-	if len(payload) > 0 && IsZeroheavyEncodedHeaderByte(payload[0]) {
-		pl, err := io.ReadAll(io.LimitReader(zeroheavy.NewZeroheavyDecoder(bytes.NewReader(payload[1:])), int64(maxZeroheavyDecompressedLen)))
+	if len(payload) > 0 && daprovider.IsZeroheavyEncodedHeaderByte(payload[0]) {
+		maxZeroheavyDecompressedLen := 101*uncompressedBatchSizeLimit/100 + 64
+		pl, err := io.ReadAll(io.LimitReader(zeroheavy.NewZeroheavyDecoder(bytes.NewReader(payload[1:])), int64(maxZeroheavyDecompressedLen))) // #nosec G115
 		if err != nil {
 			log.Warn("error reading from zeroheavy decoder", err.Error())
 			return parsedMsg, nil
@@ -134,11 +188,11 @@ func parseSequencerMessage(ctx context.Context, batchNum uint64, batchBlockHash 
 	}
 
 	// Stage 3: Decompress the brotli payload and fill the parsedMsg.segments list.
-	if len(payload) > 0 && IsBrotliMessageHeaderByte(payload[0]) {
-		decompressed, err := arbcompress.Decompress(payload[1:], MaxDecompressedLen)
+	if len(payload) > 0 && daprovider.IsBrotliMessageHeaderByte(payload[0]) {
+		decompressed, err := arbcompress.Decompress(payload[1:], int(uncompressedBatchSizeLimit)) // #nosec G115
 		if err == nil {
 			reader := bytes.NewReader(decompressed)
-			stream := rlp.NewStream(reader, uint64(MaxDecompressedLen))
+			stream := rlp.NewStream(reader, 0)
 			for {
 				var segment []byte
 				err := stream.Decode(&segment)
@@ -148,11 +202,11 @@ func parseSequencerMessage(ctx context.Context, batchNum uint64, batchBlockHash 
 					}
 					break
 				}
-				if len(parsedMsg.segments) >= MaxSegmentsPerSequencerMessage {
+				if len(parsedMsg.Segments) >= MaxSegmentsPerSequencerMessage {
 					log.Warn("too many segments in sequence batch")
 					break
 				}
-				parsedMsg.segments = append(parsedMsg.segments, segment)
+				parsedMsg.Segments = append(parsedMsg.Segments, segment)
 			}
 		} else {
 			log.Warn("sequencer msg decompression failed", "err", err)
@@ -170,225 +224,38 @@ func parseSequencerMessage(ctx context.Context, batchNum uint64, batchBlockHash 
 	return parsedMsg, nil
 }
 
-func RecoverPayloadFromDasBatch(
-	ctx context.Context,
-	batchNum uint64,
-	sequencerMsg []byte,
-	dasReader DataAvailabilityReader,
-	preimages map[arbutil.PreimageType]map[common.Hash][]byte,
-	keysetValidationMode KeysetValidationMode,
-) ([]byte, error) {
-	var keccakPreimages map[common.Hash][]byte
-	if preimages != nil {
-		if preimages[arbutil.Keccak256PreimageType] == nil {
-			preimages[arbutil.Keccak256PreimageType] = make(map[common.Hash][]byte)
-		}
-		keccakPreimages = preimages[arbutil.Keccak256PreimageType]
-	}
-	cert, err := DeserializeDASCertFrom(bytes.NewReader(sequencerMsg[40:]))
-	if err != nil {
-		log.Error("Failed to deserialize DAS message", "err", err)
-		return nil, nil
-	}
-	version := cert.Version
-	recordPreimage := func(key common.Hash, value []byte) {
-		keccakPreimages[key] = value
-	}
-
-	if version >= 2 {
-		log.Error("Your node software is probably out of date", "certificateVersion", version)
-		return nil, nil
-	}
-
-	getByHash := func(ctx context.Context, hash common.Hash) ([]byte, error) {
-		newHash := hash
-		if version == 0 {
-			newHash = dastree.FlatHashToTreeHash(hash)
-		}
-
-		preimage, err := dasReader.GetByHash(ctx, newHash)
-		if err != nil && hash != newHash {
-			log.Debug("error fetching new style hash, trying old", "new", newHash, "old", hash, "err", err)
-			preimage, err = dasReader.GetByHash(ctx, hash)
-		}
-		if err != nil {
-			return nil, err
-		}
-
-		switch {
-		case version == 0 && crypto.Keccak256Hash(preimage) != hash:
-			fallthrough
-		case version == 1 && dastree.Hash(preimage) != hash:
-			log.Error(
-				"preimage mismatch for hash",
-				"hash", hash, "err", ErrHashMismatch, "version", version,
-			)
-			return nil, ErrHashMismatch
-		}
-		return preimage, nil
-	}
-
-	keysetPreimage, err := getByHash(ctx, cert.KeysetHash)
-	if err != nil {
-		log.Error("Couldn't get keyset", "err", err)
-		return nil, err
-	}
-	if keccakPreimages != nil {
-		dastree.RecordHash(recordPreimage, keysetPreimage)
-	}
-
-	keyset, err := DeserializeKeyset(bytes.NewReader(keysetPreimage), keysetValidationMode == KeysetDontValidate)
-	if err != nil {
-		logLevel := log.Error
-		if keysetValidationMode == KeysetPanicIfInvalid {
-			logLevel = log.Crit
-		}
-		logLevel("Couldn't deserialize keyset", "err", err, "keysetHash", cert.KeysetHash, "batchNum", batchNum)
-		return nil, nil
-	}
-	err = keyset.VerifySignature(cert.SignersMask, cert.SerializeSignableFields(), cert.Sig)
-	if err != nil {
-		log.Error("Bad signature on DAS batch", "err", err)
-		return nil, nil
-	}
-
-	maxTimestamp := binary.BigEndian.Uint64(sequencerMsg[8:16])
-	if cert.Timeout < maxTimestamp+MinLifetimeSecondsForDataAvailabilityCert {
-		log.Error("Data availability cert expires too soon", "err", "")
-		return nil, nil
-	}
-
-	dataHash := cert.DataHash
-	payload, err := getByHash(ctx, dataHash)
-	if err != nil {
-		log.Error("Couldn't fetch DAS batch contents", "err", err)
-		return nil, err
-	}
-
-	if keccakPreimages != nil {
-		if version == 0 {
-			treeLeaf := dastree.FlatHashToTreeLeaf(dataHash)
-			keccakPreimages[dataHash] = payload
-			keccakPreimages[crypto.Keccak256Hash(treeLeaf)] = treeLeaf
-		} else {
-			dastree.RecordHash(recordPreimage, payload)
-		}
-	}
-
-	return payload, nil
-}
-
-type DataAvailabilityProvider interface {
-	// IsValidHeaderByte returns true if the given headerByte has bits corresponding to the DA provider
-	IsValidHeaderByte(headerByte byte) bool
-
-	// RecoverPayloadFromBatch fetches the underlying payload from the DA provider given the batch header information
-	RecoverPayloadFromBatch(
-		ctx context.Context,
-		batchNum uint64,
-		batchBlockHash common.Hash,
-		sequencerMsg []byte,
-		preimages map[arbutil.PreimageType]map[common.Hash][]byte,
-		keysetValidationMode KeysetValidationMode,
-	) ([]byte, error)
-}
-
-// NewDAProviderDAS is generally meant to be only used by nitro.
-// DA Providers should implement methods in the DataAvailabilityProvider interface independently
-func NewDAProviderDAS(das DataAvailabilityReader) *dAProviderForDAS {
-	return &dAProviderForDAS{
-		das: das,
-	}
-}
-
-type dAProviderForDAS struct {
-	das DataAvailabilityReader
-}
-
-func (d *dAProviderForDAS) IsValidHeaderByte(headerByte byte) bool {
-	return IsDASMessageHeaderByte(headerByte)
-}
-
-func (d *dAProviderForDAS) RecoverPayloadFromBatch(
-	ctx context.Context,
-	batchNum uint64,
-	batchBlockHash common.Hash,
-	sequencerMsg []byte,
-	preimages map[arbutil.PreimageType]map[common.Hash][]byte,
-	keysetValidationMode KeysetValidationMode,
-) ([]byte, error) {
-	return RecoverPayloadFromDasBatch(ctx, batchNum, sequencerMsg, d.das, preimages, keysetValidationMode)
-}
-
-// NewDAProviderBlobReader is generally meant to be only used by nitro.
-// DA Providers should implement methods in the DataAvailabilityProvider interface independently
-func NewDAProviderBlobReader(blobReader BlobReader) *dAProviderForBlobReader {
-	return &dAProviderForBlobReader{
-		blobReader: blobReader,
-	}
-}
-
-type dAProviderForBlobReader struct {
-	blobReader BlobReader
-}
-
-func (b *dAProviderForBlobReader) IsValidHeaderByte(headerByte byte) bool {
-	return IsBlobHashesHeaderByte(headerByte)
-}
-
-func (b *dAProviderForBlobReader) RecoverPayloadFromBatch(
-	ctx context.Context,
-	batchNum uint64,
-	batchBlockHash common.Hash,
-	sequencerMsg []byte,
-	preimages map[arbutil.PreimageType]map[common.Hash][]byte,
-	keysetValidationMode KeysetValidationMode,
-) ([]byte, error) {
-	blobHashes := sequencerMsg[41:]
-	if len(blobHashes)%len(common.Hash{}) != 0 {
-		return nil, ErrInvalidBlobDataFormat
-	}
-	versionedHashes := make([]common.Hash, len(blobHashes)/len(common.Hash{}))
-	for i := 0; i*32 < len(blobHashes); i += 1 {
-		copy(versionedHashes[i][:], blobHashes[i*32:(i+1)*32])
-	}
-	kzgBlobs, err := b.blobReader.GetBlobs(ctx, batchBlockHash, versionedHashes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get blobs: %w", err)
-	}
-	payload, err := blobs.DecodeBlobs(kzgBlobs)
-	if err != nil {
-		log.Warn("Failed to decode blobs", "batchBlockHash", batchBlockHash, "versionedHashes", versionedHashes, "err", err)
-		return nil, nil
-	}
-	return payload, nil
-}
-
-type KeysetValidationMode uint8
-
-const KeysetValidate KeysetValidationMode = 0
-const KeysetPanicIfInvalid KeysetValidationMode = 1
-const KeysetDontValidate KeysetValidationMode = 2
-
+// lint:require-exhaustive-initialization
 type inboxMultiplexer struct {
 	backend                   InboxBackend
 	delayedMessagesRead       uint64
-	daProviders               []DataAvailabilityProvider
-	cachedSequencerMessage    *sequencerMessage
+	chainConfig               *params.ChainConfig
+	dapReaders                DapReaderSource
+	cachedSequencerMessage    *SequencerMessage
 	cachedSequencerMessageNum uint64
 	cachedSegmentNum          uint64
 	cachedSegmentTimestamp    uint64
 	cachedSegmentBlockNumber  uint64
 	cachedSubMessageNumber    uint64
-	keysetValidationMode      KeysetValidationMode
+	// keysetValidationMode is used for error handling in ParseSequencerMessage.
+	// Note: DAS readers now handle validation internally based on their construction-time mode,
+	// but ParseSequencerMessage still needs this to decide whether to panic or log on validation errors.
+	// In replay mode, this allows proper error handling based on the position within the message.
+	keysetValidationMode daprovider.KeysetValidationMode
 }
 
-func NewInboxMultiplexer(backend InboxBackend, delayedMessagesRead uint64, daProviders []DataAvailabilityProvider, keysetValidationMode KeysetValidationMode) arbostypes.InboxMultiplexer {
+func NewInboxMultiplexer(backend InboxBackend, delayedMessagesRead uint64, dapReaders DapReaderSource, keysetValidationMode daprovider.KeysetValidationMode, chainConfig *params.ChainConfig) arbostypes.InboxMultiplexer {
 	return &inboxMultiplexer{
-		backend:              backend,
-		delayedMessagesRead:  delayedMessagesRead,
-		daProviders:          daProviders,
-		keysetValidationMode: keysetValidationMode,
+		backend:                   backend,
+		delayedMessagesRead:       delayedMessagesRead,
+		chainConfig:               chainConfig,
+		dapReaders:                dapReaders,
+		cachedSequencerMessage:    nil,
+		cachedSequencerMessageNum: 0,
+		cachedSegmentNum:          0,
+		cachedSegmentTimestamp:    0,
+		cachedSegmentBlockNumber:  0,
+		cachedSubMessageNumber:    0,
+		keysetValidationMode:      keysetValidationMode,
 	}
 }
 
@@ -408,8 +275,9 @@ func (r *inboxMultiplexer) Pop(ctx context.Context) (*arbostypes.MessageWithMeta
 			return nil, realErr
 		}
 		r.cachedSequencerMessageNum = r.backend.GetSequencerInboxPosition()
+
 		var err error
-		r.cachedSequencerMessage, err = parseSequencerMessage(ctx, r.cachedSequencerMessageNum, batchBlockHash, bytes, r.daProviders, r.keysetValidationMode)
+		r.cachedSequencerMessage, err = ParseSequencerMessage(ctx, r.cachedSequencerMessageNum, batchBlockHash, bytes, r.dapReaders, r.keysetValidationMode, r.chainConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -433,7 +301,7 @@ func (r *inboxMultiplexer) Pop(ctx context.Context) (*arbostypes.MessageWithMeta
 
 func (r *inboxMultiplexer) advanceSequencerMsg() {
 	if r.cachedSequencerMessage != nil {
-		r.delayedMessagesRead = r.cachedSequencerMessage.afterDelayedMessages
+		r.delayedMessagesRead = r.cachedSequencerMessage.AfterDelayedMessages
 	}
 	r.backend.SetPositionWithinMessage(0)
 	r.backend.AdvanceSequencerInbox()
@@ -452,11 +320,11 @@ func (r *inboxMultiplexer) advanceSubMsg() {
 func (r *inboxMultiplexer) IsCachedSegementLast() bool {
 	seqMsg := r.cachedSequencerMessage
 	// we issue delayed messages until reaching afterDelayedMessages
-	if r.delayedMessagesRead < seqMsg.afterDelayedMessages {
+	if r.delayedMessagesRead < seqMsg.AfterDelayedMessages {
 		return false
 	}
-	for segmentNum := int(r.cachedSegmentNum) + 1; segmentNum < len(seqMsg.segments); segmentNum++ {
-		segment := seqMsg.segments[segmentNum]
+	for segmentNum := r.cachedSegmentNum + 1; segmentNum < uint64(len(seqMsg.Segments)); segmentNum++ {
+		segment := seqMsg.Segments[segmentNum]
 		if len(segment) == 0 {
 			continue
 		}
@@ -482,10 +350,10 @@ func (r *inboxMultiplexer) getNextMsg() (*arbostypes.MessageWithMetadata, error)
 	submessageNumber := r.cachedSubMessageNumber
 	var segment []byte
 	for {
-		if segmentNum >= uint64(len(seqMsg.segments)) {
+		if segmentNum >= uint64(len(seqMsg.Segments)) {
 			break
 		}
-		segment = seqMsg.segments[int(segmentNum)]
+		segment = seqMsg.Segments[segmentNum]
 		if len(segment) == 0 {
 			segmentNum++
 			continue
@@ -516,22 +384,22 @@ func (r *inboxMultiplexer) getNextMsg() (*arbostypes.MessageWithMetadata, error)
 	r.cachedSegmentTimestamp = timestamp
 	r.cachedSegmentBlockNumber = blockNumber
 	r.cachedSubMessageNumber = submessageNumber
-	if timestamp < seqMsg.minTimestamp {
-		timestamp = seqMsg.minTimestamp
-	} else if timestamp > seqMsg.maxTimestamp {
-		timestamp = seqMsg.maxTimestamp
+	if timestamp < seqMsg.MinTimestamp {
+		timestamp = seqMsg.MinTimestamp
+	} else if timestamp > seqMsg.MaxTimestamp {
+		timestamp = seqMsg.MaxTimestamp
 	}
-	if blockNumber < seqMsg.minL1Block {
-		blockNumber = seqMsg.minL1Block
-	} else if blockNumber > seqMsg.maxL1Block {
-		blockNumber = seqMsg.maxL1Block
+	if blockNumber < seqMsg.MinL1Block {
+		blockNumber = seqMsg.MinL1Block
+	} else if blockNumber > seqMsg.MaxL1Block {
+		blockNumber = seqMsg.MaxL1Block
 	}
-	if segmentNum >= uint64(len(seqMsg.segments)) {
+	if segmentNum >= uint64(len(seqMsg.Segments)) {
 		// after end of batch there might be "virtual" delayedMsgSegments
-		log.Warn("reading virtual delayed message segment", "delayedMessagesRead", r.delayedMessagesRead, "afterDelayedMessages", seqMsg.afterDelayedMessages)
+		log.Warn("reading virtual delayed message segment", "delayedMessagesRead", r.delayedMessagesRead, "afterDelayedMessages", seqMsg.AfterDelayedMessages)
 		segment = []byte{BatchSegmentKindDelayedMessages}
 	} else {
-		segment = seqMsg.segments[int(segmentNum)]
+		segment = seqMsg.Segments[segmentNum]
 	}
 	if len(segment) == 0 {
 		log.Error("empty sequencer message segment", "sequence", r.cachedSegmentNum, "segmentNum", segmentNum)
@@ -566,17 +434,17 @@ func (r *inboxMultiplexer) getNextMsg() (*arbostypes.MessageWithMetadata, error)
 			DelayedMessagesRead: r.delayedMessagesRead,
 		}
 	} else if kind == BatchSegmentKindDelayedMessages {
-		if r.delayedMessagesRead >= seqMsg.afterDelayedMessages {
-			if segmentNum < uint64(len(seqMsg.segments)) {
+		if r.delayedMessagesRead >= seqMsg.AfterDelayedMessages {
+			if segmentNum < uint64(len(seqMsg.Segments)) {
 				log.Warn(
 					"attempt to read past batch delayed message count",
 					"delayedMessagesRead", r.delayedMessagesRead,
-					"batchAfterDelayedMessages", seqMsg.afterDelayedMessages,
+					"batchAfterDelayedMessages", seqMsg.AfterDelayedMessages,
 				)
 			}
 			msg = &arbostypes.MessageWithMetadata{
 				Message:             arbostypes.InvalidL1Message,
-				DelayedMessagesRead: seqMsg.afterDelayedMessages,
+				DelayedMessagesRead: seqMsg.AfterDelayedMessages,
 			}
 		} else {
 			delayed, realErr := r.backend.ReadDelayedInbox(r.delayedMessagesRead)

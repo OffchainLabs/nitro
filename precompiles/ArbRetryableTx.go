@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
@@ -9,10 +9,10 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-
 	"github.com/ethereum/go-ethereum/params"
+
+	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/retryables"
-	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
@@ -38,8 +38,12 @@ type ArbRetryableTx struct {
 
 var ErrSelfModifyingRetryable = errors.New("retryable cannot modify itself")
 
+// redeemGasPerWord is the gas burned per 32-byte word of retryable data when
+// scheduling a redeem. It is consensus-relevant and must not change.
+const redeemGasPerWord uint64 = 50
+
 func (con ArbRetryableTx) oldNotFoundError(c ctx) error {
-	if c.State.ArbOSVersion() >= 3 {
+	if c.State.ArbOSVersion() >= params.ArbosVersion_3 {
 		return con.NoTicketWithIDError()
 	}
 	return errors.New("ticketId not found")
@@ -56,7 +60,7 @@ func (con ArbRetryableTx) Redeem(c ctx, evm mech, ticketId bytes32) (bytes32, er
 		return hash{}, err
 	}
 	writeBytes := arbmath.WordsForBytes(byteCount)
-	if err := c.Burn(params.SloadGas * writeBytes); err != nil {
+	if err := c.Burn(redeemGasPerWord * writeBytes); err != nil {
 		return hash{}, err
 	}
 
@@ -97,12 +101,20 @@ func (con ArbRetryableTx) Redeem(c ctx, evm mech, ticketId bytes32) (bytes32, er
 	}
 	// Result is 32 bytes long which is 1 word
 	gasCostToReturnResult := params.CopyGas
-	gasPoolUpdateCost := storage.StorageReadCost + storage.StorageWriteCost
-	futureGasCosts := eventCost + gasCostToReturnResult + gasPoolUpdateCost
-	if c.gasLeft < futureGasCosts {
+
+	// `redeem` must prepay the gas needed by the trailing call to
+	// L2PricingState().ShrinkBacklog(). BacklogUpdateCost() returns
+	// that amount based on the storage read/write mix used by ShrinkBacklog().
+	backlogUpdateCost := c.State.L2PricingState().BacklogUpdateCost()
+
+	// futureGasCosts contains gas that wasn't charged yet but will be before the end of the transaction.
+	futureGasCosts := eventCost + gasCostToReturnResult + backlogUpdateCost
+	if c.GasLeft() < futureGasCosts {
 		return hash{}, c.Burn(futureGasCosts) // this will error
 	}
-	gasToDonate := c.gasLeft - futureGasCosts
+
+	// gasToDonate is the remaining gas that will be donated to the retryable execution.
+	gasToDonate := c.GasLeft() - futureGasCosts
 	if gasToDonate < params.TxGas {
 		return hash{}, errors.New("not enough gas to run redeem attempt")
 	}
@@ -125,9 +137,25 @@ func (con ArbRetryableTx) Redeem(c ctx, evm mech, ticketId bytes32) (bytes32, er
 		return hash{}, err
 	}
 
-	// Add the gasToDonate back to the gas pool: the retryable attempt will then consume it.
-	// This ensures that the gas pool has enough gas to run the retryable attempt.
-	return retryTxHash, c.State.L2PricingState().AddToGasPool(arbmath.SaturatingCast(gasToDonate))
+	// Starting from ArbOS 60, charge a fixed amount of gas for the ShrinkBacklog call.
+	// Since the backlogs are manipulated by the system in every transaction, they are already fresh in cache and
+	// we don't need to penalize the user.
+	chargeFixedAmount := c.State.L2PricingState().ArbosVersion >= params.ArbosVersion_60
+	if chargeFixedAmount {
+		// Manually charge the fixed amount.
+		if err := c.Burn(l2pricing.MultiConstraintStaticBacklogUpdateCost); err != nil {
+			return hash{}, err
+		}
+
+		// Disable metering from now own, turning it back at the end of the function.
+		c.SetUnmeteredGasAccounting(true)
+		defer c.SetUnmeteredGasAccounting(false)
+	}
+
+	// Shrink the backlog because the transaction didn't use this gas.
+	// Later, the retryable attempt will use this gas and increase the backlog.
+	// This ensures we don't increase the L2 base fee unnecessarily.
+	return retryTxHash, c.State.L2PricingState().ShrinkBacklog(gasToDonate)
 }
 
 // GetLifetime gets the default lifetime period a retryable has at creation
@@ -149,12 +177,11 @@ func (con ArbRetryableTx) GetTimeout(c ctx, evm mech, ticketId bytes32) (huge, e
 	if err != nil {
 		return nil, err
 	}
-	return big.NewInt(int64(timeout)), nil
+	return new(big.Int).SetUint64(timeout), nil
 }
 
 // Keepalive adds one lifetime period to the ticket's expiry
 func (con ArbRetryableTx) Keepalive(c ctx, evm mech, ticketId bytes32) (huge, error) {
-
 	// charge for the expiry update
 	retryableState := c.State.RetryableState()
 	nbytes, err := retryableState.RetryableSizeBytes(ticketId, evm.Context.Time)
@@ -176,8 +203,9 @@ func (con ArbRetryableTx) Keepalive(c ctx, evm mech, ticketId bytes32) (huge, er
 		return big.NewInt(0), err
 	}
 
-	err = con.LifetimeExtended(c, evm, ticketId, big.NewInt(int64(newTimeout)))
-	return big.NewInt(int64(newTimeout)), err
+	bigNewTimeout := new(big.Int).SetUint64(newTimeout)
+	err = con.LifetimeExtended(c, evm, ticketId, bigNewTimeout)
+	return bigNewTimeout, err
 }
 
 // GetBeneficiary gets the beneficiary of the ticket
@@ -222,6 +250,9 @@ func (con ArbRetryableTx) Cancel(c ctx, evm mech, ticketId bytes32) error {
 	return con.Canceled(c, evm, ticketId)
 }
 
+// Gets the redeemer of the current retryable redeem attempt.
+// Returns the zero address if the current transaction is not a retryable redeem attempt.
+// If this is an auto-redeem, returns the fee refund address of the retryable.
 func (con ArbRetryableTx) GetCurrentRedeemer(c ctx, evm mech) (common.Address, error) {
 	if c.txProcessor.CurrentRefundTo != nil {
 		return *c.txProcessor.CurrentRefundTo, nil
@@ -229,6 +260,7 @@ func (con ArbRetryableTx) GetCurrentRedeemer(c ctx, evm mech) (common.Address, e
 	return common.Address{}, nil
 }
 
+// Do not call. This method represents a retryable submission to aid explorers. Calling it will always revert.
 func (con ArbRetryableTx) SubmitRetryable(
 	c ctx, evm mech, requestId bytes32, l1BaseFee, deposit, callvalue, gasFeeCap huge,
 	gasLimit uint64, maxSubmissionFee huge,

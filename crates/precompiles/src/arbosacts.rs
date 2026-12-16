@@ -1,0 +1,43 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+use std::sync::Arc;
+
+use alloy_evm::precompiles::{DynPrecompile, PrecompileInput};
+use alloy_primitives::Address;
+use alloy_sol_types::{SolError, SolInterface};
+use arb_context::ArbPrecompileCtx;
+
+use crate::{ArbPrecompileResult, init_precompile_gas, interfaces::IArbosActs};
+
+/// ArbosActs precompile address (0xa4b05).
+pub const ARBOSACTS_ADDRESS: Address = Address::new([
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x0a, 0x4b, 0x05,
+]);
+
+pub fn create_arbosacts_precompile(_ctx: Arc<ArbPrecompileCtx>) -> DynPrecompile {
+    crate::arb_precompile("arbosacts", handler)
+}
+
+/// Every method is invoked by ArbOS internally, never by an EVM caller, so a
+/// valid call reverts with `CallerNotArbOS()`. Unknown selectors, static,
+/// delegated, or value-bearing calls consume all gas and revert empty.
+fn handler(input: PrecompileInput<'_>) -> ArbPrecompileResult {
+    let gas_limit = input.gas;
+    let known_method = IArbosActs::ArbosActsCalls::abi_decode(input.data).is_ok();
+    if !known_method
+        || input.is_static
+        || input.target_address != input.bytecode_address
+        || !input.value.is_zero()
+    {
+        return crate::burn_all_revert(gas_limit);
+    }
+
+    let mut gas_used = 0u64;
+    init_precompile_gas(&mut gas_used, input.data.len());
+    crate::revert_sol_error(
+        &mut gas_used,
+        IArbosActs::CallerNotArbOS {}.abi_encode(),
+        gas_limit,
+    )
+}

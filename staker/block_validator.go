@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package staker
 
@@ -8,34 +8,83 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
+	"net/url"
+	"regexp"
+	"slices"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
-	flag "github.com/spf13/pflag"
+	"github.com/spf13/pflag"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/rlp"
+
 	"github.com/offchainlabs/nitro/arbnode/resourcemanager"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/execution"
+	"github.com/offchainlabs/nitro/util"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 	"github.com/offchainlabs/nitro/validator"
+	"github.com/offchainlabs/nitro/validator/client/redis"
+	"github.com/offchainlabs/nitro/validator/inputs"
+	"github.com/offchainlabs/nitro/validator/retry_wrapper"
 )
 
 var (
-	validatorPendingValidationsGauge  = metrics.NewRegisteredGauge("arb/validator/validations/pending", nil)
-	validatorValidValidationsCounter  = metrics.NewRegisteredCounter("arb/validator/validations/valid", nil)
-	validatorFailedValidationsCounter = metrics.NewRegisteredCounter("arb/validator/validations/failed", nil)
-	validatorMsgCountCurrentBatch     = metrics.NewRegisteredGauge("arb/validator/msg_count_current_batch", nil)
-	validatorMsgCountValidatedGauge   = metrics.NewRegisteredGauge("arb/validator/msg_count_validated", nil)
+	validatorPendingValidationsGauge         = metrics.NewRegisteredGauge("arb/validator/validations/pending", nil)
+	validatorValidValidationsCounter         = metrics.NewRegisteredCounter("arb/validator/validations/valid", nil)
+	validatorFailedValidationsCounter        = metrics.NewRegisteredCounter("arb/validator/validations/failed", nil)
+	validatorProfileWaitToRecordHist         = metrics.NewRegisteredHistogram("arb/validator/profile/wait_to_record", nil, metrics.NewBoundedHistogramSample())
+	validatorProfileRecordingHist            = metrics.NewRegisteredHistogram("arb/validator/profile/recording", nil, metrics.NewBoundedHistogramSample())
+	validatorProfileWaitToLaunchHist         = metrics.NewRegisteredHistogram("arb/validator/profile/wait_to_launch", nil, metrics.NewBoundedHistogramSample())
+	validatorProfileLaunchingHist            = metrics.NewRegisteredHistogram("arb/validator/profile/launching", nil, metrics.NewBoundedHistogramSample())
+	validatorProfileRunningHist              = metrics.NewRegisteredHistogram("arb/validator/profile/running", nil, metrics.NewBoundedHistogramSample())
+	validatorMsgCountCurrentBatch            = metrics.NewRegisteredGauge("arb/validator/msg_count_current_batch", nil)
+	validatorMsgCountCreatedGauge            = metrics.NewRegisteredGauge("arb/validator/msg_count_created", nil)
+	validatorMsgCountRecordSentGauge         = metrics.NewRegisteredGauge("arb/validator/msg_count_record_sent", nil)
+	validatorMsgCountValidatedGauge          = metrics.NewRegisteredGauge("arb/validator/msg_count_validated", nil)
+	validatorMsgCountLastValidationSentGauge = metrics.NewRegisteredGauge("arb/validator/msg_count_last_validation_sent", nil)
+	validatorMemoryLimitExceededGuage        = metrics.NewRegisteredGauge("arb/validator/memory/limit_exceeded", nil)
 )
+
+// WorkerThrottler tracks concurrent validation executions for a spawner
+// Uses simple atomic counter - no retry logic, just increment/decrement
+type WorkerThrottler struct {
+	maxWorkers     int
+	currentRunning atomic.Int64
+}
+
+// HasCapacity checks if there's available capacity
+func (t *WorkerThrottler) HasCapacity() bool {
+	return t.currentRunning.Load() < int64(t.maxWorkers)
+}
+
+func (t *WorkerThrottler) Acquire() {
+	t.currentRunning.Add(1)
+}
+
+func (t *WorkerThrottler) Release() {
+	t.currentRunning.Add(-1)
+}
+
+type ThrottledValidationSpawner struct {
+	Spawner   *retry_wrapper.ValidationSpawnerRetryWrapper
+	Throttler *WorkerThrottler
+}
+
+func NewThrottledValidationSpawner(spawner validator.ValidationSpawner) *ThrottledValidationSpawner {
+	return &ThrottledValidationSpawner{
+		Spawner:   retry_wrapper.NewValidationSpawnerRetryWrapper(spawner),
+		Throttler: &WorkerThrottler{maxWorkers: spawner.Capacity()},
+	}
+}
 
 type BlockValidator struct {
 	stopwaiter.StopWaiter
@@ -46,16 +95,15 @@ type BlockValidator struct {
 	chainCaughtUp bool
 
 	// can only be accessed from creation thread or if holding reorg-write
-	nextCreateBatch          []byte
-	nextCreateBatchBlockHash common.Hash
-	nextCreateBatchMsgCount  arbutil.MessageIndex
-	nextCreateBatchReread    bool
-	nextCreateStartGS        validator.GoGlobalState
-	nextCreatePrevDelayed    uint64
+	nextCreateBatch       *FullBatchInfo
+	nextCreateBatchReread bool
+	prevBatchCache        map[uint64][]byte
 
-	// can only be accessed from from validation thread or if holding reorg-write
+	nextCreateStartGS     validator.GoGlobalState
+	nextCreatePrevDelayed uint64
+
+	// can only be accessed from validation thread or if holding reorg-write
 	lastValidGS     validator.GoGlobalState
-	valLoopPos      arbutil.MessageIndex
 	legacyValidInfo *legacyLastBlockValidatedDbInfo
 
 	// only from logger thread
@@ -63,38 +111,58 @@ type BlockValidator struct {
 
 	// can be read (atomic.Load) by anyone holding reorg-read
 	// written (atomic.Set) by appropriate thread or (any way) holding reorg-write
-	createdA    uint64
-	recordSentA uint64
-	validatedA  uint64
-	validations containers.SyncMap[arbutil.MessageIndex, *validationStatus]
+	createdA            atomic.Uint64
+	recordSentA         atomic.Uint64
+	validatedA          atomic.Uint64
+	validatedFeed       changefeed.Feed
+	lastValidationSentA atomic.Uint64
+	validations         containers.SyncMap[arbutil.MessageIndex, *validationStatus]
 
 	config BlockValidatorConfigFetcher
 
 	createNodesChan         chan struct{}
 	sendRecordChan          chan struct{}
+	sendValidationsChan     chan struct{}
 	progressValidationsChan chan struct{}
 
-	// for testing only
-	testingProgressMadeChan chan struct{}
+	chosenValidator map[common.Hash]*ThrottledValidationSpawner
+
+	// wasmModuleRoot
+	moduleMutex           sync.Mutex
+	currentWasmModuleRoot common.Hash
+	pendingWasmModuleRoot common.Hash
+
+	// For troubleshooting failed validations
+	validationInputsWriter *inputs.Writer
 
 	fatalErr chan<- error
 
 	MemoryFreeLimitChecker resourcemanager.LimitChecker
+	memoryLimitExceeded    atomic.Bool
 }
 
 type BlockValidatorConfig struct {
-	Enable                      bool                          `koanf:"enable"`
-	ValidationServer            rpcclient.ClientConfig        `koanf:"validation-server" reload:"hot"`
-	ValidationServerConfigs     []rpcclient.ClientConfig      `koanf:"validation-server-configs" reload:"hot"`
-	ValidationPoll              time.Duration                 `koanf:"validation-poll" reload:"hot"`
-	PrerecordedBlocks           uint64                        `koanf:"prerecorded-blocks" reload:"hot"`
-	ForwardBlocks               uint64                        `koanf:"forward-blocks" reload:"hot"`
-	CurrentModuleRoot           string                        `koanf:"current-module-root"`         // TODO(magic) requires reinitialization on hot reload
-	PendingUpgradeModuleRoot    string                        `koanf:"pending-upgrade-module-root"` // TODO(magic) requires StatelessBlockValidator recreation on hot reload
-	FailureIsFatal              bool                          `koanf:"failure-is-fatal" reload:"hot"`
-	Dangerous                   BlockValidatorDangerousConfig `koanf:"dangerous"`
-	MemoryFreeLimit             string                        `koanf:"memory-free-limit" reload:"hot"`
-	ValidationServerConfigsList string                        `koanf:"validation-server-configs-list" reload:"hot"`
+	Enable                            bool                          `koanf:"enable"`
+	RedisValidationClientConfig       redis.ValidationClientConfig  `koanf:"redis-validation-client-config"`
+	ValidationServer                  rpcclient.ClientConfig        `koanf:"validation-server" reload:"hot"`
+	ValidationServerConfigs           []rpcclient.ClientConfig      `koanf:"validation-server-configs"`
+	ValidationPoll                    time.Duration                 `koanf:"validation-poll" reload:"hot"`
+	PrerecordedBlocks                 uint64                        `koanf:"prerecorded-blocks" reload:"hot"`
+	RecordingIterLimit                uint64                        `koanf:"recording-iter-limit"`
+	ValidationSentLimit               uint64                        `koanf:"validation-sent-limit"`
+	ForwardBlocks                     uint64                        `koanf:"forward-blocks" reload:"hot"`
+	BatchCacheLimit                   uint32                        `koanf:"batch-cache-limit"`
+	CurrentModuleRoot                 string                        `koanf:"current-module-root"`         // TODO(magic) requires reinitialization on hot reload
+	PendingUpgradeModuleRoot          string                        `koanf:"pending-upgrade-module-root"` // TODO(magic) requires StatelessBlockValidator recreation on hot reload
+	FailureIsFatal                    bool                          `koanf:"failure-is-fatal" reload:"hot"`
+	Dangerous                         BlockValidatorDangerousConfig `koanf:"dangerous"`
+	MemoryFreeLimit                   string                        `koanf:"memory-free-limit" reload:"hot"`
+	ValidationServerConfigsList       string                        `koanf:"validation-server-configs-list"`
+	ValidationSpawningAllowedAttempts uint64                        `koanf:"validation-spawning-allowed-attempts" reload:"hot"`
+	ValidationSpawningAllowedTimeouts uint64                        `koanf:"validation-spawning-allowed-timeouts" reload:"hot"`
+	// The directory to which the BlockValidator will write the
+	// block_inputs_<id>.json files when WriteToFile() is called.
+	BlockInputsFilePath string `koanf:"block-inputs-file-path"`
 
 	memoryFreeLimit int
 }
@@ -109,82 +177,138 @@ func (c *BlockValidatorConfig) Validate() error {
 		}
 		c.memoryFreeLimit = limit
 	}
-	if c.ValidationServerConfigs == nil {
-		if c.ValidationServerConfigsList == "default" {
-			c.ValidationServerConfigs = []rpcclient.ClientConfig{c.ValidationServer}
-		} else {
-			var validationServersConfigs []rpcclient.ClientConfig
-			if err := json.Unmarshal([]byte(c.ValidationServerConfigsList), &validationServersConfigs); err != nil {
+	if err := c.RedisValidationClientConfig.Validate(); err != nil {
+		return fmt.Errorf("failed to validate redis validation client config: %w", err)
+	}
+	streamsEnabled := c.RedisValidationClientConfig.Enabled()
+	if len(c.ValidationServerConfigs) == 0 {
+		c.ValidationServerConfigs = []rpcclient.ClientConfig{c.ValidationServer}
+		if c.ValidationServerConfigsList != "default" {
+			var executionServersConfigs []rpcclient.ClientConfig
+			if err := json.Unmarshal([]byte(c.ValidationServerConfigsList), &executionServersConfigs); err != nil && !streamsEnabled {
 				return fmt.Errorf("failed to parse block-validator validation-server-configs-list string: %w", err)
 			}
-			c.ValidationServerConfigs = validationServersConfigs
+			c.ValidationServerConfigs = executionServersConfigs
 		}
 	}
-	if len(c.ValidationServerConfigs) == 0 {
-		return fmt.Errorf("block-validator validation-server-configs is empty, need at least one validation server config")
-	}
-	for _, serverConfig := range c.ValidationServerConfigs {
-		if err := serverConfig.Validate(); err != nil {
-			return fmt.Errorf("failed to validate one of the block-validator validation-server-configs. url: %s, err: %w", serverConfig.URL, err)
+	for i := range c.ValidationServerConfigs {
+		if err := c.ValidationServerConfigs[i].Validate(); err != nil {
+			return fmt.Errorf("failed to validate one of the block-validator validation-server-configs. url: %s, err: %w", c.ValidationServerConfigs[i].URL, err)
 		}
+		serverUrl := c.ValidationServerConfigs[i].URL
+		if len(serverUrl) > 0 && serverUrl != "self" && serverUrl != "self-auth" {
+			u, err := url.Parse(serverUrl)
+			if err != nil {
+				return fmt.Errorf("failed parsing validation server's url:%s err: %w", serverUrl, err)
+			}
+			if !slices.Contains([]string{"ws", "wss", "http", "https"}, u.Scheme) {
+				return fmt.Errorf("validation server's url scheme is unsupported, it should be ws, wss, http, or https, url:%s", serverUrl)
+			}
+		}
+	}
+	if c.Dangerous.Revalidation.EndBatch > 0 && c.Dangerous.Revalidation.EndBatch < c.Dangerous.Revalidation.StartBatch {
+		return fmt.Errorf("revalidation end batch %d is before start batch %d", c.Dangerous.Revalidation.EndBatch, c.Dangerous.Revalidation.StartBatch)
 	}
 	return nil
 }
 
 type BlockValidatorDangerousConfig struct {
-	ResetBlockValidation bool `koanf:"reset-block-validation"`
+	ResetBlockValidation bool               `koanf:"reset-block-validation"`
+	Revalidation         RevalidationConfig `koanf:"revalidation"`
+}
+
+// RevalidationConfig bounds are batch numbers, not block numbers.
+type RevalidationConfig struct {
+	StartBatch            uint64 `koanf:"start-batch"`
+	EndBatch              uint64 `koanf:"end-batch"`
+	QuitAfterRevalidation bool   `koanf:"quit-after-revalidation"`
 }
 
 type BlockValidatorConfigFetcher func() *BlockValidatorConfig
 
-func BlockValidatorConfigAddOptions(prefix string, f *flag.FlagSet) {
+func BlockValidatorConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".enable", DefaultBlockValidatorConfig.Enable, "enable block-by-block validation")
 	rpcclient.RPCClientAddOptions(prefix+".validation-server", f, &DefaultBlockValidatorConfig.ValidationServer)
-	f.String(prefix+".validation-server-configs-list", DefaultBlockValidatorConfig.ValidationServerConfigsList, "array of validation rpc configs given as a json string. time duration should be supplied in number indicating nanoseconds")
+	redis.ValidationClientConfigAddOptions(prefix+".redis-validation-client-config", f)
+	f.String(prefix+".validation-server-configs-list", DefaultBlockValidatorConfig.ValidationServerConfigsList, "array of execution rpc configs given as a json string. time duration should be supplied in number indicating nanoseconds")
 	f.Duration(prefix+".validation-poll", DefaultBlockValidatorConfig.ValidationPoll, "poll time to check validations")
-	f.Uint64(prefix+".forward-blocks", DefaultBlockValidatorConfig.ForwardBlocks, "prepare entries for up to that many blocks ahead of validation (small footprint)")
+	f.Uint64(prefix+".forward-blocks", DefaultBlockValidatorConfig.ForwardBlocks, "prepare entries for up to that many blocks ahead of validation (stores batch-copy per block)")
 	f.Uint64(prefix+".prerecorded-blocks", DefaultBlockValidatorConfig.PrerecordedBlocks, "record that many blocks ahead of validation (larger footprint)")
+	f.Uint32(prefix+".batch-cache-limit", DefaultBlockValidatorConfig.BatchCacheLimit, "limit number of old batches to keep in block-validator")
 	f.String(prefix+".current-module-root", DefaultBlockValidatorConfig.CurrentModuleRoot, "current wasm module root ('current' read from chain, 'latest' from machines/latest dir, or provide hash)")
+	f.Uint64(prefix+".recording-iter-limit", DefaultBlockValidatorConfig.RecordingIterLimit, "limit on block recordings sent per iteration")
+	f.Uint64(prefix+".validation-sent-limit", DefaultBlockValidatorConfig.ValidationSentLimit, "limit on block validations to keep in validation sent state")
 	f.String(prefix+".pending-upgrade-module-root", DefaultBlockValidatorConfig.PendingUpgradeModuleRoot, "pending upgrade wasm module root to additionally validate (hash, 'latest' or empty)")
 	f.Bool(prefix+".failure-is-fatal", DefaultBlockValidatorConfig.FailureIsFatal, "failing a validation is treated as a fatal error")
 	BlockValidatorDangerousConfigAddOptions(prefix+".dangerous", f)
 	f.String(prefix+".memory-free-limit", DefaultBlockValidatorConfig.MemoryFreeLimit, "minimum free-memory limit after reaching which the blockvalidator pauses validation. Enabled by default as 1GB, to disable provide empty string")
+	f.String(prefix+".block-inputs-file-path", DefaultBlockValidatorConfig.BlockInputsFilePath, "directory to write block validation inputs files")
+	f.Uint64(prefix+".validation-spawning-allowed-attempts", DefaultBlockValidatorConfig.ValidationSpawningAllowedAttempts, "number of attempts allowed when trying to spawn a validation before erroring out")
+	f.Uint64(prefix+".validation-spawning-allowed-timeouts", DefaultBlockValidatorConfig.ValidationSpawningAllowedTimeouts, "number of timeout errors allowed per validation attempt before treating it as a fatal error (separate from allowed-attempts)")
 }
 
-func BlockValidatorDangerousConfigAddOptions(prefix string, f *flag.FlagSet) {
+func BlockValidatorDangerousConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".reset-block-validation", DefaultBlockValidatorDangerousConfig.ResetBlockValidation, "resets block-by-block validation, starting again at genesis")
+	RevalidationConfigAddOptions(prefix+".revalidation", f)
+}
+
+func RevalidationConfigAddOptions(prefix string, f *pflag.FlagSet) {
+	f.Uint64(prefix+".start-batch", DefaultBlockValidatorDangerousConfig.Revalidation.StartBatch, "batch number to start revalidation from (batch number, not block number); 0 disables revalidation")
+	f.Uint64(prefix+".end-batch", DefaultBlockValidatorDangerousConfig.Revalidation.EndBatch, "batch number to end revalidation at (batch number, not block number); 0 keeps validating without stopping")
+	f.Bool(prefix+".quit-after-revalidation", DefaultBlockValidatorDangerousConfig.Revalidation.QuitAfterRevalidation, "exit node after revalidation is done")
 }
 
 var DefaultBlockValidatorConfig = BlockValidatorConfig{
-	Enable:                      false,
-	ValidationServerConfigsList: "default",
-	ValidationServer:            rpcclient.DefaultClientConfig,
-	ValidationPoll:              time.Second,
-	ForwardBlocks:               1024,
-	PrerecordedBlocks:           uint64(2 * runtime.NumCPU()),
-	CurrentModuleRoot:           "current",
-	PendingUpgradeModuleRoot:    "latest",
-	FailureIsFatal:              true,
-	Dangerous:                   DefaultBlockValidatorDangerousConfig,
-	MemoryFreeLimit:             "default",
+	Enable:                            false,
+	ValidationServerConfigsList:       "default",
+	ValidationServer:                  rpcclient.DefaultClientConfig,
+	RedisValidationClientConfig:       redis.DefaultValidationClientConfig,
+	ValidationPoll:                    time.Second,
+	ForwardBlocks:                     128,
+	PrerecordedBlocks:                 uint64(2 * util.GoMaxProcs()),
+	BatchCacheLimit:                   20,
+	CurrentModuleRoot:                 "current",
+	PendingUpgradeModuleRoot:          "latest",
+	FailureIsFatal:                    true,
+	Dangerous:                         DefaultBlockValidatorDangerousConfig,
+	BlockInputsFilePath:               "./target/validation_inputs",
+	MemoryFreeLimit:                   "default",
+	RecordingIterLimit:                20,
+	ValidationSentLimit:               1024,
+	ValidationSpawningAllowedAttempts: 1,
+	ValidationSpawningAllowedTimeouts: 3,
 }
 
 var TestBlockValidatorConfig = BlockValidatorConfig{
-	Enable:                   false,
-	ValidationServer:         rpcclient.TestClientConfig,
-	ValidationServerConfigs:  []rpcclient.ClientConfig{rpcclient.TestClientConfig},
-	ValidationPoll:           100 * time.Millisecond,
-	ForwardBlocks:            128,
-	PrerecordedBlocks:        uint64(2 * runtime.NumCPU()),
-	CurrentModuleRoot:        "latest",
-	PendingUpgradeModuleRoot: "latest",
-	FailureIsFatal:           true,
-	Dangerous:                DefaultBlockValidatorDangerousConfig,
-	MemoryFreeLimit:          "default",
+	Enable:                            false,
+	ValidationServer:                  rpcclient.TestClientConfig,
+	ValidationServerConfigs:           []rpcclient.ClientConfig{rpcclient.TestClientConfig},
+	RedisValidationClientConfig:       redis.TestValidationClientConfig,
+	ValidationPoll:                    100 * time.Millisecond,
+	ForwardBlocks:                     128,
+	BatchCacheLimit:                   20,
+	PrerecordedBlocks:                 uint64(2 * util.GoMaxProcs()),
+	RecordingIterLimit:                20,
+	ValidationSentLimit:               1024,
+	CurrentModuleRoot:                 "latest",
+	PendingUpgradeModuleRoot:          "latest",
+	FailureIsFatal:                    true,
+	Dangerous:                         DefaultBlockValidatorDangerousConfig,
+	BlockInputsFilePath:               "./target/validation_inputs",
+	MemoryFreeLimit:                   "default",
+	ValidationSpawningAllowedAttempts: 1,
+	ValidationSpawningAllowedTimeouts: 3,
 }
 
 var DefaultBlockValidatorDangerousConfig = BlockValidatorDangerousConfig{
 	ResetBlockValidation: false,
+	Revalidation:         DefaultRevalidationConfig,
+}
+
+var DefaultRevalidationConfig = RevalidationConfig{
+	StartBatch:            0,
+	EndBatch:              0,
+	QuitAfterRevalidation: false,
 }
 
 type valStatusField uint32
@@ -195,23 +319,39 @@ const (
 	RecordFailed
 	Prepared
 	SendingValidation
-	ValidationSent
+	ValidationDone
 )
 
 type validationStatus struct {
-	Status uint32                    // atomic: value is one of validationStatus*
-	Cancel func()                    // non-atomic: only read/written to with reorg mutex
-	Entry  *validationEntry          // non-atomic: only read if Status >= validationStatusPrepared
-	Runs   []validator.ValidationRun // if status >= ValidationSent
+	Status    atomic.Uint32        // atomic: value is one of validationStatus*
+	Cancel    func()               // non-atomic: only read/written to with reorg mutex
+	Entry     *validationEntry     // non-atomic: only read if Status >= validationStatusPrepared
+	DoneEntry *validationDoneEntry // non-atomic: only read if status == ValidationDone
+	profileTS int64                // time-stamp for profiling
+}
+
+type validationDoneEntry struct {
+	Success         bool
+	Err             error
+	Start           validator.GoGlobalState
+	End             validator.GoGlobalState
+	WasmModuleRoots []common.Hash
 }
 
 func (s *validationStatus) getStatus() valStatusField {
-	uintStat := atomic.LoadUint32(&s.Status)
+	uintStat := s.Status.Load()
 	return valStatusField(uintStat)
 }
 
 func (s *validationStatus) replaceStatus(old, new valStatusField) bool {
-	return atomic.CompareAndSwapUint32(&s.Status, uint32(old), uint32(new))
+	return s.Status.CompareAndSwap(uint32(old), uint32(new))
+}
+
+// gets how many milliseconds last step took, and starts measuring a new step
+func (s *validationStatus) profileStep() int64 {
+	start := s.profileTS
+	s.profileTS = time.Now().UnixMilli()
+	return s.profileTS - start
 }
 
 func NewBlockValidator(
@@ -225,10 +365,19 @@ func NewBlockValidator(
 		StatelessBlockValidator: statelessBlockValidator,
 		createNodesChan:         make(chan struct{}, 1),
 		sendRecordChan:          make(chan struct{}, 1),
+		sendValidationsChan:     make(chan struct{}, 1),
 		progressValidationsChan: make(chan struct{}, 1),
 		config:                  config,
 		fatalErr:                fatalErr,
+		prevBatchCache:          make(map[uint64][]byte),
 	}
+	valInputsWriter, err := inputs.NewWriter(
+		inputs.WithBaseDir(ret.stack.InstanceDir()),
+		inputs.WithSlug("BlockValidator"))
+	if err != nil {
+		return nil, err
+	}
+	ret.validationInputsWriter = valInputsWriter
 	if !config().Dangerous.ResetBlockValidation {
 		validated, err := ret.ReadLastValidatedInfo()
 		if err != nil {
@@ -244,23 +393,12 @@ func NewBlockValidator(
 			ret.legacyValidInfo = legacyInfo
 		}
 	}
-	// genesis block is impossible to validate unless genesis state is empty
-	if ret.lastValidGS.Batch == 0 && ret.legacyValidInfo == nil {
-		genesis, err := streamer.ResultAtCount(1)
-		if err != nil {
-			return nil, err
-		}
-		ret.lastValidGS = validator.GoGlobalState{
-			BlockHash:  genesis.BlockHash,
-			SendRoot:   genesis.SendRoot,
-			Batch:      1,
-			PosInBatch: 0,
-		}
-	}
+	ret.streamer = streamer
+	ret.inboxTracker = inbox
 	streamer.SetBlockValidator(ret)
 	inbox.SetBlockValidator(ret)
 	if config().MemoryFreeLimit != "" {
-		limtchecker, err := resourcemanager.NewCgroupsMemoryLimitCheckerIfSupported(config().memoryFreeLimit)
+		limitchecker, err := resourcemanager.NewCgroupsMemoryLimitCheckerIfSupported(config().memoryFreeLimit)
 		if err != nil {
 			if config().MemoryFreeLimit == "default" {
 				log.Warn("Cgroups V1 or V2 is unsupported, memory-free-limit feature inside block-validator is disabled")
@@ -268,18 +406,20 @@ func NewBlockValidator(
 				return nil, fmt.Errorf("failed to create MemoryFreeLimitChecker, Cgroups V1 or V2 is unsupported")
 			}
 		} else {
-			ret.MemoryFreeLimitChecker = limtchecker
+			ret.MemoryFreeLimitChecker = limitchecker
 		}
 	}
 	return ret, nil
 }
 
-func atomicStorePos(addr *uint64, val arbutil.MessageIndex) {
-	atomic.StoreUint64(addr, uint64(val))
+func atomicStorePos(addr *atomic.Uint64, val arbutil.MessageIndex, metr *metrics.Gauge) {
+	addr.Store(uint64(val))
+	// #nosec G115
+	metr.Update(int64(val))
 }
 
-func atomicLoadPos(addr *uint64) arbutil.MessageIndex {
-	return arbutil.MessageIndex(atomic.LoadUint64(addr))
+func atomicLoadPos(addr *atomic.Uint64) arbutil.MessageIndex {
+	return arbutil.MessageIndex(addr.Load())
 }
 
 func (v *BlockValidator) created() arbutil.MessageIndex {
@@ -294,8 +434,20 @@ func (v *BlockValidator) validated() arbutil.MessageIndex {
 	return atomicLoadPos(&v.validatedA)
 }
 
-func (v *BlockValidator) Validated(t *testing.T) arbutil.MessageIndex {
-	return v.validated()
+// setValidated is the only write to the validated count that subscribers see.
+// The store precedes the signal, so a woken subscriber never reads the count
+// this call replaced.
+func (v *BlockValidator) setValidated(count arbutil.MessageIndex) {
+	// Catch-up and reorg both re-store a count that is often already there.
+	if v.validated() == count {
+		return
+	}
+	atomicStorePos(&v.validatedA, count, validatorMsgCountValidatedGauge)
+	v.validatedFeed.Notify()
+}
+
+func (v *BlockValidator) lastValidationSent() arbutil.MessageIndex {
+	return atomicLoadPos(&v.lastValidationSentA)
 }
 
 func (v *BlockValidator) possiblyFatal(err error) {
@@ -319,6 +471,17 @@ func nonBlockingTrigger(channel chan struct{}) {
 	case channel <- struct{}{}:
 	default:
 	}
+}
+
+func (v *BlockValidator) GetModuleRootsToValidate() []common.Hash {
+	v.moduleMutex.Lock()
+	defer v.moduleMutex.Unlock()
+
+	validatingModuleRoots := []common.Hash{v.currentWasmModuleRoot}
+	if v.currentWasmModuleRoot != v.pendingWasmModuleRoot && v.pendingWasmModuleRoot != (common.Hash{}) {
+		validatingModuleRoots = append(validatingModuleRoots, v.pendingWasmModuleRoot)
+	}
+	return validatingModuleRoots
 }
 
 // called from NewBlockValidator, doesn't need to catch locks
@@ -370,7 +533,7 @@ var ErrGlobalStateNotInChain = errors.New("globalstate not in chain")
 
 // false if chain not caught up to globalstate
 // error is ErrGlobalStateNotInChain if globalstate not in chain (and chain caught up)
-func GlobalStateToMsgCount(tracker InboxTrackerInterface, streamer TransactionStreamerInterface, gs validator.GoGlobalState) (bool, arbutil.MessageIndex, error) {
+func GlobalStateToMsgCount(ctx context.Context, tracker InboxTrackerInterface, streamer TransactionStreamerInterface, gs validator.GoGlobalState) (bool, arbutil.MessageIndex, error) {
 	batchCount, err := tracker.GetBatchCount()
 	if err != nil {
 		return false, 0, err
@@ -400,16 +563,19 @@ func GlobalStateToMsgCount(tracker InboxTrackerInterface, streamer TransactionSt
 			return false, 0, fmt.Errorf("%w: batch %d posInBatch %d, maxPosInBatch %d", ErrGlobalStateNotInChain, gs.Batch, gs.PosInBatch, curBatchMsgCount-prevBatchMsgCount)
 		}
 	}
-	processed, err := streamer.GetProcessedMessageCount()
+	processed, err := streamer.GetProcessedMessageCount(ctx)
 	if err != nil {
 		return false, 0, err
 	}
 	if processed < count {
 		return false, 0, nil
 	}
-	res, err := streamer.ResultAtCount(count)
-	if err != nil {
-		return false, 0, err
+	res := &execution.MessageResult{}
+	if count > 0 {
+		res, err = streamer.ResultAtMessageIndex(count - 1)
+		if err != nil {
+			return false, 0, err
+		}
 	}
 	if res.BlockHash != gs.BlockHash || res.SendRoot != gs.SendRoot {
 		return false, 0, fmt.Errorf("%w: count %d hash %v expected %v, sendroot %v expected %v", ErrGlobalStateNotInChain, count, gs.BlockHash, res.BlockHash, gs.SendRoot, res.SendRoot)
@@ -424,6 +590,8 @@ func (v *BlockValidator) sendRecord(s *validationStatus) error {
 	if !s.replaceStatus(Created, RecordSent) {
 		return fmt.Errorf("failed status check for send record. Status: %v", s.getStatus())
 	}
+
+	validatorProfileWaitToRecordHist.Update(s.profileStep())
 	v.LaunchThread(func(ctx context.Context) {
 		err := v.ValidationEntryRecord(ctx, s.Entry)
 		if ctx.Err() != nil {
@@ -434,23 +602,14 @@ func (v *BlockValidator) sendRecord(s *validationStatus) error {
 			log.Error("Error while recording", "err", err, "status", s.getStatus())
 			return
 		}
+		validatorProfileRecordingHist.Update(s.profileStep())
 		if !s.replaceStatus(RecordSent, Prepared) {
 			log.Error("Fault trying to update validation with recording", "entry", s.Entry, "status", s.getStatus())
 			return
 		}
-		nonBlockingTrigger(v.progressValidationsChan)
+		nonBlockingTrigger(v.sendValidationsChan)
 	})
 	return nil
-}
-
-//nolint:gosec
-func (v *BlockValidator) writeToFile(validationEntry *validationEntry, moduleRoot common.Hash) error {
-	input, err := validationEntry.ToInput()
-	if err != nil {
-		return err
-	}
-	_, err = v.execSpawner.WriteToFile(input, validationEntry.End, moduleRoot).Await(v.GetContext())
-	return err
 }
 
 func (v *BlockValidator) SetCurrentWasmModuleRoot(hash common.Hash) error {
@@ -476,39 +635,20 @@ func (v *BlockValidator) SetCurrentWasmModuleRoot(hash common.Hash) error {
 		return nil
 	}
 	return fmt.Errorf(
-		"unexpected wasmModuleRoot! cannot validate! found %v , current %v, pending %v",
+		"unexpected wasmModuleRoot! cannot validate! found %v, current %v, pending %v",
 		hash, v.currentWasmModuleRoot, v.pendingWasmModuleRoot,
 	)
-}
-
-func (v *BlockValidator) readBatch(ctx context.Context, batchNum uint64) (bool, []byte, common.Hash, arbutil.MessageIndex, error) {
-	batchCount, err := v.inboxTracker.GetBatchCount()
-	if err != nil {
-		return false, nil, common.Hash{}, 0, err
-	}
-	if batchCount <= batchNum {
-		return false, nil, common.Hash{}, 0, nil
-	}
-	batchMsgCount, err := v.inboxTracker.GetBatchMessageCount(batchNum)
-	if err != nil {
-		return false, nil, common.Hash{}, 0, err
-	}
-	batch, batchBlockHash, err := v.inboxReader.GetSequencerMessageBytes(ctx, batchNum)
-	if err != nil {
-		return false, nil, common.Hash{}, 0, err
-	}
-	return true, batch, batchBlockHash, batchMsgCount, nil
 }
 
 func (v *BlockValidator) createNextValidationEntry(ctx context.Context) (bool, error) {
 	v.reorgMutex.RLock()
 	defer v.reorgMutex.RUnlock()
 	pos := v.created()
-	if pos > v.validated()+arbutil.MessageIndex(v.config().ForwardBlocks) {
+	if pos > v.recordSent()+arbutil.MessageIndex(v.config().ForwardBlocks) {
 		log.Trace("create validation entry: nothing to do", "pos", pos, "validated", v.validated())
 		return false, nil
 	}
-	streamerMsgCount, err := v.streamer.GetProcessedMessageCount()
+	streamerMsgCount, err := v.streamer.GetProcessedMessageCount(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -520,55 +660,90 @@ func (v *BlockValidator) createNextValidationEntry(ctx context.Context) (bool, e
 	if err != nil {
 		return false, err
 	}
-	endRes, err := v.streamer.ResultAtCount(pos + 1)
+	endRes, err := v.streamer.ResultAtMessageIndex(pos)
 	if err != nil {
 		return false, err
 	}
 	if v.nextCreateStartGS.PosInBatch == 0 || v.nextCreateBatchReread {
 		// new batch
-		found, batch, batchBlockHash, count, err := v.readBatch(ctx, v.nextCreateStartGS.Batch)
+		found, fullBatchInfo, err := v.readFullBatch(ctx, v.nextCreateStartGS.Batch)
 		if !found {
 			return false, err
 		}
-		v.nextCreateBatch = batch
-		v.nextCreateBatchBlockHash = batchBlockHash
-		v.nextCreateBatchMsgCount = count
-		validatorMsgCountCurrentBatch.Update(int64(count))
+		if v.nextCreateBatch != nil {
+			v.prevBatchCache[v.nextCreateBatch.Number] = v.nextCreateBatch.PostedData
+		}
+		v.nextCreateBatch = fullBatchInfo
+		// #nosec G115
+		validatorMsgCountCurrentBatch.Update(int64(fullBatchInfo.MsgCount))
+		batchCacheLimit := v.config().BatchCacheLimit
+		if len(v.prevBatchCache) > int(batchCacheLimit) {
+			for num := range v.prevBatchCache {
+				if num+uint64(batchCacheLimit) < v.nextCreateStartGS.Batch {
+					delete(v.prevBatchCache, num)
+				}
+			}
+		}
 		v.nextCreateBatchReread = false
 	}
 	endGS := validator.GoGlobalState{
 		BlockHash: endRes.BlockHash,
 		SendRoot:  endRes.SendRoot,
 	}
-	if pos+1 < v.nextCreateBatchMsgCount {
+	if pos+1 < v.nextCreateBatch.MsgCount {
 		endGS.Batch = v.nextCreateStartGS.Batch
 		endGS.PosInBatch = v.nextCreateStartGS.PosInBatch + 1
-	} else if pos+1 == v.nextCreateBatchMsgCount {
+	} else if pos+1 == v.nextCreateBatch.MsgCount {
 		endGS.Batch = v.nextCreateStartGS.Batch + 1
 		endGS.PosInBatch = 0
 	} else {
-		return false, fmt.Errorf("illegal batch msg count %d pos %d batch %d", v.nextCreateBatchMsgCount, pos, endGS.Batch)
+		return false, fmt.Errorf("illegal batch msg count %d pos %d batch %d", v.nextCreateBatch.MsgCount, pos, endGS.Batch)
 	}
-	entry, err := newValidationEntry(pos, v.nextCreateStartGS, endGS, msg, v.nextCreateBatch, v.nextCreateBatchBlockHash, v.nextCreatePrevDelayed)
+	chainConfig := v.streamer.ChainConfig()
+	prevBatchNums, err := msg.Message.PastBatchesRequired()
+	if err != nil {
+		return false, err
+	}
+	prevBatches := make([]validator.BatchInfo, 0, len(prevBatchNums))
+	// prevBatchNums are only used for batch reports, each is only used once
+	for _, batchNum := range prevBatchNums {
+		data, found := v.prevBatchCache[batchNum]
+		if found {
+			delete(v.prevBatchCache, batchNum)
+		} else {
+			data, err = v.readPostedBatch(ctx, batchNum)
+			if err != nil {
+				return false, err
+			}
+		}
+		prevBatches = append(prevBatches, validator.BatchInfo{
+			Number: batchNum,
+			Data:   data,
+		})
+	}
+	entry, err := newValidationEntry(
+		pos, v.nextCreateStartGS, endGS, msg, v.nextCreateBatch, prevBatches, v.nextCreatePrevDelayed, chainConfig,
+	)
 	if err != nil {
 		return false, err
 	}
 	status := &validationStatus{
-		Status: uint32(Created),
-		Entry:  entry,
+		Entry:     entry,
+		profileTS: time.Now().UnixMilli(),
 	}
+	status.Status.Store(uint32(Created))
 	v.validations.Store(pos, status)
 	v.nextCreateStartGS = endGS
 	v.nextCreatePrevDelayed = msg.DelayedMessagesRead
-	atomicStorePos(&v.createdA, pos+1)
+	atomicStorePos(&v.createdA, pos+1, validatorMsgCountCreatedGauge)
 	log.Trace("create validation entry: created", "pos", pos)
 	return true, nil
 }
 
 func (v *BlockValidator) iterativeValidationEntryCreator(ctx context.Context, ignored struct{}) time.Duration {
 	moreWork, err := v.createNextValidationEntry(ctx)
-	if err != nil {
-		processed, processedErr := v.streamer.GetProcessedMessageCount()
+	if err != nil && ctx.Err() == nil {
+		processed, processedErr := v.streamer.GetProcessedMessageCount(ctx)
 		log.Error("error trying to create validation node", "err", err, "created", v.created()+1, "processed", processed, "processedErr", processedErr)
 	}
 	if moreWork {
@@ -585,30 +760,43 @@ func (v *BlockValidator) isMemoryLimitExceeded() bool {
 	if err != nil {
 		log.Error("error checking if free-memory limit exceeded using MemoryFreeLimitChecker", "err", err)
 	}
+	if exceeded && !v.memoryLimitExceeded.Load() {
+		// If we just exceeded the limit, update the metric and store the state
+		validatorMemoryLimitExceededGuage.Update(1)
+		v.memoryLimitExceeded.Store(true)
+	} else if !exceeded && v.memoryLimitExceeded.Load() {
+		// If we are no longer exceeding the limit, update the metric and store the state
+		validatorMemoryLimitExceededGuage.Update(0)
+		v.memoryLimitExceeded.Store(false)
+	}
 	return exceeded
 }
 
 func (v *BlockValidator) sendNextRecordRequests(ctx context.Context) (bool, error) {
 	if v.isMemoryLimitExceeded() {
-		log.Warn("sendNextRecordRequests: aborting due to running low on memory")
+		log.Error("sendNextRecordRequests: aborting due to running low on memory")
 		return false, nil
 	}
 	v.reorgMutex.RLock()
 	pos := v.recordSent()
 	created := v.created()
-	validated := v.validated()
+	validationSent := v.lastValidationSent()
 	v.reorgMutex.RUnlock()
 
-	recordUntil := validated + arbutil.MessageIndex(v.config().PrerecordedBlocks) - 1
+	recordUntil := validationSent + arbutil.MessageIndex(v.config().PrerecordedBlocks) - 1
 	if recordUntil > created-1 {
 		recordUntil = created - 1
 	}
 	if recordUntil < pos {
 		return false, nil
 	}
+	recordUntilLimit := pos + arbutil.MessageIndex(v.config().RecordingIterLimit)
+	if recordUntil > recordUntilLimit {
+		recordUntil = recordUntilLimit
+	}
 	log.Trace("preparing to record", "pos", pos, "until", recordUntil)
 	// prepare could take a long time so we do it without a lock
-	err := v.recorder.PrepareForRecord(ctx, pos, recordUntil)
+	_, err := v.recorder.PrepareForRecord(pos, recordUntil).Await(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -623,7 +811,7 @@ func (v *BlockValidator) sendNextRecordRequests(ctx context.Context) (bool, erro
 	}
 	for pos <= recordUntil {
 		if v.isMemoryLimitExceeded() {
-			log.Warn("sendNextRecordRequests: aborting due to running low on memory")
+			log.Error("sendNextRecordRequests: aborting due to running low on memory")
 			return false, nil
 		}
 		validationStatus, found := v.validations.Load(pos)
@@ -639,7 +827,7 @@ func (v *BlockValidator) sendNextRecordRequests(ctx context.Context) (bool, erro
 			return false, err
 		}
 		pos += 1
-		atomicStorePos(&v.recordSentA, pos)
+		atomicStorePos(&v.recordSentA, pos, validatorMsgCountRecordSentGauge)
 		log.Trace("next record request: sent", "pos", pos)
 	}
 
@@ -679,10 +867,22 @@ func (v *BlockValidator) iterativeValidationPrint(ctx context.Context) time.Dura
 	if err != nil {
 		printedCount = -1
 	} else {
+		// #nosec G115
 		printedCount = int64(batchMsgs) + int64(validated.GlobalState.PosInBatch)
 	}
 	log.Info("validated execution", "messageCount", printedCount, "globalstate", validated.GlobalState, "WasmRoots", validated.WasmRoots)
 	v.lastValidInfoPrinted = validated
+	revalidationConfig := v.config().Dangerous.Revalidation
+	if revalidationConfig.EndBatch > 0 && validated.GlobalState.Batch >= revalidationConfig.EndBatch {
+		log.Info("revalidation done", "startBatch", revalidationConfig.StartBatch, "endBatch", revalidationConfig.EndBatch)
+		if revalidationConfig.QuitAfterRevalidation {
+			// Sending nil to fatalErr channel to stop the node, but not report as an error
+			// since this is expected shutdown of the node.
+			v.fatalErr <- nil
+		} else {
+			v.StopOnly()
+		}
+	}
 	return time.Second
 }
 
@@ -692,27 +892,67 @@ func (v *BlockValidator) advanceValidations(ctx context.Context) (*arbutil.Messa
 	v.reorgMutex.RLock()
 	defer v.reorgMutex.RUnlock()
 
-	wasmRoots := v.GetModuleRootsToValidate()
-	rooms := make([]int, len(v.validationSpawners))
-	currentSpawnerIndex := 0
-	for i, spawner := range v.validationSpawners {
-		here := spawner.Room() / len(wasmRoots)
-		if here > 0 {
-			rooms[i] = here
-		}
-	}
-	pos := v.validated() - 1 // to reverse the first +1 in the loop
-validationsLoop:
 	for {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		v.valLoopPos = pos + 1
 		v.reorgMutex.RUnlock()
 		v.reorgMutex.RLock()
-		pos = v.valLoopPos
+		pos := v.validated()
 		if pos >= v.recordSent() {
 			log.Trace("advanceValidations: nothing to validate", "pos", pos)
+			return nil, nil
+		}
+		validationStatus, found := v.validations.Load(pos)
+		if !found {
+			return nil, fmt.Errorf("not found entry for pos %d", pos)
+		}
+		if validationStatus.getStatus() != ValidationDone {
+			log.Trace("advanceValidations: validation not done", "pos", pos, "status", validationStatus.getStatus())
+			return nil, nil
+		}
+		if validationStatus.DoneEntry.Start != v.lastValidGS {
+			log.Warn("Validation entry has wrong start state", "pos", pos, "start", validationStatus.DoneEntry.Start, "expected", v.lastValidGS)
+			validationStatus.Cancel()
+			return &pos, nil
+		}
+		if !validationStatus.DoneEntry.Success {
+			// testhelpers.WithStaleMachineHint matches this message's "validation: failed entry" prefix.
+			v.possiblyFatal(fmt.Errorf("validation: failed entry pos %d, start %v: %w", pos, validationStatus.DoneEntry.Start, validationStatus.DoneEntry.Err))
+			return &pos, nil // if not fatal - retry
+		}
+		err := v.writeLastValidated(validationStatus.DoneEntry.End, validationStatus.DoneEntry.WasmModuleRoots)
+		if err != nil {
+			log.Error("failed writing new validated to database", "pos", pos, "err", err)
+		}
+		v.setValidated(pos + 1)
+		v.validations.Delete(pos)
+		nonBlockingTrigger(v.createNodesChan)
+		nonBlockingTrigger(v.sendRecordChan)
+		nonBlockingTrigger(v.sendValidationsChan)
+
+		log.Trace("result validated", "count", v.validated(), "blockHash", v.lastValidGS.BlockHash)
+	}
+}
+
+// return val:
+// *MessageIndex - pointer to bad entry if there is one (requires reorg)
+func (v *BlockValidator) sendValidations(ctx context.Context) (*arbutil.MessageIndex, error) {
+	v.reorgMutex.RLock()
+	defer v.reorgMutex.RUnlock()
+
+	wasmRoots := v.GetModuleRootsToValidate()
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		v.reorgMutex.RUnlock()
+		v.reorgMutex.RLock()
+		pos := v.lastValidationSent()
+		if pos >= v.validated()+arbutil.MessageIndex(v.config().ValidationSentLimit) {
+			return nil, nil
+		}
+		if pos >= v.recordSent() {
 			return nil, nil
 		}
 		validationStatus, found := v.validations.Load(pos)
@@ -725,107 +965,107 @@ validationsLoop:
 			log.Warn("Recording for validation failed, retrying..", "pos", pos)
 			return &pos, nil
 		}
-		if currentStatus == ValidationSent && pos == v.validated() {
-			if validationStatus.Entry.Start != v.lastValidGS {
-				log.Warn("Validation entry has wrong start state", "pos", pos, "start", validationStatus.Entry.Start, "expected", v.lastValidGS)
-				validationStatus.Cancel()
-				return &pos, nil
+		if currentStatus != Prepared {
+			log.Trace("sendValidations: validation not prepared", "pos", pos, "status", currentStatus)
+			return nil, nil
+		}
+		for _, moduleRoot := range wasmRoots {
+			throttledSpawner := v.chosenValidator[moduleRoot]
+			if throttledSpawner == nil {
+				notFoundErr := fmt.Errorf("did not find spawner for moduleRoot :%v", moduleRoot)
+				v.possiblyFatal(notFoundErr)
+				return nil, notFoundErr
 			}
-			var wasmRoots []common.Hash
-			for i, run := range validationStatus.Runs {
-				if !run.Ready() {
-					log.Trace("advanceValidations: validation not ready", "pos", pos, "run", i)
-					continue validationsLoop
+			if !throttledSpawner.Throttler.HasCapacity() {
+				log.Trace("sendValidations: no more capacity", "moduleRoot", moduleRoot, "spawner", throttledSpawner.Spawner.Name())
+				return nil, nil
+			}
+		}
+		if v.isMemoryLimitExceeded() {
+			log.Error("sendValidations: aborting due to running low on memory")
+			return nil, nil
+		}
+		replaced := validationStatus.replaceStatus(Prepared, SendingValidation)
+		if !replaced {
+			v.possiblyFatal(errors.New("failed to set SendingValidation status"))
+		}
+		validatorProfileWaitToLaunchHist.Update(validationStatus.profileStep())
+		validatorPendingValidationsGauge.Inc(1)
+		// Acquire workers for all module roots
+		for _, moduleRoot := range wasmRoots {
+			v.chosenValidator[moduleRoot].Throttler.Acquire()
+		}
+		runs := make([]validator.ValidationRun, 0, len(wasmRoots))
+		for _, moduleRoot := range wasmRoots {
+			throttledSpawner := v.chosenValidator[moduleRoot]
+			input, err := validationStatus.Entry.ToInput(throttledSpawner.Spawner.StylusArchs())
+			if err != nil && ctx.Err() == nil {
+				v.possiblyFatal(fmt.Errorf("%w: error preparing validation", err))
+				throttledSpawner.Throttler.Release()
+				continue
+			}
+			if ctx.Err() != nil {
+				// Release all acquired capacity on cancellation
+				for _, moduleRoot := range wasmRoots {
+					v.chosenValidator[moduleRoot].Throttler.Release()
 				}
-				wasmRoots = append(wasmRoots, run.WasmModuleRoot())
-				runEnd, err := run.Current()
-				if err == nil && runEnd != validationStatus.Entry.End {
-					err = fmt.Errorf("validation failed: expected %v got %v", validationStatus.Entry.End, runEnd)
-					writeErr := v.writeToFile(validationStatus.Entry, run.WasmModuleRoot())
-					if writeErr != nil {
-						log.Warn("failed to write debug results file", "err", writeErr)
-					}
+				return nil, ctx.Err()
+			}
+			run := throttledSpawner.Spawner.LaunchWithNAllowedAttempts(input, moduleRoot, v.config().ValidationSpawningAllowedAttempts, v.config().ValidationSpawningAllowedTimeouts)
+			log.Trace("sendValidations: launched", "pos", validationStatus.Entry.Pos, "moduleRoot", moduleRoot)
+			runs = append(runs, run)
+		}
+		validationStatus.DoneEntry = &validationDoneEntry{
+			Success:         false,
+			Start:           validationStatus.Entry.Start,
+			End:             validationStatus.Entry.End,
+			WasmModuleRoots: wasmRoots,
+		}
+		validationStatus.Entry = nil // no longer needed
+		validatorProfileLaunchingHist.Update(validationStatus.profileStep())
+		validationCtx, cancel := context.WithCancel(ctx)
+		validationStatus.Cancel = cancel
+		v.LaunchUntrackedThread(func() {
+			defer validatorPendingValidationsGauge.Dec(1)
+			defer cancel()
+			// Release capacity when validations complete
+			defer func() {
+				for _, run := range runs {
+					v.chosenValidator[run.WasmModuleRoot()].Throttler.Release()
+				}
+			}()
+			markSuccess := len(runs) > 0
+			if !markSuccess {
+				validationStatus.DoneEntry.Err = errors.New("no validation runs were launched")
+			}
+
+			// validationStatus might be removed from under us
+			// trigger validation progress when done
+			for _, run := range runs {
+				runEnd, err := run.Await(validationCtx)
+				if err == nil && runEnd != validationStatus.DoneEntry.End {
+					err = fmt.Errorf("validation failed: got %v", runEnd)
 				}
 				if err != nil {
 					validatorFailedValidationsCounter.Inc(1)
-					v.possiblyFatal(err)
-					return &pos, nil // if not fatal - retry
+					markSuccess = false
+					validationStatus.DoneEntry.Err = err
+					log.Error("error while validating", "err", err, "start", validationStatus.DoneEntry.Start, "end", validationStatus.DoneEntry.End)
+					break
 				}
 				validatorValidValidationsCounter.Inc(1)
 			}
-			err := v.writeLastValidated(validationStatus.Entry.End, wasmRoots)
-			if err != nil {
-				log.Error("failed writing new validated to database", "pos", pos, "err", err)
-			}
-			go v.recorder.MarkValid(pos, v.lastValidGS.BlockHash)
-			atomicStorePos(&v.validatedA, pos+1)
-			v.validations.Delete(pos)
-			nonBlockingTrigger(v.createNodesChan)
-			nonBlockingTrigger(v.sendRecordChan)
-			validatorMsgCountValidatedGauge.Update(int64(pos + 1))
-			if v.testingProgressMadeChan != nil {
-				nonBlockingTrigger(v.testingProgressMadeChan)
-			}
-			log.Trace("result validated", "count", v.validated(), "blockHash", v.lastValidGS.BlockHash)
-			continue
-		}
-		for currentSpawnerIndex < len(rooms) {
-			if rooms[currentSpawnerIndex] > 0 {
-				break
-			}
-			currentSpawnerIndex++
-		}
-		if currentSpawnerIndex == len(rooms) {
-			log.Trace("advanceValidations: no more room", "pos", pos)
-			return nil, nil
-		}
-		if v.isMemoryLimitExceeded() {
-			log.Warn("advanceValidations: aborting due to running low on memory")
-			return nil, nil
-		}
-		if currentStatus == Prepared {
-			input, err := validationStatus.Entry.ToInput()
-			if err != nil && ctx.Err() == nil {
-				v.possiblyFatal(fmt.Errorf("%w: error preparing validation", err))
-				continue
-			}
-			replaced := validationStatus.replaceStatus(Prepared, SendingValidation)
+			validationStatus.DoneEntry.Success = markSuccess
+			validatorProfileRunningHist.Update(validationStatus.profileStep())
+			replaced := validationStatus.replaceStatus(SendingValidation, ValidationDone)
 			if !replaced {
 				v.possiblyFatal(errors.New("failed to set SendingValidation status"))
 			}
-			validatorPendingValidationsGauge.Inc(1)
-			defer validatorPendingValidationsGauge.Dec(1)
-			var runs []validator.ValidationRun
-			for _, moduleRoot := range wasmRoots {
-				run := v.validationSpawners[currentSpawnerIndex].Launch(input, moduleRoot)
-				log.Trace("advanceValidations: launched", "pos", validationStatus.Entry.Pos, "moduleRoot", moduleRoot, "spawner", currentSpawnerIndex)
-				runs = append(runs, run)
-			}
-			validationCtx, cancel := context.WithCancel(ctx)
-			validationStatus.Runs = runs
-			validationStatus.Cancel = cancel
-			v.LaunchUntrackedThread(func() {
-				defer cancel()
-				replaced = validationStatus.replaceStatus(SendingValidation, ValidationSent)
-				if !replaced {
-					v.possiblyFatal(errors.New("failed to set status to ValidationSent"))
-				}
-
-				// validationStatus might be removed from under us
-				// trigger validation progress when done
-				for _, run := range runs {
-					_, err := run.Await(validationCtx)
-					if err != nil {
-						return
-					}
-				}
-				nonBlockingTrigger(v.progressValidationsChan)
-			})
-			rooms[currentSpawnerIndex]--
-			if rooms[currentSpawnerIndex] == 0 {
-				currentSpawnerIndex++
-			}
-		}
+			nonBlockingTrigger(v.progressValidationsChan)
+		})
+		pos += 1
+		atomicStorePos(&v.lastValidationSentA, pos, validatorMsgCountLastValidationSentGauge)
+		log.Trace("validation sent", "pos", pos)
 	}
 }
 
@@ -833,6 +1073,20 @@ func (v *BlockValidator) iterativeValidationProgress(ctx context.Context, ignore
 	reorg, err := v.advanceValidations(ctx)
 	if err != nil {
 		log.Error("error trying to record for validation node", "err", err)
+	} else if reorg != nil {
+		err := v.Reorg(ctx, *reorg)
+		if err != nil {
+			log.Error("error trying to reorg validation", "pos", *reorg-1, "err", err)
+			v.possiblyFatal(err)
+		}
+	}
+	return v.config().ValidationPoll
+}
+
+func (v *BlockValidator) iterativeValidationSentProgress(ctx context.Context, ignored struct{}) time.Duration {
+	reorg, err := v.sendValidations(ctx)
+	if err != nil {
+		log.Error("error trying to send validation node", "err", err)
 	} else if reorg != nil {
 		err := v.Reorg(ctx, *reorg)
 		if err != nil {
@@ -889,6 +1143,7 @@ func (v *BlockValidator) InitAssumeValid(globalState validator.GoGlobalState) er
 
 	// don't do anything if we already validated past that
 	if !v.validGSIsNew(globalState) {
+		log.Info("block_validator: assume-valid not newer")
 		return nil
 	}
 
@@ -899,6 +1154,7 @@ func (v *BlockValidator) InitAssumeValid(globalState validator.GoGlobalState) er
 		log.Error("failed writing new validated to database", "pos", v.lastValidGS, "err", err)
 	}
 
+	log.Info("block_validator: assume-valid", "blockhash", globalState.BlockHash, "batch", globalState.Batch, "posInBatch", globalState.PosInBatch)
 	return nil
 }
 
@@ -945,15 +1201,20 @@ func (v *BlockValidator) UpdateLatestStaked(count arbutil.MessageIndex, globalSt
 		v.nextCreateStartGS = globalState
 		v.nextCreatePrevDelayed = msg.DelayedMessagesRead
 		v.nextCreateBatchReread = true
-		v.createdA = countUint64
+		if v.nextCreateBatch != nil {
+			v.prevBatchCache[v.nextCreateBatch.Number] = v.nextCreateBatch.PostedData
+		}
+		v.createdA.Store(countUint64)
 	}
 	// under the reorg mutex we don't need atomic access
-	if v.recordSentA < countUint64 {
-		v.recordSentA = countUint64
+	if v.recordSentA.Load() < countUint64 {
+		v.recordSentA.Store(countUint64)
 	}
-	v.validatedA = countUint64
-	v.valLoopPos = count
-	validatorMsgCountValidatedGauge.Update(int64(countUint64))
+
+	if v.lastValidationSentA.Load() < countUint64 {
+		v.lastValidationSentA.Store(countUint64)
+	}
+	v.setValidated(count)
 	err = v.writeLastValidated(globalState, nil) // we don't know which wasm roots were validated
 	if err != nil {
 		log.Error("failed writing valid state after reorg", "err", err)
@@ -969,6 +1230,7 @@ func (v *BlockValidator) ReorgToBatchCount(count uint64) {
 	defer v.reorgMutex.Unlock()
 	if v.nextCreateStartGS.Batch >= count {
 		v.nextCreateBatchReread = true
+		v.prevBatchCache = make(map[uint64][]byte)
 	}
 }
 
@@ -989,7 +1251,7 @@ func (v *BlockValidator) Reorg(ctx context.Context, count arbutil.MessageIndex) 
 		v.possiblyFatal(err)
 		return err
 	}
-	res, err := v.streamer.ResultAtCount(count)
+	res, err := v.streamer.ResultAtMessageIndex(count - 1)
 	if err != nil {
 		v.possiblyFatal(err)
 		return err
@@ -1006,18 +1268,23 @@ func (v *BlockValidator) Reorg(ctx context.Context, count arbutil.MessageIndex) 
 		}
 		v.validations.Delete(iPos)
 	}
-	v.nextCreateStartGS = buildGlobalState(*res, endPosition)
+	v.nextCreateStartGS = BuildGlobalState(*res, endPosition)
 	v.nextCreatePrevDelayed = msg.DelayedMessagesRead
 	v.nextCreateBatchReread = true
+	v.prevBatchCache = make(map[uint64][]byte)
 	countUint64 := uint64(count)
-	v.createdA = countUint64
+	v.createdA.Store(countUint64)
 	// under the reorg mutex we don't need atomic access
-	if v.recordSentA > countUint64 {
-		v.recordSentA = countUint64
+	if v.recordSentA.Load() > countUint64 {
+		v.recordSentA.Store(countUint64)
 	}
-	if v.validatedA > countUint64 {
-		v.validatedA = countUint64
-		validatorMsgCountValidatedGauge.Update(int64(countUint64))
+	if v.lastValidationSentA.Load() > countUint64 {
+		v.lastValidationSentA.Store(countUint64)
+		// #nosec G115
+		validatorMsgCountLastValidationSentGauge.Update(int64(countUint64))
+	}
+	if v.validatedA.Load() > countUint64 {
+		v.setValidated(count)
 		err := v.writeLastValidated(v.nextCreateStartGS, nil) // we don't know which wasm roots were validated
 		if err != nil {
 			log.Error("failed writing valid state after reorg", "err", err)
@@ -1027,20 +1294,85 @@ func (v *BlockValidator) Reorg(ctx context.Context, count arbutil.MessageIndex) 
 	return nil
 }
 
-// Initialize must be called after SetCurrentWasmModuleRoot sets the current one
-func (v *BlockValidator) Initialize(ctx context.Context) error {
-	config := v.config()
-	currentModuleRoot := config.CurrentModuleRoot
-	switch currentModuleRoot {
-	case "latest":
-		latest, err := v.execSpawner.LatestWasmModuleRoot().Await(ctx)
+var (
+	errRevalidationStartBatchNotFound = errors.New("revalidation start batch not found")
+	errRevalidationMovesForward       = errors.New("revalidation start batch is ahead of the last validated state")
+)
+
+// rewindValidationToBatch moves the last validated state back to the start of
+// startBatch, so that validation runs again from there. Revalidation only ever
+// moves backwards: moving it forward would mark everything in between as validated
+// without validating it, which is what --node.bold.dangerous.assume-valid is for.
+// It returns errRevalidationStartBatchNotFound if the inbox tracker doesn't know
+// that batch yet, or errRevalidationMovesForward if it isn't behind us.
+func (v *BlockValidator) rewindValidationToBatch(startBatch uint64) error {
+	batchCount, err := v.inboxTracker.GetBatchCount()
+	if err != nil {
+		return err
+	}
+	if startBatch >= batchCount {
+		if batchCount == 0 {
+			return fmt.Errorf("%w: batch %d requested, no batches are known yet", errRevalidationStartBatchNotFound, startBatch)
+		}
+		return fmt.Errorf("%w: batch %d requested, last known batch is %d", errRevalidationStartBatchNotFound, startBatch, batchCount-1)
+	}
+	messageCount, err := v.inboxTracker.GetBatchMessageCount(startBatch - 1)
+	if err != nil {
+		return err
+	}
+	res := &execution.MessageResult{}
+	if messageCount > 0 {
+		res, err = v.streamer.ResultAtMessageIndex(messageCount - 1)
 		if err != nil {
 			return err
 		}
-		v.currentWasmModuleRoot = latest
+	}
+	_, endPos, err := v.StatelessBlockValidator.GlobalStatePositionsAtCount(messageCount)
+	if err != nil {
+		return err
+	}
+	gs := BuildGlobalState(*res, endPos)
+	if v.validGSIsNew(gs) {
+		return fmt.Errorf("%w: batch %d requested, last validated %d (pos %d)", errRevalidationMovesForward, startBatch, v.lastValidGS.Batch, v.lastValidGS.PosInBatch)
+	}
+	return v.writeLastValidated(gs, nil)
+}
+
+// Initialize must be called after SetCurrentWasmModuleRoot sets the current one
+func (v *BlockValidator) Initialize(ctx context.Context) error {
+	config := v.config()
+
+	// genesis block is impossible to validate unless genesis state is empty
+	if v.lastValidGS.Batch == 0 && v.legacyValidInfo == nil {
+		genesis, err := v.streamer.ResultAtMessageIndex(0)
+		if err != nil {
+			return err
+		}
+		v.lastValidGS = validator.GoGlobalState{
+			BlockHash:  genesis.BlockHash,
+			SendRoot:   genesis.SendRoot,
+			Batch:      1,
+			PosInBatch: 0,
+		}
+	}
+	if startBatch := config.Dangerous.Revalidation.StartBatch; startBatch > 0 {
+		err := v.rewindValidationToBatch(startBatch)
+		// An unusable revalidation range is a bad dangerous option, not a broken
+		// node: log it and validate from where we left off.
+		if errors.Is(err, errRevalidationStartBatchNotFound) || errors.Is(err, errRevalidationMovesForward) {
+			log.Error("not revalidating, continuing normal validation", "err", err)
+		} else if err != nil {
+			return err
+		}
+	}
+
+	currentModuleRoot := config.CurrentModuleRoot
+	switch currentModuleRoot {
+	case "latest":
+		v.currentWasmModuleRoot = v.GetLatestWasmModuleRoot()
 	case "current":
 		if (v.currentWasmModuleRoot == common.Hash{}) {
-			return errors.New("wasmModuleRoot set to 'current' - but info not set from chain")
+			return errors.New("--node.block-validator.current-module-root is 'current' but the wasm module root was not read from the chain; enable the staker with --node.staker.enable (watchtower mode is enough), or set --node.block-validator.current-module-root to 'latest' or to a module root hash")
 		}
 	default:
 		v.currentWasmModuleRoot = common.HexToHash(currentModuleRoot)
@@ -1048,11 +1380,60 @@ func (v *BlockValidator) Initialize(ctx context.Context) error {
 			return errors.New("current-module-root config value illegal")
 		}
 	}
+	pendingModuleRoot := config.PendingUpgradeModuleRoot
+	if pendingModuleRoot != "" {
+		if pendingModuleRoot == "latest" {
+			v.pendingWasmModuleRoot = v.GetLatestWasmModuleRoot()
+		} else {
+			valid, _ := regexp.MatchString("(0x)?[0-9a-fA-F]{64}", pendingModuleRoot)
+			v.pendingWasmModuleRoot = common.HexToHash(pendingModuleRoot)
+			if (!valid || v.pendingWasmModuleRoot == common.Hash{}) {
+				return errors.New("pending-upgrade-module-root config value illegal")
+			}
+		}
+	}
 	log.Info("BlockValidator initialized", "current", v.currentWasmModuleRoot, "pending", v.pendingWasmModuleRoot)
+	moduleRoots := []common.Hash{v.currentWasmModuleRoot}
+	if v.pendingWasmModuleRoot != v.currentWasmModuleRoot && v.pendingWasmModuleRoot != (common.Hash{}) {
+		moduleRoots = append(moduleRoots, v.pendingWasmModuleRoot)
+	}
+	v.chosenValidator = make(map[common.Hash]*ThrottledValidationSpawner)
+	if v.redisValidator != nil {
+		err := v.redisValidator.StartValidators(moduleRoots)
+		if err != nil {
+			return fmt.Errorf("starting validators: %w", err)
+		}
+	}
+	if v.boldRedisValidator != nil {
+		err := v.boldRedisValidator.StartValidators(moduleRoots)
+		if err != nil {
+			return fmt.Errorf("starting BOLD redis validators: %w", err)
+		}
+	}
+	for _, root := range moduleRoots {
+		if v.redisValidator != nil {
+			if !validator.SpawnerSupportsModule(v.redisValidator, root) {
+				return fmt.Errorf("redis validator does not support WasmModuleRoot %v", root)
+			}
+			v.chosenValidator[root] = NewThrottledValidationSpawner(v.redisValidator)
+			log.Info("validator chosen", "WasmModuleRoot", root, "chosen", "redis", "maxWorkers", v.redisValidator.Capacity())
+		} else {
+			for _, spawner := range v.execSpawners {
+				if validator.SpawnerSupportsModule(spawner, root) {
+					v.chosenValidator[root] = NewThrottledValidationSpawner(spawner)
+					log.Info("validator chosen", "WasmModuleRoot", root, "chosen", spawner.Name(), "maxWorkers", spawner.Capacity())
+					break
+				}
+			}
+			if v.chosenValidator[root] == nil {
+				return fmt.Errorf("cannot validate WasmModuleRoot %v", root)
+			}
+		}
+	}
 	return nil
 }
 
-func (v *BlockValidator) checkLegacyValid() error {
+func (v *BlockValidator) checkLegacyValid(ctx context.Context) error {
 	v.reorgMutex.Lock()
 	defer v.reorgMutex.Unlock()
 	if v.legacyValidInfo == nil {
@@ -1078,7 +1459,7 @@ func (v *BlockValidator) checkLegacyValid() error {
 		}
 	}
 	msgCount += arbutil.MessageIndex(v.legacyValidInfo.AfterPosition.PosInBatch)
-	processedCount, err := v.streamer.GetProcessedMessageCount()
+	processedCount, err := v.streamer.GetProcessedMessageCount(ctx)
 	if err != nil {
 		return err
 	}
@@ -1086,10 +1467,15 @@ func (v *BlockValidator) checkLegacyValid() error {
 		log.Warn("legacy valid message count ahead of db", "current", processedCount, "required", msgCount)
 		return nil
 	}
-	result, err := v.streamer.ResultAtCount(msgCount)
-	if err != nil {
-		return err
+
+	result := &execution.MessageResult{}
+	if msgCount > 0 {
+		result, err = v.streamer.ResultAtMessageIndex(msgCount - 1)
+		if err != nil {
+			return err
+		}
 	}
+
 	if result.BlockHash != v.legacyValidInfo.BlockHash {
 		log.Error("legacy validated blockHash does not fit chain", "info.BlockHash", v.legacyValidInfo.BlockHash, "chain", result.BlockHash, "count", msgCount)
 		return fmt.Errorf("legacy validated blockHash does not fit chain")
@@ -1117,7 +1503,7 @@ func (v *BlockValidator) checkLegacyValid() error {
 }
 
 // checks that the chain caught up to lastValidGS, used in startup
-func (v *BlockValidator) checkValidatedGSCaughtUp() (bool, error) {
+func (v *BlockValidator) checkValidatedGSCaughtUp(ctx context.Context) (bool, error) {
 	v.reorgMutex.Lock()
 	defer v.reorgMutex.Unlock()
 	if v.chainCaughtUp {
@@ -1129,7 +1515,7 @@ func (v *BlockValidator) checkValidatedGSCaughtUp() (bool, error) {
 	if v.lastValidGS.Batch == 0 {
 		return false, errors.New("lastValid not initialized. cannot validate genesis")
 	}
-	caughtUp, count, err := GlobalStateToMsgCount(v.inboxTracker, v.streamer, v.lastValidGS)
+	caughtUp, count, err := GlobalStateToMsgCount(ctx, v.inboxTracker, v.streamer, v.lastValidGS)
 	if err != nil {
 		return false, err
 	}
@@ -1139,13 +1525,21 @@ func (v *BlockValidator) checkValidatedGSCaughtUp() (bool, error) {
 			log.Error("failed reading batch count", "err", err)
 			batchCount = 0
 		}
-		batchMsgCount, err := v.inboxTracker.GetBatchMessageCount(batchCount - 1)
-		if err != nil {
-			log.Error("failed reading batchMsgCount", "err", err)
+		var batchMsgCount arbutil.MessageIndex
+		if batchCount == 0 {
 			batchMsgCount = 0
+		} else {
+			batchMsgCount, err = v.inboxTracker.GetBatchMessageCount(batchCount - 1)
+			if err != nil {
+				log.Error("failed reading batchMsgCount", "err", err)
+				batchMsgCount = 0
+			}
 		}
-		processedMsgCount, err := v.streamer.GetProcessedMessageCount()
+		processedMsgCount, err := v.streamer.GetProcessedMessageCount(ctx)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return false, ctxErr
+			}
 			log.Error("failed reading processedMsgCount", "err", err)
 			processedMsgCount = 0
 		}
@@ -1159,22 +1553,22 @@ func (v *BlockValidator) checkValidatedGSCaughtUp() (bool, error) {
 	v.nextCreateBatchReread = true
 	v.nextCreateStartGS = v.lastValidGS
 	v.nextCreatePrevDelayed = msg.DelayedMessagesRead
-	atomicStorePos(&v.createdA, count)
-	atomicStorePos(&v.recordSentA, count)
-	atomicStorePos(&v.validatedA, count)
-	validatorMsgCountValidatedGauge.Update(int64(count))
+	atomicStorePos(&v.createdA, count, validatorMsgCountCreatedGauge)
+	atomicStorePos(&v.recordSentA, count, validatorMsgCountRecordSentGauge)
+	v.setValidated(count)
+	atomicStorePos(&v.lastValidationSentA, count, validatorMsgCountLastValidationSentGauge)
 	v.chainCaughtUp = true
 	return true, nil
 }
 
 func (v *BlockValidator) LaunchWorkthreadsWhenCaughtUp(ctx context.Context) {
 	for {
-		err := v.checkLegacyValid()
-		if err != nil {
+		err := v.checkLegacyValid(ctx)
+		if err != nil && ctx.Err() == nil {
 			log.Error("validator got error updating legacy validated info. Consider restarting with dangerous.reset-block-validation", "err", err)
 		}
-		caughtUp, err := v.checkValidatedGSCaughtUp()
-		if err != nil {
+		caughtUp, err := v.checkValidatedGSCaughtUp(ctx)
+		if err != nil && ctx.Err() == nil {
 			log.Error("validator got error waiting for chain to catch up. Consider restarting with dangerous.reset-block-validation", "err", err)
 		}
 		if caughtUp {
@@ -1194,6 +1588,10 @@ func (v *BlockValidator) LaunchWorkthreadsWhenCaughtUp(ctx context.Context) {
 	if err != nil {
 		v.possiblyFatal(err)
 	}
+	err = stopwaiter.CallIterativelyWith[struct{}](&v.StopWaiterSafe, v.iterativeValidationSentProgress, v.sendValidationsChan)
+	if err != nil {
+		v.possiblyFatal(err)
+	}
 	err = stopwaiter.CallIterativelyWith[struct{}](&v.StopWaiterSafe, v.iterativeValidationProgress, v.progressValidationsChan)
 	if err != nil {
 		v.possiblyFatal(err)
@@ -1202,19 +1600,21 @@ func (v *BlockValidator) LaunchWorkthreadsWhenCaughtUp(ctx context.Context) {
 
 func (v *BlockValidator) Start(ctxIn context.Context) error {
 	v.StopWaiter.Start(ctxIn, v)
+	for _, throttled := range v.chosenValidator {
+		v.StartAndTrackChild(throttled.Spawner)
+	}
 	v.LaunchThread(v.LaunchWorkthreadsWhenCaughtUp)
 	v.CallIteratively(v.iterativeValidationPrint)
 	return nil
 }
 
-func (v *BlockValidator) StopAndWait() {
-	v.StopWaiter.StopAndWait()
-}
-
-// WaitForPos can only be used from One thread
-func (v *BlockValidator) WaitForPos(t *testing.T, ctx context.Context, pos arbutil.MessageIndex, timeout time.Duration) bool {
-	triggerchan := make(chan struct{})
-	v.testingProgressMadeChan = triggerchan
+// WaitForPos reports whether pos was validated before timeout elapsed or ctx
+// was canceled. Any number of callers can wait at once.
+func (v *BlockValidator) WaitForPos(ctx context.Context, pos arbutil.MessageIndex, timeout time.Duration) bool {
+	// Subscribe before the first read, so a change in between wakes the wait
+	// rather than being missed.
+	validated, unsubscribe := v.SubscribeValidated()
+	defer unsubscribe()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	lastLoop := false
@@ -1228,7 +1628,7 @@ func (v *BlockValidator) WaitForPos(t *testing.T, ctx context.Context, pos arbut
 		select {
 		case <-timer.C:
 			lastLoop = true
-		case <-triggerchan:
+		case <-validated:
 		case <-ctx.Done():
 			lastLoop = true
 		}
@@ -1239,4 +1639,10 @@ func (v *BlockValidator) GetValidated() arbutil.MessageIndex {
 	v.reorgMutex.RLock()
 	defer v.reorgMutex.RUnlock()
 	return v.validated()
+}
+
+// SubscribeValidated signals every change to the validated count, including a
+// reorg decrease. Subscribing after a read loses a change made in between.
+func (v *BlockValidator) SubscribeValidated() (<-chan struct{}, func()) {
+	return v.validatedFeed.Subscribe()
 }

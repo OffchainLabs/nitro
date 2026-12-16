@@ -1,25 +1,36 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package storage
 
 import (
 	"bytes"
 	"fmt"
+	"maps"
+	"math"
 	"math/big"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/lru"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/triedb"
+	"github.com/ethereum/go-ethereum/triedb/hashdb"
+	"github.com/ethereum/go-ethereum/triedb/pathdb"
+
 	"github.com/offchainlabs/nitro/arbos/burn"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 // Storage allows ArbOS to store data persistently in the Ethereum-compatible stateDB. This is represented in
@@ -46,41 +57,113 @@ type Storage struct {
 	db         vm.StateDB
 	storageKey []byte
 	burner     burn.Burner
-	hashCache  *lru.Cache[string, []byte]
+	// hashCache never evicts and stops inserting once full, so a storage whose sub-storage ids or
+	// slot keys come from chain data or calls must use WithoutCache, or those keys crowd out fixed ones.
+	hashCache *hashCache
 }
 
 const StorageReadCost = params.SloadGasEIP2200
 const StorageWriteCost = params.SstoreSetGasEIP2200
 const StorageWriteZeroCost = params.SstoreResetGasEIP2200
+const StorageCodeHashCost = params.ColdAccountAccessCostEIP2929
 
 const storageKeyCacheSize = 1024
 
-var storageHashCache = lru.NewCache[string, []byte](storageKeyCacheSize)
-var cacheFullLogged atomic.Bool
+const stackKeyLength = 96
 
-// NewGeth uses a Geth database to create an evm key-value store
-func NewGeth(statedb vm.StateDB, burner burn.Burner) *Storage {
-	account := common.HexToAddress("0xA4B05FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")
-	statedb.SetNonce(account, 1) // setting the nonce ensures Geth won't treat ArbOS as empty
+var storageHashCache = newHashCache(storageKeyCacheSize)
+
+var storageHashCacheSizeGauge = metrics.NewRegisteredGauge("arb/arbos/storage/hashcache/size/gauge", nil)
+
+// Readers use the map without the mutex, so a stored map is never modified; an insert stores a
+// modified copy.
+type hashCache struct {
+	entries  atomic.Pointer[map[string][]byte]
+	capacity int
+	mutex    sync.Mutex
+}
+
+func newHashCache(capacity int) *hashCache {
+	cache := &hashCache{capacity: capacity}
+	cache.entries.Store(&map[string][]byte{})
+	return cache
+}
+
+func (c *hashCache) keccak(data ...[]byte) []byte {
+	var buffer [stackKeyLength]byte
+	key := buffer[:0]
+	for _, chunk := range data {
+		key = append(key, chunk...)
+	}
+	entries := *c.entries.Load()
+	if hash, ok := entries[string(key)]; ok {
+		return hash
+	}
+	// Keccak256's arguments escape, so passing key or data would move buffer or the callers' keys to
+	// the heap on every call, hits included.
+	hash := crypto.Keccak256(bytes.Clone(key))
+	if len(entries) >= c.capacity {
+		return hash
+	}
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	current := *c.entries.Load()
+	if existing, ok := current[string(key)]; ok {
+		return existing
+	}
+	if len(current) >= c.capacity {
+		return hash
+	}
+	next := make(map[string][]byte, len(current)+1)
+	maps.Copy(next, current)
+	next[string(key)] = hash
+	c.entries.Store(&next)
+	storageHashCacheSizeGauge.Update(int64(len(next)))
+	if len(next) == c.capacity {
+		log.Warn("Storage hash cache is full, new storage keys will not be cached", "capacity", c.capacity, "lastKey", hexutil.Encode(key))
+	}
+	return hash
+}
+
+// KVStorage uses a Geth database to create an evm key-value store for an arbitrary account.
+func KVStorage(statedb vm.StateDB, burner burn.Burner, account common.Address) *Storage {
+	statedb.SetNonce(account, 1, tracing.NonceChangeUnspecified) // ensures Geth won't treat the account as empty
 	return &Storage{
 		account:    account,
 		db:         statedb,
 		storageKey: []byte{},
 		burner:     burner,
-		hashCache:  storageHashCache,
 	}
 }
 
-// NewMemoryBacked uses Geth's memory-backed database to create an evm key-value store
+// NewGeth uses a Geth database to create an evm key-value store backed by the ArbOS state account.
+func NewGeth(statedb vm.StateDB, burner burn.Burner) *Storage {
+	sto := KVStorage(statedb, burner, types.ArbosStateAddress)
+	sto.hashCache = storageHashCache
+	return sto
+}
+
+// FilteredTransactionsStorage creates an evm key-value store backed by the dedicated filtered tx state account.
+func FilteredTransactionsStorage(statedb vm.StateDB, burner burn.Burner) *Storage {
+	return KVStorage(statedb, burner, types.FilteredTransactionsStateAddress)
+}
+
+// NewMemoryBacked uses Geth's memory-backed database to create an evm key-value store.
+// Only used for testing.
 func NewMemoryBacked(burner burn.Burner) *Storage {
 	return NewGeth(NewMemoryBackedStateDB(), burner)
 }
 
 // NewMemoryBackedStateDB uses Geth's memory-backed database to create a statedb
+// Only used for testing.
 func NewMemoryBackedStateDB() vm.StateDB {
 	raw := rawdb.NewMemoryDatabase()
-	db := state.NewDatabase(raw)
-	statedb, err := state.New(common.Hash{}, db, nil)
+	trieConfig := &triedb.Config{Preimages: false, PathDB: pathdb.Defaults}
+	if env.GetTestStateScheme() == rawdb.HashScheme {
+		trieConfig = &triedb.Config{Preimages: false, HashDB: hashdb.Defaults}
+	}
+	db := state.NewDatabase(triedb.NewDatabase(raw, trieConfig), nil)
+	statedb, err := state.New(common.Hash{}, db)
 	if err != nil {
 		panic("failed to init empty statedb")
 	}
@@ -94,13 +177,22 @@ func NewMemoryBackedStateDB() vm.StateDB {
 func (s *Storage) mapAddress(key common.Hash) common.Hash {
 	keyBytes := key.Bytes()
 	boundary := common.HashLength - 1
+	var pageHash []byte
+	if s.hashCache != nil {
+		pageHash = s.hashCache.keccak(s.storageKey, keyBytes[:boundary])
+	} else {
+		// Keccak256's arguments escape, so passing key's bytes to it here would move key to the heap
+		// for the whole function, cached path included.
+		page := key
+		pageHash = crypto.Keccak256(s.storageKey, page[:boundary])
+	}
 	mapped := make([]byte, 0, common.HashLength)
-	mapped = append(mapped, s.cachedKeccak(s.storageKey, keyBytes[:boundary])[:boundary]...)
+	mapped = append(mapped, pageHash[:boundary]...)
 	mapped = append(mapped, keyBytes[boundary])
 	return common.BytesToHash(mapped)
 }
 
-func writeCost(value common.Hash) uint64 {
+func WriteCost(value common.Hash) uint64 {
 	if value == (common.Hash{}) {
 		return StorageWriteZeroCost
 	}
@@ -117,9 +209,25 @@ func (s *Storage) Get(key common.Hash) (common.Hash, error) {
 		return common.Hash{}, err
 	}
 	if info := s.burner.TracingInfo(); info != nil {
-		info.RecordStorageGet(key)
+		info.RecordStorageGet(s.mapAddress(key))
 	}
-	return s.db.GetState(s.account, s.mapAddress(key)), nil
+	return s.GetFree(key), nil
+}
+
+// Gets a storage slot for free. Dangerous due to DoS potential.
+func (s *Storage) GetFree(key common.Hash) common.Hash {
+	return s.db.GetState(s.account, s.mapAddress(key))
+}
+
+// ClearFree deletes a storage slot without charging gas. Setting a slot to
+// common.Hash{} (all zeros) causes geth to delete the entry from the storage
+// trie rather than storing zeros (see state_object.go updateTrie).
+// Dangerous due to DoS potential - only use for consensus-critical cleanup.
+func (s *Storage) ClearFree(key common.Hash) {
+	if info := s.burner.TracingInfo(); info != nil {
+		info.RecordStorageSet(s.mapAddress(key), common.Hash{})
+	}
+	s.db.SetState(s.account, s.mapAddress(key), common.Hash{})
 }
 
 func (s *Storage) GetStorageSlot(key common.Hash) common.Hash {
@@ -144,15 +252,19 @@ func (s *Storage) Set(key common.Hash, value common.Hash) error {
 		log.Error("Read-only burner attempted to mutate state", "key", key, "value", value)
 		return vm.ErrWriteProtection
 	}
-	err := s.burner.Burn(writeCost(value))
+	err := s.burner.Burn(WriteCost(value))
 	if err != nil {
 		return err
 	}
 	if info := s.burner.TracingInfo(); info != nil {
-		info.RecordStorageSet(key, value)
+		info.RecordStorageSet(s.mapAddress(key), value)
 	}
 	s.db.SetState(s.account, s.mapAddress(key), value)
 	return nil
+}
+
+func (s *Storage) SetUint64(key common.Hash, value uint64) error {
+	return s.Set(key, util.UintToHash(value))
 }
 
 func (s *Storage) SetByUint64(key uint64, value common.Hash) error {
@@ -161,6 +273,14 @@ func (s *Storage) SetByUint64(key uint64, value common.Hash) error {
 
 func (s *Storage) SetUint64ByUint64(key uint64, value uint64) error {
 	return s.Set(util.UintToHash(key), util.UintToHash(value))
+}
+
+func (s *Storage) SetUint32(key common.Hash, value uint32) error {
+	return s.Set(key, util.UintToHash(uint64(value)))
+}
+
+func (s *Storage) SetByUint32(key uint32, value common.Hash) error {
+	return s.Set(util.UintToHash(uint64(key)), value)
 }
 
 func (s *Storage) Clear(key common.Hash) error {
@@ -185,9 +305,11 @@ func (s *Storage) OpenCachedSubStorage(id []byte) *Storage {
 		db:         s.db,
 		storageKey: s.cachedKeccak(s.storageKey, id),
 		burner:     s.burner,
-		hashCache:  storageHashCache,
+		hashCache:  s.hashCache,
 	}
 }
+
+// id goes through s's hash cache, so it must be fixed by code unless s is uncached.
 func (s *Storage) OpenSubStorage(id []byte) *Storage {
 	return &Storage{
 		account:    s.account,
@@ -196,6 +318,10 @@ func (s *Storage) OpenSubStorage(id []byte) *Storage {
 		burner:     s.burner,
 		hashCache:  nil,
 	}
+}
+
+func HashCacheSize() int {
+	return len(*storageHashCache.entries.Load())
 }
 
 // Returns shallow copy of Storage that won't use storage key hash cache.
@@ -280,16 +406,24 @@ func (s *Storage) ClearBytes() error {
 	return s.ClearByUint64(0)
 }
 
+func (s *Storage) GetCodeHash(address common.Address) (common.Hash, error) {
+	err := s.burner.Burn(StorageCodeHashCost)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return s.db.GetCodeHash(address), nil
+}
+
 func (s *Storage) Burner() burn.Burner {
 	return s.burner // not public because these should never be changed once set
 }
 
 func (s *Storage) Keccak(data ...[]byte) ([]byte, error) {
-	byteCount := 0
+	var byteCount uint64
 	for _, part := range data {
-		byteCount += len(part)
+		byteCount += uint64(len(part))
 	}
-	cost := 30 + 6*arbmath.WordsForBytes(uint64(byteCount))
+	cost := 30 + 6*arbmath.WordsForBytes(byteCount)
 	if err := s.burner.Burn(cost); err != nil {
 		return nil, err
 	}
@@ -302,24 +436,13 @@ func (s *Storage) KeccakHash(data ...[]byte) (common.Hash, error) {
 }
 
 // Returns crypto.Keccak256 result for the given data
-// If available the result is taken from hash cache
-// otherwise crypto.Keccak256 is executed and its result is added to the cache and returned
-// note: the method doesn't burn gas, as it's only intended for generating storage subspace keys and mapping slot addresses
-// note: returned slice is not thread-safe
+// note: the method doesn't burn gas, as it's only intended for generating storage subspace keys
+// note: the returned slice is shared through the cache and must not be modified
 func (s *Storage) cachedKeccak(data ...[]byte) []byte {
 	if s.hashCache == nil {
 		return crypto.Keccak256(data...)
 	}
-	keyString := string(bytes.Join(data, []byte{}))
-	if hash, wasCached := s.hashCache.Get(keyString); wasCached {
-		return hash
-	}
-	hash := crypto.Keccak256(data...)
-	evicted := s.hashCache.Add(keyString, hash)
-	if evicted && cacheFullLogged.CompareAndSwap(false, true) {
-		log.Warn("Hash cache full, we didn't expect that. Some non-static storage keys may fill up the cache.")
-	}
-	return hash
+	return s.hashCache.keccak(data...)
 }
 
 type StorageSlot struct {
@@ -349,7 +472,7 @@ func (ss *StorageSlot) Set(value common.Hash) error {
 		log.Error("Read-only burner attempted to mutate state", "value", value)
 		return vm.ErrWriteProtection
 	}
-	err := ss.burner.Burn(writeCost(value))
+	err := ss.burner.Burn(WriteCost(value))
 	if err != nil {
 		return err
 	}
@@ -378,10 +501,12 @@ func (sbu *StorageBackedInt64) Get() (int64, error) {
 	if !raw.Big().IsUint64() {
 		panic("invalid value found in StorageBackedInt64 storage")
 	}
+	// #nosec G115
 	return int64(raw.Big().Uint64()), err // see implementation note above
 }
 
 func (sbu *StorageBackedInt64) Set(value int64) error {
+	// #nosec G115
 	return sbu.StorageSlot.Set(util.UintToHash(uint64(value))) // see implementation note above
 }
 
@@ -401,6 +526,92 @@ func (sbu *StorageBackedBips) Get() (arbmath.Bips, error) {
 
 func (sbu *StorageBackedBips) Set(bips arbmath.Bips) error {
 	return sbu.backing.Set(int64(bips))
+}
+
+// StorageBackedUBips represents an unsigned number of basis points
+type StorageBackedUBips struct {
+	backing StorageBackedUint64
+}
+
+func (s *Storage) OpenStorageBackedUBips(offset uint64) StorageBackedUBips {
+	return StorageBackedUBips{StorageBackedUint64{s.NewSlot(offset)}}
+}
+
+func (sbu *StorageBackedUBips) Get() (arbmath.UBips, error) {
+	value, err := sbu.backing.Get()
+	return arbmath.UBips(value), err
+}
+
+func (sbu *StorageBackedUBips) Set(bips arbmath.UBips) error {
+	return sbu.backing.Set(uint64(bips))
+}
+
+type StorageBackedUint16 struct {
+	StorageSlot
+}
+
+func (s *Storage) OpenStorageBackedUint16(offset uint64) StorageBackedUint16 {
+	return StorageBackedUint16{s.NewSlot(offset)}
+}
+
+func (sbu *StorageBackedUint16) Get() (uint16, error) {
+	raw, err := sbu.StorageSlot.Get()
+	big := raw.Big()
+	if !big.IsUint64() || big.Uint64() > math.MaxUint16 {
+		panic("expected uint16 compatible value in storage")
+	}
+	// #nosec G115
+	return uint16(big.Uint64()), err
+}
+
+func (sbu *StorageBackedUint16) Set(value uint16) error {
+	bigValue := new(big.Int).SetUint64(uint64(value))
+	return sbu.StorageSlot.Set(common.BigToHash(bigValue))
+}
+
+type StorageBackedUint24 struct {
+	StorageSlot
+}
+
+func (s *Storage) OpenStorageBackedUint24(offset uint64) StorageBackedUint24 {
+	return StorageBackedUint24{s.NewSlot(offset)}
+}
+
+func (sbu *StorageBackedUint24) Get() (arbmath.Uint24, error) {
+	raw, err := sbu.StorageSlot.Get()
+	value := arbmath.BigToUint24OrPanic(raw.Big())
+	return value, err
+}
+
+func (sbu *StorageBackedUint24) Set(value arbmath.Uint24) error {
+	return sbu.StorageSlot.Set(common.BigToHash(value.ToBig()))
+}
+
+type StorageBackedUint32 struct {
+	StorageSlot
+}
+
+func (s *Storage) OpenStorageBackedUint32(offset uint64) StorageBackedUint32 {
+	return StorageBackedUint32{s.NewSlot(offset)}
+}
+
+func (sbu *StorageBackedUint32) Get() (uint32, error) {
+	raw, err := sbu.StorageSlot.Get()
+	big := raw.Big()
+	if !big.IsUint64() || big.Uint64() > math.MaxUint32 {
+		panic("expected uint32 compatible value in storage")
+	}
+	// #nosec G115
+	return uint32(big.Uint64()), err
+}
+
+func (sbu *StorageBackedUint32) Set(value uint32) error {
+	bigValue := new(big.Int).SetUint64(uint64(value))
+	return sbu.StorageSlot.Set(common.BigToHash(bigValue))
+}
+
+func (sbu *StorageBackedUint32) Clear() error {
+	return sbu.Set(0)
 }
 
 type StorageBackedUint64 struct {

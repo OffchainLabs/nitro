@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package chaininfo
 
@@ -16,21 +16,25 @@ import (
 )
 
 //go:embed arbitrum_chain_info.json
-var DefaultChainInfo []byte
+var DefaultChainsInfoBytes []byte
 
 type ChainInfo struct {
 	ChainName             string `json:"chain-name"`
 	ParentChainId         uint64 `json:"parent-chain-id"`
 	ParentChainIsArbitrum *bool  `json:"parent-chain-is-arbitrum"`
 	// This is the forwarding target to submit transactions to, called the sequencer URL for clarity
-	SequencerUrl              string              `json:"sequencer-url"`
-	SecondaryForwardingTarget string              `json:"secondary-forwarding-target"`
-	FeedUrl                   string              `json:"feed-url"`
-	SecondaryFeedUrl          string              `json:"secondary-feed-url"`
-	DasIndexUrl               string              `json:"das-index-url"`
-	HasGenesisState           bool                `json:"has-genesis-state"`
-	ChainConfig               *params.ChainConfig `json:"chain-config"`
-	RollupAddresses           *RollupAddresses    `json:"rollup"`
+	SequencerUrl              string `json:"sequencer-url"`
+	SecondaryForwardingTarget string `json:"secondary-forwarding-target"`
+	FeedUrl                   string `json:"feed-url"`
+	SecondaryFeedUrl          string `json:"secondary-feed-url"`
+	FeedSigned                bool   `json:"feed-signed"`
+	// DasIndexUrl keeps "das" in JSON field name for backward compatibility with external config files
+	DasIndexUrl            string              `json:"das-index-url"`
+	HasGenesisState        bool                `json:"has-genesis-state"`
+	BlockMetadataUrl       string              `json:"block-metadata-url"`
+	TrackBlockMetadataFrom uint64              `json:"track-block-metadata-from,omitempty"`
+	ChainConfig            *params.ChainConfig `json:"chain-config"`
+	RollupAddresses        *RollupAddresses    `json:"rollup"`
 }
 
 func GetChainConfig(chainId *big.Int, chainName string, genesisBlockNum uint64, l2ChainInfoFiles []string, l2ChainInfoJson string) (*params.ChainConfig, error) {
@@ -80,7 +84,7 @@ func ProcessChainInfo(chainId uint64, chainName string, l2ChainInfoFiles []strin
 		}
 	}
 
-	chainInfo, err := findChainInfo(chainId, chainName, DefaultChainInfo)
+	chainInfo, err := findChainInfo(chainId, chainName, DefaultChainsInfoBytes)
 	if err != nil || chainInfo != nil {
 		return chainInfo, err
 	}
@@ -120,5 +124,6 @@ type RollupAddresses struct {
 	UpgradeExecutor        common.Address `json:"upgrade-executor"`
 	ValidatorUtils         common.Address `json:"validator-utils"`
 	ValidatorWalletCreator common.Address `json:"validator-wallet-creator"`
+	StakeToken             common.Address `json:"stake-token"`
 	DeployedAt             uint64         `json:"deployed-at"`
 }

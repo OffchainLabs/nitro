@@ -1,5 +1,5 @@
-// Copyright 2021-2023, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package dbstorage
 
@@ -7,20 +7,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strconv"
 
-	"github.com/cockroachdb/pebble"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/ethdb"
-	"github.com/ethereum/go-ethereum/ethdb/memorydb"
+
 	"github.com/offchainlabs/nitro/arbnode/dataposter/storage"
-	"github.com/syndtr/goleveldb/leveldb"
 )
 
 // Storage implements db based storage for batch poster.
 type Storage struct {
-	db     ethdb.Database
+	db     ethdb.KeyValueStore
 	encDec storage.EncoderDecoderF
 }
 
@@ -33,7 +31,7 @@ var (
 	countKey       = []byte(".count_key")
 )
 
-func New(db ethdb.Database, enc storage.EncoderDecoderF) *Storage {
+func New(db ethdb.KeyValueStore, enc storage.EncoderDecoderF) *Storage {
 	return &Storage{db: db, encDec: enc}
 }
 
@@ -45,7 +43,7 @@ func (s *Storage) FetchContents(_ context.Context, startingIndex uint64, maxResu
 	var res []*storage.QueuedTransaction
 	it := s.db.NewIterator([]byte(""), idxToKey(startingIndex))
 	defer it.Release()
-	for i := 0; i < int(maxResults); i++ {
+	for i := uint64(0); i < maxResults; i++ {
 		if !it.Next() {
 			break
 		}
@@ -62,7 +60,7 @@ func (s *Storage) Get(_ context.Context, index uint64) (*storage.QueuedTransacti
 	key := idxToKey(index)
 	value, err := s.db.Get(key)
 	if err != nil {
-		if errors.Is(err, leveldb.ErrNotFound) {
+		if rawdb.IsDbErrNotFound(err) {
 			return nil, nil
 		}
 		return nil, err
@@ -98,11 +96,11 @@ func (s *Storage) PruneAll(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("pruning all keys: %w", err)
 	}
-	until, err := strconv.Atoi(string(idx))
+	until, err := strconv.ParseUint(string(idx), 10, 64)
 	if err != nil {
 		return fmt.Errorf("converting last item index bytes to integer: %w", err)
 	}
-	return s.Prune(ctx, uint64(until+1))
+	return s.Prune(ctx, until+1)
 }
 
 func (s *Storage) Prune(ctx context.Context, until uint64) error {
@@ -134,7 +132,7 @@ func (s *Storage) Prune(ctx context.Context, until uint64) error {
 func (s *Storage) valueAt(_ context.Context, key []byte) ([]byte, error) {
 	val, err := s.db.Get(key)
 	if err != nil {
-		if isErrNotFound(err) {
+		if rawdb.IsDbErrNotFound(err) {
 			return s.encDec().Encode((*storage.QueuedTransaction)(nil))
 		}
 		return nil, err
@@ -168,10 +166,10 @@ func (s *Storage) Put(ctx context.Context, index uint64, prev, new *storage.Queu
 		return fmt.Errorf("updating value at: %v: %w", key, err)
 	}
 	lastItemIdx, err := s.lastItemIdx(ctx)
-	if err != nil && !isErrNotFound(err) {
+	if err != nil && !rawdb.IsDbErrNotFound(err) {
 		return err
 	}
-	if isErrNotFound(err) {
+	if rawdb.IsDbErrNotFound(err) {
 		lastItemIdx = []byte{}
 	}
 	if cnt == 0 || bytes.Compare(key, lastItemIdx) > 0 {
@@ -188,7 +186,7 @@ func (s *Storage) Put(ctx context.Context, index uint64, prev, new *storage.Queu
 func (s *Storage) Length(context.Context) (int, error) {
 	val, err := s.db.Get(countKey)
 	if err != nil {
-		if isErrNotFound(err) {
+		if rawdb.IsDbErrNotFound(err) {
 			return 0, nil
 		}
 		return 0, err
@@ -198,8 +196,4 @@ func (s *Storage) Length(context.Context) (int, error) {
 
 func (s *Storage) IsPersistent() bool {
 	return true
-}
-
-func isErrNotFound(err error) bool {
-	return errors.Is(err, leveldb.ErrNotFound) || errors.Is(err, pebble.ErrNotFound) || errors.Is(err, memorydb.ErrMemorydbNotFound)
 }

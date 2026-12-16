@@ -1,9 +1,12 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package colors
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+)
 
 var Red = "\033[31;1m"
 var Blue = "\033[34;1m"
@@ -18,6 +21,12 @@ var Maroon = "\033[38;5;124;1m"
 var Orange = "\033[38;5;202;1m"
 
 var Clear = "\033[0;0m"
+
+// Pre-compiled regular expressions for better performance
+var (
+	uncolorRegex = regexp.MustCompile("\x1b\\[([0-9]+;)*[0-9]+m")
+	unwhiteRegex = regexp.MustCompile(`\s+`)
+)
 
 func PrintBlue(args ...interface{}) {
 	print(Blue)
@@ -47,4 +56,15 @@ func PrintYellow(args ...interface{}) {
 	print(Yellow)
 	fmt.Print(args...)
 	println(Clear)
+}
+
+func PrintPink(args ...interface{}) {
+	print(Pink)
+	fmt.Print(args...)
+	println(Clear)
+}
+
+func Uncolor(text string) string {
+	text = uncolorRegex.ReplaceAllString(text, "")
+	return unwhiteRegex.ReplaceAllString(text, " ")
 }

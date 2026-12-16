@@ -1,0 +1,68 @@
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+package batching
+
+import (
+	"math/big"
+
+	"github.com/ethereum/go-ethereum/common"
+
+	"github.com/offchainlabs/nitro/arbnode"
+	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+)
+
+// firstBatchMismatchOptions turns off the sequencer's own batch poster, because the scenario
+// builds one after the bad batch lands.
+func firstBatchMismatchOptions() []systest.TestOption {
+	return []systest.TestOption{
+		systest.WithL1(),
+		systest.WithFollower(systest.ParentChainOnly()),
+		systest.WithoutChainOwner(),
+		systest.WithNodeConfig(func(c *systest.NodeConfig, _ *systest.Env) { c.Node.BatchPoster.Enable = false }),
+	}
+}
+
+func init() {
+	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled, firstBatchMismatchOptions()...)
+	systest.Test(testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled, firstBatchMismatchOptions()...)
+}
+
+func testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchEnabled(env *systest.Env) {
+	allowPostingFirstBatchWhenSequencerMessageCountMismatch(env, true)
+}
+
+func testRunAllowPostingFirstBatchWhenSequencerMessageCountMismatchDisabled(env *systest.Env) {
+	allowPostingFirstBatchWhenSequencerMessageCountMismatch(env, false)
+}
+
+func allowPostingFirstBatchWhenSequencerMessageCountMismatch(env *systest.Env, enabled bool) {
+	// adds a batch to the sequencer inbox with a wrong next message count,
+	// should be 2 but it is set to 10
+	seqOpts := env.L1.TransactOpts("Sequencer")
+	env.L1.Succeeds(env.L1.SequencerInbox().AddSequencerL2Batch(&seqOpts, big.NewInt(1), nil, big.NewInt(1), common.Address{}, big.NewInt(1), big.NewInt(10)))
+	// The poster reads the bad batch's metadata from the sequencer's inbox tracker.
+	env.L2.WaitForBatchCount(2)
+
+	accountName := "User2"
+	env.L2.Info.GenerateAccount(accountName)
+	tx := env.L2.Info.PrepareTx("Owner", accountName, env.L2.Info.TransferGas, big.NewInt(1e12), nil)
+	env.L2.Send(tx)
+
+	cfg := arbnode.TestBatchPosterConfig
+	cfg.Dangerous.AllowPostingFirstBatchWhenSequencerMessageCountMismatch = enabled
+	posted, err := newBatchPoster(env, cfg).MaybePostSequencerBatch(env.Ctx)
+	follower := env.Follower()
+	wantBalance := big.NewInt(0)
+	if enabled {
+		env.Require(err)
+		env.True(posted, "first batch not posted despite the message count mismatch")
+		follower.Succeeds(tx, nil)
+		wantBalance = big.NewInt(1e12)
+	} else {
+		// The sequencer inbox rejects the batch at gas estimation.
+		env.ErrorContains(err, "execution reverted", "first batch posted despite the message count mismatch (posted %v)", posted)
+		follower.RequireNoReceipt(tx)
+	}
+	env.EqualBig(wantBalance, follower.BalanceAt(env.L2.Info.GetAddress(accountName)), "follower balance")
+}

@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package wsbroadcastserver
 
@@ -44,7 +44,7 @@ type ClientManager struct {
 	stopwaiter.StopWaiter
 
 	clientPtrMap  map[*ClientConnection]bool
-	clientCount   int32
+	clientCount   atomic.Int32
 	pool          *gopool.Pool
 	poller        netpoll.Poller
 	broadcastChan chan *m.BroadcastMessage
@@ -69,7 +69,7 @@ func NewClientManager(poller netpoll.Poller, configFetcher BroadcasterConfigFetc
 	}
 }
 
-func (cm *ClientManager) registerClient(ctx context.Context, clientConnection *ClientConnection) error {
+func (cm *ClientManager) registerClient(_ctx context.Context, clientConnection *ClientConnection) error {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Error("Recovered in registerClient", "recover", r)
@@ -85,7 +85,7 @@ func (cm *ClientManager) registerClient(ctx context.Context, clientConnection *C
 	clientsCurrentGauge.Inc(1)
 	clientsConnectCount.Inc(1)
 
-	atomic.AddInt32(&cm.clientCount, 1)
+	cm.clientCount.Add(1)
 	cm.clientPtrMap[clientConnection] = true
 	clientsTotalSuccessCounter.Inc(1)
 
@@ -120,7 +120,7 @@ func (cm *ClientManager) removeClientImpl(clientConnection *ClientConnection) {
 	clientsDurationHistogram.Update(clientConnection.Age().Microseconds())
 	clientsCurrentGauge.Dec(1)
 	clientsDisconnectCount.Inc(1)
-	atomic.AddInt32(&cm.clientCount, -1)
+	cm.clientCount.Add(-1)
 }
 
 func (cm *ClientManager) removeClient(clientConnection *ClientConnection) {
@@ -137,7 +137,7 @@ func (cm *ClientManager) removeClient(clientConnection *ClientConnection) {
 }
 
 func (cm *ClientManager) ClientCount() int32 {
-	return atomic.LoadInt32(&cm.clientCount)
+	return cm.clientCount.Load()
 }
 
 // Broadcast sends batch item to all clients.
@@ -149,6 +149,31 @@ func (cm *ClientManager) Broadcast(bm *m.BroadcastMessage) {
 		return
 	}
 	cm.broadcastChan <- bm
+}
+
+// populateFeedBacklog adds the given BroadcastMessage to backlog, and also broadcasts it to feed if the ClientManager is started
+func (cm *ClientManager) populateFeedBacklog(bm *m.BroadcastMessage) error {
+	if cm.Started() {
+		cm.Broadcast(bm)
+		return nil
+	}
+	if len(bm.Messages) == 0 {
+		return cm.backlog.Append(bm)
+	}
+	for i, msg := range bm.Messages {
+		m := &m.BroadcastMessage{
+			Version:  bm.Version,
+			Messages: []*m.BroadcastFeedMessage{msg},
+		}
+		// This ensures that only one message is added to backlog with the confirmed sequence number
+		if i == 0 {
+			m.ConfirmedSequenceNumberMessage = bm.ConfirmedSequenceNumberMessage
+		}
+		if err := cm.backlog.Append(m); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (cm *ClientManager) doBroadcast(bm *m.BroadcastMessage) ([]*ClientConnection, error) {

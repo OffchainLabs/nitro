@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package blsSignatures
 
@@ -7,6 +7,7 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/base64"
 	"errors"
+	"math"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -197,10 +198,11 @@ func PublicKeyToBytes(pub PublicKey) []byte {
 	}
 	keyBytes := g2.ToBytes(pub.key)
 	sigBytes := SignatureToBytes(pub.validityProof)
-	if len(sigBytes) > 255 {
+	sigLen := len(sigBytes)
+	if sigLen > math.MaxUint8 {
 		panic("validity proof too large to serialize")
 	}
-	return append(append([]byte{byte(len(sigBytes))}, sigBytes...), keyBytes...)
+	return append(append([]byte{byte(sigLen)}, sigBytes...), keyBytes...)
 }
 
 func PublicKeyFromBytes(in []byte, trustedSource bool) (PublicKey, error) {

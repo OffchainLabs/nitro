@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package gethhook
 
@@ -7,12 +7,25 @@ import (
 	"errors"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/precompiles"
 )
+
+// arbOwnerPrecompile holds the *OwnerPrecompile retrieved from the precompile map during init().
+// ExecutionNode.Initialize() configures it later when the node config is available.
+var arbOwnerPrecompile *precompiles.OwnerPrecompile
+
+func GetOwnerPrecompile() *precompiles.OwnerPrecompile {
+	return arbOwnerPrecompile
+}
 
 type ArbosPrecompileWrapper struct {
 	inner precompiles.ArbosPrecompile
@@ -26,46 +39,90 @@ func (p ArbosPrecompileWrapper) Run(input []byte) ([]byte, error) {
 	panic("Non-advanced precompile method called")
 }
 
+func (p ArbosPrecompileWrapper) Name() string {
+	return p.inner.Name()
+}
+
 func (p ArbosPrecompileWrapper) RunAdvanced(
 	input []byte,
 	gasSupplied uint64,
 	info *vm.AdvancedPrecompileCall,
-) (ret []byte, gasLeft uint64, err error) {
+) (ret []byte, remaining vm.GasBudget, err error) {
 
 	// Precompiles don't actually enter evm execution like normal calls do,
 	// so we need to increment the depth here to simulate the callstack change.
 	info.Evm.IncrementDepth()
 	defer info.Evm.DecrementDepth()
 
-	return p.inner.Call(
-		input, info.PrecompileAddress, info.ActingAsAddress,
+	ret, gasLeft, err := p.inner.Call(
+		input, info.ActingAsAddress,
 		info.Caller, info.Value, info.ReadOnly, gasSupplied, info.Evm,
 	)
+	// The zero EIP-8037 state-gas reservoir returned here reaches the caller
+	// verbatim: vm.RunPrecompiledContract hands advanced precompiles only
+	// gas.ExecutionGas and returns their leftover budget as-is, so a CALL into
+	// an ArbOS precompile zeroes the caller's StateGas. Arbitrum chains do not
+	// enable EIP-8037 (params.Rules.IsEIP8037 is false at every ArbOS version),
+	// so the reservoir is always zero and nothing is lost. Enabling EIP-8037
+	// requires the geth-side RunAdvanced interface to carry the full GasBudget.
+	return ret, vm.NewGasBudget(gasLeft, 0), err
 }
 
 func init() {
+	// Nitro never builds block access lists, so a lagging bals table holds nothing to keep.
+	if err := rawdb.SetChainFreezerTableOptional(rawdb.ChainFreezerBALTable); err != nil {
+		panic(err)
+	}
 	core.ReadyEVMForL2 = func(evm *vm.EVM, msg *core.Message) {
 		if evm.ChainConfig().IsArbitrum() {
 			evm.ProcessingHook = arbos.NewTxProcessor(evm, msg)
 		}
 	}
 
-	for k, v := range vm.PrecompiledContractsBerlin {
-		vm.PrecompiledAddressesArbitrum = append(vm.PrecompiledAddressesArbitrum, k)
-		vm.PrecompiledContractsArbitrum[k] = v
+	// process arbos precompiles
+	precompileErrors := make(map[[4]byte]abi.Error)
+	arbosPrecompiles := precompiles.Precompiles()
+	if ownerPC, ok := arbosPrecompiles[types.ArbOwnerAddress].(*precompiles.OwnerPrecompile); ok {
+		arbOwnerPrecompile = ownerPC
+	} else {
+		panic("ArbOwner precompile is not an *OwnerPrecompile, disable-arbowner-ethcall flag will not work")
+	}
+	for addr, precompile := range arbosPrecompiles {
+		for _, errABI := range precompile.Precompile().GetErrorABIs() {
+			precompileErrors[[4]byte(errABI.ID.Bytes())] = errABI
+		}
+
+		var wrapped vm.AdvancedPrecompile = ArbosPrecompileWrapper{precompile}
+		if precompile.Precompile().ArbosVersion() < params.ArbosVersion_30 {
+			vm.PrecompiledContractsBeforeArbOS30[addr] = wrapped
+		}
+		if precompile.Precompile().ArbosVersion() < params.ArbosVersion_41 {
+			vm.PrecompiledContractsStartingFromArbOS30[addr] = wrapped
+		}
+		if precompile.Precompile().ArbosVersion() < params.ArbosVersion_50 {
+			vm.PrecompiledContractsStartingFromArbOS41[addr] = wrapped
+		}
+		if precompile.Precompile().ArbosVersion() < params.ArbosVersion_60 {
+			vm.PrecompiledContractsStartingFromArbOS50[addr] = wrapped
+		}
+		vm.PrecompiledContractsStartingFromArbOS60[addr] = wrapped
 	}
 
-	precompileErrors := make(map[[4]byte]abi.Error)
-	for addr, precompile := range precompiles.Precompiles() {
-		for _, errABI := range precompile.Precompile().GetErrorABIs() {
-			var id [4]byte
-			copy(id[:], errABI.ID[:4])
-			precompileErrors[id] = errABI
-		}
-		var wrapped vm.AdvancedPrecompile = ArbosPrecompileWrapper{precompile}
-		vm.PrecompiledContractsArbitrum[addr] = wrapped
-		vm.PrecompiledAddressesArbitrum = append(vm.PrecompiledAddressesArbitrum, addr)
-	}
+	// process Ethereum precompiles for respective arbos versions
+	addPrecompiles(vm.PrecompiledContractsBeforeArbOS30, vm.PrecompiledContractsBerlin)
+	addPrecompiles(vm.PrecompiledContractsStartingFromArbOS30, vm.PrecompiledContractsCancun)
+	addPrecompiles(vm.PrecompiledContractsStartingFromArbOS30, vm.PrecompiledContractsP256Verify)
+	addPrecompiles(vm.PrecompiledContractsStartingFromArbOS41, vm.PrecompiledContractsCancun)
+	addPrecompiles(vm.PrecompiledContractsStartingFromArbOS41, vm.PrecompiledContractsP256Verify)
+	addPrecompiles(vm.PrecompiledContractsStartingFromArbOS50, vm.PrecompiledContractsOsaka)
+	addPrecompiles(vm.PrecompiledContractsStartingFromArbOS60, vm.PrecompiledContractsOsaka)
+
+	// process addresses for respective arbos version precompile maps
+	addAddresses(&vm.PrecompiledAddressesBeforeArbOS30, vm.PrecompiledContractsBeforeArbOS30)
+	addAddresses(&vm.PrecompiledAddressesStartingFromArbOS30, vm.PrecompiledContractsStartingFromArbOS30)
+	addAddresses(&vm.PrecompiledAddressesStartingFromArbOS41, vm.PrecompiledContractsStartingFromArbOS41)
+	addAddresses(&vm.PrecompiledAddressesStartingFromArbOS50, vm.PrecompiledContractsStartingFromArbOS50)
+	addAddresses(&vm.PrecompiledAddressesStartingFromArbOS60, vm.PrecompiledContractsStartingFromArbOS60)
 
 	core.RenderRPCError = func(data []byte) error {
 		if len(data) < 4 {
@@ -83,6 +140,18 @@ func init() {
 			return nil
 		}
 		return errors.New(rendered)
+	}
+}
+
+func addPrecompiles(contracts map[common.Address]vm.PrecompiledContract, toAdd map[common.Address]vm.PrecompiledContract) {
+	for addr, precompile := range toAdd {
+		contracts[addr] = precompile
+	}
+}
+
+func addAddresses(addresses *[]common.Address, toAdd map[common.Address]vm.PrecompiledContract) {
+	for addr := range toAdd {
+		*addresses = append(*addresses, addr)
 	}
 }
 

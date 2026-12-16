@@ -1,0 +1,34 @@
+---
+name: nightly-go-test-suite
+on:
+  workflow_call:
+    inputs:
+      l1-fork:
+        required: true
+        type: string
+        description: "The external L1 fork preset. Callers matrix over this so the fork branches the job tree."
+
+jobs:
+  main:
+    # Explicit name suppresses the auto-appended matrix suffix; the leaf job
+    # already carries the mode.
+    name: main
+    strategy:
+      fail-fast: false
+      matrix:
+        test-mode: [long, challenge-A, challenge-B, challenge-C, pebble-a, pebble-b, systest-pebble]
+    uses: ./.github/workflows/_go-tests.yml
+    secrets: inherit
+    with:
+      # The fork stays in run-name (it names artifacts, which must be unique
+      # across forks) but not in the job label — the caller's matrix shows it.
+      run-name: ${{ matrix.test-mode }}-${{ inputs.l1-fork }}
+      display-name: ${{ matrix.test-mode }}
+      l1-fork: ${{ inputs.l1-fork }}
+      run-long: ${{ matrix.test-mode == 'long' }}
+      run-challenge-a: ${{ matrix.test-mode == 'challenge-A' }}
+      run-challenge-b: ${{ matrix.test-mode == 'challenge-B' }}
+      run-challenge-c: ${{ matrix.test-mode == 'challenge-C' }}
+      run-pebble-a: ${{ matrix.test-mode == 'pebble-a' }}
+      run-pebble-b: ${{ matrix.test-mode == 'pebble-b' }}
+      run-systest-pebble: ${{ matrix.test-mode == 'systest-pebble' }}

@@ -1,9 +1,0 @@
-[workspace]
-members = [
-        "arbutil",
-        "prover",
-        "jit",
-]
-
-[profile.release]
-debug = true

@@ -1,13 +1,14 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbos
 
 import (
 	"testing"
 
-	"github.com/offchainlabs/nitro/arbos/arbosState"
+	"github.com/ethereum/go-ethereum/params"
 
+	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 )
@@ -18,7 +19,7 @@ func TestQueue(t *testing.T) {
 	Require(t, storage.InitializeQueue(sto))
 	q := storage.OpenQueue(sto)
 
-	stateBefore := statedb.IntermediateRoot(false)
+	stateBefore := statedb.IntermediateRoot(params.Rules{})
 
 	empty := func() bool {
 		empty, err := q.IsEmpty()
@@ -53,7 +54,7 @@ func TestQueue(t *testing.T) {
 	}
 	cleared, err := q.Shift()
 	Require(t, err)
-	if !cleared || stateBefore != statedb.IntermediateRoot(false) {
+	if !cleared || stateBefore != statedb.IntermediateRoot(params.Rules{}) {
 		Fail(t, "Emptying & shifting didn't clear the state")
 	}
 }

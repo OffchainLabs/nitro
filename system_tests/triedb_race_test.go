@@ -1,3 +1,5 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package arbtest
 
 import (
@@ -8,19 +10,18 @@ import (
 
 	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func TestTrieDBCommitRace(t *testing.T) {
-	_ = testhelpers.InitTestLog(t, log.LvlError)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithTakeOwnership(false)
+	builder.RequireScheme(t, rawdb.HashScheme)
 	builder.execConfig.RPC.MaxRecreateStateDepth = arbitrum.InfiniteMaxRecreateStateDepth
-	builder.execConfig.Sequencer.MaxBlockSpeed = 0
+	builder.execConfig.Sequencer.MaxBlockSpeed = 5 * time.Millisecond
 	builder.execConfig.Sequencer.MaxTxDataSize = 150 // 1 test tx ~= 110
 	builder.execConfig.Caching.Archive = true
 	builder.execConfig.Caching.BlockCount = 127
@@ -57,7 +58,7 @@ func TestTrieDBCommitRace(t *testing.T) {
 				block, err := api.BlockByNumber(ctx, rpc.BlockNumber(blockNumber))
 				if err == nil && block != nil {
 					root := block.Root()
-					if statedb, err := bc.StateAt(root); err == nil {
+					if statedb, err := bc.StateAt(block.Root(), block.Number(), block.Time()); err == nil {
 						err := statedb.Database().TrieDB().Reference(root, common.Hash{})
 						Require(t, err)
 						roots = append(roots, root)
@@ -72,7 +73,7 @@ func TestTrieDBCommitRace(t *testing.T) {
 		for _, root := range roots {
 			err := bc.TrieDB().Dereference(root)
 			Require(t, err)
-			time.Sleep(1)
+			time.Sleep(time.Nanosecond)
 		}
 	}
 	close(quit)

@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbtest
 
@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-redis/redis/v8"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/log"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
@@ -21,6 +22,7 @@ import (
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/util/redisutil"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func initRedisForTest(t *testing.T, ctx context.Context, redisUrl string, nodeNames []string) {
@@ -42,14 +44,33 @@ func initRedisForTest(t *testing.T, ctx context.Context, redisUrl string, nodeNa
 	redisClient.Del(ctx, redisutil.CHOSENSEQ_KEY, redisutil.MSG_COUNT_KEY)
 }
 
+// waitForChosenSequencer polls redis until CHOSENSEQ_KEY is set, indicating
+// a sequencer has been elected.
+func waitForChosenSequencer(t *testing.T, ctx context.Context, redisClient redis.UniversalClient, pollInterval time.Duration) {
+	t.Helper()
+	pollUntil(t, ctx, 30*time.Second, pollInterval, "sequencer to become chosen", func() bool {
+		err := redisClient.Get(ctx, redisutil.CHOSENSEQ_KEY).Err()
+		if errors.Is(err, redis.Nil) {
+			return false
+		}
+		if err != nil {
+			t.Logf("redis error (will retry): %v", err)
+			return false
+		}
+		return true
+	})
+}
+
 func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, false).DontParalellise()
 	builder.takeOwnership = false
 	builder.nodeConfig.SeqCoordinator.Enable = true
 	builder.nodeConfig.SeqCoordinator.RedisUrl = redisutil.CreateTestRedis(ctx, t)
+	builder.nodeConfig.ConsensusExecutionSyncer.SyncInterval = 10 * time.Millisecond
+	builder.execConfig.SyncMonitor.MsgLag = 10 * time.Millisecond
 
 	l2Info := builder.L2Info
 
@@ -61,9 +82,18 @@ func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 	// init DB to known state
 	initRedisForTest(t, ctx, builder.nodeConfig.SeqCoordinator.RedisUrl, nodeNames)
 
+	needsStop := make(map[int]*arbnode.Node)
 	createStartNode := func(nodeNum int) {
+		// Two live coordinators sharing a URL would both claim its lockout.
+		if old, ok := needsStop[nodeNum]; ok {
+			old.StopAndWait()
+			delete(needsStop, nodeNum)
+		}
 		builder.nodeConfig.SeqCoordinator.MyUrl = nodeNames[nodeNum]
 		builder.L2Info = l2Info
+		builder.dataDir = t.TempDir() // set new data dir for each node
+		builder.l2StackConfig = testhelpers.CreateStackConfigForTest(builder.dataDir)
+		builder.parallelise = false
 		builder.Build(t)
 		testNodes[nodeNum] = builder.L2
 	}
@@ -86,12 +116,12 @@ func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 			},
 			DelayedMessagesRead: 1,
 		}
-		err = node.SeqCoordinator.SequencingMessage(curMsgs, &emptyMessage)
+		err = node.SeqCoordinator.SequencingMessage(curMsgs, &emptyMessage, nil)
 		if errors.Is(err, execution.ErrRetrySequencer) {
 			return false
 		}
 		Require(t, err)
-		Require(t, node.TxStreamer.AddMessages(curMsgs, false, []arbostypes.MessageWithMetadata{emptyMessage}))
+		Require(t, node.TxStreamer.AddMessages(ctx, curMsgs, false, []arbostypes.MessageWithMetadata{emptyMessage}, nil))
 		return true
 	}
 
@@ -117,30 +147,28 @@ func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 	}
 
 	waitForMsgEverywhere := func(msgNum arbutil.MessageIndex) {
-		for _, testNode := range testNodes {
+		for nodeNum, testNode := range testNodes {
 			currentNode := testNode.ConsensusNode
 			if currentNode == nil {
 				continue
 			}
-			for attempts := 1; ; attempts++ {
+			pollUntilNoError(t, ctx, 30*time.Second, builder.nodeConfig.SeqCoordinator.UpdateInterval/3, fmt.Sprint(nodeNames[nodeNum], " to reach msg ", msgNum), func() error {
 				msgCount, err := currentNode.TxStreamer.GetMessageCountSync(t)
-				Require(t, err)
+				if err != nil {
+					return err
+				}
 				if msgCount >= msgNum {
-					break
+					return nil
 				}
-				if attempts > 10 {
-					Fatal(t, "timeout waiting for msg ", msgNum, " debug: ", currentNode.SeqCoordinator.DebugPrint())
-				}
-				<-time.After(builder.nodeConfig.SeqCoordinator.UpdateInterval / 3)
-			}
+				return fmt.Errorf("have %d", msgCount)
+			})
 		}
 	}
 
-	var needsStop []*arbnode.Node
 	killNode := func(nodeNum int) {
 		if nodeNum%3 == 0 {
 			testNodes[nodeNum].ConsensusNode.SeqCoordinator.PrepareForShutdown()
-			needsStop = append(needsStop, testNodes[nodeNum].ConsensusNode)
+			needsStop[nodeNum] = testNodes[nodeNum].ConsensusNode
 		} else {
 			testNodes[nodeNum].ConsensusNode.StopAndWait()
 		}
@@ -149,7 +177,15 @@ func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 
 	nodeForwardTarget := func(nodeNum int) int {
 		execNode := testNodes[nodeNum].ExecNode
-		fwTarget := execNode.TxPublisher.(*gethexec.TxPreChecker).TransactionPublisher.(*gethexec.Sequencer).ForwardTarget()
+		preChecker, ok := execNode.TxPublisher.(*gethexec.TxPreChecker)
+		if !ok {
+			return -1
+		}
+		sequencer, ok := preChecker.TransactionPublisher.(*gethexec.Sequencer)
+		if !ok {
+			return -1
+		}
+		fwTarget := sequencer.ForwardTarget()
 		if fwTarget == "" {
 			return -1
 		}
@@ -164,7 +200,7 @@ func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 
 	messagesPerRound := arbutil.MessageIndex(10)
 	currentSequencer := 0
-	sequencedMesssages := arbutil.MessageIndex(1) // we start with 1 so messageCountKey will be written
+	sequencedMesssages := arbutil.MessageIndex(1) // we start with 1 so dbschema.MessageCountKey will be written
 
 	t.Log("Starting node 0")
 	// give node 0 room to set himself primary
@@ -208,6 +244,7 @@ func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 			sequencedMesssages++
 		}
 
+		lastSequencer := currentSequencer
 		if currentSequencer == len(testNodes)-1 {
 			addNodes = true
 		}
@@ -225,23 +262,36 @@ func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 		}
 
 		// cannot sequence until up to date with all messages
-		for attempts := 0; ; attempts++ {
+		deadline := time.Now().Add(time.Duration(float64(30*time.Second) * getTestTimeoutScale()))
+		for {
+			if time.Now().After(deadline) {
+				debug := ""
+				for nodeNum, testNode := range testNodes {
+					if testNode.ConsensusNode != nil {
+						debug += fmt.Sprint(" ", nodeNum, ": ", testNode.ConsensusNode.SeqCoordinator.DebugPrint())
+					}
+				}
+				Fatal(t, "failed to sequence", "expected", currentSequencer, "messages", sequencedMesssages, "debug", debug)
+			}
 			sequencer := trySequencingEverywhere()
-			if sequencer == -1 && attempts > 15 {
-				Fatal(t, "failed to sequence")
-			}
-			if sequencer != -1 {
-				sequencedMesssages++
-			}
-			if sequencer == -1 ||
-				(addNodes && (sequencer == currentSequencer+1)) {
-				time.Sleep(builder.nodeConfig.SeqCoordinator.LockoutDuration / 5)
+			if sequencer == -1 {
+				// No node holds the lockout between one releasing it and the next acquiring it.
+				time.Sleep(builder.nodeConfig.SeqCoordinator.UpdateInterval)
 				continue
 			}
+			sequencedMesssages++
 			if sequencer == currentSequencer {
 				break
 			}
-			Fatal(t, "unexpected sequencer", "expected", currentSequencer, "got", sequencer, "messages", sequencedMesssages)
+			if addNodes && sequencer != lastSequencer {
+				// adding nodes - can only be the new or prev node (others have lower prio)
+				Fatal(t, "unexpected sequencer", "expected", currentSequencer, "got", sequencer, "messages", sequencedMesssages, "last", lastSequencer, "adding", addNodes)
+			}
+			if !addNodes && sequencer < lastSequencer {
+				// removing nodes - could be any other live node, intermittently
+				Fatal(t, "unexpected sequencer", "expected", currentSequencer, "got", sequencer, "messages", sequencedMesssages, "last", lastSequencer, "adding", addNodes)
+			}
+			time.Sleep(builder.nodeConfig.SeqCoordinator.LockoutDuration / 5)
 		}
 
 		// all nodes get messages
@@ -270,10 +320,12 @@ func TestRedisSeqCoordinatorPriorities(t *testing.T) {
 }
 
 func testCoordinatorMessageSync(t *testing.T, successCase bool) {
+	logHandler := testhelpers.InitTestLog(t, log.LvlTrace)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).DontParalellise()
 	builder.nodeConfig.SeqCoordinator.Enable = true
 	builder.nodeConfig.SeqCoordinator.RedisUrl = redisutil.CreateTestRedis(ctx, t)
 	builder.nodeConfig.BatchPoster.Enable = false
@@ -290,29 +342,30 @@ func testCoordinatorMessageSync(t *testing.T, successCase bool) {
 	defer redisClient.Close()
 
 	// wait for sequencerA to become master
-	for {
-		err := redisClient.Get(ctx, redisutil.CHOSENSEQ_KEY).Err()
-		if errors.Is(err, redis.Nil) {
-			time.Sleep(builder.nodeConfig.SeqCoordinator.UpdateInterval)
-			continue
-		}
-		Require(t, err)
-		break
-	}
+	waitForChosenSequencer(t, ctx, redisClient, builder.nodeConfig.SeqCoordinator.UpdateInterval)
 
 	builder.L2Info.GenerateAccount("User2")
 
 	nodeConfigDup := *builder.nodeConfig
 	builder.nodeConfig = &nodeConfigDup
-
+	builder.nodeConfig.Feed.Output = *newBroadcasterConfigTest()
 	builder.nodeConfig.SeqCoordinator.MyUrl = nodeNames[1]
 	if !successCase {
 		builder.nodeConfig.SeqCoordinator.Signer.ECDSA.AcceptSequencer = false
 		builder.nodeConfig.SeqCoordinator.Signer.ECDSA.AllowedAddresses = []string{builder.L2Info.GetAddress("User2").Hex()}
 	}
-
 	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{nodeConfig: builder.nodeConfig})
 	defer cleanupB()
+
+	// Build nodeBOutputFeedReader.
+	// nodeB doesn't sequence transactions, but adds messages related to them to its output feed.
+	// nodeBOutputFeedReader reads those messages from this feed and processes them.
+	// nodeBOutputFeedReader doesn't read messages from L1 since none of the nodes posts to L1.
+	nodeBPort := testhelpers.AddrTCPPort(testClientB.ConsensusNode.BroadcastServer.ListenerAddr(), t)
+	nodeConfigNodeBOutputFeedReader := arbnode.ConfigDefaultL1NonSequencerTest()
+	nodeConfigNodeBOutputFeedReader.Feed.Input = *newBroadcastClientConfigTest(nodeBPort)
+	testClientNodeBOutputFeedReader, cleanupNodeBOutputFeedReader := builder.Build2ndNode(t, &SecondNodeParams{nodeConfig: nodeConfigNodeBOutputFeedReader})
+	defer cleanupNodeBOutputFeedReader()
 
 	tx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
 
@@ -329,6 +382,19 @@ func testCoordinatorMessageSync(t *testing.T, successCase bool) {
 		Require(t, err)
 		if l2balance.Cmp(big.NewInt(1e12)) != 0 {
 			t.Fatal("Unexpected balance:", l2balance)
+		}
+
+		// check that nodeBOutputFeedReader also processed the transaction
+		_, err = WaitForTx(ctx, testClientNodeBOutputFeedReader.Client, tx.Hash(), time.Second*5)
+		Require(t, err)
+		l2balance, err = testClientNodeBOutputFeedReader.Client.BalanceAt(ctx, builder.L2Info.GetAddress("User2"), nil)
+		Require(t, err)
+		if l2balance.Cmp(big.NewInt(1e12)) != 0 {
+			t.Fatal("Unexpected balance:", l2balance)
+		}
+
+		if logHandler.WasLogged(arbnode.BlockHashFromFeedMismatchLogMsg) {
+			t.Fatal("BlockHashFromFeedMismatchLogMsg was logged unexpectedly")
 		}
 	} else {
 		_, err = WaitForTx(ctx, testClientB.Client, tx.Hash(), time.Second)

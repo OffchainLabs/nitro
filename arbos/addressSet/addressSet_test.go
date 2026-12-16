@@ -1,23 +1,25 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package addressSet
 
 import (
 	"fmt"
+	"math"
 	"math/rand"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/common/math"
-	"github.com/ethereum/go-ethereum/params"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos/burn"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/util/colors"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
@@ -26,7 +28,7 @@ func TestEmptyAddressSet(t *testing.T) {
 	sto := storage.NewMemoryBacked(burn.NewSystemBurner(nil, false))
 	Require(t, Initialize(sto))
 	aset := OpenAddressSet(sto)
-	version := params.ArbitrumDevTestParams().InitialArbOSVersion
+	version := chaininfo.ArbitrumDevTestParams().InitialArbOSVersion
 
 	if size(t, aset) != 0 {
 		Fail(t)
@@ -49,10 +51,10 @@ func TestAddressSet(t *testing.T) {
 	sto := storage.NewGeth(db, burn.NewSystemBurner(nil, false))
 	Require(t, Initialize(sto))
 	aset := OpenAddressSet(sto)
-	version := params.ArbitrumDevTestParams().InitialArbOSVersion
+	version := chaininfo.ArbitrumDevTestParams().InitialArbOSVersion
 
 	statedb, _ := (db).(*state.StateDB)
-	stateHashBeforeChanges := statedb.IntermediateRoot(false)
+	stateHashBeforeChanges := statedb.IntermediateRoot(params.Rules{})
 
 	addr1 := testhelpers.RandomAddress()
 	addr2 := testhelpers.RandomAddress()
@@ -123,9 +125,9 @@ func TestAddressSet(t *testing.T) {
 		}
 	}
 
-	stateHashAfterChanges := statedb.IntermediateRoot(false)
+	stateHashAfterChanges := statedb.IntermediateRoot(params.Rules{})
 	Require(t, aset.Clear())
-	stateHashAfterClear := statedb.IntermediateRoot(false)
+	stateHashAfterClear := statedb.IntermediateRoot(params.Rules{})
 
 	colors.PrintBlue("prior ", stateHashBeforeChanges)
 	colors.PrintGrey("after ", stateHashAfterChanges)
@@ -144,7 +146,7 @@ func TestAddressSetAllMembers(t *testing.T) {
 	sto := storage.NewGeth(db, burn.NewSystemBurner(nil, false))
 	Require(t, Initialize(sto))
 	aset := OpenAddressSet(sto)
-	version := params.ArbitrumDevTestParams().InitialArbOSVersion
+	version := chaininfo.ArbitrumDevTestParams().InitialArbOSVersion
 
 	addr1 := testhelpers.RandomAddress()
 	addr2 := testhelpers.RandomAddress()
@@ -162,8 +164,9 @@ func TestAddressSetAllMembers(t *testing.T) {
 	Require(t, aset.Remove(addr2, version))
 	checkAllMembers(t, aset, possibleAddresses)
 
-	for i := 0; i < 512; i++ {
+	for range 512 {
 		rem := rand.Intn(2) == 1
+		// #nosec G602 Impossible to panic for slice index
 		addr := possibleAddresses[rand.Intn(len(possibleAddresses))]
 		if rem {
 			fmt.Printf("removing %v\n", addr)
@@ -316,6 +319,7 @@ func checkIfRectifyMappingWorks(t *testing.T, aset *AddressSet, owners []common.
 			Fail(t, "RectifyMapping did not fix the mismatch")
 		}
 
+		// #nosec G115
 		if clearList && int(size(t, aset)) != index+1 {
 			Fail(t, "RectifyMapping did not fix the mismatch")
 		}

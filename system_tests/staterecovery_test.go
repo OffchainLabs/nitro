@@ -1,3 +1,5 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package arbtest
 
 import (
@@ -6,17 +8,20 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/trie"
+
 	"github.com/offchainlabs/nitro/cmd/staterecovery"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 )
 
-func TestRectreateMissingStates(t *testing.T) {
+func TestRecreateMissingStates(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).WithDatabase(rawdb.DBPebble)
+	builder.RequireScheme(t, rawdb.HashScheme)
 	builder.execConfig.Caching.Archive = true
 	builder.execConfig.Caching.MaxNumberOfBlocksToSkipStateSaving = 16
 	builder.execConfig.Caching.SnapshotCache = 0 // disable snapshots
@@ -49,17 +54,22 @@ func TestRectreateMissingStates(t *testing.T) {
 		stack, err := node.New(builder.l2StackConfig)
 		Require(t, err)
 		defer stack.Close()
-		chainDb, err := stack.OpenDatabase("l2chaindata", 0, 0, "l2chaindata/", false)
+		executionDB, err := stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", PebbleExtraOptions: PebbleExtraOptionsForTest(t, builder.execConfig, "l2chaindata")})
 		Require(t, err)
-		defer chainDb.Close()
-		cacheConfig := gethexec.DefaultCacheConfigFor(stack, &gethexec.DefaultCachingConfig)
-		bc, err := gethexec.GetBlockChain(chainDb, cacheConfig, builder.chainConfig, builder.execConfig.TxLookupLimit)
+		defer executionDB.Close()
+		cachingConfig := gethexec.DefaultCachingConfig
+		// For now Archive node should use HashScheme
+		cachingConfig.StateScheme = rawdb.HashScheme
+		cacheConfig := gethexec.DefaultCacheConfigFor(&cachingConfig)
+		bc, err := gethexec.GetBlockChain(executionDB, cacheConfig, builder.chainConfig, nil, &builder.execConfig.TxIndexer)
 		Require(t, err)
-		err = staterecovery.RecreateMissingStates(chainDb, bc, cacheConfig, 1)
+		err = staterecovery.RecreateMissingStates(ctx, executionDB, bc, cacheConfig, 1)
 		Require(t, err)
 	}()
 
-	testClient, cleanup := builder.Build2ndNode(t, &SecondNodeParams{stackConfig: builder.l2StackConfig})
+	testClient, cleanup := builder.Build2ndNode(t, &SecondNodeParams{
+		stackConfig: builder.l2StackConfig,
+	})
 	defer cleanup()
 
 	currentBlock := uint64(0)
@@ -73,10 +83,10 @@ func TestRectreateMissingStates(t *testing.T) {
 	currentBlock, err = testClient.Client.BlockNumber(ctx)
 	Require(t, err)
 	bc := testClient.ExecNode.Backend.ArbInterface().BlockChain()
-	triedb := bc.StateCache().TrieDB()
+	triedb := bc.TrieDB()
 	for i := uint64(0); i <= currentBlock; i++ {
 		header := bc.GetHeaderByNumber(i)
-		_, err := bc.StateAt(header.Root)
+		_, err := bc.StateAt(header.Root, header.Number, header.Time)
 		Require(t, err)
 		tr, err := trie.New(trie.TrieID(header.Root), triedb)
 		Require(t, err)

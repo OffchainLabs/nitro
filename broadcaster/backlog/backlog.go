@@ -1,3 +1,5 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package backlog
 
 import (
@@ -8,7 +10,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
-	m "github.com/offchainlabs/nitro/broadcaster/message"
+
+	"github.com/offchainlabs/nitro/broadcaster/message"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/containers"
 )
@@ -21,13 +24,15 @@ var (
 	confirmedSequenceNumberGauge = metrics.NewRegisteredGauge("arb/sequencenumber/confirmed", nil)
 	backlogSizeInBytesGauge      = metrics.NewRegisteredGauge("arb/feed/backlog/bytes", nil)
 	backlogSizeGauge             = metrics.NewRegisteredGauge("arb/feed/backlog/messages", nil)
+	backlogDroppedCounter        = metrics.NewRegisteredCounter("arb/feed/backlog/dropped", nil)
 )
 
 // Backlog defines the interface for backlog.
 type Backlog interface {
 	Head() BacklogSegment
-	Append(*m.BroadcastMessage) error
-	Get(uint64, uint64) (*m.BroadcastMessage, error)
+	Tail() BacklogSegment
+	Append(*message.BroadcastMessage) error
+	Get(uint64, uint64) (*message.BroadcastMessage, error)
 	Count() uint64
 	Lookup(uint64) (BacklogSegment, error)
 }
@@ -37,7 +42,7 @@ type Backlog interface {
 type backlog struct {
 	head          atomic.Pointer[backlogSegment]
 	tail          atomic.Pointer[backlogSegment]
-	lookupByIndex atomic.Pointer[containers.SyncMap[uint64, *backlogSegment]]
+	lookupByIndex containers.SyncMap[uint64, *backlogSegment]
 	config        ConfigFetcher
 	messageCount  atomic.Uint64
 }
@@ -47,13 +52,18 @@ func NewBacklog(c ConfigFetcher) Backlog {
 	b := &backlog{
 		config: c,
 	}
-	b.lookupByIndex.Store(&containers.SyncMap[uint64, *backlogSegment]{})
+	b.lookupByIndex = containers.SyncMap[uint64, *backlogSegment]{}
 	return b
 }
 
 // Head return the head backlogSegment within the backlog.
 func (b *backlog) Head() BacklogSegment {
 	return b.head.Load()
+}
+
+// Tail returns the tail backlogSegment within the backlog.
+func (b *backlog) Tail() BacklogSegment {
+	return b.tail.Load()
 }
 
 func (b *backlog) backlogSizeInBytes() (uint64, error) {
@@ -66,30 +76,58 @@ func (b *backlog) backlogSizeInBytes() (uint64, error) {
 		return 0, errors.New("the head or tail segment of feed backlog is nil")
 	}
 
-	headSeg.messagesLock.RLock()
-	if len(headSeg.messages) == 0 {
-		return 0, errors.New("head segment of the feed backlog is empty")
+	headMsg, err := func() (*message.BroadcastFeedMessage, error) {
+		headSeg.messagesLock.RLock()
+		defer headSeg.messagesLock.RUnlock()
+		if len(headSeg.messages) == 0 {
+			return nil, errors.New("head segment of the feed backlog is empty")
+		}
+		return headSeg.messages[0], nil
+	}()
+	if err != nil {
+		return 0, err
 	}
-	headMsg := headSeg.messages[0]
-	headSeg.messagesLock.RUnlock()
 
 	tailSeg.messagesLock.RLock()
+	defer tailSeg.messagesLock.RUnlock()
 	if len(tailSeg.messages) == 0 {
 		return 0, errors.New("tail segment of the feed backlog is empty")
 	}
 	tailMsg := tailSeg.messages[len(tailSeg.messages)-1]
-	size := tailMsg.CumulativeSumMsgSize
-	tailSeg.messagesLock.RUnlock()
 
+	size := tailMsg.CumulativeSumMsgSize
 	size -= headMsg.CumulativeSumMsgSize
 	size += headMsg.Size()
 	return size, nil
 }
 
+// deepCopyMessageForDebug creates a selective copy of the message for memory debugging.
+// It only deep copies the L2msg field which is typically the largest memory consumer.
+// This helps pprof show allocations at the Append point rather than at message creation.
+func deepCopyMessageForDebug(msg *message.BroadcastFeedMessage) *message.BroadcastFeedMessage {
+	if msg == nil || msg.Message.Message == nil || msg.Message.Message.L2msg == nil {
+		return msg
+	}
+
+	copied := *msg
+
+	l2msgCopy := make([]byte, len(msg.Message.Message.L2msg))
+	copy(l2msgCopy, msg.Message.Message.L2msg)
+
+	l1IncomingMessageCopy := *msg.Message.Message
+	l1IncomingMessageCopy.L2msg = l2msgCopy
+
+	messageWithMetadataCopy := msg.Message
+	messageWithMetadataCopy.Message = &l1IncomingMessageCopy
+	copied.Message = messageWithMetadataCopy
+
+	return &copied
+}
+
 // Append will add the given messages to the backlogSegment at head until
 // that segment reaches its limit. If messages remain to be added a new segment
 // will be created.
-func (b *backlog) Append(bm *m.BroadcastMessage) error {
+func (b *backlog) Append(bm *message.BroadcastMessage) error {
 
 	if bm.ConfirmedSequenceNumberMessage != nil {
 		b.delete(uint64(bm.ConfirmedSequenceNumberMessage.SequenceNumber))
@@ -97,25 +135,38 @@ func (b *backlog) Append(bm *m.BroadcastMessage) error {
 		if err != nil {
 			log.Warn("error calculating backlogSizeInBytes", "err", err)
 		} else {
+			// #nosec G115
 			backlogSizeInBytesGauge.Update(int64(size))
 		}
 	}
 
-	lookupByIndex := b.lookupByIndex.Load()
+	enableDeepCopy := b.config().EnableBacklogDeepCopy
 	for _, msg := range bm.Messages {
+		// For memory debugging: deep copy L2msg to track allocations
+		msgToAppend := msg
+		if enableDeepCopy {
+			msgToAppend = deepCopyMessageForDebug(msg)
+		}
 		segment := b.tail.Load()
 		if segment == nil {
 			segment = newBacklogSegment()
 			b.head.Store(segment)
 			b.tail.Store(segment)
+			// #nosec G115
 			confirmedSequenceNumberGauge.Update(int64(msg.SequenceNumber))
 		}
 
 		prevMsgIdx := segment.End()
+		if prevMsgIdx != 0 && uint64(msg.SequenceNumber) <= prevMsgIdx {
+			log.Info("ignoring message sequence number, already in backlog", "message sequence number", msg.SequenceNumber)
+			// Skip creating a new segment if we're at the segment boundary and would not
+			// append a message. Empty segments break the backlog's invariants.
+			continue
+		}
 		if segment.count() >= b.config().SegmentLimit {
 			segment.messagesLock.RLock()
 			if len(segment.messages) > 0 {
-				msg.CumulativeSumMsgSize = segment.messages[len(segment.messages)-1].CumulativeSumMsgSize
+				msgToAppend.CumulativeSumMsgSize = segment.messages[len(segment.messages)-1].CumulativeSumMsgSize
 			}
 			segment.messagesLock.RUnlock()
 
@@ -123,35 +174,38 @@ func (b *backlog) Append(bm *m.BroadcastMessage) error {
 			segment.nextSegment.Store(nextSegment)
 			prevMsgIdx = segment.End()
 			segment = nextSegment
-			b.tail.Store(segment)
 		}
 
-		err := segment.append(prevMsgIdx, msg)
+		err := segment.append(prevMsgIdx, msgToAppend)
 		if errors.Is(err, errDropSegments) {
-			head := b.head.Load()
-			b.removeFromLookup(head.Start(), uint64(msg.SequenceNumber))
+			// Empty out lookupByIndex so that there aren't any stale messages being tracked
+			// as backlog would now only have one single-message segment
+			b.lookupByIndex.Clear()
 			b.head.Store(segment)
 			b.tail.Store(segment)
 			b.messageCount.Store(0)
 			backlogSizeInBytesGauge.Update(0)
+			backlogDroppedCounter.Inc(1)
 			log.Warn(err.Error())
-		} else if errors.Is(err, errSequenceNumberSeen) {
-			log.Info("ignoring message sequence number, already in backlog", "message sequence number", msg.SequenceNumber)
-			continue
 		} else if err != nil {
 			return err
 		}
-		lookupByIndex.Store(uint64(msg.SequenceNumber), segment)
+		// Publish a new segment as tail only once it holds a message. Get compares
+		// end against tail.End() and an empty tail would make it reject every range.
+		b.tail.Store(segment)
+		b.lookupByIndex.Store(uint64(msg.SequenceNumber), segment)
 		b.messageCount.Add(1)
+		// #nosec G115
 		backlogSizeInBytesGauge.Inc(int64(msg.Size()))
 	}
 
+	// #nosec G115
 	backlogSizeGauge.Update(int64(b.Count()))
 	return nil
 }
 
 // Get reads messages from the given start to end MessageIndex.
-func (b *backlog) Get(start, end uint64) (*m.BroadcastMessage, error) {
+func (b *backlog) Get(start, end uint64) (*message.BroadcastMessage, error) {
 	head := b.head.Load()
 	tail := b.tail.Load()
 	if head == nil && tail == nil {
@@ -166,15 +220,20 @@ func (b *backlog) Get(start, end uint64) (*m.BroadcastMessage, error) {
 	head = b.head.Load()
 	if start < head.Start() {
 		// doing this check after the Lookup call ensures there is no race
-		// condition with a delete call
+		// condition with a delete call, which publishes the new head before
+		// removing lookup entries
 		start = head.Start()
 		segment = head
 	} else if err != nil {
 		return nil, err
 	}
+	if start > end {
+		// everything up to end has been deleted
+		return nil, errOutOfBounds
+	}
 
-	bm := &m.BroadcastMessage{Version: 1}
-	required := int(end-start) + 1
+	bm := &message.BroadcastMessage{Version: 1}
+	required := end - start + 1
 	for {
 		segMsgs, err := segment.Get(arbmath.MaxInt(start, segment.Start()), arbmath.MinInt(end, segment.End()))
 		if err != nil {
@@ -183,7 +242,7 @@ func (b *backlog) Get(start, end uint64) (*m.BroadcastMessage, error) {
 
 		bm.Messages = append(bm.Messages, segMsgs...)
 		segment = segment.Next()
-		if len(bm.Messages) == required {
+		if uint64(len(bm.Messages)) == required {
 			break
 		} else if segment == nil {
 			return nil, errOutOfBounds
@@ -213,6 +272,7 @@ func (b *backlog) delete(confirmed uint64) {
 		return
 	}
 
+	// #nosec G115
 	confirmedSequenceNumberGauge.Update(int64(confirmed))
 
 	// find the segment containing the confirmed message
@@ -249,25 +309,27 @@ func (b *backlog) delete(confirmed uint64) {
 		}
 	}
 
-	// tidy up lookup, count and head
-	b.removeFromLookup(start, confirmed)
-	count := b.Count() + start - confirmed - uint64(1)
-	b.messageCount.Store(count)
+	// tidy up head, lookup and count. The head is published first: Get checks
+	// the lookup and then the head, so a lookup miss caused by this delete must
+	// already see the advanced head and clamp to it.
 	b.head.Store(newHead)
+	b.removeFromLookup(start, confirmed)
+	// Subtract confirmed-start+1 in a single atomic step so an add from a
+	// concurrent Append is not lost.
+	b.messageCount.Add(^(confirmed - start))
 }
 
 // removeFromLookup removes all entries from the head segment's start index to
 // the given confirmed index.
 func (b *backlog) removeFromLookup(start, end uint64) {
-	lookupByIndex := b.lookupByIndex.Load()
 	for i := start; i <= end; i++ {
-		lookupByIndex.Delete(i)
+		b.lookupByIndex.Delete(i)
 	}
 }
 
 // Lookup attempts to find the backlogSegment storing the given message index.
 func (b *backlog) Lookup(i uint64) (BacklogSegment, error) {
-	segment, ok := b.lookupByIndex.Load().Load(i)
+	segment, ok := b.lookupByIndex.Load(i)
 	if !ok {
 		return nil, fmt.Errorf("error finding backlog segment containing message with SequenceNumber %d", i)
 	}
@@ -284,7 +346,7 @@ func (s *backlog) Count() uint64 {
 func (b *backlog) reset() {
 	b.head.Store(nil)
 	b.tail.Store(nil)
-	b.lookupByIndex.Store(&containers.SyncMap[uint64, *backlogSegment]{})
+	b.lookupByIndex.Clear()
 	b.messageCount.Store(0)
 	backlogSizeInBytesGauge.Update(0)
 	backlogSizeGauge.Update(0)
@@ -296,15 +358,15 @@ type BacklogSegment interface {
 	End() uint64
 	Next() BacklogSegment
 	Contains(uint64) bool
-	Messages() []*m.BroadcastFeedMessage
-	Get(uint64, uint64) ([]*m.BroadcastFeedMessage, error)
+	Messages() []*message.BroadcastFeedMessage
+	Get(uint64, uint64) ([]*message.BroadcastFeedMessage, error)
 }
 
 // backlogSegment stores messages up to a limit defined by the backlog. It also
 // points to the next backlogSegment in the list.
 type backlogSegment struct {
 	messagesLock sync.RWMutex
-	messages     []*m.BroadcastFeedMessage
+	messages     []*message.BroadcastFeedMessage
 	nextSegment  atomic.Pointer[backlogSegment]
 }
 
@@ -313,7 +375,7 @@ type backlogSegment struct {
 // backlog library.
 func newBacklogSegment() *backlogSegment {
 	return &backlogSegment{
-		messages: []*m.BroadcastFeedMessage{},
+		messages: []*message.BroadcastFeedMessage{},
 	}
 }
 
@@ -323,7 +385,13 @@ func newBacklogSegment() *backlogSegment {
 func IsBacklogSegmentNil(segment BacklogSegment) bool {
 	if segment == nil {
 		return true
-	} else if segment.(*backlogSegment) == nil {
+	}
+	bs, ok := segment.(*backlogSegment)
+	if !ok {
+		log.Error("error in backlogSegment type assertion: clearing backlog")
+		return false
+	}
+	if bs == nil {
 		return true
 	}
 	return false
@@ -372,31 +440,28 @@ func (s *backlogSegment) Next() BacklogSegment {
 }
 
 // Messages returns all of the messages stored in the backlogSegment.
-func (s *backlogSegment) Messages() []*m.BroadcastFeedMessage {
+func (s *backlogSegment) Messages() []*message.BroadcastFeedMessage {
 	s.messagesLock.RLock()
 	defer s.messagesLock.RUnlock()
-	tmp := make([]*m.BroadcastFeedMessage, len(s.messages))
+	tmp := make([]*message.BroadcastFeedMessage, len(s.messages))
 	copy(tmp, s.messages)
 	return tmp
 }
 
 // Get reads messages from the given start to end message index.
-func (s *backlogSegment) Get(start, end uint64) ([]*m.BroadcastFeedMessage, error) {
+func (s *backlogSegment) Get(start, end uint64) ([]*message.BroadcastFeedMessage, error) {
 	s.messagesLock.RLock()
 	defer s.messagesLock.RUnlock()
-	noMsgs := []*m.BroadcastFeedMessage{}
-	if start < s.start() {
-		return noMsgs, errOutOfBounds
-	}
-
-	if end > s.end() {
+	noMsgs := []*message.BroadcastFeedMessage{}
+	// start > end can happen when the caller's clamping raced with a delete.
+	if start > end || start < s.start() || end > s.end() {
 		return noMsgs, errOutOfBounds
 	}
 
 	startIndex := start - s.start()
 	endIndex := end - s.start() + 1
 
-	tmp := make([]*m.BroadcastFeedMessage, endIndex-startIndex)
+	tmp := make([]*message.BroadcastFeedMessage, endIndex-startIndex)
 	copy(tmp, s.messages[startIndex:endIndex])
 	return tmp, nil
 }
@@ -406,7 +471,7 @@ func (s *backlogSegment) Get(start, end uint64) ([]*m.BroadcastFeedMessage, erro
 // message is ahead of the given message append will do nothing. If the given
 // message is ahead of the segment's end message append will return
 // errDropSegments to ensure any messages before the given message are dropped.
-func (s *backlogSegment) append(prevMsgIdx uint64, msg *m.BroadcastFeedMessage) error {
+func (s *backlogSegment) append(prevMsgIdx uint64, msg *message.BroadcastFeedMessage) error {
 	s.messagesLock.Lock()
 	defer s.messagesLock.Unlock()
 

@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbnode
 
@@ -13,17 +13,20 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/rlp"
 
+	"github.com/offchainlabs/nitro/arbnode/db/schema"
+	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/broadcaster"
-	m "github.com/offchainlabs/nitro/broadcaster/message"
+	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/staker"
+	"github.com/offchainlabs/nitro/util/changefeed"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -37,24 +40,21 @@ type InboxTracker struct {
 	txStreamer *TransactionStreamer
 	mutex      sync.Mutex
 	validator  *staker.BlockValidator
-	das        arbstate.DataAvailabilityReader
-	blobReader arbstate.BlobReader
+	dapReaders *daprovider.DAProviderRegistry
+
+	batchCountFeed   changefeed.Feed
+	delayedCountFeed changefeed.Feed
 
 	batchMetaMutex sync.Mutex
-	batchMeta      *containers.LruCache[uint64, BatchMetadata]
+	batchMeta      *containers.LruCache[uint64, mel.BatchMetadata]
 }
 
-func NewInboxTracker(db ethdb.Database, txStreamer *TransactionStreamer, das arbstate.DataAvailabilityReader, blobReader arbstate.BlobReader) (*InboxTracker, error) {
-	// We support a nil txStreamer for the pruning code
-	if txStreamer != nil && txStreamer.chainConfig.ArbitrumChainParams.DataAvailabilityCommittee && das == nil {
-		return nil, errors.New("data availability service required but unconfigured")
-	}
+func NewInboxTracker(db ethdb.Database, txStreamer *TransactionStreamer, dapReaders *daprovider.DAProviderRegistry) (*InboxTracker, error) {
 	tracker := &InboxTracker{
 		db:         db,
 		txStreamer: txStreamer,
-		das:        das,
-		blobReader: blobReader,
-		batchMeta:  containers.NewLruCache[uint64, BatchMetadata](1000),
+		dapReaders: dapReaders,
+		batchMeta:  containers.NewLruCache[uint64, mel.BatchMetadata](1000),
 	}
 	return tracker, nil
 }
@@ -63,10 +63,22 @@ func (t *InboxTracker) SetBlockValidator(validator *staker.BlockValidator) {
 	t.validator = validator
 }
 
+// SubscribeBatchCount signals every change to the persisted sequencer batch
+// count, reorgs included, and returns a function that stops delivery.
+func (t *InboxTracker) SubscribeBatchCount() (<-chan struct{}, func()) {
+	return t.batchCountFeed.Subscribe()
+}
+
+// SubscribeDelayedCount signals every change to the persisted delayed message
+// count, reorgs included, and returns a function that stops delivery.
+func (t *InboxTracker) SubscribeDelayedCount() (<-chan struct{}, func()) {
+	return t.delayedCountFeed.Subscribe()
+}
+
 func (t *InboxTracker) Initialize() error {
 	batch := t.db.NewBatch()
 
-	hasKey, err := t.db.Has(delayedMessageCountKey)
+	hasKey, err := t.db.Has(schema.DelayedMessageCountKey)
 	if err != nil {
 		return err
 	}
@@ -75,13 +87,13 @@ func (t *InboxTracker) Initialize() error {
 		if err != nil {
 			return err
 		}
-		err = batch.Put(delayedMessageCountKey, value)
+		err = batch.Put(schema.DelayedMessageCountKey, value)
 		if err != nil {
 			return err
 		}
 	}
 
-	hasKey, err = t.db.Has(sequencerBatchCountKey)
+	hasKey, err = t.db.Has(schema.SequencerBatchCountKey)
 	if err != nil {
 		return err
 	}
@@ -90,7 +102,7 @@ func (t *InboxTracker) Initialize() error {
 		if err != nil {
 			return err
 		}
-		err = batch.Put(sequencerBatchCountKey, value)
+		err = batch.Put(schema.SequencerBatchCountKey, value)
 		if err != nil {
 			return err
 		}
@@ -110,7 +122,7 @@ var AccumulatorNotFoundErr = errors.New("accumulator not found")
 func (t *InboxTracker) deleteBatchMetadataStartingAt(dbBatch ethdb.Batch, startIndex uint64) error {
 	t.batchMetaMutex.Lock()
 	defer t.batchMetaMutex.Unlock()
-	iter := t.db.NewIterator(sequencerBatchMetaPrefix, uint64ToKey(startIndex))
+	iter := t.db.NewIterator(schema.SequencerBatchMetaPrefix, uint64ToKey(startIndex))
 	defer iter.Release()
 	for iter.Next() {
 		curKey := iter.Key()
@@ -118,20 +130,20 @@ func (t *InboxTracker) deleteBatchMetadataStartingAt(dbBatch ethdb.Batch, startI
 		if err != nil {
 			return err
 		}
-		curIndex := binary.BigEndian.Uint64(bytes.TrimPrefix(curKey, sequencerBatchMetaPrefix))
+		curIndex := binary.BigEndian.Uint64(bytes.TrimPrefix(curKey, schema.SequencerBatchMetaPrefix))
 		t.batchMeta.Remove(curIndex)
 	}
 	return iter.Error()
 }
 
 func (t *InboxTracker) GetDelayedAcc(seqNum uint64) (common.Hash, error) {
-	key := dbKey(rlpDelayedMessagePrefix, seqNum)
+	key := dbKey(schema.RlpDelayedMessagePrefix, seqNum)
 	hasKey, err := t.db.Has(key)
 	if err != nil {
 		return common.Hash{}, err
 	}
 	if !hasKey {
-		key = dbKey(legacyDelayedMessagePrefix, seqNum)
+		key = dbKey(schema.LegacyDelayedMessagePrefix, seqNum)
 		hasKey, err = t.db.Has(key)
 		if err != nil {
 			return common.Hash{}, err
@@ -153,7 +165,7 @@ func (t *InboxTracker) GetDelayedAcc(seqNum uint64) (common.Hash, error) {
 }
 
 func (t *InboxTracker) GetDelayedCount() (uint64, error) {
-	data, err := t.db.Get(delayedMessageCountKey)
+	data, err := t.db.Get(schema.DelayedMessageCountKey)
 	if err != nil {
 		return 0, err
 	}
@@ -165,35 +177,28 @@ func (t *InboxTracker) GetDelayedCount() (uint64, error) {
 	return count, nil
 }
 
-type BatchMetadata struct {
-	Accumulator         common.Hash
-	MessageCount        arbutil.MessageIndex
-	DelayedMessageCount uint64
-	ParentChainBlock    uint64
-}
-
-func (t *InboxTracker) GetBatchMetadata(seqNum uint64) (BatchMetadata, error) {
+func (t *InboxTracker) GetBatchMetadata(seqNum uint64) (mel.BatchMetadata, error) {
 	t.batchMetaMutex.Lock()
 	defer t.batchMetaMutex.Unlock()
 	metadata, exist := t.batchMeta.Get(seqNum)
 	if exist {
 		return metadata, nil
 	}
-	key := dbKey(sequencerBatchMetaPrefix, seqNum)
+	key := dbKey(schema.SequencerBatchMetaPrefix, seqNum)
 	hasKey, err := t.db.Has(key)
 	if err != nil {
-		return BatchMetadata{}, err
+		return mel.BatchMetadata{}, err
 	}
 	if !hasKey {
-		return BatchMetadata{}, fmt.Errorf("%w: no metadata for batch %d", AccumulatorNotFoundErr, seqNum)
+		return mel.BatchMetadata{}, fmt.Errorf("%w: no metadata for batch %d", AccumulatorNotFoundErr, seqNum)
 	}
 	data, err := t.db.Get(key)
 	if err != nil {
-		return BatchMetadata{}, err
+		return mel.BatchMetadata{}, err
 	}
 	err = rlp.DecodeBytes(data, &metadata)
 	if err != nil {
-		return BatchMetadata{}, err
+		return mel.BatchMetadata{}, err
 	}
 	t.batchMeta.Add(seqNum, metadata)
 	return metadata, nil
@@ -216,7 +221,7 @@ func (t *InboxTracker) GetBatchAcc(seqNum uint64) (common.Hash, error) {
 }
 
 func (t *InboxTracker) GetBatchCount() (uint64, error) {
-	data, err := t.db.Get(sequencerBatchCountKey)
+	data, err := t.db.Get(schema.SequencerBatchCountKey)
 	if err != nil {
 		return 0, err
 	}
@@ -234,6 +239,9 @@ func (t *InboxTracker) FindInboxBatchContainingMessage(pos arbutil.MessageIndex)
 	batchCount, err := t.GetBatchCount()
 	if err != nil {
 		return 0, false, err
+	}
+	if batchCount == 0 {
+		return 0, false, nil
 	}
 	low := uint64(0)
 	high := batchCount - 1
@@ -276,44 +284,8 @@ func (t *InboxTracker) FindInboxBatchContainingMessage(pos arbutil.MessageIndex)
 	}
 }
 
-func (t *InboxTracker) PopulateFeedBacklog(broadcastServer *broadcaster.Broadcaster) error {
-	batchCount, err := t.GetBatchCount()
-	if err != nil {
-		return fmt.Errorf("error getting batch count: %w", err)
-	}
-	var startMessage arbutil.MessageIndex
-	if batchCount >= 2 {
-		// As in AddSequencerBatches, we want to keep the most recent batch's messages.
-		// This prevents issues if a user's L1 is a bit behind or an L1 reorg occurs.
-		// `batchCount - 2` is the index of the batch before the last batch.
-		batchIndex := batchCount - 2
-		startMessage, err = t.GetBatchMessageCount(batchIndex)
-		if err != nil {
-			return fmt.Errorf("error getting batch %v message count: %w", batchIndex, err)
-		}
-	}
-	messageCount, err := t.txStreamer.GetMessageCount()
-	if err != nil {
-		return fmt.Errorf("error getting tx streamer message count: %w", err)
-	}
-	var feedMessages []*m.BroadcastFeedMessage
-	for seqNum := startMessage; seqNum < messageCount; seqNum++ {
-		message, err := t.txStreamer.GetMessage(seqNum)
-		if err != nil {
-			return fmt.Errorf("error getting message %v: %w", seqNum, err)
-		}
-		feedMessage, err := broadcastServer.NewBroadcastFeedMessage(*message, seqNum)
-		if err != nil {
-			return fmt.Errorf("error creating broadcast feed message %v: %w", seqNum, err)
-		}
-		feedMessages = append(feedMessages, feedMessage)
-	}
-	broadcastServer.BroadcastFeedMessages(feedMessages)
-	return nil
-}
-
-func (t *InboxTracker) legacyGetDelayedMessageAndAccumulator(seqNum uint64) (*arbostypes.L1IncomingMessage, common.Hash, error) {
-	key := dbKey(legacyDelayedMessagePrefix, seqNum)
+func (t *InboxTracker) legacyGetDelayedMessageAndAccumulator(ctx context.Context, seqNum uint64) (*arbostypes.L1IncomingMessage, common.Hash, error) {
+	key := dbKey(schema.LegacyDelayedMessagePrefix, seqNum)
 	data, err := t.db.Get(key)
 	if err != nil {
 		return nil, common.Hash{}, err
@@ -324,17 +296,45 @@ func (t *InboxTracker) legacyGetDelayedMessageAndAccumulator(seqNum uint64) (*ar
 	var acc common.Hash
 	copy(acc[:], data[:32])
 	msg, err := arbostypes.ParseIncomingL1Message(bytes.NewReader(data[32:]), nil)
+	if err != nil {
+		return nil, common.Hash{}, err
+	}
+
+	err = msg.FillInBatchGasFields(func(batchNum uint64) ([]byte, error) {
+		data, _, err := t.txStreamer.batchDataProvider.GetSequencerMessageBytes(ctx, batchNum)
+		return data, err
+	})
+
 	return msg, acc, err
 }
 
-func (t *InboxTracker) GetDelayedMessageAccumulatorAndParentChainBlockNumber(seqNum uint64) (*arbostypes.L1IncomingMessage, common.Hash, uint64, error) {
-	delayedMessageKey := dbKey(rlpDelayedMessagePrefix, seqNum)
+func (t *InboxTracker) GetDelayedMessageAccumulatorAndParentChainBlockNumber(ctx context.Context, seqNum uint64) (*arbostypes.L1IncomingMessage, common.Hash, uint64, error) {
+	msg, acc, parentChainBlockNumber, err := t.getRawDelayedMessageAccumulatorAndParentChainBlockNumber(ctx, seqNum)
+	if err != nil {
+		return msg, acc, parentChainBlockNumber, err
+	}
+	err = msg.FillInBatchGasFields(func(batchNum uint64) ([]byte, error) {
+		data, _, err := t.txStreamer.batchDataProvider.GetSequencerMessageBytesForParentBlock(ctx, batchNum, parentChainBlockNumber)
+		return data, err
+	})
+	return msg, acc, parentChainBlockNumber, err
+}
+
+// does not return message, so does not need to fill in batchGasFields
+func (t *InboxTracker) GetParentChainBlockNumberFor(ctx context.Context, seqNum uint64) (uint64, error) {
+	_, _, blockNum, err := t.getRawDelayedMessageAccumulatorAndParentChainBlockNumber(ctx, seqNum)
+	return blockNum, err
+}
+
+// this function will not error
+func (t *InboxTracker) getRawDelayedMessageAccumulatorAndParentChainBlockNumber(ctx context.Context, seqNum uint64) (*arbostypes.L1IncomingMessage, common.Hash, uint64, error) {
+	delayedMessageKey := dbKey(schema.RlpDelayedMessagePrefix, seqNum)
 	exists, err := t.db.Has(delayedMessageKey)
 	if err != nil {
 		return nil, common.Hash{}, 0, err
 	}
 	if !exists {
-		msg, acc, err := t.legacyGetDelayedMessageAndAccumulator(seqNum)
+		msg, acc, err := t.legacyGetDelayedMessageAndAccumulator(ctx, seqNum)
 		return msg, acc, 0, err
 	}
 	data, err := t.db.Get(delayedMessageKey)
@@ -352,7 +352,7 @@ func (t *InboxTracker) GetDelayedMessageAccumulatorAndParentChainBlockNumber(seq
 		return msg, acc, 0, err
 	}
 
-	parentChainBlockNumberKey := dbKey(parentChainBlockNumberPrefix, seqNum)
+	parentChainBlockNumberKey := dbKey(schema.ParentChainBlockNumberPrefix, seqNum)
 	exists, err = t.db.Has(parentChainBlockNumberKey)
 	if err != nil {
 		return msg, acc, 0, err
@@ -369,45 +369,42 @@ func (t *InboxTracker) GetDelayedMessageAccumulatorAndParentChainBlockNumber(seq
 
 }
 
-func (t *InboxTracker) GetDelayedMessage(seqNum uint64) (*arbostypes.L1IncomingMessage, error) {
-	msg, _, _, err := t.GetDelayedMessageAccumulatorAndParentChainBlockNumber(seqNum)
+func (t *InboxTracker) GetDelayedMessage(ctx context.Context, seqNum uint64) (*arbostypes.L1IncomingMessage, error) {
+	msg, _, _, err := t.GetDelayedMessageAccumulatorAndParentChainBlockNumber(ctx, seqNum)
 	return msg, err
 }
 
-func (t *InboxTracker) GetDelayedMessageBytes(seqNum uint64) ([]byte, error) {
-	msg, err := t.GetDelayedMessage(seqNum)
+func (t *InboxTracker) GetDelayedMessageBytes(ctx context.Context, seqNum uint64) ([]byte, error) {
+	msg, err := t.GetDelayedMessage(ctx, seqNum)
 	if err != nil {
 		return nil, err
 	}
 	return msg.Serialize()
 }
 
-func (t *InboxTracker) AddDelayedMessages(messages []*DelayedInboxMessage, hardReorg bool) error {
+func (t *InboxTracker) AddDelayedMessages(messages []*mel.DelayedInboxMessage) error {
+	var nextAcc common.Hash
 	if len(messages) == 0 {
 		return nil
 	}
-	t.mutex.Lock()
-	defer t.mutex.Unlock()
-
 	pos, err := messages[0].Message.Header.SeqNum()
 	if err != nil {
 		return err
 	}
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
 
-	if !hardReorg {
-		// This math is safe to do as we know len(messages) > 0
-		haveLastAcc, err := t.GetDelayedAcc(pos + uint64(len(messages)) - 1)
-		if err == nil {
-			if haveLastAcc == messages[len(messages)-1].AfterInboxAcc() {
-				// We already have these delayed messages
-				return nil
-			}
-		} else if !errors.Is(err, AccumulatorNotFoundErr) {
-			return err
+	// This math is safe to do as we know len(messages) > 0
+	haveLastAcc, err := t.GetDelayedAcc(pos + uint64(len(messages)) - 1)
+	if err == nil {
+		if haveLastAcc == messages[len(messages)-1].AfterInboxAcc() {
+			// We already have these delayed messages
+			return nil
 		}
+	} else if !errors.Is(err, AccumulatorNotFoundErr) {
+		return err
 	}
 
-	var nextAcc common.Hash
 	if pos > 0 {
 		var err error
 		nextAcc, err = t.GetDelayedAcc(pos - 1)
@@ -419,6 +416,7 @@ func (t *InboxTracker) AddDelayedMessages(messages []*DelayedInboxMessage, hardR
 		}
 	}
 
+	firstPos := pos
 	batch := t.db.NewBatch()
 	for _, message := range messages {
 		seqNum, err := message.Message.Header.SeqNum()
@@ -435,7 +433,23 @@ func (t *InboxTracker) AddDelayedMessages(messages []*DelayedInboxMessage, hardR
 		}
 		nextAcc = message.AfterInboxAcc()
 
-		delayedMsgKey := dbKey(rlpDelayedMessagePrefix, seqNum)
+		if firstPos == pos {
+			// Check if this message is a duplicate
+			haveAcc, err := t.GetDelayedAcc(seqNum)
+			if err == nil {
+				if haveAcc == nextAcc {
+					// Skip this message, as we already have it in our database
+					pos++
+					firstPos++
+					messages = messages[1:]
+					continue
+				}
+			} else if !errors.Is(err, AccumulatorNotFoundErr) {
+				return err
+			}
+		}
+
+		delayedMsgKey := dbKey(schema.RlpDelayedMessagePrefix, seqNum)
 
 		msgData, err := rlp.EncodeToBytes(message.Message)
 		if err != nil {
@@ -449,7 +463,7 @@ func (t *InboxTracker) AddDelayedMessages(messages []*DelayedInboxMessage, hardR
 		}
 
 		if message.ParentChainBlockNumber != message.Message.Header.BlockNumber {
-			parentChainBlockNumberKey := dbKey(parentChainBlockNumberPrefix, seqNum)
+			parentChainBlockNumberKey := dbKey(schema.ParentChainBlockNumberPrefix, seqNum)
 			parentChainBlockNumberByte := make([]byte, 8)
 			binary.BigEndian.PutUint64(parentChainBlockNumberByte, message.ParentChainBlockNumber)
 			err = batch.Put(parentChainBlockNumberKey, parentChainBlockNumberByte)
@@ -461,22 +475,25 @@ func (t *InboxTracker) AddDelayedMessages(messages []*DelayedInboxMessage, hardR
 		pos++
 	}
 
-	return t.setDelayedCountReorgAndWriteBatch(batch, pos, true)
+	return t.setDelayedCountReorgAndWriteBatch(batch, firstPos, pos, true)
 }
 
 // All-in-one delayed message count adjuster. Can go forwards or backwards.
 // Requires the mutex is held. Sets the delayed count and performs any sequencer batch reorg necessary.
 // Also deletes any future delayed messages.
-func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, newDelayedCount uint64, canReorgBatches bool) error {
-	err := deleteStartingAt(t.db, batch, rlpDelayedMessagePrefix, uint64ToKey(newDelayedCount))
+func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, firstNewDelayedMessagePos uint64, newDelayedCount uint64, canReorgBatches bool) error {
+	if firstNewDelayedMessagePos > newDelayedCount {
+		return fmt.Errorf("firstNewDelayedMessagePos %v is after newDelayedCount %v", firstNewDelayedMessagePos, newDelayedCount)
+	}
+	err := deleteStartingAt(t.db, batch, schema.RlpDelayedMessagePrefix, uint64ToKey(newDelayedCount))
 	if err != nil {
 		return err
 	}
-	err = deleteStartingAt(t.db, batch, parentChainBlockNumberPrefix, uint64ToKey(newDelayedCount))
+	err = deleteStartingAt(t.db, batch, schema.ParentChainBlockNumberPrefix, uint64ToKey(newDelayedCount))
 	if err != nil {
 		return err
 	}
-	err = deleteStartingAt(t.db, batch, legacyDelayedMessagePrefix, uint64ToKey(newDelayedCount))
+	err = deleteStartingAt(t.db, batch, schema.LegacyDelayedMessagePrefix, uint64ToKey(newDelayedCount))
 	if err != nil {
 		return err
 	}
@@ -485,12 +502,12 @@ func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, newD
 	if err != nil {
 		return err
 	}
-	err = batch.Put(delayedMessageCountKey, countData)
+	err = batch.Put(schema.DelayedMessageCountKey, countData)
 	if err != nil {
 		return err
 	}
 
-	seqBatchIter := t.db.NewIterator(delayedSequencedPrefix, uint64ToKey(newDelayedCount+1))
+	seqBatchIter := t.db.NewIterator(schema.DelayedSequencedPrefix, uint64ToKey(firstNewDelayedMessagePos+1))
 	defer seqBatchIter.Release()
 	var reorgSeqBatchesToCount *uint64
 	for seqBatchIter.Next() {
@@ -519,7 +536,11 @@ func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, newD
 	// which we'll do because of the defer.
 	seqBatchIter.Release()
 	if reorgSeqBatchesToCount == nil {
-		return batch.Write()
+		if err := batch.Write(); err != nil {
+			return err
+		}
+		t.delayedCountFeed.Notify()
+		return nil
 	}
 
 	count := *reorgSeqBatchesToCount
@@ -530,7 +551,7 @@ func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, newD
 	if err != nil {
 		return err
 	}
-	if err := batch.Put(sequencerBatchCountKey, countData); err != nil {
+	if err := batch.Put(schema.SequencerBatchCountKey, countData); err != nil {
 		return err
 	}
 	log.Warn("InboxTracker delayed message reorg is causing a sequencer batch reorg", "sequencerBatchCount", count, "delayedCount", newDelayedCount)
@@ -538,24 +559,29 @@ func (t *InboxTracker) setDelayedCountReorgAndWriteBatch(batch ethdb.Batch, newD
 	if err := t.deleteBatchMetadataStartingAt(batch, count); err != nil {
 		return err
 	}
-	var prevMesssageCount arbutil.MessageIndex
+	var prevMessageCount arbutil.MessageIndex
 	if count > 0 {
-		prevMesssageCount, err = t.GetBatchMessageCount(count - 1)
+		prevMessageCount, err = t.GetBatchMessageCount(count - 1)
 		if err != nil {
 			return err
 		}
 	}
 	// Writes batch
-	return t.txStreamer.ReorgToAndEndBatch(batch, prevMesssageCount)
+	if err := t.txStreamer.ReorgAtAndEndBatch(batch, prevMessageCount); err != nil {
+		return err
+	}
+	t.delayedCountFeed.Notify()
+	t.batchCountFeed.Notify()
+	return nil
 }
 
 type multiplexerBackend struct {
 	batchSeqNum           uint64
-	batches               []*SequencerInboxBatch
+	batches               []*mel.SequencerInboxBatch
 	positionWithinMessage uint64
 
 	ctx    context.Context
-	client arbutil.L1Interface
+	client *ethclient.Client
 	inbox  *InboxTracker
 }
 
@@ -563,7 +589,7 @@ func (b *multiplexerBackend) PeekSequencerInbox() ([]byte, common.Hash, error) {
 	if len(b.batches) == 0 {
 		return nil, common.Hash{}, errors.New("read past end of specified sequencer batches")
 	}
-	bytes, err := b.batches[0].Serialize(b.ctx, b.client)
+	bytes, err := SerializeSequencerInboxBatch(b.ctx, b.batches[0], b.client)
 	return bytes, b.batches[0].BlockHash, err
 }
 
@@ -590,12 +616,14 @@ func (b *multiplexerBackend) ReadDelayedInbox(seqNum uint64) (*arbostypes.L1Inco
 	if len(b.batches) == 0 || seqNum >= b.batches[0].AfterDelayedCount {
 		return nil, errors.New("attempted to read past end of sequencer batch delayed messages")
 	}
-	return b.inbox.GetDelayedMessage(seqNum)
+	return b.inbox.GetDelayedMessage(b.ctx, seqNum)
 }
 
 var delayedMessagesMismatch = errors.New("sequencer batch delayed messages missing or different")
 
-func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L1Interface, batches []*SequencerInboxBatch) error {
+func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client *ethclient.Client, batches []*mel.SequencerInboxBatch) error {
+	var nextAcc common.Hash
+	var prevbatchmeta mel.BatchMetadata
 	if len(batches) == 0 {
 		return nil
 	}
@@ -604,8 +632,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 
 	pos := batches[0].SequenceNumber
 	startPos := pos
-	var nextAcc common.Hash
-	var prevbatchmeta BatchMetadata
+
 	if pos > 0 {
 		var err error
 		prevbatchmeta, err = t.GetBatchMetadata(pos - 1)
@@ -618,29 +645,33 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 	}
 
 	dbBatch := t.db.NewBatch()
-	err := deleteStartingAt(t.db, dbBatch, delayedSequencedPrefix, uint64ToKey(prevbatchmeta.DelayedMessageCount+1))
+	err := deleteStartingAt(t.db, dbBatch, schema.DelayedSequencedPrefix, uint64ToKey(prevbatchmeta.DelayedMessageCount+1))
 	if err != nil {
 		return err
 	}
 
 	for _, batch := range batches {
 		if batch.SequenceNumber != pos {
-			return errors.New("unexpected batch sequence number")
+			return fmt.Errorf("unexpected batch sequence number %v expected %v", batch.SequenceNumber, pos)
 		}
 		if nextAcc != batch.BeforeInboxAcc {
-			return errors.New("previous batch accumulator mismatch")
+			return fmt.Errorf("previous batch accumulator %v mismatch expected %v", batch.BeforeInboxAcc, nextAcc)
 		}
 
 		if batch.AfterDelayedCount > 0 {
 			haveDelayedAcc, err := t.GetDelayedAcc(batch.AfterDelayedCount - 1)
-			if errors.Is(err, AccumulatorNotFoundErr) {
-				// We somehow missed a referenced delayed message; go back and look for it
-				return delayedMessagesMismatch
-			}
-			if err != nil {
+			notFound := errors.Is(err, AccumulatorNotFoundErr)
+			if err != nil && !notFound {
 				return err
 			}
-			if haveDelayedAcc != batch.AfterDelayedAcc {
+			if notFound || haveDelayedAcc != batch.AfterDelayedAcc {
+				log.Debug(
+					"Delayed message accumulator doesn't match sequencer batch",
+					"batch", batch.SequenceNumber,
+					"delayedPosition", batch.AfterDelayedCount-1,
+					"haveDelayedAcc", haveDelayedAcc,
+					"batchDelayedAcc", batch.AfterDelayedAcc,
+				)
 				// We somehow missed a delayed message reorg; go back and look for it
 				return delayedMessagesMismatch
 			}
@@ -659,16 +690,15 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 		ctx:    ctx,
 		client: client,
 	}
-	var daProviders []arbstate.DataAvailabilityProvider
-	if t.das != nil {
-		daProviders = append(daProviders, arbstate.NewDAProviderDAS(t.das))
-	}
-	if t.blobReader != nil {
-		daProviders = append(daProviders, arbstate.NewDAProviderBlobReader(t.blobReader))
-	}
-	multiplexer := arbstate.NewInboxMultiplexer(backend, prevbatchmeta.DelayedMessageCount, daProviders, arbstate.KeysetValidate)
+	multiplexer := arbstate.NewInboxMultiplexer(
+		backend,
+		prevbatchmeta.DelayedMessageCount,
+		t.dapReaders,
+		daprovider.KeysetValidate,
+		t.txStreamer.chainConfig,
+	)
 	batchMessageCounts := make(map[uint64]arbutil.MessageIndex)
-	currentpos := prevbatchmeta.MessageCount + 1
+	currentPos := prevbatchmeta.MessageCount + 1
 	for {
 		if len(backend.batches) == 0 {
 			break
@@ -679,14 +709,14 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 			return err
 		}
 		messages = append(messages, *msg)
-		batchMessageCounts[batchSeqNum] = currentpos
-		currentpos += 1
+		batchMessageCounts[batchSeqNum] = currentPos
+		currentPos += 1
 	}
 
 	lastBatchMeta := prevbatchmeta
-	batchMetas := make(map[uint64]BatchMetadata, len(batches))
+	batchMetas := make(map[uint64]mel.BatchMetadata, len(batches))
 	for _, batch := range batches {
-		meta := BatchMetadata{
+		meta := mel.BatchMetadata{
 			Accumulator:         batch.AfterInboxAcc,
 			DelayedMessageCount: batch.AfterDelayedCount,
 			MessageCount:        batchMessageCounts[batch.SequenceNumber],
@@ -697,7 +727,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 		if err != nil {
 			return err
 		}
-		err = dbBatch.Put(dbKey(sequencerBatchMetaPrefix, batch.SequenceNumber), metaBytes)
+		err = dbBatch.Put(dbKey(schema.SequencerBatchMetaPrefix, batch.SequenceNumber), metaBytes)
 		if err != nil {
 			return err
 		}
@@ -710,7 +740,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 			return errors.New("batch delayed message count went backwards")
 		}
 		if batch.AfterDelayedCount > lastBatchMeta.DelayedMessageCount {
-			err = dbBatch.Put(dbKey(delayedSequencedPrefix, batch.AfterDelayedCount), seqNumData)
+			err = dbBatch.Put(dbKey(schema.DelayedSequencedPrefix, batch.AfterDelayedCount), seqNumData)
 			if err != nil {
 				return err
 			}
@@ -726,7 +756,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 	if err != nil {
 		return err
 	}
-	err = dbBatch.Put(sequencerBatchCountKey, countData)
+	err = dbBatch.Put(schema.SequencerBatchCountKey, countData)
 	if err != nil {
 		return err
 	}
@@ -740,6 +770,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 	if len(messages) > 0 {
 		latestTimestamp = messages[len(messages)-1].Message.Header.Timestamp
 	}
+	// #nosec G115
 	log.Info(
 		"InboxTracker",
 		"sequencerBatchCount", pos,
@@ -747,7 +778,9 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 		"l1Block", latestL1Block,
 		"l1Timestamp", time.Unix(int64(latestTimestamp), 0),
 	)
+	// #nosec G115
 	inboxLatestBatchGauge.Update(int64(pos))
+	// #nosec G115
 	inboxLatestBatchMessageGauge.Update(int64(newMessageCount))
 
 	if t.validator != nil {
@@ -755,10 +788,11 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 	}
 
 	// This also writes the batch
-	err = t.txStreamer.AddMessagesAndEndBatch(prevbatchmeta.MessageCount, true, messages, dbBatch)
+	err = t.txStreamer.AddMessagesAndEndBatch(ctx, prevbatchmeta.MessageCount, true, messages, nil, dbBatch)
 	if err != nil {
 		return err
 	}
+	t.batchCountFeed.Notify()
 
 	// Update the batchMeta cache immediately after writing the batch
 	t.batchMetaMutex.Lock()
@@ -784,7 +818,7 @@ func (t *InboxTracker) AddSequencerBatches(ctx context.Context, client arbutil.L
 	return nil
 }
 
-func (t *InboxTracker) ReorgDelayedTo(count uint64, canReorgBatches bool) error {
+func (t *InboxTracker) ReorgDelayedTo(count uint64) error {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
@@ -799,14 +833,14 @@ func (t *InboxTracker) ReorgDelayedTo(count uint64, canReorgBatches bool) error 
 		return errors.New("attempted to reorg to future delayed count")
 	}
 
-	return t.setDelayedCountReorgAndWriteBatch(t.db.NewBatch(), count, canReorgBatches)
+	return t.setDelayedCountReorgAndWriteBatch(t.db.NewBatch(), count, count, false)
 }
 
 func (t *InboxTracker) ReorgBatchesTo(count uint64) error {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 
-	var prevBatchMeta BatchMetadata
+	var prevBatchMeta mel.BatchMetadata
 	if count > 0 {
 		var err error
 		prevBatchMeta, err = t.GetBatchMetadata(count - 1)
@@ -824,7 +858,7 @@ func (t *InboxTracker) ReorgBatchesTo(count uint64) error {
 
 	dbBatch := t.db.NewBatch()
 
-	err := deleteStartingAt(t.db, dbBatch, delayedSequencedPrefix, uint64ToKey(prevBatchMeta.DelayedMessageCount+1))
+	err := deleteStartingAt(t.db, dbBatch, schema.DelayedSequencedPrefix, uint64ToKey(prevBatchMeta.DelayedMessageCount+1))
 	if err != nil {
 		return err
 	}
@@ -836,10 +870,55 @@ func (t *InboxTracker) ReorgBatchesTo(count uint64) error {
 	if err != nil {
 		return err
 	}
-	err = dbBatch.Put(sequencerBatchCountKey, countData)
+	err = dbBatch.Put(schema.SequencerBatchCountKey, countData)
 	if err != nil {
 		return err
 	}
 	log.Info("InboxTracker", "SequencerBatchCount", count)
-	return t.txStreamer.ReorgToAndEndBatch(dbBatch, prevBatchMeta.MessageCount)
+	if err := t.txStreamer.ReorgAtAndEndBatch(dbBatch, prevBatchMeta.MessageCount); err != nil {
+		return err
+	}
+	t.batchCountFeed.Notify()
+	return nil
+}
+
+// FinalizedDelayedMessageAtPosition returns the delayed message at the
+// requested position if it is finalized. Returns mel.ErrDelayedMessageNotYetFinalized
+// if the message exists but is not yet finalized based on the finalized parent chain
+// block position. Other errors indicate failures fetching the finalized position
+// or the message itself.
+func (t *InboxTracker) FinalizedDelayedMessageAtPosition(
+	ctx context.Context,
+	finalizedBlock uint64,
+	lastDelayedAccumulator common.Hash,
+	requestedPosition uint64,
+) (*arbostypes.L1IncomingMessage, common.Hash, uint64, error) {
+	msg, acc, parentChainBlockNumber, err := t.GetDelayedMessageAccumulatorAndParentChainBlockNumber(ctx, requestedPosition)
+	if err != nil {
+		return nil, common.Hash{}, 0, err
+	}
+	if parentChainBlockNumber > finalizedBlock {
+		return nil, common.Hash{}, parentChainBlockNumber, mel.ErrDelayedMessageNotYetFinalized
+	}
+	if lastDelayedAccumulator != (common.Hash{}) {
+		// Ensure that there hasn't been a reorg and this message follows the last
+		fullMsg := mel.DelayedInboxMessage{
+			BeforeInboxAcc:         lastDelayedAccumulator,
+			Message:                msg,
+			ParentChainBlockNumber: parentChainBlockNumber,
+		}
+		if fullMsg.AfterInboxAcc() != acc {
+			return nil, common.Hash{}, 0, errors.New("delayed message accumulator mismatch while sequencing")
+		}
+	}
+	err = msg.FillInBatchGasFields(func(batchNum uint64) ([]byte, error) {
+		data, _, err := t.txStreamer.batchDataProvider.GetSequencerMessageBytesForParentBlock(
+			ctx, batchNum, parentChainBlockNumber,
+		)
+		return data, err
+	})
+	if err != nil {
+		return nil, common.Hash{}, 0, err
+	}
+	return msg, acc, parentChainBlockNumber, nil
 }

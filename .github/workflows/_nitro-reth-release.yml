@@ -1,0 +1,82 @@
+---
+name: nitro-reth-release
+
+on:
+  workflow_call:
+    inputs:
+      run-spec-tests:
+        description: "Run the arb-spec-tests against the release binary."
+        type: boolean
+        default: false
+      run-systest-reth:
+        description: "Run the v2 system tests with the release binary as the external follower."
+        type: boolean
+        default: false
+      run-bench:
+        description: "Build the bench driver and the base branch's binary, then run the ABBA PR gate."
+        type: boolean
+        default: false
+      l1-fork:
+        description: "The external L1 fork preset for the systest-reth leg."
+        type: string
+        required: true
+    outputs:
+      systest-reth-result:
+        description: "The systest-reth job's result, which gates the tested-tree marker."
+        value: ${{ jobs.systest-reth.result }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/_nitro-reth-build-release.yml
+    secrets: inherit
+    with:
+      artifact-name: arb-reth-release
+      include-bench-driver: ${{ inputs.run-bench }}
+
+  build-baseline:
+    if: inputs.run-bench
+    uses: ./.github/workflows/_nitro-reth-build-release.yml
+    secrets: inherit
+    with:
+      artifact-name: arb-reth-baseline
+      ref: ${{ github.base_ref }}
+      cache-binary: true
+
+  spec-tests:
+    needs: build
+    if: inputs.run-spec-tests
+    uses: ./.github/workflows/_nitro-reth-spec-tests.yml
+    secrets: inherit
+    with:
+      artifact-name: arb-reth-release
+
+  bench:
+    needs: [build, build-baseline]
+    if: inputs.run-bench
+    uses: ./.github/workflows/_nitro-reth-bench-pr.yml
+    secrets: inherit
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      feature-artifact: arb-reth-release
+      baseline-artifact: arb-reth-baseline
+
+  # systest-reth runs on nitro-reth changes, which go-tests' code_changed gate skips.
+  # In the Go matrix, waiting on build would hold every leg.
+  # ci_coverage_test.go reads run-systest-reth only as a literal bool.
+  systest-reth:
+    needs: build
+    if: inputs.run-systest-reth
+    uses: ./.github/workflows/_go-tests.yml
+    secrets: inherit
+    with:
+      cache-save: false
+      run-name: systest-reth-${{ inputs.l1-fork }}
+      display-name: systest-reth
+      l1-fork: ${{ inputs.l1-fork }}
+      run-systest-reth: true
+      arb-reth-artifact: arb-reth-release

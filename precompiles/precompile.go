@@ -1,5 +1,5 @@
-// Copyright 2021-2023, Offchain Labs, Inc.
-// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
@@ -14,12 +14,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/offchainlabs/nitro/arbos"
-	"github.com/offchainlabs/nitro/arbos/arbosState"
-	"github.com/offchainlabs/nitro/arbos/util"
-	templates "github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/util/arbmath"
-
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
@@ -27,8 +21,13 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/log"
-	glog "github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
+
+	"github.com/offchainlabs/nitro/arbos"
+	"github.com/offchainlabs/nitro/arbos/arbosState"
+	"github.com/offchainlabs/nitro/arbos/programs"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
 type ArbosPrecompile interface {
@@ -38,7 +37,6 @@ type ArbosPrecompile interface {
 	// In that case, unless this precompile is pure, it should probably revert.
 	Call(
 		input []byte,
-		precompileAddress common.Address,
 		actingAsAddress common.Address,
 		caller common.Address,
 		value *big.Int,
@@ -48,6 +46,8 @@ type ArbosPrecompile interface {
 	) (output []byte, gasLeft uint64, err error)
 
 	Precompile() *Precompile
+	Name() string
+	Address() common.Address
 }
 
 type purity uint8
@@ -71,11 +71,12 @@ type Precompile struct {
 }
 
 type PrecompileMethod struct {
-	name         string
-	template     abi.Method
-	purity       purity
-	handler      reflect.Method
-	arbosVersion uint64
+	name            string
+	template        abi.Method
+	purity          purity
+	handler         reflect.Method
+	arbosVersion    uint64
+	maxArbosVersion uint64
 }
 
 type PrecompileEvent struct {
@@ -118,7 +119,7 @@ func (e *SolError) Error() string {
 func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Precompile) {
 	source, err := abi.JSON(strings.NewReader(metadata.ABI))
 	if err != nil {
-		log.Crit("Bad ABI")
+		panic("Bad ABI")
 	}
 
 	implementerType := reflect.TypeOf(implementer)
@@ -126,12 +127,12 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 
 	_, ok := implementerType.Elem().FieldByName("Address")
 	if !ok {
-		log.Crit("Implementer for precompile ", contract, " is missing an Address field")
+		panic("Implementer for precompile " + contract + " is missing an Address field")
 	}
 
 	address, ok := reflect.ValueOf(implementer).Elem().FieldByName("Address").Interface().(addr)
 	if !ok {
-		log.Crit("Implementer for precompile ", contract, "'s Address field has the wrong type")
+		panic("Implementer for precompile " + contract + "'s Address field has the wrong type")
 	}
 
 	gethAbiFuncTypeEquality := func(actual, geth reflect.Type) bool {
@@ -165,7 +166,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 		name = capitalize + name[1:]
 
 		if len(method.ID) != 4 {
-			log.Crit("Method ID isn't 4 bytes")
+			panic("Method ID isn't 4 bytes")
 		}
 		id := *(*[4]byte)(method.ID)
 
@@ -173,7 +174,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 
 		handler, ok := implementerType.MethodByName(name)
 		if !ok {
-			log.Crit("Precompile " + contract + " must implement " + name)
+			panic("Precompile " + contract + " must implement " + name)
 		}
 
 		var needs = []reflect.Type{
@@ -197,7 +198,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 			needs = append(needs, reflect.TypeOf(&big.Int{}))
 			purity = payable
 		default:
-			log.Crit("Unknown state mutability ", method.StateMutability)
+			panic("Unknown state mutability " + method.StateMutability)
 		}
 
 		for _, arg := range method.Inputs {
@@ -213,18 +214,18 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 		expectedHandlerType := reflect.FuncOf(needs, outputs, false)
 
 		if !gethAbiFuncTypeEquality(handler.Type, expectedHandlerType) {
-			log.Crit(
-				"Precompile "+contract+"'s "+name+"'s implementer has the wrong type\n",
-				"\texpected:\t", expectedHandlerType, "\n\tbut have:\t", handler.Type,
-			)
+			panic(
+				"Precompile " + contract + "'s " + name + "'s implementer has the wrong type\n" +
+					"\texpected:\t" + expectedHandlerType.String() + "\n\tbut have:\t" + handler.Type.String())
 		}
 
 		method := PrecompileMethod{
-			name,
-			method,
-			purity,
-			handler,
-			0,
+			name:            name,
+			template:        method,
+			purity:          purity,
+			handler:         handler,
+			arbosVersion:    0,
+			maxArbosVersion: 0,
 		}
 		methods[id] = &method
 		methodsByName[name] = &method
@@ -234,7 +235,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 		method := implementerType.Method(i)
 		name := method.Name
 		if method.IsExported() && methodsByName[name] == nil {
-			log.Crit(contract + " is missing a solidity interface for " + name)
+			panic(contract + " is missing a solidity interface for " + name)
 		}
 	}
 
@@ -266,11 +267,10 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 			if arg.Indexed {
 				_, ok := supportedIndices[arg.Type.String()]
 				if !ok {
-					log.Crit(
-						"Please change the solidity for precompile ", contract,
-						"'s event ", name, ":\n\tEvent indices of type ",
-						arg.Type.String(), " are not supported",
-					)
+					panic(
+						"Please change the solidity for precompile " + contract +
+							"'s event " + name + ":\n\tEvent indices of type " +
+							arg.Type.String() + " are not supported")
 				}
 			}
 		}
@@ -285,23 +285,21 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 
 		field, ok := implementerType.Elem().FieldByName(name)
 		if !ok {
-			log.Crit(missing, "event ", name, " of type\n\t", expectedFieldType)
+			panic(missing + "event " + name + " of type\n\t" + expectedFieldType.String())
 		}
 		costField, ok := implementerType.Elem().FieldByName(name + "GasCost")
 		if !ok {
-			log.Crit(missing, "event ", name, "'s GasCost of type\n\t", expectedCostType)
+			panic(missing + "event " + name + "'s GasCost of type\n\t" + expectedCostType.String())
 		}
 		if !gethAbiFuncTypeEquality(field.Type, expectedFieldType) {
-			log.Crit(
-				context, "'s field for event ", name, " has the wrong type\n",
-				"\texpected:\t", expectedFieldType, "\n\tbut have:\t", field.Type,
-			)
+			panic(
+				context + "'s field for event " + name + " has the wrong type\n" +
+					"\texpected:\t" + expectedFieldType.String() + "\n\tbut have:\t" + field.Type.String())
 		}
 		if !gethAbiFuncTypeEquality(costField.Type, expectedCostType) {
-			log.Crit(
-				context, "'s field for event ", name, "GasCost has the wrong type\n",
-				"\texpected:\t", expectedCostType, "\n\tbut have:\t", costField.Type,
-			)
+			panic(
+				context + "'s field for event " + name + "GasCost has the wrong type\n" +
+					"\texpected:\t" + expectedCostType.String() + "\n\tbut have:\t" + costField.Type.String())
 		}
 
 		structFields := reflect.ValueOf(implementer).Elem()
@@ -326,6 +324,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 		gascost := func(args []reflect.Value) []reflect.Value {
 
 			cost := params.LogGas
+			// #nosec G115
 			cost += params.LogTopicGas * uint64(1+len(topicInputs))
 
 			var dataValues []interface{}
@@ -338,7 +337,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 
 			data, err := dataInputs.PackValues(dataValues)
 			if err != nil {
-				glog.Error(fmt.Sprintf(
+				log.Error(fmt.Sprintf(
 					"Could not pack values for event %s's GasCost\nerror %s", name, err,
 				))
 				return []reflect.Value{reflect.ValueOf(0), reflect.ValueOf(err)}
@@ -357,7 +356,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 			args = args[2:]
 
 			version := arbosState.ArbOSVersion(state)
-			if callerCtx.readOnly && version >= 11 {
+			if callerCtx.readOnly && version >= params.ArbosVersion_11 {
 				return []reflect.Value{reflect.ValueOf(vm.ErrWriteProtection)}
 			}
 
@@ -387,7 +386,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 
 			data, err := dataInputs.PackValues(dataValues)
 			if err != nil {
-				glog.Error(fmt.Sprintf(
+				log.Error(fmt.Sprintf(
 					"Couldn't pack values for event %s\nnargs %s\nvalues %s\ntopics %s\nerror %s",
 					name, args, dataValues, topicValues, err,
 				))
@@ -403,7 +402,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 				packable := []interface{}{topicValues[i]}
 				bytes, err := abi.Arguments{input}.PackValues(packable)
 				if err != nil {
-					glog.Error(fmt.Sprintf(
+					log.Error(fmt.Sprintf(
 						"Packing error for event %s\nargs %s\nvalues %s\ntopics %s\nerror %s",
 						name, args, dataValues, topicValues, err,
 					))
@@ -460,13 +459,12 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 
 		field, ok := implementerType.Elem().FieldByName(name + "Error")
 		if !ok {
-			log.Crit(missing, "custom error ", name, "Error of type\n\t", expectedFieldType)
+			panic(missing + "custom error " + name + "Error of type\n\t" + expectedFieldType.String())
 		}
 		if field.Type != expectedFieldType {
-			log.Crit(
-				context, "'s field for error ", name, "Error has the wrong type\n",
-				"\texpected:\t", expectedFieldType, "\n\tbut have:\t", field.Type,
-			)
+			panic(
+				context + "'s field for error " + name + "Error has the wrong type\n" +
+					"\texpected:\t" + expectedFieldType.String() + "\n\tbut have:\t" + field.Type.String())
 		}
 
 		structFields := reflect.ValueOf(implementer).Elem()
@@ -481,7 +479,7 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 
 			data, err := capturedSolErr.Inputs.PackValues(dataValues)
 			if err != nil {
-				glog.Error(fmt.Sprintf(
+				log.Error(fmt.Sprintf(
 					"Couldn't pack values for error %s\nnargs %s\nvalues %s\nerror %s",
 					name, args, dataValues, err,
 				))
@@ -502,24 +500,18 @@ func MakePrecompile(metadata *bind.MetaData, implementer interface{}) (addr, *Pr
 	}
 
 	return address, &Precompile{
-		methods,
-		methodsByName,
-		events,
-		errors,
-		contract,
-		reflect.ValueOf(implementer),
-		address,
-		0,
+		methods:       methods,
+		methodsByName: methodsByName,
+		events:        events,
+		errors:        errors,
+		name:          contract,
+		implementer:   reflect.ValueOf(implementer),
+		address:       address,
+		arbosVersion:  0,
 	}
 }
 
 func Precompiles() map[addr]ArbosPrecompile {
-
-	//nolint:gocritic
-	hex := func(s string) addr {
-		return common.HexToAddress(s)
-	}
-
 	contracts := make(map[addr]ArbosPrecompile)
 
 	insert := func(address addr, impl ArbosPrecompile) *Precompile {
@@ -527,41 +519,76 @@ func Precompiles() map[addr]ArbosPrecompile {
 		return impl.Precompile()
 	}
 
-	insert(MakePrecompile(templates.ArbInfoMetaData, &ArbInfo{Address: hex("65")}))
-	insert(MakePrecompile(templates.ArbAddressTableMetaData, &ArbAddressTable{Address: hex("66")}))
-	insert(MakePrecompile(templates.ArbBLSMetaData, &ArbBLS{Address: hex("67")}))
-	insert(MakePrecompile(templates.ArbFunctionTableMetaData, &ArbFunctionTable{Address: hex("68")}))
-	insert(MakePrecompile(templates.ArbosTestMetaData, &ArbosTest{Address: hex("69")}))
-	ArbGasInfo := insert(MakePrecompile(templates.ArbGasInfoMetaData, &ArbGasInfo{Address: hex("6c")}))
-	ArbGasInfo.methodsByName["GetL1FeesAvailable"].arbosVersion = 10
-	ArbGasInfo.methodsByName["GetL1RewardRate"].arbosVersion = 11
-	ArbGasInfo.methodsByName["GetL1RewardRecipient"].arbosVersion = 11
-	ArbGasInfo.methodsByName["GetL1PricingEquilibrationUnits"].arbosVersion = 20
-	ArbGasInfo.methodsByName["GetLastL1PricingUpdateTime"].arbosVersion = 20
-	ArbGasInfo.methodsByName["GetL1PricingFundsDueForRewards"].arbosVersion = 20
-	ArbGasInfo.methodsByName["GetL1PricingUnitsSinceUpdate"].arbosVersion = 20
-	ArbGasInfo.methodsByName["GetLastL1PricingSurplus"].arbosVersion = 20
-	insert(MakePrecompile(templates.ArbAggregatorMetaData, &ArbAggregator{Address: hex("6d")}))
-	insert(MakePrecompile(templates.ArbStatisticsMetaData, &ArbStatistics{Address: hex("6f")}))
+	insert(MakePrecompile(precompilesgen.ArbInfoMetaData, &ArbInfo{Address: types.ArbInfoAddress}))
+	insert(MakePrecompile(precompilesgen.ArbAddressTableMetaData, &ArbAddressTable{Address: types.ArbAddressTableAddress}))
+	insert(MakePrecompile(precompilesgen.ArbBLSMetaData, &ArbBLS{Address: types.ArbBLSAddress}))
+	insert(MakePrecompile(precompilesgen.ArbFunctionTableMetaData, &ArbFunctionTable{Address: types.ArbFunctionTableAddress}))
+	insert(MakePrecompile(precompilesgen.ArbosTestMetaData, &ArbosTest{Address: types.ArbosTestAddress}))
+	ArbGasInfo := insert(MakePrecompile(precompilesgen.ArbGasInfoMetaData, &ArbGasInfo{Address: types.ArbGasInfoAddress}))
+	ArbGasInfo.methodsByName["GetL1FeesAvailable"].arbosVersion = params.ArbosVersion_10
+	ArbGasInfo.methodsByName["GetL1RewardRate"].arbosVersion = params.ArbosVersion_11
+	ArbGasInfo.methodsByName["GetL1RewardRecipient"].arbosVersion = params.ArbosVersion_11
+	ArbGasInfo.methodsByName["GetL1PricingEquilibrationUnits"].arbosVersion = params.ArbosVersion_20
+	ArbGasInfo.methodsByName["GetLastL1PricingUpdateTime"].arbosVersion = params.ArbosVersion_20
+	ArbGasInfo.methodsByName["GetL1PricingFundsDueForRewards"].arbosVersion = params.ArbosVersion_20
+	ArbGasInfo.methodsByName["GetL1PricingUnitsSinceUpdate"].arbosVersion = params.ArbosVersion_20
+	ArbGasInfo.methodsByName["GetLastL1PricingSurplus"].arbosVersion = params.ArbosVersion_20
+	ArbGasInfo.methodsByName["GetMaxTxGasLimit"].arbosVersion = params.ArbosVersion_50
+	ArbGasInfo.methodsByName["GetMaxBlockGasLimit"].arbosVersion = params.ArbosVersion_50
+	ArbGasInfo.methodsByName["GetGasPricingConstraints"].arbosVersion = params.ArbosVersion_50
+	ArbGasInfo.methodsByName["GetMultiGasPricingConstraints"].arbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
+	ArbGasInfo.methodsByName["GetMultiGasBaseFee"].arbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
+	insert(MakePrecompile(precompilesgen.ArbAggregatorMetaData, &ArbAggregator{Address: types.ArbAggregatorAddress}))
+	insert(MakePrecompile(precompilesgen.ArbStatisticsMetaData, &ArbStatistics{Address: types.ArbStatisticsAddress}))
 
 	eventCtx := func(gasLimit uint64, err error) *Context {
 		if err != nil {
-			glog.Error("call to event's GasCost field failed", "err", err)
+			log.Error("call to event's GasCost field failed", "err", err)
 		}
 		return &Context{
 			gasSupplied: gasLimit,
-			gasLeft:     gasLimit,
 		}
 	}
 
-	ArbOwnerPublic := insert(MakePrecompile(templates.ArbOwnerPublicMetaData, &ArbOwnerPublic{Address: hex("6b")}))
-	ArbOwnerPublic.methodsByName["GetInfraFeeAccount"].arbosVersion = 5
-	ArbOwnerPublic.methodsByName["RectifyChainOwner"].arbosVersion = 11
-	ArbOwnerPublic.methodsByName["GetBrotliCompressionLevel"].arbosVersion = 20
-	ArbOwnerPublic.methodsByName["GetScheduledUpgrade"].arbosVersion = 20
+	ArbOwnerPublicImpl := &ArbOwnerPublic{Address: types.ArbOwnerPublicAddress}
+	ArbOwnerPublic := insert(MakePrecompile(precompilesgen.ArbOwnerPublicMetaData, ArbOwnerPublicImpl))
+	ArbOwnerPublic.methodsByName["GetInfraFeeAccount"].arbosVersion = params.ArbosVersion_5
+	ArbOwnerPublic.methodsByName["RectifyChainOwner"].arbosVersion = params.ArbosVersion_11
+	ArbOwnerPublic.methodsByName["GetBrotliCompressionLevel"].arbosVersion = params.ArbosVersion_20
+	ArbOwnerPublic.methodsByName["GetScheduledUpgrade"].arbosVersion = params.ArbosVersion_20
+	ArbOwnerPublic.methodsByName["IsNativeTokenOwner"].arbosVersion = params.ArbosVersion_41
+	ArbOwnerPublic.methodsByName["GetAllNativeTokenOwners"].arbosVersion = params.ArbosVersion_41
+	ArbOwnerPublic.methodsByName["GetParentGasFloorPerToken"].arbosVersion = params.ArbosVersion_50
+	ArbOwnerPublic.methodsByName["GetMaxStylusContractFragments"].arbosVersion = params.ArbosVersion_StylusContractLimit
+
+	ArbWasmImpl := &ArbWasm{Address: types.ArbWasmAddress}
+	ArbWasm := insert(MakePrecompile(precompilesgen.ArbWasmMetaData, ArbWasmImpl))
+	ArbWasm.arbosVersion = params.ArbosVersion_Stylus
+	programs.ProgramNotWasmError = ArbWasmImpl.ProgramNotWasmError
+	programs.ProgramNotActivatedError = ArbWasmImpl.ProgramNotActivatedError
+	programs.ProgramNeedsUpgradeError = ArbWasmImpl.ProgramNeedsUpgradeError
+	programs.ProgramExpiredError = ArbWasmImpl.ProgramExpiredError
+	programs.ProgramUpToDateError = ArbWasmImpl.ProgramUpToDateError
+	programs.ProgramKeepaliveTooSoon = ArbWasmImpl.ProgramKeepaliveTooSoonError
+	for _, method := range ArbWasm.methods {
+		method.arbosVersion = ArbWasm.arbosVersion
+	}
+	ArbWasm.methodsByName["ActivationGas"].arbosVersion = params.ArbosVersion_59
+	for _, method := range []string{"DeactivateCodehash", "IsActivator", "AllActivators", "IsDeactivator", "AllDeactivators"} {
+		ArbWasm.methodsByName[method].arbosVersion = params.ArbosVersion_70
+	}
+
+	ArbWasmCacheImpl := &ArbWasmCache{Address: types.ArbWasmCacheAddress}
+	ArbWasmCache := insert(MakePrecompile(precompilesgen.ArbWasmCacheMetaData, ArbWasmCacheImpl))
+	ArbWasmCache.arbosVersion = params.ArbosVersion_Stylus
+	for _, method := range ArbWasmCache.methods {
+		method.arbosVersion = ArbWasmCache.arbosVersion
+	}
+	ArbWasmCache.methodsByName["CacheCodehash"].maxArbosVersion = params.ArbosVersion_Stylus
+	ArbWasmCache.methodsByName["CacheProgram"].arbosVersion = params.ArbosVersion_StylusFixes
 
 	ArbRetryableImpl := &ArbRetryableTx{Address: types.ArbRetryableTxAddress}
-	ArbRetryable := insert(MakePrecompile(templates.ArbRetryableTxMetaData, ArbRetryableImpl))
+	ArbRetryable := insert(MakePrecompile(precompilesgen.ArbRetryableTxMetaData, ArbRetryableImpl))
 	arbos.ArbRetryableTxAddress = ArbRetryable.address
 	arbos.RedeemScheduledEventID = ArbRetryable.events["RedeemScheduled"].template.ID
 	arbos.EmitReedeemScheduledEvent = func(
@@ -579,29 +606,103 @@ func Precompiles() map[addr]ArbosPrecompile {
 		return ArbRetryableImpl.TicketCreated(context, evm, ticketId)
 	}
 
-	ArbSys := insert(MakePrecompile(templates.ArbSysMetaData, &ArbSys{Address: types.ArbSysAddress}))
+	ArbSys := insert(MakePrecompile(precompilesgen.ArbSysMetaData, &ArbSys{Address: types.ArbSysAddress}))
 	arbos.ArbSysAddress = ArbSys.address
 	arbos.L2ToL1TransactionEventID = ArbSys.events["L2ToL1Transaction"].template.ID
 	arbos.L2ToL1TxEventID = ArbSys.events["L2ToL1Tx"].template.ID
 
-	ArbOwnerImpl := &ArbOwner{Address: hex("70")}
+	ArbOwnerImpl := &ArbOwner{Address: types.ArbOwnerAddress}
 	emitOwnerActs := func(evm mech, method bytes4, owner addr, data []byte) error {
 		context := eventCtx(ArbOwnerImpl.OwnerActsGasCost(method, owner, data))
 		return ArbOwnerImpl.OwnerActs(context, evm, method, owner, data)
 	}
-	_, ArbOwner := MakePrecompile(templates.ArbOwnerMetaData, ArbOwnerImpl)
-	ArbOwner.methodsByName["GetInfraFeeAccount"].arbosVersion = 5
-	ArbOwner.methodsByName["SetInfraFeeAccount"].arbosVersion = 5
-	ArbOwner.methodsByName["ReleaseL1PricerSurplusFunds"].arbosVersion = 10
-	ArbOwner.methodsByName["SetChainConfig"].arbosVersion = 11
-	ArbOwner.methodsByName["SetBrotliCompressionLevel"].arbosVersion = 20
+	_, ArbOwner := MakePrecompile(precompilesgen.ArbOwnerMetaData, ArbOwnerImpl)
+	ArbOwner.methodsByName["GetInfraFeeAccount"].arbosVersion = params.ArbosVersion_5
+	ArbOwner.methodsByName["SetInfraFeeAccount"].arbosVersion = params.ArbosVersion_5
+	ArbOwner.methodsByName["ReleaseL1PricerSurplusFunds"].arbosVersion = params.ArbosVersion_10
+	ArbOwner.methodsByName["SetChainConfig"].arbosVersion = params.ArbosVersion_11
+	ArbOwner.methodsByName["SetBrotliCompressionLevel"].arbosVersion = params.ArbosVersion_20
+	ArbOwner.methodsByName["SetGasPricingConstraints"].arbosVersion = params.ArbosVersion_50
+	ArbOwner.methodsByName["SetGasBacklog"].arbosVersion = params.ArbosVersion_50
+	ArbOwner.methodsByName["SetMultiGasPricingConstraints"].arbosVersion = params.ArbosVersion_MultiGasConstraintsVersion
+	ArbOwner.methodsByName["SetMaxStylusContractFragments"].arbosVersion = params.ArbosVersion_60
+	ArbOwner.methodsByName["SetCollectTips"].arbosVersion = params.ArbosVersion_60
+	stylusMethods := []string{
+		"SetInkPrice", "SetWasmMaxStackDepth", "SetWasmFreePages", "SetWasmPageGas",
+		"SetWasmPageLimit", "SetWasmMinInitGas", "SetWasmInitCostScalar",
+		"SetWasmExpiryDays", "SetWasmKeepaliveDays",
+		"SetWasmBlockCacheSize", "AddWasmCacheManager", "RemoveWasmCacheManager",
+	}
+	for _, method := range stylusMethods {
+		ArbOwner.methodsByName[method].arbosVersion = params.ArbosVersion_Stylus
+	}
 
 	insert(ownerOnly(ArbOwnerImpl.Address, ArbOwner, emitOwnerActs))
-	insert(debugOnly(MakePrecompile(templates.ArbDebugMetaData, &ArbDebug{Address: hex("ff")})))
+	_, arbDebug := MakePrecompile(precompilesgen.ArbDebugMetaData, &ArbDebug{Address: types.ArbDebugAddress})
+	arbDebug.methodsByName["Panic"].arbosVersion = params.ArbosVersion_Stylus
+	insert(debugOnly(arbDebug.address, arbDebug))
 
-	ArbosActs := insert(MakePrecompile(templates.ArbosActsMetaData, &ArbosActs{Address: types.ArbosAddress}))
+	ArbosActs := insert(MakePrecompile(precompilesgen.ArbosActsMetaData, &ArbosActs{Address: types.ArbosAddress}))
 	arbos.InternalTxStartBlockMethodID = ArbosActs.GetMethodID("StartBlock")
 	arbos.InternalTxBatchPostingReportMethodID = ArbosActs.GetMethodID("BatchPostingReport")
+	arbos.InternalTxBatchPostingReportV2MethodID = ArbosActs.GetMethodID("BatchPostingReportV2")
+
+	ArbOwner.methodsByName["SetCalldataPriceIncrease"].arbosVersion = params.ArbosVersion_40
+	ArbOwnerPublic.methodsByName["IsCalldataPriceIncreaseEnabled"].arbosVersion = params.ArbosVersion_40
+	ArbOwner.methodsByName["SetCalldataPriceIncrease7976And7981"].arbosVersion = params.ArbosVersion_70
+	ArbOwnerPublic.methodsByName["IsCalldataPriceIncrease7976And7981Enabled"].arbosVersion = params.ArbosVersion_70
+	for _, method := range []string{"AddWasmActivator", "RemoveWasmActivator", "AddWasmDeactivator", "RemoveWasmDeactivator"} {
+		ArbOwner.methodsByName[method].arbosVersion = params.ArbosVersion_70
+	}
+
+	ArbOwner.methodsByName["SetWasmMaxSize"].arbosVersion = params.ArbosVersion_40
+	ArbOwner.methodsByName["SetWasmActivationGas"].arbosVersion = params.ArbosVersion_59
+
+	ArbOwner.methodsByName["SetNativeTokenManagementFrom"].arbosVersion = params.ArbosVersion_41
+	ArbOwner.methodsByName["AddNativeTokenOwner"].arbosVersion = params.ArbosVersion_41
+	ArbOwner.methodsByName["RemoveNativeTokenOwner"].arbosVersion = params.ArbosVersion_41
+	ArbOwner.methodsByName["IsNativeTokenOwner"].arbosVersion = params.ArbosVersion_41
+	ArbOwner.methodsByName["GetAllNativeTokenOwners"].arbosVersion = params.ArbosVersion_41
+	ArbOwner.methodsByName["SetParentGasFloorPerToken"].arbosVersion = params.ArbosVersion_50
+	ArbOwner.methodsByName["SetMaxBlockGasLimit"].arbosVersion = params.ArbosVersion_50
+	ArbOwner.methodsByName["SetMaxStylusContractFragments"].arbosVersion = params.ArbosVersion_StylusContractLimit
+
+	ArbOwner.methodsByName["AddTransactionFilterer"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwner.methodsByName["RemoveTransactionFilterer"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwner.methodsByName["IsTransactionFilterer"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwner.methodsByName["GetAllTransactionFilterers"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwner.methodsByName["SetTransactionFilteringFrom"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwner.methodsByName["SetFilteredFundsRecipient"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwner.methodsByName["GetFilteredFundsRecipient"].arbosVersion = params.ArbosVersion_TransactionFiltering
+
+	ArbOwnerPublic.methodsByName["GetNativeTokenManagementFrom"].arbosVersion = params.ArbosVersion_50
+
+	ArbOwnerPublic.methodsByName["GetTransactionFilteringFrom"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwnerPublic.methodsByName["IsTransactionFilterer"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwnerPublic.methodsByName["GetAllTransactionFilterers"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwnerPublic.methodsByName["GetFilteredFundsRecipient"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbOwnerPublic.methodsByName["GetCollectTips"].arbosVersion = params.ArbosVersion_60
+
+	ArbNativeTokenManager := insert(MakePrecompile(precompilesgen.ArbNativeTokenManagerMetaData, &ArbNativeTokenManager{Address: types.ArbNativeTokenManagerAddress}))
+	ArbNativeTokenManager.arbosVersion = params.ArbosVersion_41
+	ArbNativeTokenManager.methodsByName["MintNativeToken"].arbosVersion = params.ArbosVersion_41
+	ArbNativeTokenManager.methodsByName["BurnNativeToken"].arbosVersion = params.ArbosVersion_41
+
+	ArbFilteredTransactionsManagerImpl := &ArbFilteredTransactionsManager{Address: types.ArbFilteredTransactionsManagerAddress}
+
+	_, ArbFilteredTransactionsManager := MakePrecompile(precompilesgen.ArbFilteredTransactionsManagerMetaData, &ArbFilteredTransactionsManager{Address: types.ArbFilteredTransactionsManagerAddress})
+	ArbFilteredTransactionsManager.arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbFilteredTransactionsManager.methodsByName["AddFilteredTransaction"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbFilteredTransactionsManager.methodsByName["DeleteFilteredTransaction"].arbosVersion = params.ArbosVersion_TransactionFiltering
+	ArbFilteredTransactionsManager.methodsByName["IsTransactionFiltered"].arbosVersion = params.ArbosVersion_TransactionFiltering
+
+	insert(filtererOnly(ArbFilteredTransactionsManagerImpl.Address, ArbFilteredTransactionsManager))
+
+	// this should be executed after all precompiles have been inserted
+	for _, contract := range contracts {
+		precompile := contract.Precompile()
+		arbosState.PrecompileMinArbOSVersions[precompile.address] = precompile.arbosVersion
+	}
 
 	return contracts
 }
@@ -620,10 +721,17 @@ func (p *Precompile) GetMethodID(name string) bytes4 {
 	return *(*bytes4)(method.template.ID)
 }
 
+func (p *Precompile) ArbosVersion() uint64 {
+	return p.arbosVersion
+}
+
+func (p *Precompile) Address() common.Address {
+	return p.address
+}
+
 // Call a precompile in typed form, deserializing its inputs and serializing its outputs
 func (p *Precompile) Call(
 	input []byte,
-	precompileAddress common.Address,
 	actingAsAddress common.Address,
 	caller common.Address,
 	value *big.Int,
@@ -644,12 +752,12 @@ func (p *Precompile) Call(
 	}
 	id := *(*[4]byte)(input)
 	method, ok := p.methods[id]
-	if !ok || arbosVersion < method.arbosVersion {
+	if !ok || arbosVersion < method.arbosVersion || (method.maxArbosVersion > 0 && arbosVersion > method.maxArbosVersion) {
 		// method does not exist or hasn't yet been activated
 		return nil, 0, vm.ErrExecutionReverted
 	}
 
-	if method.purity >= view && actingAsAddress != precompileAddress {
+	if method.purity >= view && actingAsAddress != p.address {
 		// should not access precompile superpowers when not acting as the precompile
 		return nil, 0, vm.ErrExecutionReverted
 	}
@@ -664,37 +772,16 @@ func (p *Precompile) Call(
 		return nil, 0, vm.ErrExecutionReverted
 	}
 
-	callerCtx := &Context{
-		caller:      caller,
-		gasSupplied: gasSupplied,
-		gasLeft:     gasSupplied,
-		readOnly:    method.purity <= view,
-		tracingInfo: util.NewTracingInfo(evm, caller, precompileAddress, util.TracingDuringEVM),
+	callerCtx, err := makeContext(p, method, caller, gasSupplied, evm)
+	if err != nil {
+		return nil, 0, err
 	}
 
+	// len(input) must be at least 4 because of the check near the start of this function
+	// #nosec G115
 	argsCost := params.CopyGas * arbmath.WordsForBytes(uint64(len(input)-4))
 	if err := callerCtx.Burn(argsCost); err != nil {
 		// user cannot afford the argument data supplied
-		return nil, 0, vm.ErrExecutionReverted
-	}
-
-	if method.purity != pure {
-		// impure methods may need the ArbOS state, so open & update the call context now
-		state, err := arbosState.OpenArbosState(evm.StateDB, callerCtx)
-		if err != nil {
-			return nil, 0, err
-		}
-		callerCtx.State = state
-	}
-
-	switch txProcessor := evm.ProcessingHook.(type) {
-	case *arbos.TxProcessor:
-		callerCtx.txProcessor = txProcessor
-	case *vm.DefaultTxProcessor:
-		glog.Error("processing hook not set")
-		return nil, 0, vm.ErrExecutionReverted
-	default:
-		glog.Error("unknown processing hook")
 		return nil, 0, vm.ErrExecutionReverted
 	}
 
@@ -713,7 +800,7 @@ func (p *Precompile) Call(
 		reflectArgs = append(reflectArgs, reflect.ValueOf(evm))
 		reflectArgs = append(reflectArgs, reflect.ValueOf(value))
 	default:
-		log.Crit("Unknown state mutability ", method.purity)
+		panic("Unknown state mutability " + strconv.Itoa(int(method.purity)))
 	}
 
 	args, err := method.template.Inputs.Unpack(input[4:])
@@ -733,7 +820,7 @@ func (p *Precompile) Call(
 		errRet, ok := reflectResult[resultCount].Interface().(error)
 		if !ok {
 			log.Error("final precompile return value must be error")
-			return nil, callerCtx.gasLeft, vm.ErrExecutionReverted
+			return nil, callerCtx.GasLeft(), vm.ErrExecutionReverted
 		}
 		var solErr *SolError
 		isSolErr := errors.As(errRet, &solErr)
@@ -743,16 +830,25 @@ func (p *Precompile) Call(
 				// user cannot afford the result data returned
 				return nil, 0, vm.ErrExecutionReverted
 			}
-			return solErr.data, callerCtx.gasLeft, vm.ErrExecutionReverted
+			return solErr.data, callerCtx.GasLeft(), vm.ErrExecutionReverted
+		}
+		if errors.Is(errRet, programs.ErrProgramActivation) {
+			// Ensure we burn all remaining gas
+			callerCtx.BurnOut() //nolint:errcheck
+			return nil, 0, errRet
 		}
 		if !errors.Is(errRet, vm.ErrOutOfGas) {
-			log.Debug("precompile reverted with non-solidity error", "precompile", precompileAddress, "input", input, "err", errRet)
+			log.Debug(
+				"precompile reverted with non-solidity error",
+				"precompile", p.address, "input", input, "err", errRet,
+			)
 		}
 		// nolint:errorlint
-		if arbosVersion >= 11 || errRet == vm.ErrExecutionReverted {
-			return nil, callerCtx.gasLeft, vm.ErrExecutionReverted
+		if arbosVersion >= params.ArbosVersion_11 || errRet == vm.ErrExecutionReverted {
+			return nil, callerCtx.GasLeft(), vm.ErrExecutionReverted
 		}
 		// Preserve behavior with old versions which would zero out gas on this type of error
+		callerCtx.BurnOut() //nolint:errcheck
 		return nil, 0, errRet
 	}
 	result := make([]interface{}, resultCount)
@@ -763,7 +859,7 @@ func (p *Precompile) Call(
 	encoded, err := method.template.Outputs.PackValues(result)
 	if err != nil {
 		log.Error("could not encode precompile result", "err", err)
-		return nil, callerCtx.gasLeft, vm.ErrExecutionReverted
+		return nil, callerCtx.GasLeft(), vm.ErrExecutionReverted
 	}
 
 	resultCost := params.CopyGas * arbmath.WordsForBytes(uint64(len(encoded)))
@@ -772,11 +868,16 @@ func (p *Precompile) Call(
 		return nil, 0, vm.ErrExecutionReverted
 	}
 
-	return encoded, callerCtx.gasLeft, nil
+	return encoded, callerCtx.GasLeft(), nil
 }
 
 func (p *Precompile) Precompile() *Precompile {
 	return p
+}
+
+// Name returns the name of the precompile.
+func (p *Precompile) Name() string {
+	return p.name
 }
 
 // Get4ByteMethodSignatures is needed for the fuzzing harness

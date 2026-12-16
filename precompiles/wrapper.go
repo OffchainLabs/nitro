@@ -1,5 +1,5 @@
-// Copyright 2021-2023, Offchain Labs, Inc.
-// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
@@ -7,12 +7,13 @@ import (
 	"errors"
 	"math/big"
 
-	"github.com/offchainlabs/nitro/arbos/arbosState"
-	"github.com/offchainlabs/nitro/arbos/util"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params"
+
+	"github.com/offchainlabs/nitro/arbos/arbosState"
+	"github.com/offchainlabs/nitro/arbos/util"
 )
 
 // DebugPrecompile is a precompile wrapper for those not allowed in production
@@ -25,9 +26,12 @@ func debugOnly(address addr, impl ArbosPrecompile) (addr, ArbosPrecompile) {
 	return address, &DebugPrecompile{impl}
 }
 
+func (wrapper *DebugPrecompile) Address() common.Address {
+	return wrapper.precompile.Address()
+}
+
 func (wrapper *DebugPrecompile) Call(
 	input []byte,
-	precompileAddress common.Address,
 	actingAsAddress common.Address,
 	caller common.Address,
 	value *big.Int,
@@ -40,7 +44,7 @@ func (wrapper *DebugPrecompile) Call(
 
 	if debugMode {
 		con := wrapper.precompile
-		return con.Call(input, precompileAddress, actingAsAddress, caller, value, readOnly, gasSupplied, evm)
+		return con.Call(input, actingAsAddress, caller, value, readOnly, gasSupplied, evm)
 	}
 	// Take all gas.
 	return nil, 0, errors.New("debug precompiles are disabled")
@@ -50,10 +54,15 @@ func (wrapper *DebugPrecompile) Precompile() *Precompile {
 	return wrapper.precompile.Precompile()
 }
 
+func (wrapper *DebugPrecompile) Name() string {
+	return wrapper.precompile.Name()
+}
+
 // OwnerPrecompile is a precompile wrapper for those only chain owners may use
 type OwnerPrecompile struct {
-	precompile  ArbosPrecompile
-	emitSuccess func(mech, bytes4, addr, []byte) error
+	precompile     ArbosPrecompile
+	emitSuccess    func(mech, bytes4, addr, []byte) error
+	disableEthCall bool
 }
 
 func ownerOnly(address addr, impl ArbosPrecompile, emit func(mech, bytes4, addr, []byte) error) (addr, ArbosPrecompile) {
@@ -63,9 +72,16 @@ func ownerOnly(address addr, impl ArbosPrecompile, emit func(mech, bytes4, addr,
 	}
 }
 
+func (wrapper *OwnerPrecompile) SetDisableEthCall(disable bool) {
+	wrapper.disableEthCall = disable
+}
+
+func (wrapper *OwnerPrecompile) Address() common.Address {
+	return wrapper.precompile.Address()
+}
+
 func (wrapper *OwnerPrecompile) Call(
 	input []byte,
-	precompileAddress common.Address,
 	actingAsAddress common.Address,
 	caller common.Address,
 	value *big.Int,
@@ -73,36 +89,39 @@ func (wrapper *OwnerPrecompile) Call(
 	gasSupplied uint64,
 	evm *vm.EVM,
 ) ([]byte, uint64, error) {
+	if wrapper.disableEthCall && evm.ProcessingHook.MsgIsNonMutating() {
+		return nil, gasSupplied, errors.New("ArbOwner precompile is disabled outside on-chain execution")
+	}
+
 	con := wrapper.precompile
 
 	burner := &Context{
 		gasSupplied: gasSupplied,
-		gasLeft:     gasSupplied,
-		tracingInfo: util.NewTracingInfo(evm, caller, precompileAddress, util.TracingDuringEVM),
+		tracingInfo: util.NewTracingInfo(evm, caller, wrapper.precompile.Address(), util.TracingDuringEVM),
 	}
 	state, err := arbosState.OpenArbosState(evm.StateDB, burner)
 	if err != nil {
-		return nil, burner.gasLeft, err
+		return nil, burner.GasLeft(), err
 	}
 
 	owners := state.ChainOwners()
 	isOwner, err := owners.IsMember(caller)
 	if err != nil {
-		return nil, burner.gasLeft, err
+		return nil, burner.GasLeft(), err
 	}
 
 	if !isOwner {
-		return nil, burner.gasLeft, errors.New("unauthorized caller to access-controlled method")
+		return nil, burner.GasLeft(), errors.New("unauthorized caller to access-controlled method")
 	}
 
-	output, _, err := con.Call(input, precompileAddress, actingAsAddress, caller, value, readOnly, gasSupplied, evm)
+	output, _, err := con.Call(input, actingAsAddress, caller, value, readOnly, gasSupplied, evm)
 
 	if err != nil {
 		return output, gasSupplied, err // we don't deduct gas since we don't want to charge the owner
 	}
 
 	version := arbosState.ArbOSVersion(evm.StateDB)
-	if !readOnly || version < 11 {
+	if !readOnly || version < params.ArbosVersion_11 {
 		// log that the owner operation succeeded
 		if err := wrapper.emitSuccess(evm, *(*[4]byte)(input[:4]), caller, input); err != nil {
 			log.Error("failed to emit OwnerActs event", "err", err)
@@ -115,4 +134,72 @@ func (wrapper *OwnerPrecompile) Call(
 func (wrapper *OwnerPrecompile) Precompile() *Precompile {
 	con := wrapper.precompile
 	return con.Precompile()
+}
+
+func (wrapper *OwnerPrecompile) Name() string {
+	return wrapper.precompile.Name()
+}
+
+// FreeAccessPrecompile wraps ArbFilteredTransactionsManager to preserve free storage access for filterers.
+// Call forwards the call and decides whether storage access is free based on caller role.
+type FreeAccessPrecompile struct {
+	precompile ArbosPrecompile
+}
+
+func filtererOnly(address addr, impl ArbosPrecompile) (addr, ArbosPrecompile) {
+	return address, &FreeAccessPrecompile{precompile: impl}
+}
+
+func (wrapper *FreeAccessPrecompile) Address() common.Address {
+	return wrapper.precompile.Address()
+}
+
+// Call decides gas charging based on caller role, but always forwards the call.
+func (wrapper *FreeAccessPrecompile) Call(
+	input []byte,
+	actingAsAddress common.Address,
+	caller common.Address,
+	value *big.Int,
+	readOnly bool,
+	gasSupplied uint64,
+	evm *vm.EVM,
+) ([]byte, uint64, error) {
+	con := wrapper.precompile
+
+	burner := &Context{
+		gasSupplied: gasSupplied,
+		tracingInfo: util.NewTracingInfo(evm, caller, wrapper.precompile.Address(), util.TracingDuringEVM),
+	}
+	state, err := arbosState.OpenArbosState(evm.StateDB, burner)
+	if err != nil {
+		return nil, burner.GasLeft(), err
+	}
+
+	filterers := state.TransactionFilterers()
+	isFilterer, err := filterers.IsMember(caller)
+	if err != nil {
+		return nil, burner.GasLeft(), err
+	}
+
+	output, _, err := con.Call(
+		input,
+		actingAsAddress,
+		caller,
+		value,
+		readOnly,
+		gasSupplied,
+		evm,
+	)
+	if isFilterer {
+		return output, gasSupplied, err
+	}
+	return output, burner.GasLeft(), err
+}
+
+func (wrapper *FreeAccessPrecompile) Precompile() *Precompile {
+	return wrapper.precompile.Precompile()
+}
+
+func (wrapper *FreeAccessPrecompile) Name() string {
+	return wrapper.precompile.Name()
 }

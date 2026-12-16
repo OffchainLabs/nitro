@@ -1,19 +1,24 @@
+// Copyright 2024-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package staterecovery
 
 import (
+	"context"
 	"fmt"
 	"time"
 
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/ethereum/go-ethereum/trie"
-	"github.com/ethereum/go-ethereum/trie/triedb/hashdb"
+	"github.com/ethereum/go-ethereum/triedb"
+	"github.com/ethereum/go-ethereum/triedb/hashdb"
 )
 
-func RecreateMissingStates(chainDb ethdb.Database, bc *core.BlockChain, cacheConfig *core.CacheConfig, startBlock uint64) error {
+func RecreateMissingStates(ctx context.Context, executionDB ethdb.Database, bc *core.BlockChain, cacheConfig *core.BlockChainConfig, startBlock uint64) error {
 	start := time.Now()
 	currentHeader := bc.CurrentBlock()
 	if currentHeader == nil {
@@ -30,15 +35,21 @@ func RecreateMissingStates(chainDb ethdb.Database, bc *core.BlockChain, cacheCon
 	if previousBlock == nil {
 		return fmt.Errorf("start block parent is missing, parent block number: %d", current-1)
 	}
+
+	if cacheConfig.StateScheme == rawdb.PathScheme {
+		return fmt.Errorf("recreating missing states, which is supposed to only run in archive mode, is not supported with path scheme")
+	}
+
 	hashConfig := *hashdb.Defaults
-	hashConfig.CleanCacheSize = cacheConfig.TrieCleanLimit
-	trieConfig := &trie.Config{
+	hashConfig.CleanCacheSize = cacheConfig.TrieCleanLimit * 1024 * 1024
+	trieConfig := &triedb.Config{
 		Preimages: false,
 		HashDB:    &hashConfig,
 	}
-	database := state.NewDatabaseWithConfig(chainDb, trieConfig)
+
+	database := state.NewDatabase(triedb.NewDatabase(executionDB, trieConfig), nil)
 	defer database.TrieDB().Close()
-	previousState, err := state.New(previousBlock.Root(), database, nil)
+	previousState, err := state.New(previousBlock.Root(), database)
 	if err != nil {
 		return fmt.Errorf("state of start block parent is missing: %w", err)
 	}
@@ -53,16 +64,18 @@ func RecreateMissingStates(chainDb ethdb.Database, bc *core.BlockChain, cacheCon
 			break
 		}
 		if time.Since(logged) > 1*time.Minute {
+			// #nosec G115
 			log.Info("Recreating missing states", "block", current, "target", target, "remaining", int64(target)-int64(current), "elapsed", time.Since(start), "recreated", recreated)
 			logged = time.Now()
 		}
-		currentState, err := state.New(currentBlock.Root(), database, nil)
+		currentState, err := state.New(currentBlock.Root(), database)
 		if err != nil {
-			_, _, _, err := bc.Processor().Process(currentBlock, previousState, vm.Config{})
+			_, err := bc.Processor().Process(ctx, currentBlock, previousState, nil, nil, vm.Config{}, nil)
 			if err != nil {
 				return fmt.Errorf("processing block %d failed: %w", current, err)
 			}
-			root, err := previousState.Commit(current, bc.Config().IsEIP158(currentBlock.Number()))
+			rules := types.RulesForHeader(bc.Config(), currentBlock.Header())
+			root, err := previousState.Commit(rules, current)
 			if err != nil {
 				return fmt.Errorf("StateDB commit failed, number %d root %v: %w", current, currentBlock.Root(), err)
 			}
@@ -74,7 +87,7 @@ func RecreateMissingStates(chainDb ethdb.Database, bc *core.BlockChain, cacheCon
 			if err != nil {
 				return fmt.Errorf("TrieDB commit failed, number %d root %v: %w", current, root, err)
 			}
-			currentState, err = state.New(currentBlock.Root(), database, nil)
+			currentState, err = state.New(currentBlock.Root(), database)
 			if err != nil {
 				return fmt.Errorf("state reset after block %d failed: %w", current, err)
 			}

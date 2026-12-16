@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbos
 
@@ -9,17 +9,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/offchainlabs/nitro/arbos/arbosState"
-	"github.com/offchainlabs/nitro/arbos/burn"
-	"github.com/offchainlabs/nitro/arbos/retryables"
-	"github.com/offchainlabs/nitro/arbos/util"
-	"github.com/offchainlabs/nitro/util/colors"
-	"github.com/offchainlabs/nitro/util/testhelpers"
-
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
+
+	"github.com/offchainlabs/nitro/arbos/arbosState"
+	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/arbos/retryables"
+	"github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
+	"github.com/offchainlabs/nitro/util/colors"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func TestOpenNonexistentRetryable(t *testing.T) {
@@ -38,6 +39,7 @@ func TestRetryableLifecycle(t *testing.T) {
 	retryableState := state.RetryableState()
 
 	lifetime := uint64(retryables.RetryableLifetimeSeconds)
+	// #nosec G115
 	timestampAtCreation := uint64(rand.Int63n(1 << 16))
 	timeoutAtCreation := timestampAtCreation + lifetime
 	currentTime := timeoutAtCreation
@@ -50,19 +52,20 @@ func TestRetryableLifecycle(t *testing.T) {
 	}
 	proveReapingDoesNothing := func() {
 		stateCheck(t, statedb, false, "reaping had an effect", func() {
-			evm := vm.NewEVM(vm.BlockContext{}, vm.TxContext{}, statedb, &params.ChainConfig{}, vm.Config{})
+			evm := vm.NewEVM(vm.BlockContext{}, statedb, &params.ChainConfig{}, vm.Config{})
 			Require(t, retryableState.TryToReapOneRetryable(currentTime, evm, util.TracingDuringEVM))
 		})
 	}
 	checkQueueSize := func(expected int, message string) {
 		timeoutQueueSize, err := retryableState.TimeoutQueue.Size()
 		Require(t, err)
+		// #nosec G115
 		if timeoutQueueSize != uint64(expected) {
 			Fail(t, currentTime, message, timeoutQueueSize)
 		}
 	}
 
-	stateBeforeEverything := statedb.IntermediateRoot(true)
+	stateBeforeEverything := statedb.IntermediateRoot(params.Rules{IsEIP158: true})
 	setTime(timestampAtCreation)
 
 	ids := []common.Hash{}
@@ -106,7 +109,7 @@ func TestRetryableLifecycle(t *testing.T) {
 	for range ids {
 		// check that our reap pricing is reflective of the true cost
 		gasBefore := burner.Burned()
-		evm := vm.NewEVM(vm.BlockContext{}, vm.TxContext{}, statedb, &params.ChainConfig{}, vm.Config{})
+		evm := vm.NewEVM(vm.BlockContext{}, statedb, &params.ChainConfig{}, vm.Config{})
 		Require(t, retryableState.TryToReapOneRetryable(currentTime, evm, util.TracingDuringEVM))
 		gasBurnedToReap := burner.Burned() - gasBefore
 		if gasBurnedToReap != retryables.RetryableReapPrice {
@@ -128,7 +131,7 @@ func TestRetryableLifecycle(t *testing.T) {
 		}
 
 		gasBefore := burner.Burned()
-		evm := vm.NewEVM(vm.BlockContext{}, vm.TxContext{}, statedb, &params.ChainConfig{}, vm.Config{})
+		evm := vm.NewEVM(vm.BlockContext{}, statedb, &params.ChainConfig{}, vm.Config{})
 		Require(t, retryableState.TryToReapOneRetryable(currentTime, evm, util.TracingDuringEVM))
 		gasBurnedToReapAndDelete := burner.Burned() - gasBefore
 		if gasBurnedToReapAndDelete <= retryables.RetryableReapPrice {
@@ -148,7 +151,7 @@ func TestRetryableLifecycle(t *testing.T) {
 
 	cleared, err := retryableState.TimeoutQueue.Shift()
 	Require(t, err)
-	if !cleared || stateBeforeEverything != statedb.IntermediateRoot(true) {
+	if !cleared || stateBeforeEverything != statedb.IntermediateRoot(params.Rules{IsEIP158: true}) {
 		Fail(t, "reaping didn't reset the state", cleared)
 	}
 }
@@ -167,13 +170,14 @@ func TestRetryableCleanup(t *testing.T) {
 	callvalue := big.NewInt(0)
 	calldata := testhelpers.RandomizeSlice(make([]byte, rand.Intn(1<<12)))
 
+	// #nosec G115
 	timeout := uint64(rand.Int63n(1 << 16))
 	timestamp := 2 * timeout
 
 	stateCheck(t, statedb, false, "state has changed", func() {
 		_, err := retryableState.CreateRetryable(id, timeout, from, &to, callvalue, beneficiary, calldata)
 		Require(t, err)
-		evm := vm.NewEVM(vm.BlockContext{}, vm.TxContext{}, statedb, &params.ChainConfig{}, vm.Config{})
+		evm := vm.NewEVM(vm.BlockContext{}, statedb, &params.ChainConfig{}, vm.Config{})
 		Require(t, retryableState.TryToReapOneRetryable(timestamp, evm, util.TracingDuringEVM))
 		cleared, err := retryableState.TimeoutQueue.Shift()
 		Require(t, err)
@@ -214,11 +218,109 @@ func TestRetryableCreate(t *testing.T) {
 	}
 }
 
+// TestRetryableKeepaliveBeforeReap exercises the ArbosVersion_60 fix:
+// Keepalive extends a retryable's effective lifetime by incrementing
+// timeoutWindowsLeft, but the raw stored timeout is only advanced later by
+// TryToReapOneRetryable. Before v60, OpenRetryable gated existence on the
+// raw stored timeout alone, so a paying-for-extension retryable could
+// appear to vanish once the original timeout passed. This test confirms
+// the retryable stays reachable at v60+ in that window and goes away
+// only once the effective (extended) timeout is exceeded.
+func TestRetryableKeepaliveBeforeReap(t *testing.T) {
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_60
+	s, _ := arbosState.NewArbosMemoryBackedArbOSStateWithConfig(chainConfig)
+	retryableState := s.RetryableState()
+
+	lifetime := uint64(retryables.RetryableLifetimeSeconds)
+	timestampAtCreation := uint64(1_000_000)
+	originalTimeout := timestampAtCreation + lifetime
+
+	id := common.BigToHash(big.NewInt(42))
+	from := testhelpers.RandomAddress()
+	to := testhelpers.RandomAddress()
+	beneficiary := testhelpers.RandomAddress()
+	calldata := []byte{1, 2, 3, 4}
+
+	_, err := retryableState.CreateRetryable(id, originalTimeout, from, &to, common.Big0, beneficiary, calldata)
+	Require(t, err)
+
+	// Extend via Keepalive at mid-life. This increments timeoutWindowsLeft
+	// but does not advance the stored timeout.
+	midLife := timestampAtCreation + lifetime/2
+	window := midLife + lifetime
+	newTimeout, err := retryableState.Keepalive(id, midLife, window, lifetime)
+	Require(t, err)
+	if newTimeout != originalTimeout+lifetime {
+		Fail(t, "unexpected keepalive result", newTimeout, originalTimeout+lifetime)
+	}
+
+	// Advance past the original (raw) timeout. The reaper has NOT run yet,
+	// so the stored timeout is still originalTimeout. The retryable is
+	// logically alive — effective timeout is originalTimeout+lifetime.
+	now := originalTimeout + 1
+
+	r, err := retryableState.OpenRetryable(id, now)
+	Require(t, err)
+	if r == nil {
+		Fail(t, "OpenRetryable returned nil for a live retryable past its original stored timeout")
+	}
+	effTimeout, err := r.CalculateTimeout()
+	Require(t, err)
+	if effTimeout != originalTimeout+lifetime {
+		Fail(t, "unexpected effective timeout", effTimeout, originalTimeout+lifetime)
+	}
+
+	// Past the extended lifetime: the retryable must disappear.
+	beyond := originalTimeout + lifetime + 1
+	r2, err := retryableState.OpenRetryable(id, beyond)
+	Require(t, err)
+	if r2 != nil {
+		Fail(t, "OpenRetryable returned non-nil for a retryable past its extended lifetime")
+	}
+}
+
+// TestRetryableKeepaliveBeforeReapPreV60 confirms the gate: before
+// ArbosVersion_60, OpenRetryable keeps its legacy behavior and returns
+// nil once the raw stored timeout has elapsed, even if Keepalive has
+// already extended the effective lifetime.
+func TestRetryableKeepaliveBeforeReapPreV60(t *testing.T) {
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_51
+	s, _ := arbosState.NewArbosMemoryBackedArbOSStateWithConfig(chainConfig)
+	retryableState := s.RetryableState()
+
+	lifetime := uint64(retryables.RetryableLifetimeSeconds)
+	timestampAtCreation := uint64(1_000_000)
+	originalTimeout := timestampAtCreation + lifetime
+
+	id := common.BigToHash(big.NewInt(43))
+	from := testhelpers.RandomAddress()
+	to := testhelpers.RandomAddress()
+	beneficiary := testhelpers.RandomAddress()
+	calldata := []byte{1, 2, 3, 4}
+
+	_, err := retryableState.CreateRetryable(id, originalTimeout, from, &to, common.Big0, beneficiary, calldata)
+	Require(t, err)
+
+	midLife := timestampAtCreation + lifetime/2
+	window := midLife + lifetime
+	_, err = retryableState.Keepalive(id, midLife, window, lifetime)
+	Require(t, err)
+
+	now := originalTimeout + 1
+	r, err := retryableState.OpenRetryable(id, now)
+	Require(t, err)
+	if r != nil {
+		Fail(t, "pre-v60 OpenRetryable should return nil past the raw stored timeout")
+	}
+}
+
 func stateCheck(t *testing.T, statedb *state.StateDB, change bool, message string, scope func()) {
-	stateBefore := statedb.IntermediateRoot(true)
+	stateBefore := statedb.IntermediateRoot(params.Rules{IsEIP158: true})
 	dumpBefore := string(statedb.Dump(&state.DumpConfig{}))
 	scope()
-	if (stateBefore != statedb.IntermediateRoot(true)) != change {
+	if (stateBefore != statedb.IntermediateRoot(params.Rules{IsEIP158: true})) != change {
 		dumpAfter := string(statedb.Dump(&state.DumpConfig{}))
 		colors.PrintRed(dumpBefore)
 		colors.PrintRed(dumpAfter)

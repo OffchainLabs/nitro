@@ -1,5 +1,5 @@
-// Copyright 2023, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package resourcemanager
 
@@ -14,10 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/pflag"
+
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 	"github.com/ethereum/go-ethereum/node"
-	"github.com/spf13/pflag"
 )
 
 var (
@@ -36,6 +37,7 @@ var (
 // Must be run before the go-ethereum stack is set up (ethereum/go-ethereum/node.New).
 func Init(conf *Config) error {
 	if conf.MemFreeLimit == "" {
+		log.Info("No memory free limit configured (--node.resource-mgmt.mem-free-limit), RPC requests will not be throttled based on memory usage")
 		return nil
 	}
 
@@ -59,7 +61,7 @@ func Init(conf *Config) error {
 
 func ParseMemLimit(limitStr string) (int, error) {
 	var (
-		limit int = 1
+		limit = 1
 		s     string
 	)
 	if _, err := fmt.Sscanf(limitStr, "%d%s", &limit, &s); err != nil {
@@ -90,7 +92,7 @@ type Config struct {
 	MemFreeLimit string `koanf:"mem-free-limit" reload:"hot"`
 }
 
-// DefaultConfig has the defaul resourcemanager configuration,
+// DefaultConfig has the default resourcemanager configuration,
 // all limits are disabled.
 var DefaultConfig = Config{
 	MemFreeLimit: "",
@@ -98,7 +100,9 @@ var DefaultConfig = Config{
 
 // ConfigAddOptions adds the configuration options for resourcemanager.
 func ConfigAddOptions(prefix string, f *pflag.FlagSet) {
-	f.String(prefix+".mem-free-limit", DefaultConfig.MemFreeLimit, "RPC calls are throttled if free system memory excluding the page cache is below this amount, expressed in bytes or multiples of bytes with suffix B, K, M, G. The limit should be set such that sufficient free memory is left for the page cache in order for the system to be performant")
+	// mem-free-limit is specified in bytes or multiples of bytes with suffix B, K, M, G, T. The limit should be
+	// set such that sufficient free memory is left for the page cache in order for the system to be performant.
+	f.String(prefix+".mem-free-limit", DefaultConfig.MemFreeLimit, "Decline RPC calls if free memory excluding the page cache is below this amount")
 }
 
 // httpServer implements http.Handler and wraps calls to inner with a resource
@@ -161,11 +165,11 @@ func NewCgroupsMemoryLimitCheckerIfSupported(memLimitBytes int) (*cgroupsMemoryL
 // trivialLimitChecker checks no limits, so its limits are never exceeded.
 type trivialLimitChecker struct{}
 
-func (_ trivialLimitChecker) IsLimitExceeded() (bool, error) {
+func (trivialLimitChecker) IsLimitExceeded() (bool, error) {
 	return false, nil
 }
 
-func (_ trivialLimitChecker) String() string { return "trivial" }
+func (trivialLimitChecker) String() string { return "trivial" }
 
 type cgroupsMemoryFiles struct {
 	limitFile, usageFile, statsFile string
@@ -256,6 +260,7 @@ func readIntFromFile(fileName string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	defer file.Close()
 
 	var limit int
 	if _, err = fmt.Fscanf(file, "%d", &limit); err != nil {
@@ -269,6 +274,7 @@ func readFromMemStats(fileName string, re *regexp.Regexp) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	defer file.Close()
 
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {

@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbosState
 
@@ -10,13 +10,17 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
-	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/triedb"
+
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 func TestJsonMarshalUnmarshal(t *testing.T) {
@@ -59,18 +63,77 @@ func tryMarshalUnmarshal(input *statetransfer.ArbosInitializationInfo, t *testin
 	raw := rawdb.NewMemoryDatabase()
 
 	initReader := statetransfer.NewMemoryInitDataReader(&initData)
-	chainConfig := params.ArbitrumDevTestChainConfig()
-	stateroot, err := InitializeArbosInDatabase(raw, initReader, chainConfig, arbostypes.TestInitMessage, 0, 0)
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+
+	options := core.DefaultConfig().WithStateScheme(env.GetTestStateScheme())
+	stateroot, err := InitializeArbosInDatabase(raw, options, initReader, chainConfig, nil, arbostypes.TestInitMessage, 0, 0)
+	Require(t, err)
+	triedbConfig := options.TriedbConfig()
+	stateDB, err := state.New(stateroot, state.NewDatabase(triedb.NewDatabase(raw, triedbConfig), nil))
 	Require(t, err)
 
-	stateDb, err := state.New(stateroot, state.NewDatabase(raw), nil)
-	Require(t, err)
-
-	arbState, err := OpenArbosState(stateDb, &burn.SystemBurner{})
+	arbState, err := OpenArbosState(stateDB, &burn.SystemBurner{})
 	Require(t, err)
 	checkAddressTable(arbState, input.AddressTableContents, t)
 	checkRetryables(arbState, input.RetryableData, t)
-	checkAccounts(stateDb, arbState, input.Accounts, t)
+	checkAccounts(stateDB, arbState, input.Accounts, t)
+	checkFeatures(t, arbState)
+}
+
+func checkFeatures(t *testing.T, arbState *ArbosState) {
+	t.Helper()
+	features := arbState.Features()
+	bits := []struct {
+		name string
+		set  func(bool) error
+		get  func() (bool, error)
+	}{
+		{"IsIncreasedCalldataPriceEnabled", features.SetCalldataPriceIncrease, features.IsIncreasedCalldataPriceEnabled},
+		{"IsCalldataPriceIncrease7976And7981Enabled", features.SetCalldataPriceIncrease7976And7981, features.IsCalldataPriceIncrease7976And7981Enabled},
+	}
+	check := func(want bool) {
+		t.Helper()
+		for _, bit := range bits {
+			got, err := bit.get()
+			if err != nil {
+				t.Error(err)
+			}
+			if got != want {
+				t.Error(bit.name, "got:", got, " want:", want)
+			}
+		}
+	}
+	check(false)
+	for _, bit := range bits {
+		if err := bit.set(true); err != nil {
+			t.Error(err)
+		}
+		for _, other := range bits {
+			got, err := other.get()
+			if err != nil {
+				t.Error(err)
+			}
+			if want := other.name == bit.name; got != want {
+				t.Error(other.name, "got:", got, " want:", want, "after setting", bit.name)
+			}
+		}
+		if err := bit.set(false); err != nil {
+			t.Error(err)
+		}
+	}
+	check(false)
+	for _, bit := range bits {
+		if err := bit.set(true); err != nil {
+			t.Error(err)
+		}
+	}
+	check(true)
+	for _, bit := range bits {
+		if err := bit.set(false); err != nil {
+			t.Error(err)
+		}
+	}
+	check(false)
 }
 
 func pseudorandomRetryableInitForTesting(prand *testhelpers.PseudoRandomDataSource) statetransfer.InitializationDataForRetryable {
@@ -104,6 +167,7 @@ func pseudorandomAccountInitInfoForTesting(prand *testhelpers.PseudoRandomDataSo
 }
 
 func pseudorandomHashHashMapForTesting(prand *testhelpers.PseudoRandomDataSource, maxItems uint64) map[common.Hash]common.Hash {
+	// #nosec G115
 	size := int(prand.GetUint64() % maxItems)
 	ret := make(map[common.Hash]common.Hash)
 	for i := 0; i < size; i++ {
@@ -120,6 +184,7 @@ func checkAddressTable(arbState *ArbosState, addrTable []common.Address, t *test
 		Fail(t)
 	}
 	for i, addr := range addrTable {
+		// #nosec G115
 		res, exists, err := atab.LookupIndex(uint64(i))
 		Require(t, err)
 		if !exists {
@@ -139,7 +204,43 @@ func checkRetryables(arbState *ArbosState, expected []statetransfer.Initializati
 		if found == nil {
 			Fail(t)
 		}
-		// TODO: detailed comparison
+
+		// Detailed comparison
+		from, err := found.From()
+		Require(t, err)
+		if from != exp.From {
+			t.Fatalf("Retryable %v: from mismatch. Expected %v, got %v", exp.Id, exp.From, from)
+		}
+
+		to, err := found.To()
+		Require(t, err)
+		if (to == nil && exp.To != common.Address{}) || (to != nil && exp.To == common.Address{}) || (to != nil && exp.To != common.Address{} && *to != exp.To) {
+			t.Fatalf("Retryable %v: to mismatch. Expected %v, got %v", exp.Id, exp.To, to)
+		}
+
+		callvalue, err := found.Callvalue()
+		Require(t, err)
+		if callvalue.Cmp(exp.Callvalue) != 0 {
+			t.Fatalf("Retryable %v: callvalue mismatch. Expected %v, got %v", exp.Id, exp.Callvalue, callvalue)
+		}
+
+		beneficiary, err := found.Beneficiary()
+		Require(t, err)
+		if beneficiary != exp.Beneficiary {
+			t.Fatalf("Retryable %v: beneficiary mismatch. Expected %v, got %v", exp.Id, exp.Beneficiary, beneficiary)
+		}
+
+		calldata, err := found.Calldata()
+		Require(t, err)
+		if !bytes.Equal(calldata, exp.Calldata) {
+			t.Fatalf("Retryable %v: calldata mismatch. Expected %v, got %v", exp.Id, exp.Calldata, calldata)
+		}
+
+		timeout, err := found.CalculateTimeout()
+		Require(t, err)
+		if timeout != exp.Timeout {
+			t.Fatalf("Retryable %v: timeout mismatch. Expected %v, got %v", exp.Id, exp.Timeout, timeout)
+		}
 	}
 }
 
@@ -151,7 +252,7 @@ func checkAccounts(db *state.StateDB, arbState *ArbosState, accts []statetransfe
 		if db.GetNonce(addr) != acct.Nonce {
 			t.Fatal()
 		}
-		if db.GetBalance(addr).Cmp(acct.EthBalance) != 0 {
+		if db.GetBalance(addr).ToBig().Cmp(acct.EthBalance) != 0 {
 			t.Fatal()
 		}
 		if acct.ContractInfo != nil {

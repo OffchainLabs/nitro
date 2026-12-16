@@ -1,3 +1,5 @@
+// Copyright 2022-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package redislock
 
 import (
@@ -11,19 +13,21 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+	"github.com/spf13/pflag"
+
 	"github.com/ethereum/go-ethereum/log"
-	"github.com/go-redis/redis/v8"
+
 	"github.com/offchainlabs/nitro/util/stopwaiter"
-	flag "github.com/spf13/pflag"
 )
 
 type Simple struct {
 	stopwaiter.StopWaiter
 	client      redis.UniversalClient
 	config      SimpleCfgFetcher
-	lockedUntil int64
+	lockedUntil atomic.Int64
 	mutex       sync.Mutex
-	stopping    bool
+	stopping    atomic.Bool
 	readyToLock func() bool
 	myId        string
 }
@@ -39,13 +43,13 @@ type SimpleCfg struct {
 
 type SimpleCfgFetcher func() *SimpleCfg
 
-func AddConfigOptions(prefix string, f *flag.FlagSet) {
+func AddConfigOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".enable", DefaultCfg.Enable, "if false, always treat this as locked and don't write the lock to redis")
 	f.String(prefix+".my-id", "", "this node's id prefix when acquiring the lock (optional)")
 	f.Duration(prefix+".lockout-duration", DefaultCfg.LockoutDuration, "how long lock is held")
 	f.Duration(prefix+".refresh-duration", DefaultCfg.RefreshDuration, "how long between consecutive calls to redis")
 	f.String(prefix+".key", DefaultCfg.Key, "key for lock")
-	f.Bool(prefix+".background-lock", DefaultCfg.BackgroundLock, "should node always try grabing lock in background")
+	f.Bool(prefix+".background-lock", DefaultCfg.BackgroundLock, "should node always try grabbing lock in background")
 }
 
 func NewSimple(client redis.UniversalClient, config SimpleCfgFetcher, readyToLock func() bool) (*Simple, error) {
@@ -69,10 +73,18 @@ var DefaultCfg = SimpleCfg{
 	BackgroundLock:  false,
 }
 
+var TestCfg = SimpleCfg{
+	Enable:          true,
+	LockoutDuration: time.Second,
+	RefreshDuration: time.Second / 6,
+	Key:             "",
+	BackgroundLock:  false,
+}
+
 func (l *Simple) attemptLock(ctx context.Context) (bool, error) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
-	if l.stopping || l.client == nil {
+	if l.stopping.Load() || l.client == nil {
 		return false, nil
 	}
 	if !l.readyToLock() {
@@ -124,6 +136,49 @@ func (l *Simple) attemptLock(ctx context.Context) (bool, error) {
 	return gotLock, nil
 }
 
+func (l *Simple) AttemptLockAndPeriodicallyRefreshIt(ctx context.Context, release <-chan struct{}) bool {
+	gotLock, err := l.attemptLock(ctx)
+	if err != nil {
+		log.Error("attemptLock returned error", "err", err)
+		return false
+	}
+	if !gotLock {
+		return false
+	}
+
+	refreshLock := func() {
+		defer l.Release(ctx)
+		ticker := time.NewTicker(l.config().RefreshDuration)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-release:
+				return
+			case <-ctx.Done():
+				return
+			default:
+				select {
+				case <-release:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					gotLock, err := l.attemptLock(ctx)
+					if err != nil {
+						log.Error("attemptLock returned error during refresh", "err", err)
+					}
+					if !gotLock {
+						log.Error("unable to refresh lock since it is already taken by other")
+					}
+				}
+			}
+		}
+	}
+	go refreshLock()
+
+	return true
+}
+
 func (l *Simple) AttemptLock(ctx context.Context) bool {
 	if l.Locked() {
 		return true
@@ -151,7 +206,7 @@ func (l *Simple) CouldAcquireLock(ctx context.Context) (bool, error) {
 	if l.Locked() {
 		return true, nil
 	}
-	if l.stopping || !l.readyToLock() {
+	if l.stopping.Load() || !l.readyToLock() {
 		return false, nil
 	}
 	// l.client shouldn't be nil here because Locked would've returned true
@@ -201,6 +256,8 @@ func (l *Simple) Release(ctx context.Context) {
 
 	if err != nil {
 		log.Error("release returned error", "err", err)
+	} else {
+		atomicTimeWrite(&l.lockedUntil, time.Time{})
 	}
 }
 
@@ -218,9 +275,7 @@ func (l *Simple) Start(ctxin context.Context) {
 }
 
 func (l *Simple) StopAndWait() {
-	l.mutex.Lock()
-	l.stopping = true
-	l.mutex.Unlock()
+	l.stopping.Store(true)
 	l.Release(l.GetContext())
 	l.StopWaiter.StopAndWait()
 }
@@ -239,12 +294,12 @@ func execTestPipe(pipe redis.Pipeliner, ctx context.Context) error {
 }
 
 // notice: It is possible for two consecutive reads to get decreasing values. That shouldn't matter.
-func atomicTimeRead(addr *int64) time.Time {
-	asint64 := atomic.LoadInt64(addr)
+func atomicTimeRead(addr *atomic.Int64) time.Time {
+	asint64 := addr.Load()
 	return time.UnixMilli(asint64)
 }
 
-func atomicTimeWrite(addr *int64, t time.Time) {
+func atomicTimeWrite(addr *atomic.Int64, t time.Time) {
 	asint64 := t.UnixMilli()
-	atomic.StoreInt64(addr, asint64)
+	addr.Store(asint64)
 }

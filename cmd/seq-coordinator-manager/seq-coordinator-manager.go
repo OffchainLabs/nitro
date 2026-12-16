@@ -1,3 +1,5 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package main
 
 import (
@@ -7,11 +9,13 @@ import (
 	"strconv"
 
 	"github.com/enescakir/emoji"
-	"github.com/ethereum/go-ethereum/log"
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
+
+	"github.com/ethereum/go-ethereum/log"
+
 	"github.com/offchainlabs/nitro/cmd/seq-coordinator-manager/rediscoordinator"
 	"github.com/offchainlabs/nitro/util/redisutil"
-	"github.com/rivo/tview"
 )
 
 // Tview
@@ -47,7 +51,7 @@ func main() {
 		os.Exit(1)
 	}
 	redisURL := args[0]
-	redisutilCoordinator, err := redisutil.NewRedisCoordinator(redisURL)
+	redisutilCoordinator, err := redisutil.NewRedisCoordinator(redisURL, 1)
 	if err != nil {
 		panic(err)
 	}
@@ -164,7 +168,7 @@ func main() {
 	flex.SetDirection(tview.FlexRow).
 		AddItem(priorityHeading, 0, 1, false).
 		AddItem(tview.NewFlex().
-			// fixedSize is maxURLSize plus 20 characters to accomodate ellipsis, statuses and emojis
+			// fixedSize is maxURLSize plus 20 characters to accommodate ellipsis, statuses and emojis
 			AddItem(prioritySeqList, seqManager.maxURLSize+20, 0, true).
 			AddItem(priorityForm, 0, 3, true), 0, 12, true).
 		AddItem(nonPriorityHeading, 0, 1, false).
@@ -215,7 +219,7 @@ func main() {
 }
 
 // updatePriorityList updates the list by changing the position of seq present at `index` to target
-func (sm *manager) updatePriorityList(ctx context.Context, index int, target int) {
+func (sm *manager) updatePriorityList(_ctx context.Context, index int, target int) {
 	for i := index - 1; i >= target; i-- {
 		sm.priorityList[i], sm.priorityList[i+1] = sm.priorityList[i+1], sm.priorityList[i]
 	}
@@ -279,7 +283,7 @@ func (sm *manager) addSeqPriorityForm(ctx context.Context) *tview.Form {
 		pages.SwitchToPage("Menu")
 	})
 	addSeqForm.AddButton("Add", func() {
-		// check if url is valid, i.e it doesnt already exist in the priority list
+		// check if url is valid, i.e it doesn't already exist in the priority list
 		if _, ok := sm.prioritiesSet[URL]; !ok && URL != "" {
 			sm.prioritiesSet[URL] = true
 			sm.priorityList = append(sm.priorityList, URL)

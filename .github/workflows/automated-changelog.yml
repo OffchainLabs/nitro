@@ -1,0 +1,44 @@
+name: Changelog fragments for automated PRs
+
+on:
+  pull_request:
+    types: [opened]
+
+jobs:
+  add-changelog:
+    # Only run if the PR is opened by dependabot
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-4
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.CHANGELOG_PUSH_TOKEN }}
+
+      - name: Create Changelog File
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            
+            const dir = 'changelog';
+            
+            const prNumber = context.payload.pull_request.number;
+            const filename = path.join(dir, `dependabot-${prNumber}.md`);
+
+            const title = context.payload.pull_request.title;
+            const content = `### Ignored\n- ${title}\n`;
+
+            fs.writeFileSync(filename, content);
+            console.log(`Created ${filename} for PR: ${title}`);
+
+      - name: Commit and Push
+        uses: stefanzweifel/git-auto-commit-action@4a55954c782fc1ea30b9056cd3e7a2b40ca8887d  # v7.2.0
+        with:
+          commit_message: "Add a changelog entry for dependabot update"
+          file_pattern: 'changelog/dependabot-*.md'

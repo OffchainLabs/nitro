@@ -1,22 +1,20 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
 import (
 	"fmt"
 	"math/big"
-	"os"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/core/state"
-	"github.com/ethereum/go-ethereum/log"
-
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos/storage"
-	templates "github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
@@ -56,7 +54,6 @@ func TestEvents(t *testing.T) {
 	output, gasLeft, err := contract.Call(
 		data,
 		debugContractAddr,
-		debugContractAddr,
 		caller,
 		number,
 		false,
@@ -90,6 +87,7 @@ func TestEvents(t *testing.T) {
 		if log.Address != debugContractAddr {
 			Fail(t, "address mismatch:", log.Address, "vs", debugContractAddr)
 		}
+		// #nosec G115
 		if log.BlockNumber != uint64(blockNumber) {
 			Fail(t, "block number mismatch:", log.BlockNumber, "vs", blockNumber)
 		}
@@ -110,7 +108,7 @@ func TestEvents(t *testing.T) {
 		Fail(t, "indexing an address didn't work")
 	}
 
-	ArbDebugInfo, cerr := templates.NewArbDebug(common.Address{}, nil)
+	ArbDebugInfo, cerr := precompilesgen.NewArbDebug(common.Address{}, nil)
 	basic, berr := ArbDebugInfo.ParseBasic(*logs[0])
 	mixed, merr := ArbDebugInfo.ParseMixed(*logs[1])
 	if cerr != nil || berr != nil || merr != nil {
@@ -169,6 +167,7 @@ func TestEventCosts(t *testing.T) {
 		offsetBytes := 32
 		storeBytes := sizeBytes + offsetBytes + len(bytes)
 		storeBytes = storeBytes + 31 - (storeBytes+31)%32 // round up to a multiple of 32
+		// #nosec G115
 		storeCost := uint64(storeBytes) * params.LogDataGas
 
 		expected[i] = baseCost + addrCost + hashCost + storeCost
@@ -180,34 +179,49 @@ func TestEventCosts(t *testing.T) {
 }
 
 func TestPrecompilesPerArbosVersion(t *testing.T) {
-	// Set up a logger in case log.Crit is called by Precompiles()
-	glogger := log.NewGlogHandler(log.StreamHandler(os.Stderr, log.TerminalFormat(false)))
-	glogger.Verbosity(log.LvlWarn)
-	log.Root().SetHandler(glogger)
-
-	expectedNewMethodsPerArbosVersion := map[uint64]int{
-		0:  89,
-		5:  3,
-		10: 2,
-		11: 4,
-		20: 8,
+	// Each new precompile contract and each method on new or existing precompile
+	// contracts should be counted.
+	expectedNewEntriesPerArbosVersion := map[uint64]int{
+		0:                      99,
+		params.ArbosVersion_5:  3,
+		params.ArbosVersion_10: 2,
+		params.ArbosVersion_11: 4,
+		params.ArbosVersion_20: 8,
+		params.ArbosVersion_30: 39,
+		params.ArbosVersion_31: 1,
+		params.ArbosVersion_40: 3,
+		params.ArbosVersion_41: 10,
+		params.ArbosVersion_50: 9,
+		params.ArbosVersion_59: 2,
+		params.ArbosVersion_60: 22,
+		params.ArbosVersion_70: 11,
 	}
 
 	precompiles := Precompiles()
-	newMethodsPerArbosVersion := make(map[uint64]int)
+	newEntriesPerArbosVersion := make(map[uint64]int)
 	for _, precompile := range precompiles {
-		for _, method := range precompile.Precompile().methods {
-			newMethodsPerArbosVersion[method.arbosVersion]++
+		innerPrecompile := precompile.Precompile()
+		// This counts newly-added precompile contracts
+		newEntriesPerArbosVersion[innerPrecompile.arbosVersion]++
+		_, isDebug := precompile.(*DebugPrecompile)
+		if isDebug {
+			// Debug methods are disabled on production chains
+			continue
+		}
+		for _, method := range innerPrecompile.methods {
+			version := arbmath.MaxInt(method.arbosVersion, innerPrecompile.arbosVersion)
+			// This counts new methods on existing or new precompile contracts.
+			newEntriesPerArbosVersion[version]++
 		}
 	}
 
-	if len(expectedNewMethodsPerArbosVersion) != len(newMethodsPerArbosVersion) {
-		t.Errorf("expected %v ArbOS versions with new precompile methods but got %v", len(expectedNewMethodsPerArbosVersion), len(newMethodsPerArbosVersion))
+	if len(expectedNewEntriesPerArbosVersion) != len(newEntriesPerArbosVersion) {
+		t.Errorf("expected %v ArbOS versions with new precompile methods but got %v", len(expectedNewEntriesPerArbosVersion), len(newEntriesPerArbosVersion))
 	}
-	for version, count := range newMethodsPerArbosVersion {
+	for version, count := range newEntriesPerArbosVersion {
 		fmt.Printf("got %v version count %v\n", version, count)
-		if expectedNewMethodsPerArbosVersion[version] != count {
-			t.Errorf("expected %v new precompile methods for ArbOS version %v but got %v", expectedNewMethodsPerArbosVersion[version], version, count)
+		if expectedNewEntriesPerArbosVersion[version] != count {
+			t.Errorf("expected %v new precompile methods for ArbOS version %v but got %v", expectedNewEntriesPerArbosVersion[version], version, count)
 		}
 	}
 }

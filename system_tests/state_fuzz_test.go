@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbtest
 
@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -20,28 +19,37 @@ import (
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/triedb"
+
 	"github.com/offchainlabs/nitro/arbcompress"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbstate"
+	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/statetransfer"
+	"github.com/offchainlabs/nitro/util/testhelpers/env"
 )
 
 func BuildBlock(
 	statedb *state.StateDB,
 	lastBlockHeader *types.Header,
 	chainContext core.ChainContext,
-	chainConfig *params.ChainConfig,
 	inbox arbstate.InboxBackend,
 	seqBatch []byte,
+	runCtx *core.MessageRunContext,
 ) (*types.Block, error) {
 	var delayedMessagesRead uint64
 	if lastBlockHeader != nil {
 		delayedMessagesRead = lastBlockHeader.Nonce.Uint64()
 	}
-	inboxMultiplexer := arbstate.NewInboxMultiplexer(inbox, delayedMessagesRead, nil, arbstate.KeysetValidate)
+	inboxMultiplexer := arbstate.NewInboxMultiplexer(
+		inbox,
+		delayedMessagesRead,
+		nil,
+		daprovider.KeysetValidate,
+		getChainConfig(),
+	)
 
 	ctx := context.Background()
 	message, err := inboxMultiplexer.Pop(ctx)
@@ -55,8 +63,15 @@ func BuildBlock(
 	batchFetcher := func(uint64) ([]byte, error) {
 		return seqBatch, nil
 	}
-	block, _, err := arbos.ProduceBlock(
-		l1Message, delayedMessagesRead, lastBlockHeader, statedb, chainContext, chainConfig, batchFetcher, false,
+	err = l1Message.FillInBatchGasFields(batchFetcher)
+	if err != nil {
+		// skip malformed batch posting report
+		// nolint:nilerr
+		return nil, nil
+	}
+
+	block, _, _, err := arbos.ProduceBlock(
+		ctx, l1Message, delayedMessagesRead, lastBlockHeader, statedb, chainContext, false, runCtx,
 	)
 	return block, err
 }
@@ -109,7 +124,25 @@ func (b *inboxBackend) ReadDelayedInbox(seqNum uint64) (*arbostypes.L1IncomingMe
 }
 
 // A chain context with no information
-type noopChainContext struct{}
+type noopChainContext struct {
+	chainConfig *params.ChainConfig
+}
+
+func (c noopChainContext) CurrentHeader() *types.Header {
+	return nil
+}
+
+func (c noopChainContext) GetHeaderByNumber(number uint64) *types.Header {
+	return nil
+}
+
+func (c noopChainContext) GetHeaderByHash(hash common.Hash) *types.Header {
+	return nil
+}
+
+func (c noopChainContext) Config() *params.ChainConfig {
+	return c.chainConfig
+}
 
 func (c noopChainContext) Engine() consensus.Engine {
 	return nil
@@ -120,12 +153,12 @@ func (c noopChainContext) GetHeader(common.Hash, uint64) *types.Header {
 }
 
 func FuzzStateTransition(f *testing.F) {
-	f.Fuzz(func(t *testing.T, compressSeqMsg bool, seqMsg []byte, delayedMsg []byte) {
-		if len(seqMsg) > 0 && arbstate.IsL1AuthenticatedMessageHeaderByte(seqMsg[0]) {
+	f.Fuzz(func(t *testing.T, compressSeqMsg bool, seqMsg []byte, delayedMsg []byte, targetsSeed uint8, runCtxSeed uint8) {
+		if len(seqMsg) > 0 && daprovider.IsL1AuthenticatedMessageHeaderByte(seqMsg[0]) {
 			return
 		}
-		chainDb := rawdb.NewMemoryDatabase()
-		chainConfig := params.ArbitrumRollupGoerliTestnetChainConfig()
+		executionDB := rawdb.NewMemoryDatabase()
+		chainConfig := devTestChainConfig()
 		serializedChainConfig, err := json.Marshal(chainConfig)
 		if err != nil {
 			panic(err)
@@ -136,10 +169,13 @@ func FuzzStateTransition(f *testing.F) {
 			ChainConfig:           chainConfig,
 			SerializedChainConfig: serializedChainConfig,
 		}
+		options := core.DefaultConfig().WithStateScheme(env.GetTestStateScheme())
 		stateRoot, err := arbosState.InitializeArbosInDatabase(
-			chainDb,
+			executionDB,
+			options,
 			statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{}),
 			chainConfig,
+			nil,
 			initMessage,
 			0,
 			0,
@@ -147,24 +183,12 @@ func FuzzStateTransition(f *testing.F) {
 		if err != nil {
 			panic(err)
 		}
-		statedb, err := state.New(stateRoot, state.NewDatabase(chainDb), nil)
+		trieDBConfig := options.TriedbConfig()
+		statedb, err := state.New(stateRoot, state.NewDatabase(triedb.NewDatabase(executionDB, trieDBConfig), nil))
 		if err != nil {
 			panic(err)
 		}
-		genesis := &types.Header{
-			Number:     new(big.Int),
-			Nonce:      types.EncodeNonce(0),
-			Time:       0,
-			ParentHash: common.Hash{},
-			Extra:      []byte("Arbitrum"),
-			GasLimit:   l2pricing.GethBlockGasLimit,
-			GasUsed:    0,
-			BaseFee:    big.NewInt(l2pricing.InitialBaseFeeWei),
-			Difficulty: big.NewInt(1),
-			MixDigest:  common.Hash{},
-			Coinbase:   common.Address{},
-			Root:       stateRoot,
-		}
+		genesis := arbosState.MakeGenesisBlock(common.Hash{}, 0, 0, stateRoot, chainConfig)
 
 		// Append a header to the input (this part is authenticated by L1).
 		// The first 32 bytes encode timestamp and L1 block number bounds.
@@ -176,7 +200,7 @@ func FuzzStateTransition(f *testing.F) {
 		binary.BigEndian.PutUint64(seqBatch[24:32], ^uint64(0))
 		binary.BigEndian.PutUint64(seqBatch[32:40], uint64(len(delayedMessages)))
 		if compressSeqMsg {
-			seqBatch = append(seqBatch, arbstate.BrotliMessageHeaderByte)
+			seqBatch = append(seqBatch, daprovider.BrotliMessageHeaderByte)
 			seqMsgCompressed, err := arbcompress.CompressLevel(seqMsg, 0)
 			if err != nil {
 				panic(fmt.Sprintf("failed to compress sequencer message: %v", err))
@@ -191,11 +215,48 @@ func FuzzStateTransition(f *testing.F) {
 			positionWithinMessage: 0,
 			delayedMessages:       delayedMessages,
 		}
-		_, err = BuildBlock(statedb, genesis, noopChainContext{}, params.ArbitrumOneChainConfig(), inbox, seqBatch)
+
+		localTarget := rawdb.LocalTarget()
+		targets := []rawdb.WasmTarget{localTarget}
+		if targetsSeed&1 != 0 {
+			targets = append(targets, rawdb.TargetWavm)
+		}
+		if targetsSeed&2 != 0 && localTarget != rawdb.TargetArm64 {
+			targets = append(targets, rawdb.TargetArm64)
+		}
+		if targetsSeed&4 != 0 && localTarget != rawdb.TargetAmd64 {
+			targets = append(targets, rawdb.TargetAmd64)
+		}
+		if targetsSeed&8 != 0 && localTarget != rawdb.TargetHost {
+			targets = append(targets, rawdb.TargetHost)
+		}
+
+		runCtxNumber := runCtxSeed % 6
+		var runCtx *core.MessageRunContext
+		switch runCtxNumber {
+		case 0:
+			runCtx = core.NewMessageCommitContext(targets)
+		case 1:
+			runCtx = core.NewMessageReplayContext()
+		case 2:
+			runCtx = core.NewMessageRecordingContext(targets)
+		case 3:
+			runCtx = core.NewMessagePrefetchContext()
+		case 4:
+			runCtx = core.NewMessageEthcallContext()
+		case 5:
+			runCtx = core.NewMessageGasEstimationContext()
+		}
+
+		_, err = BuildBlock(statedb, genesis.Header(), noopChainContext{chainConfig: getChainConfig()}, inbox, seqBatch, runCtx)
 		if err != nil {
 			// With the fixed header it shouldn't be possible to read a delayed message,
 			// and no other type of error should be possible.
 			panic(err)
 		}
 	})
+}
+
+func getChainConfig() *params.ChainConfig {
+	return devTestChainConfig()
 }

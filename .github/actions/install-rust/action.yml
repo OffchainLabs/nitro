@@ -1,0 +1,35 @@
+---
+name: 'Install Rust'
+description: 'Installs the Rust toolchain that rust-toolchain.toml pins.'
+
+outputs:
+  version:
+    description: 'The installed Rust version'
+    value: ${{ steps.get-version.outputs.version }}
+
+runs:
+  using: composite
+
+  steps:
+    - name: Read the Rust channel
+      id: toolchain
+      shell: bash
+      run: |
+        channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$GITHUB_WORKSPACE/rust-toolchain.toml")
+        if [[ -z "$channel" ]]; then
+          echo "::error file=rust-toolchain.toml::Cannot read the channel"
+          exit 1
+        fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+    # rustup adds rust-toolchain.toml's targets and components the first time rustc runs here.
+    - name: Install Rust
+      id: install-rust
+      uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9  # v1
+      with:
+        toolchain: ${{ steps.toolchain.outputs.channel }}
+
+    - name: Get Rust version
+      id: get-version
+      shell: bash
+      run: echo "version=$(rustc --version | cut -d' ' -f2)" >> $GITHUB_OUTPUT

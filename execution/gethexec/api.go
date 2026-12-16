@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package gethexec
 
@@ -15,24 +15,97 @@ import (
 
 	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
+
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/retryables"
+	"github.com/offchainlabs/nitro/execution"
+	"github.com/offchainlabs/nitro/timeboost"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
 type ArbAPI struct {
+	txPublisher              TransactionPublisher
+	bulkBlockMetadataFetcher *BulkBlockMetadataFetcher
+	execEngine               *ExecutionEngine
+}
+
+func NewArbAPI(publisher TransactionPublisher, bulkBlockMetadataFetcher *BulkBlockMetadataFetcher, execEngine *ExecutionEngine) *ArbAPI {
+	return &ArbAPI{
+		txPublisher:              publisher,
+		bulkBlockMetadataFetcher: bulkBlockMetadataFetcher,
+		execEngine:               execEngine,
+	}
+}
+
+type NumberAndBlockMetadata struct {
+	BlockNumber uint64        `json:"blockNumber"`
+	RawMetadata hexutil.Bytes `json:"rawMetadata"`
+}
+
+func (a *ArbAPI) MaintenanceStatus(ctx context.Context) execution.MaintenanceStatus {
+	return *a.execEngine.MaintenanceStatus()
+}
+
+// CheckPublisherHealth returns an error if the transaction publisher of the node, such as
+// its sequencer or its transaction forwarder, is not healthy.
+func (a *ArbAPI) CheckPublisherHealth(ctx context.Context) error {
+	return a.txPublisher.CheckHealth(ctx)
+}
+
+// GetRawBlockMetadata returns the block number and the raw block metadata of each block
+// in the range from fromBlock to toBlock that has metadata. It returns an error if the
+// node does not serve block metadata, if fromBlock is greater than toBlock, or if the
+// range exceeds the configured block limit.
+func (a *ArbAPI) GetRawBlockMetadata(ctx context.Context, fromBlock, toBlock rpc.BlockNumber) ([]NumberAndBlockMetadata, error) {
+	if a.bulkBlockMetadataFetcher == nil {
+		return nil, errors.New("arb_getRawBlockMetadata is not available")
+	}
+	return a.bulkBlockMetadataFetcher.Fetch(ctx, fromBlock, toBlock)
+}
+
+type ArbTimeboostAuctioneerAPI struct {
 	txPublisher TransactionPublisher
 }
 
-func NewArbAPI(publisher TransactionPublisher) *ArbAPI {
-	return &ArbAPI{publisher}
+func NewArbTimeboostAuctioneerAPI(publisher TransactionPublisher) *ArbTimeboostAuctioneerAPI {
+	return &ArbTimeboostAuctioneerAPI{publisher}
 }
 
-func (a *ArbAPI) CheckPublisherHealth(ctx context.Context) error {
-	return a.txPublisher.CheckHealth(ctx)
+func (a *ArbTimeboostAuctioneerAPI) SubmitAuctionResolutionTransaction(ctx context.Context, tx *types.Transaction) error {
+	return a.txPublisher.PublishAuctionResolutionTransaction(ctx, tx)
+}
+
+type ArbTimeboostAPI struct {
+	txPublisher TransactionPublisher
+}
+
+func NewArbTimeboostAPI(publisher TransactionPublisher) *ArbTimeboostAPI {
+	return &ArbTimeboostAPI{publisher}
+}
+
+// SendExpressLaneTransaction submits a signed transaction to the sequencer through the
+// express lane for the given auction round. It returns an error if the submission is
+// missing, malformed or rejected by the sequencer.
+func (a *ArbTimeboostAPI) SendExpressLaneTransaction(ctx context.Context, msg *timeboost.JsonExpressLaneSubmission) error {
+	if msg == nil {
+		return errors.New("missing required parameter")
+	}
+	goMsg, err := timeboost.JsonSubmissionToGo(msg)
+	if err != nil {
+		return err
+	}
+	if err := a.txPublisher.PublishExpressLaneTransaction(ctx, goMsg); err != nil {
+		return err
+	}
+	sender, _ := types.Sender(types.LatestSignerForChainID(goMsg.ChainId), goMsg.Transaction)
+	log.Info("Submitted express lane transaction", "hash", goMsg.Transaction.Hash().Hex(), "from", sender, "nonce", goMsg.Transaction.Nonce(), "round", goMsg.Round, "sequenceNumber", goMsg.SequenceNumber)
+	return nil
 }
 
 type ArbDebugAPI struct {
@@ -56,6 +129,7 @@ type PricingModelHistory struct {
 	MinBaseFee       *big.Int   `json:"minBaseFee"`
 	SpeedLimit       uint64     `json:"speedLimit"`
 	PerBlockGasLimit uint64     `json:"perBlockGasLimit"`
+	PerTxGasLimit    uint64     `json:"perTxGasLimit"`
 	PricingInertia   uint64     `json:"pricingInertia"`
 	BacklogTolerance uint64     `json:"backlogTolerance"`
 
@@ -78,6 +152,7 @@ func (api *ArbDebugAPI) evenlySpaceBlocks(start, end rpc.BlockNumber) (uint64, u
 	end, _ = api.blockchain.ClipToPostNitroGenesis(end)
 
 	blocks := end.Int64() - start.Int64() + 1
+	// #nosec G115
 	bound := int64(api.blockRangeBound)
 	step := int64(1)
 	if blocks > bound {
@@ -88,10 +163,16 @@ func (api *ArbDebugAPI) evenlySpaceBlocks(start, end rpc.BlockNumber) (uint64, u
 		return 0, 0, 0, 0, fmt.Errorf("invalid block range: %v to %v", start.Int64(), end.Int64())
 	}
 
+	// #nosec G115
 	first := uint64(end.Int64() - step*(blocks-1)) // minus 1 to include the fact that we start from the last
+	// #nosec G115
 	return first, uint64(step), uint64(end), uint64(blocks), nil
 }
 
+// PricingModel returns the parent chain and child chain pricing state at evenly spaced
+// blocks between start and end, with at most the configured block range bound of samples.
+// Per-block values are arrays, one entry per sample; the pricing parameters are read at the
+// last sample.
 func (api *ArbDebugAPI) PricingModel(ctx context.Context, start, end rpc.BlockNumber) (PricingModelHistory, error) {
 
 	first, step, last, blocks, err := api.evenlySpaceBlocks(start, end)
@@ -147,6 +228,7 @@ func (api *ArbDebugAPI) PricingModel(ctx context.Context, start, end rpc.BlockNu
 		if i == uint64(blocks)-1 {
 			speedLimit, _ := l2Pricing.SpeedLimitPerSecond()
 			perBlockGasLimit, _ := l2Pricing.PerBlockGasLimit()
+			perTxGasLimit, _ := l2Pricing.PerTxGasLimit()
 			minBaseFee, _ := l2Pricing.MinBaseFeeWei()
 			pricingInertia, _ := l2Pricing.PricingInertia()
 			backlogTolerance, _ := l2Pricing.BacklogTolerance()
@@ -164,6 +246,7 @@ func (api *ArbDebugAPI) PricingModel(ctx context.Context, start, end rpc.BlockNu
 			history.MinBaseFee = minBaseFee
 			history.SpeedLimit = speedLimit
 			history.PerBlockGasLimit = perBlockGasLimit
+			history.PerTxGasLimit = perTxGasLimit
 			history.PricingInertia = pricingInertia
 			history.BacklogTolerance = backlogTolerance
 			history.L1PricingInertia = l1PricingInertia
@@ -184,6 +267,8 @@ type TimeoutQueueHistory struct {
 	Count []uint64 `json:"count"`
 }
 
+// TimeoutQueueHistory returns the size of the retryable timeout queue at evenly spaced
+// blocks between start and end, with at most the configured block range bound of samples.
 func (api *ArbDebugAPI) TimeoutQueueHistory(ctx context.Context, start, end rpc.BlockNumber) (TimeoutQueueHistory, error) {
 	first, step, last, blocks, err := api.evenlySpaceBlocks(start, end)
 	if err != nil {
@@ -217,16 +302,21 @@ type TimeoutQueue struct {
 	Timeouts    []uint64      `json:"timeouts"`
 }
 
+// TimeoutQueue returns the retryable tickets in the timeout queue at the given block, with
+// the timeout of each queue entry in Unix seconds, or 0 if the retryable no longer exists.
+// It returns at most one entry more than the configured timeout queue bound.
 func (api *ArbDebugAPI) TimeoutQueue(ctx context.Context, blockNum rpc.BlockNumber) (TimeoutQueue, error) {
 
 	blockNum, _ = api.blockchain.ClipToPostNitroGenesis(blockNum)
 
 	queue := TimeoutQueue{
+		// #nosec G115
 		BlockNumber: uint64(blockNum),
 		Tickets:     []common.Hash{},
 		Timeouts:    []uint64{},
 	}
 
+	// #nosec G115
 	state, _, err := stateAndHeader(api.blockchain, uint64(blockNum))
 	if err != nil {
 		return queue, err
@@ -268,7 +358,7 @@ func stateAndHeader(blockchain *core.BlockChain, block uint64) (*arbosState.Arbo
 	if !blockchain.Config().IsArbitrumNitro(header.Number) {
 		return nil, nil, types.ErrUseFallback
 	}
-	statedb, err := blockchain.StateAt(header.Root)
+	statedb, err := blockchain.StateAt(header.Root, header.Number, header.Time)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -279,14 +369,16 @@ func stateAndHeader(blockchain *core.BlockChain, block uint64) (*arbosState.Arbo
 type ArbTraceForwarderAPI struct {
 	fallbackClientUrl     string
 	fallbackClientTimeout time.Duration
+	blockchainConfig      *params.ChainConfig
 
 	initialized    atomic.Bool
 	mutex          sync.Mutex
 	fallbackClient types.FallbackClient
 }
 
-func NewArbTraceForwarderAPI(fallbackClientUrl string, fallbackClientTimeout time.Duration) *ArbTraceForwarderAPI {
+func NewArbTraceForwarderAPI(blockchainConfig *params.ChainConfig, fallbackClientUrl string, fallbackClientTimeout time.Duration) *ArbTraceForwarderAPI {
 	return &ArbTraceForwarderAPI{
+		blockchainConfig:      blockchainConfig,
 		fallbackClientUrl:     fallbackClientUrl,
 		fallbackClientTimeout: fallbackClientTimeout,
 	}
@@ -301,7 +393,7 @@ func (api *ArbTraceForwarderAPI) getFallbackClient() (types.FallbackClient, erro
 	if api.initialized.Load() {
 		return api.fallbackClient, nil
 	}
-	fallbackClient, err := arbitrum.CreateFallbackClient(api.fallbackClientUrl, api.fallbackClientTimeout)
+	fallbackClient, err := arbitrum.CreateFallbackClient(api.fallbackClientUrl, api.fallbackClientTimeout, false)
 	if err != nil {
 		return nil, err
 	}
@@ -326,16 +418,45 @@ func (api *ArbTraceForwarderAPI) forward(ctx context.Context, method string, arg
 	return resp, nil
 }
 
-func (api *ArbTraceForwarderAPI) Call(ctx context.Context, callArgs json.RawMessage, traceTypes json.RawMessage, blockNum json.RawMessage) (*json.RawMessage, error) {
-	return api.forward(ctx, "arbtrace_call", callArgs, traceTypes, blockNum)
+func (api *ArbTraceForwarderAPI) blockSupportedByClassicNode(blockNumOrHash json.RawMessage) error {
+	var bnh rpc.BlockNumberOrHash
+	err := bnh.UnmarshalJSON(blockNumOrHash)
+	if err != nil {
+		return err
+	}
+	blockNum, isNum := bnh.Number()
+	if !isNum {
+		return nil
+	}
+	// #nosec G115
+	if blockNum < 0 || blockNum > rpc.BlockNumber(api.blockchainConfig.ArbitrumChainParams.GenesisBlockNum) {
+		return fmt.Errorf("block number %v is not supported by classic node", blockNum)
+	}
+	return nil
 }
 
-func (api *ArbTraceForwarderAPI) CallMany(ctx context.Context, calls json.RawMessage, blockNum json.RawMessage) (*json.RawMessage, error) {
-	return api.forward(ctx, "arbtrace_callMany", calls, blockNum)
+func (api *ArbTraceForwarderAPI) Call(ctx context.Context, callArgs json.RawMessage, traceTypes json.RawMessage, blockNumOrHash json.RawMessage) (*json.RawMessage, error) {
+	err := api.blockSupportedByClassicNode(blockNumOrHash)
+	if err != nil {
+		return nil, err
+	}
+	return api.forward(ctx, "arbtrace_call", callArgs, traceTypes, blockNumOrHash)
 }
 
-func (api *ArbTraceForwarderAPI) ReplayBlockTransactions(ctx context.Context, blockNum json.RawMessage, traceTypes json.RawMessage) (*json.RawMessage, error) {
-	return api.forward(ctx, "arbtrace_replayBlockTransactions", blockNum, traceTypes)
+func (api *ArbTraceForwarderAPI) CallMany(ctx context.Context, calls json.RawMessage, blockNumOrHash json.RawMessage) (*json.RawMessage, error) {
+	err := api.blockSupportedByClassicNode(blockNumOrHash)
+	if err != nil {
+		return nil, err
+	}
+	return api.forward(ctx, "arbtrace_callMany", calls, blockNumOrHash)
+}
+
+func (api *ArbTraceForwarderAPI) ReplayBlockTransactions(ctx context.Context, blockNumOrHash json.RawMessage, traceTypes json.RawMessage) (*json.RawMessage, error) {
+	err := api.blockSupportedByClassicNode(blockNumOrHash)
+	if err != nil {
+		return nil, err
+	}
+	return api.forward(ctx, "arbtrace_replayBlockTransactions", blockNumOrHash, traceTypes)
 }
 
 func (api *ArbTraceForwarderAPI) ReplayTransaction(ctx context.Context, txHash json.RawMessage, traceTypes json.RawMessage) (*json.RawMessage, error) {
@@ -350,8 +471,12 @@ func (api *ArbTraceForwarderAPI) Get(ctx context.Context, txHash json.RawMessage
 	return api.forward(ctx, "arbtrace_get", txHash, path)
 }
 
-func (api *ArbTraceForwarderAPI) Block(ctx context.Context, blockNum json.RawMessage) (*json.RawMessage, error) {
-	return api.forward(ctx, "arbtrace_block", blockNum)
+func (api *ArbTraceForwarderAPI) Block(ctx context.Context, blockNumOrHash json.RawMessage) (*json.RawMessage, error) {
+	err := api.blockSupportedByClassicNode(blockNumOrHash)
+	if err != nil {
+		return nil, err
+	}
+	return api.forward(ctx, "arbtrace_block", blockNumOrHash)
 }
 
 func (api *ArbTraceForwarderAPI) Filter(ctx context.Context, filter json.RawMessage) (*json.RawMessage, error) {

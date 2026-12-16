@@ -1,23 +1,39 @@
+// Copyright 2022-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package arbnode
 
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/spf13/pflag"
+
 	"github.com/ethereum/go-ethereum/log"
+
+	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
-	flag "github.com/spf13/pflag"
 )
+
+type MessageSyncProgressFetcher interface {
+	GetFinalizedMsgCount(ctx context.Context) (arbutil.MessageIndex, error)
+	GetMsgCount() (arbutil.MessageIndex, error)
+	GetSyncProgress(ctx context.Context) (mel.MessageSyncProgress, error)
+	GetL1Reader() *headerreader.HeaderReader
+}
 
 type SyncMonitor struct {
 	stopwaiter.StopWaiter
-	config      func() *SyncMonitorConfig
-	inboxReader *InboxReader
-	txStreamer  *TransactionStreamer
-	coordinator *SeqCoordinator
-	initialized bool
+	config              func() *SyncMonitorConfig
+	txStreamer          *TransactionStreamer
+	coordinator         *SeqCoordinator
+	feedInputEnabled    bool
+	initialized         bool
+	feedStartedAt       atomic.Pointer[time.Time]
+	syncProgressFetcher MessageSyncProgressFetcher
 
 	syncTargetLock sync.Mutex
 	nextSyncTarget arbutil.MessageIndex
@@ -31,45 +47,88 @@ func NewSyncMonitor(config func() *SyncMonitorConfig) *SyncMonitor {
 }
 
 type SyncMonitorConfig struct {
-	MsgLag time.Duration `koanf:"msg-lag"`
+	MsgLag          time.Duration `koanf:"msg-lag"`
+	FeedWaitTimeout time.Duration `koanf:"feed-wait-timeout"`
 }
 
 var DefaultSyncMonitorConfig = SyncMonitorConfig{
-	MsgLag: time.Second,
+	MsgLag:          time.Second,
+	FeedWaitTimeout: 5 * time.Minute,
 }
 
 var TestSyncMonitorConfig = SyncMonitorConfig{
 	MsgLag: time.Millisecond * 10,
 }
 
-func SyncMonitorConfigAddOptions(prefix string, f *flag.FlagSet) {
+func SyncMonitorConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Duration(prefix+".msg-lag", DefaultSyncMonitorConfig.MsgLag, "allowed msg lag while still considered in sync")
+	f.Duration(prefix+".feed-wait-timeout", DefaultSyncMonitorConfig.FeedWaitTimeout, "on a node with a feed input and no sequencer coordinator, how long after the feed client starts to report not synced while waiting for the first feed message, since until then the sync target only reflects the local database and L1 (0 disables the wait)")
 }
 
-func (s *SyncMonitor) Initialize(inboxReader *InboxReader, txStreamer *TransactionStreamer, coordinator *SeqCoordinator) {
-	s.inboxReader = inboxReader
+func (s *SyncMonitor) Initialize(syncProgressFetcher MessageSyncProgressFetcher, txStreamer *TransactionStreamer, coordinator *SeqCoordinator, feedInputEnabled bool) {
+	s.syncProgressFetcher = syncProgressFetcher
 	s.txStreamer = txStreamer
 	s.coordinator = coordinator
+	s.feedInputEnabled = feedInputEnabled
 	s.initialized = true
+}
+
+// MarkFeedStarted starts the feed wait timeout. The node calls it once the feed
+// client starts, which only happens after the inbox reader catches up with L1.
+func (s *SyncMonitor) MarkFeedStarted() {
+	now := time.Now()
+	s.feedStartedAt.Store(&now)
+}
+
+// waitingForFeed reports whether the node relies on the feed for messages
+// newer than L1 but has not received any yet. A coordinator reads the remote
+// message count from redis on every sync target update, so it never waits.
+// The timeout runs from when the feed client started, so a slow L1 catch-up
+// doesn't use it up before the feed has had a chance to connect.
+func (s *SyncMonitor) waitingForFeed() bool {
+	if !s.feedInputEnabled || s.coordinator != nil || s.txStreamer.ReceivedFeedMessage() {
+		return false
+	}
+	timeout := s.config().FeedWaitTimeout
+	if timeout <= 0 {
+		return false
+	}
+	startedAt := s.feedStartedAt.Load()
+	return startedAt == nil || time.Since(*startedAt) < timeout
 }
 
 func (s *SyncMonitor) updateSyncTarget(ctx context.Context) time.Duration {
 	nextSyncTarget, err := s.maxMessageCount()
-	if err != nil {
-		log.Warn("failed readin max msg count", "err", err)
-		return s.config().MsgLag
-	}
 	s.syncTargetLock.Lock()
 	defer s.syncTargetLock.Unlock()
-	s.syncTarget = s.nextSyncTarget
-	s.nextSyncTarget = nextSyncTarget
+	if err == nil {
+		s.syncTarget = s.nextSyncTarget
+		s.nextSyncTarget = nextSyncTarget
+	} else {
+		log.Warn("failed reading max msg count", "err", err)
+		s.nextSyncTarget = 0
+		s.syncTarget = 0
+	}
 	return s.config().MsgLag
 }
 
+// note: if this returns 0 - node is not synced (init message is 1)
 func (s *SyncMonitor) SyncTargetMessageCount() arbutil.MessageIndex {
 	s.syncTargetLock.Lock()
 	defer s.syncTargetLock.Unlock()
 	return s.syncTarget
+}
+
+func (s *SyncMonitor) GetFinalizedMsgCount(ctx context.Context) (arbutil.MessageIndex, error) {
+	if s.syncProgressFetcher == nil {
+		log.Warn("GetFinalizedMsgCount called but syncProgressFetcher is nil")
+		return 0, nil
+	}
+	return s.syncProgressFetcher.GetFinalizedMsgCount(ctx)
+}
+
+func (s *SyncMonitor) GetMaxMessageCount() (arbutil.MessageIndex, error) {
+	return s.maxMessageCount()
 }
 
 func (s *SyncMonitor) maxMessageCount() (arbutil.MessageIndex, error) {
@@ -83,18 +142,12 @@ func (s *SyncMonitor) maxMessageCount() (arbutil.MessageIndex, error) {
 		msgCount = pending
 	}
 
-	if s.inboxReader != nil {
-		batchProcessed := s.inboxReader.GetLastReadBatchCount()
-
-		if batchProcessed > 0 {
-			batchMsgCount, err := s.inboxReader.Tracker().GetBatchMessageCount(batchProcessed - 1)
-			if err != nil {
-				return msgCount, err
-			}
-			if batchMsgCount > msgCount {
-				msgCount = batchMsgCount
-			}
+	if s.syncProgressFetcher != nil {
+		fetched, err := s.syncProgressFetcher.GetMsgCount()
+		if err != nil {
+			return msgCount, err
 		}
+		msgCount = max(msgCount, fetched)
 	}
 
 	if s.coordinator != nil {
@@ -113,13 +166,25 @@ func (s *SyncMonitor) maxMessageCount() (arbutil.MessageIndex, error) {
 func (s *SyncMonitor) FullSyncProgressMap() map[string]interface{} {
 	res := make(map[string]interface{})
 
+	if !s.Started() {
+		res["err"] = "notStarted"
+		return res
+	}
+
 	if !s.initialized {
 		res["err"] = "uninitialized"
 		return res
 	}
 
 	syncTarget := s.SyncTargetMessageCount()
-	res["syncTargetMsgCount"] = syncTarget
+	res["consensusSyncTargetMsgCount"] = syncTarget
+
+	maxMsgCount, err := s.maxMessageCount()
+	if err != nil {
+		res["maxMessageCountError"] = err.Error()
+		return res
+	}
+	res["maxMessageCount"] = maxMsgCount
 
 	msgCount, err := s.txStreamer.GetMessageCount()
 	if err != nil {
@@ -129,22 +194,24 @@ func (s *SyncMonitor) FullSyncProgressMap() map[string]interface{} {
 	res["msgCount"] = msgCount
 
 	res["feedPendingMessageCount"] = s.txStreamer.FeedPendingMessageCount()
+	if s.waitingForFeed() {
+		res["waitingForFirstFeedMessage"] = true
+	}
 
-	if s.inboxReader != nil {
-		batchSeen := s.inboxReader.GetLastSeenBatchCount()
-		res["batchSeen"] = batchSeen
-
-		batchProcessed := s.inboxReader.GetLastReadBatchCount()
-		res["batchProcessed"] = batchProcessed
-
-		processedBatchMsgs, err := s.inboxReader.Tracker().GetBatchMessageCount(batchProcessed - 1)
+	if s.syncProgressFetcher != nil {
+		progress, err := s.syncProgressFetcher.GetSyncProgress(s.GetContext())
 		if err != nil {
+			log.Error("Error getting sync progress", "err", err)
 			res["batchMetadataError"] = err.Error()
 		} else {
-			res["messageOfProcessedBatch"] = processedBatchMsgs
+			res["batchSeen"] = progress.BatchSeen
+			res["batchProcessed"] = progress.BatchProcessed
+			if progress.BatchProcessed > 0 {
+				res["messageOfProcessedBatch"] = progress.MsgCount
+			}
 		}
 
-		l1reader := s.inboxReader.l1Reader
+		l1reader := s.syncProgressFetcher.GetL1Reader()
 		if l1reader != nil {
 			header, err := l1reader.LastHeaderWithError()
 			if err != nil {
@@ -183,13 +250,19 @@ func (s *SyncMonitor) Start(ctx_in context.Context) {
 }
 
 func (s *SyncMonitor) Synced() bool {
-	if !s.initialized {
-		return false
-	}
 	if !s.Started() {
 		return false
 	}
+	if !s.initialized {
+		return false
+	}
+	if s.waitingForFeed() {
+		return false
+	}
 	syncTarget := s.SyncTargetMessageCount()
+	if syncTarget == 0 {
+		return false
+	}
 
 	msgCount, err := s.txStreamer.GetMessageCount()
 	if err != nil {
@@ -199,15 +272,16 @@ func (s *SyncMonitor) Synced() bool {
 	if syncTarget > msgCount {
 		return false
 	}
-
-	if s.inboxReader != nil {
-		batchSeen := s.inboxReader.GetLastSeenBatchCount()
-		if batchSeen == 0 {
+	if s.syncProgressFetcher != nil {
+		progress, err := s.syncProgressFetcher.GetSyncProgress(s.GetContext())
+		if err != nil {
+			log.Error("Error getting sync progress", "err", err)
 			return false
 		}
-		batchProcessed := s.inboxReader.GetLastReadBatchCount()
-
-		if batchProcessed < batchSeen {
+		if progress.BatchSeen == 0 {
+			return false
+		}
+		if progress.BatchProcessed < progress.BatchSeen {
 			return false
 		}
 	}

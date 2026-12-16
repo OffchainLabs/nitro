@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package redis
 
@@ -9,7 +9,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/go-redis/redis/v8"
+	"github.com/redis/go-redis/v9"
+
 	"github.com/offchainlabs/nitro/arbnode/dataposter/storage"
 	"github.com/offchainlabs/nitro/util/signature"
 )
@@ -128,6 +129,10 @@ func (s *Storage) Prune(ctx context.Context, until uint64) error {
 	return nil
 }
 
+func (s *Storage) PruneAll(ctx context.Context) error {
+	return s.client.Del(ctx, s.key).Err()
+}
+
 // normalizeDecoding decodes data (regardless of what encoding it used), and
 // encodes it according to current encoding for storage.
 // As a result, encoded data is transformed to currently used encoding.
@@ -196,7 +201,7 @@ func (s *Storage) Put(ctx context.Context, index uint64, prev, new *storage.Queu
 		if err != nil {
 			return err
 		}
-		if err := pipe.ZAdd(ctx, s.key, &redis.Z{
+		if err := pipe.ZAdd(ctx, s.key, redis.Z{
 			Score:  float64(index),
 			Member: string(signedItem),
 		}).Err(); err != nil {
@@ -210,7 +215,7 @@ func (s *Storage) Put(ctx context.Context, index uint64, prev, new *storage.Queu
 		}
 		return err
 	}
-	// WATCH works with sorted sets: https://redis.io/docs/manual/transactions/#using-watch-to-implement-zpop
+	// WATCH works with sorted sets: https://redis.io/docs/latest/develop/clients/redis-py/transpipe/
 	return s.client.Watch(ctx, action, s.key)
 }
 

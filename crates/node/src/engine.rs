@@ -1,0 +1,115 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+//! Custom engine orchestrator builder that exposes the tree sender.
+//!
+//! This is a thin wrapper around reth's `EngineOrchestratorBuilder::build` pattern
+//! that also returns a clone of the tree sender channel, which the launcher uses
+//! to terminate the engine tree at shutdown.
+
+use std::sync::Arc;
+
+use crossbeam_channel::Sender;
+use futures::Stream;
+use reth_consensus::FullConsensus;
+use reth_engine_primitives::BeaconEngineMessage;
+use reth_engine_tree::{
+    backfill::PipelineSync,
+    chain::ChainOrchestrator,
+    download::BasicBlockDownloader,
+    engine::{EngineApiKind, EngineApiRequest, EngineApiRequestHandler, EngineHandler, FromEngine},
+    persistence::PersistenceHandle,
+    tree::{EngineApiTreeHandler, EngineValidator, TreeConfig, WaitForCaches},
+};
+use reth_evm::ConfigureEvm;
+use reth_network_p2p::{BlockAccessListsClient, BlockClient};
+use reth_payload_builder::PayloadBuilderHandle;
+use reth_primitives_traits::NodePrimitives;
+use reth_provider::{
+    ProviderFactory,
+    providers::{BlockchainProvider, ProviderNodeTypes},
+};
+use reth_prune::PrunerWithFactory;
+use reth_stages_api::{MetricEventsSender, Pipeline};
+use reth_storage_overlay::OverlayManager;
+use reth_tasks::Runtime;
+
+/// The sender type for injecting blocks and FCU into the engine tree.
+pub type TreeSender<T, N> =
+    Sender<FromEngine<EngineApiRequest<T, N>, <N as NodePrimitives>::Block>>;
+
+/// Builds the engine orchestrator AND returns a clone of the tree sender.
+///
+/// This is identical to reth's `EngineOrchestratorBuilder::build` but clones
+/// `to_tree_tx` before passing it to the request handler, allowing
+/// external code (our block producer) to send `InsertExecutedBlock`
+/// and `ForkchoiceUpdated` directly.
+#[expect(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn build_arb_engine_orchestrator<N, Client, S, V, C>(
+    engine_kind: EngineApiKind,
+    consensus: Arc<dyn FullConsensus<N::Primitives>>,
+    client: Client,
+    incoming_requests: S,
+    pipeline: Pipeline<N>,
+    pipeline_task_spawner: Runtime,
+    provider: ProviderFactory<N>,
+    blockchain_db: BlockchainProvider<N>,
+    pruner: PrunerWithFactory<ProviderFactory<N>>,
+    payload_builder: PayloadBuilderHandle<N::Payload>,
+    payload_validator: V,
+    overlay_manager: OverlayManager<N::Primitives>,
+    tree_config: TreeConfig,
+    sync_metrics_tx: MetricEventsSender,
+    evm_config: C,
+    runtime: Runtime,
+) -> (
+    ChainOrchestrator<
+        EngineHandler<
+            EngineApiRequestHandler<EngineApiRequest<N::Payload, N::Primitives>, N::Primitives>,
+            S,
+            BasicBlockDownloader<Client, <N::Primitives as NodePrimitives>::Block>,
+        >,
+        PipelineSync<N>,
+    >,
+    TreeSender<N::Payload, N::Primitives>,
+)
+where
+    N: ProviderNodeTypes,
+    Client: BlockClient<Block = <N::Primitives as NodePrimitives>::Block>
+        + BlockAccessListsClient
+        + 'static,
+    S: Stream<Item = BeaconEngineMessage<N::Payload>> + Send + Sync + Unpin + 'static,
+    V: EngineValidator<N::Payload> + WaitForCaches,
+    C: ConfigureEvm<Primitives = N::Primitives> + 'static,
+{
+    let downloader = BasicBlockDownloader::new(client, consensus.clone());
+
+    let persistence_handle =
+        PersistenceHandle::<N::Primitives>::spawn_service(provider, pruner, sync_metrics_tx);
+
+    let canonical_in_memory_state = blockchain_db.canonical_in_memory_state();
+
+    let (to_tree_tx, from_tree) = EngineApiTreeHandler::spawn_new(
+        blockchain_db,
+        consensus,
+        payload_validator,
+        persistence_handle,
+        payload_builder,
+        canonical_in_memory_state,
+        overlay_manager,
+        tree_config,
+        engine_kind,
+        evm_config,
+        runtime,
+    );
+
+    // Clone the tree sender BEFORE it's consumed by the request handler.
+    // This allows our block producer to inject ExecutedBlocks directly.
+    let tree_sender = to_tree_tx.clone();
+
+    let engine_handler = EngineApiRequestHandler::new(to_tree_tx, from_tree);
+    let handler = EngineHandler::new(engine_handler, downloader, incoming_requests);
+
+    let backfill_sync = PipelineSync::new(pipeline, pipeline_task_spawner);
+
+    (ChainOrchestrator::new(handler, backfill_sync), tree_sender)
+}

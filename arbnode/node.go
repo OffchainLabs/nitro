@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbnode
 
@@ -10,89 +10,90 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
-	"time"
 
-	flag "github.com/spf13/pflag"
+	"github.com/spf13/pflag"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rpc"
+
 	"github.com/offchainlabs/nitro/arbnode/dataposter"
+	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
 	"github.com/offchainlabs/nitro/arbnode/dataposter/storage"
+	"github.com/offchainlabs/nitro/arbnode/db/schema"
+	"github.com/offchainlabs/nitro/arbnode/mel"
+	nitroversionalerter "github.com/offchainlabs/nitro/arbnode/nitro-version-alerter"
+	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbnode/resourcemanager"
-	"github.com/offchainlabs/nitro/arbos/arbostypes"
-	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/broadcastclients"
 	"github.com/offchainlabs/nitro/broadcaster"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
-	"github.com/offchainlabs/nitro/das"
+	"github.com/offchainlabs/nitro/consensus"
+	"github.com/offchainlabs/nitro/consensus/consensusrpcserver"
+	"github.com/offchainlabs/nitro/daprovider"
+	"github.com/offchainlabs/nitro/daprovider/anytrust"
+	daconfig "github.com/offchainlabs/nitro/daprovider/config"
+	"github.com/offchainlabs/nitro/daprovider/daclient"
+	"github.com/offchainlabs/nitro/daprovider/data_streaming"
 	"github.com/offchainlabs/nitro/execution"
-	"github.com/offchainlabs/nitro/execution/gethexec"
+	executionrpcclient "github.com/offchainlabs/nitro/execution/rpcclient"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
+	"github.com/offchainlabs/nitro/solgen/go/node_interfacegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/staker"
+	"github.com/offchainlabs/nitro/staker/bold"
+	legacystaker "github.com/offchainlabs/nitro/staker/legacy"
+	multiprotocolstaker "github.com/offchainlabs/nitro/staker/multi_protocol"
 	"github.com/offchainlabs/nitro/staker/validatorwallet"
+	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/contracts"
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/rpcclient"
+	"github.com/offchainlabs/nitro/util/rpcserver"
 	"github.com/offchainlabs/nitro/util/signature"
+	"github.com/offchainlabs/nitro/util/stopwaiter"
 	"github.com/offchainlabs/nitro/wsbroadcastserver"
 )
 
-func GenerateRollupConfig(prod bool, wasmModuleRoot common.Hash, rollupOwner common.Address, chainConfig *params.ChainConfig, serializedChainConfig []byte, loserStakeEscrow common.Address) rollupgen.Config {
-	var confirmPeriod uint64
-	if prod {
-		confirmPeriod = 45818
-	} else {
-		confirmPeriod = 20
-	}
-	return rollupgen.Config{
-		ConfirmPeriodBlocks:      confirmPeriod,
-		ExtraChallengeTimeBlocks: 200,
-		StakeToken:               common.Address{},
-		BaseStake:                big.NewInt(params.Ether),
-		WasmModuleRoot:           wasmModuleRoot,
-		Owner:                    rollupOwner,
-		LoserStakeEscrow:         loserStakeEscrow,
-		ChainId:                  chainConfig.ChainID,
-		// TODO could the ChainConfig be just []byte?
-		ChainConfig: string(serializedChainConfig),
-		SequencerInboxMaxTimeVariation: rollupgen.ISequencerInboxMaxTimeVariation{
-			DelayBlocks:   big.NewInt(60 * 60 * 24 / 15),
-			FutureBlocks:  big.NewInt(12),
-			DelaySeconds:  big.NewInt(60 * 60 * 24),
-			FutureSeconds: big.NewInt(60 * 60),
-		},
-	}
-}
+var FailedToUseArbGetL1ConfirmationsRPCFromParentChainLogMsg = "Failed to get L1 confirmations from parent chain via arb_getL1Confirmations"
 
 type Config struct {
-	Sequencer           bool                        `koanf:"sequencer"`
-	ParentChainReader   headerreader.Config         `koanf:"parent-chain-reader" reload:"hot"`
-	InboxReader         InboxReaderConfig           `koanf:"inbox-reader" reload:"hot"`
-	DelayedSequencer    DelayedSequencerConfig      `koanf:"delayed-sequencer" reload:"hot"`
-	BatchPoster         BatchPosterConfig           `koanf:"batch-poster" reload:"hot"`
-	MessagePruner       MessagePrunerConfig         `koanf:"message-pruner" reload:"hot"`
-	BlockValidator      staker.BlockValidatorConfig `koanf:"block-validator" reload:"hot"`
-	Feed                broadcastclient.FeedConfig  `koanf:"feed" reload:"hot"`
-	Staker              staker.L1ValidatorConfig    `koanf:"staker" reload:"hot"`
-	SeqCoordinator      SeqCoordinatorConfig        `koanf:"seq-coordinator"`
-	DataAvailability    das.DataAvailabilityConfig  `koanf:"data-availability"`
-	SyncMonitor         SyncMonitorConfig           `koanf:"sync-monitor"`
-	Dangerous           DangerousConfig             `koanf:"dangerous"`
-	TransactionStreamer TransactionStreamerConfig   `koanf:"transaction-streamer" reload:"hot"`
-	Maintenance         MaintenanceConfig           `koanf:"maintenance" reload:"hot"`
-	ResourceMgmt        resourcemanager.Config      `koanf:"resource-mgmt" reload:"hot"`
+	Sequencer             bool                           `koanf:"sequencer"`
+	ParentChainReader     headerreader.Config            `koanf:"parent-chain-reader" reload:"hot"`
+	InboxReader           InboxReaderConfig              `koanf:"inbox-reader" reload:"hot"`
+	DelayedSequencer      DelayedSequencerConfig         `koanf:"delayed-sequencer" reload:"hot"`
+	BatchPoster           BatchPosterConfig              `koanf:"batch-poster" reload:"hot"`
+	MessagePruner         MessagePrunerConfig            `koanf:"message-pruner" reload:"hot"`
+	BlockRecordingsPruner BlockRecordingsPrunerConfig    `koanf:"block-recordings-pruner" reload:"hot"`
+	BlockValidator        staker.BlockValidatorConfig    `koanf:"block-validator" reload:"hot"`
+	Feed                  broadcastclient.FeedConfig     `koanf:"feed" reload:"hot"`
+	Staker                legacystaker.L1ValidatorConfig `koanf:"staker" reload:"hot"`
+	Bold                  bold.BoldConfig                `koanf:"bold"`
+	SeqCoordinator        SeqCoordinatorConfig           `koanf:"seq-coordinator"`
+	// Deprecated: Use DA.AnyTrust instead. Will be removed in a future release.
+	DataAvailability         anytrust.Config                  `koanf:"data-availability"`
+	DA                       daconfig.DAConfig                `koanf:"da" reload:"hot"`
+	SyncMonitor              SyncMonitorConfig                `koanf:"sync-monitor"`
+	Dangerous                DangerousConfig                  `koanf:"dangerous"`
+	TransactionStreamer      TransactionStreamerConfig        `koanf:"transaction-streamer" reload:"hot"`
+	Maintenance              MaintenanceConfig                `koanf:"maintenance" reload:"hot"`
+	ResourceMgmt             resourcemanager.Config           `koanf:"resource-mgmt" reload:"hot"`
+	BlockMetadataFetcher     BlockMetadataFetcherConfig       `koanf:"block-metadata-fetcher" reload:"hot"`
+	ConsensusExecutionSyncer ConsensusExecutionSyncerConfig   `koanf:"consensus-execution-syncer"`
+	RPCServer                rpcserver.Config                 `koanf:"rpc-server"`
+	ExecutionRPCClient       rpcclient.ClientConfig           `koanf:"execution-rpc-client" reload:"hot"`
+	MELRPCClient             rpcclient.ClientConfig           `koanf:"mel-rpc-client" reload:"hot"`
+	VersionAlerterServer     nitroversionalerter.ServerConfig `koanf:"version-alerter-server" reload:"hot"`
 }
 
 func (c *Config) Validate() error {
@@ -112,9 +113,6 @@ func (c *Config) Validate() error {
 	if err := c.BlockValidator.Validate(); err != nil {
 		return err
 	}
-	if err := c.Maintenance.Validate(); err != nil {
-		return err
-	}
 	if err := c.InboxReader.Validate(); err != nil {
 		return err
 	}
@@ -126,6 +124,33 @@ func (c *Config) Validate() error {
 	}
 	if err := c.Staker.Validate(); err != nil {
 		return err
+	}
+	if err := c.SeqCoordinator.Validate(); err != nil {
+		return err
+	}
+	if err := c.DA.Validate(); err != nil {
+		return err
+	}
+	if c.Dangerous.AlwaysFallbackToParentChainDA && !c.DA.AnyTrust.Enable {
+		return errors.New("dangerous always-fallback-to-parent-chain-da requires da.anytrust.enable=true (the flag skips factory wiring but the chain config still requires AnyTrust)")
+	}
+	if c.Dangerous.AlwaysFallbackToParentChainDA && !c.DA.AnyTrust.RestAggregator.Enable && c.BlockValidator.Enable {
+		return errors.New("dangerous always-fallback-to-parent-chain-da with da.anytrust.rest-aggregator.enable=false is incompatible with block-validator.enable=true: the validator cannot fetch preimages for historical AnyTrust batches and will stall silently")
+	}
+	if c.TransactionStreamer.TrackBlockMetadataFrom != 0 && !c.BlockMetadataFetcher.Enable {
+		log.Warn("track-block-metadata-from is set but blockMetadata fetcher is not enabled")
+	}
+	if err := c.ExecutionRPCClient.Validate(); err != nil {
+		return fmt.Errorf("error validating Client config: %w", err)
+	}
+	if err := c.MELRPCClient.Validate(); err != nil {
+		return fmt.Errorf("error validating MEL RPC client config: %w", err)
+	}
+	// Check that sync-interval is not more than msg-lag / 2
+	if c.ConsensusExecutionSyncer.SyncInterval > c.SyncMonitor.MsgLag/2 {
+		log.Warn("consensus-execution-syncer.sync-interval is more than half of sync-monitor.msg-lag, which may cause sync issues",
+			"sync-interval", c.ConsensusExecutionSyncer.SyncInterval,
+			"msg-lag", c.SyncMonitor.MsgLag)
 	}
 	return nil
 }
@@ -140,41 +165,85 @@ func (c *Config) ValidatorRequired() bool {
 	return false
 }
 
-func ConfigAddOptions(prefix string, f *flag.FlagSet, feedInputEnable bool, feedOutputEnable bool) {
+// MigrateDeprecatedConfig migrates deprecated DataAvailability config to DA.AnyTrust.
+// This allows operators to continue using --node.data-availability.* flags while
+// transitioning to the new --node.da.anytrust.* flags.
+func (c *Config) MigrateDeprecatedConfig() {
+	if c.DataAvailability.Enable {
+		log.Error("DEPRECATED: --node.data-availability.* flags are deprecated and will " +
+			"overwrite any --node.da.anytrust.* settings; please migrate to --node.da.anytrust.*")
+		c.DA.AnyTrust = c.DataAvailability
+	}
+}
+
+func ConfigAddOptions(prefix string, f *pflag.FlagSet, feedInputEnable bool, feedOutputEnable bool) {
 	f.Bool(prefix+".sequencer", ConfigDefault.Sequencer, "enable sequencer")
 	headerreader.AddOptions(prefix+".parent-chain-reader", f)
 	InboxReaderConfigAddOptions(prefix+".inbox-reader", f)
 	DelayedSequencerConfigAddOptions(prefix+".delayed-sequencer", f)
 	BatchPosterConfigAddOptions(prefix+".batch-poster", f)
 	MessagePrunerConfigAddOptions(prefix+".message-pruner", f)
+	BlockRecordingsPrunerConfigAddOptions(prefix+".block-recordings-pruner", f)
 	staker.BlockValidatorConfigAddOptions(prefix+".block-validator", f)
 	broadcastclient.FeedConfigAddOptions(prefix+".feed", f, feedInputEnable, feedOutputEnable)
-	staker.L1ValidatorConfigAddOptions(prefix+".staker", f)
+	legacystaker.L1ValidatorConfigAddOptions(prefix+".staker", f)
+	bold.BoldConfigAddOptions(prefix+".bold", f)
 	SeqCoordinatorConfigAddOptions(prefix+".seq-coordinator", f)
-	das.DataAvailabilityConfigAddNodeOptions(prefix+".data-availability", f)
+	anytrust.ConfigAddNodeOptions(prefix+".data-availability", f)
+	daconfig.DAConfigAddOptions(prefix+".da", f)
 	SyncMonitorConfigAddOptions(prefix+".sync-monitor", f)
 	DangerousConfigAddOptions(prefix+".dangerous", f)
 	TransactionStreamerConfigAddOptions(prefix+".transaction-streamer", f)
 	MaintenanceConfigAddOptions(prefix+".maintenance", f)
+	resourcemanager.ConfigAddOptions(prefix+".resource-mgmt", f)
+	BlockMetadataFetcherConfigAddOptions(prefix+".block-metadata-fetcher", f)
+	ConsensusExecutionSyncerConfigAddOptions(prefix+".consensus-execution-syncer", f)
+	rpcserver.ConfigAddOptions(prefix+".rpc-server", "consensus", f)
+	rpcclient.RPCClientAddOptions(prefix+".execution-rpc-client", f, &ConfigDefault.ExecutionRPCClient)
+	rpcclient.RPCClientAddOptions(prefix+".mel-rpc-client", f, &ConfigDefault.MELRPCClient)
+	nitroversionalerter.ServerConfigAddOptions(prefix+".version-alerter-server", f)
 }
 
 var ConfigDefault = Config{
-	Sequencer:           false,
-	ParentChainReader:   headerreader.DefaultConfig,
-	InboxReader:         DefaultInboxReaderConfig,
-	DelayedSequencer:    DefaultDelayedSequencerConfig,
-	BatchPoster:         DefaultBatchPosterConfig,
-	MessagePruner:       DefaultMessagePrunerConfig,
-	BlockValidator:      staker.DefaultBlockValidatorConfig,
-	Feed:                broadcastclient.FeedConfigDefault,
-	Staker:              staker.DefaultL1ValidatorConfig,
-	SeqCoordinator:      DefaultSeqCoordinatorConfig,
-	DataAvailability:    das.DefaultDataAvailabilityConfig,
-	SyncMonitor:         DefaultSyncMonitorConfig,
-	Dangerous:           DefaultDangerousConfig,
-	TransactionStreamer: DefaultTransactionStreamerConfig,
-	ResourceMgmt:        resourcemanager.DefaultConfig,
-	Maintenance:         DefaultMaintenanceConfig,
+	Sequencer:                false,
+	ParentChainReader:        headerreader.DefaultConfig,
+	InboxReader:              DefaultInboxReaderConfig,
+	DelayedSequencer:         DefaultDelayedSequencerConfig,
+	BatchPoster:              DefaultBatchPosterConfig,
+	MessagePruner:            DefaultMessagePrunerConfig,
+	BlockRecordingsPruner:    DefaultBlockRecordingsPrunerConfig,
+	BlockValidator:           staker.DefaultBlockValidatorConfig,
+	Feed:                     broadcastclient.FeedConfigDefault,
+	Staker:                   legacystaker.DefaultL1ValidatorConfig,
+	Bold:                     bold.DefaultBoldConfig,
+	SeqCoordinator:           DefaultSeqCoordinatorConfig,
+	DataAvailability:         anytrust.DefaultConfigForNode,
+	DA:                       daconfig.DefaultDAConfig,
+	SyncMonitor:              DefaultSyncMonitorConfig,
+	Dangerous:                DefaultDangerousConfig,
+	TransactionStreamer:      DefaultTransactionStreamerConfig,
+	ResourceMgmt:             resourcemanager.DefaultConfig,
+	BlockMetadataFetcher:     DefaultBlockMetadataFetcherConfig,
+	Maintenance:              DefaultMaintenanceConfig,
+	ConsensusExecutionSyncer: DefaultConsensusExecutionSyncerConfig,
+	VersionAlerterServer:     nitroversionalerter.DefaultServerConfig,
+	RPCServer:                rpcserver.DefaultConfig,
+	ExecutionRPCClient: rpcclient.ClientConfig{
+		URL:                       "",
+		JWTSecret:                 "",
+		Retries:                   3,
+		RetryErrors:               "websocket: close.*|dial tcp .*|.*i/o timeout|.*connection reset by peer|.*connection refused",
+		ArgLogLimit:               2048,
+		WebsocketMessageSizeLimit: 256 * 1024 * 1024,
+	},
+	MELRPCClient: rpcclient.ClientConfig{
+		URL:                       "",
+		JWTSecret:                 "",
+		Retries:                   3,
+		RetryErrors:               "websocket: close.*|dial tcp .*|.*i/o timeout|.*connection reset by peer|.*connection refused",
+		ArgLogLimit:               2048,
+		WebsocketMessageSizeLimit: 256 * 1024 * 1024,
+	},
 }
 
 func ConfigDefaultL1Test() *Config {
@@ -184,6 +253,7 @@ func ConfigDefaultL1Test() *Config {
 	config.SeqCoordinator = TestSeqCoordinatorConfig
 	config.Sequencer = true
 	config.Dangerous.NoSequencerCoordinator = true
+	config.DA.ExternalProvider.DataStream = data_streaming.TestDataStreamerConfig(daclient.DefaultStreamRpcMethods)
 
 	return config
 }
@@ -198,9 +268,12 @@ func ConfigDefaultL1NonSequencerTest() *Config {
 	config.SeqCoordinator.Enable = false
 	config.BlockValidator = staker.TestBlockValidatorConfig
 	config.SyncMonitor = TestSyncMonitorConfig
-	config.Staker = staker.TestL1ValidatorConfig
+	config.ConsensusExecutionSyncer = TestConsensusExecutionSyncerConfig
+	config.Staker = legacystaker.TestL1ValidatorConfig
 	config.Staker.Enable = false
 	config.BlockValidator.ValidationServerConfigs = []rpcclient.ClientConfig{{URL: ""}}
+	config.Bold.MinimumGapToParentAssertion = 0
+	config.BlockRecordingsPruner = TestBlockRecordingsPrunerConfig
 
 	return &config
 }
@@ -214,63 +287,78 @@ func ConfigDefaultL2Test() *Config {
 	config.Feed.Output.Signed = false
 	config.SeqCoordinator.Signer.ECDSA.AcceptSequencer = false
 	config.SeqCoordinator.Signer.ECDSA.Dangerous.AcceptMissing = true
-	config.Staker = staker.TestL1ValidatorConfig
+	config.Staker = legacystaker.TestL1ValidatorConfig
 	config.SyncMonitor = TestSyncMonitorConfig
+	config.ConsensusExecutionSyncer = TestConsensusExecutionSyncerConfig
 	config.Staker.Enable = false
 	config.BlockValidator.ValidationServerConfigs = []rpcclient.ClientConfig{{URL: ""}}
 	config.TransactionStreamer = DefaultTransactionStreamerConfig
+	config.Bold.MinimumGapToParentAssertion = 0
+	config.BlockRecordingsPruner = TestBlockRecordingsPrunerConfig
 
 	return &config
 }
 
 type DangerousConfig struct {
-	NoL1Listener           bool `koanf:"no-l1-listener"`
-	NoSequencerCoordinator bool `koanf:"no-sequencer-coordinator"`
-	DisableBlobReader      bool `koanf:"disable-blob-reader"`
+	NoL1Listener                  bool `koanf:"no-l1-listener"`
+	NoSequencerCoordinator        bool `koanf:"no-sequencer-coordinator"`
+	DisableBlobReader             bool `koanf:"disable-blob-reader"`
+	AlwaysFallbackToParentChainDA bool `koanf:"always-fallback-to-parent-chain-da"`
 }
 
 var DefaultDangerousConfig = DangerousConfig{
-	NoL1Listener:           false,
-	NoSequencerCoordinator: false,
-	DisableBlobReader:      false,
+	NoL1Listener:                  false,
+	NoSequencerCoordinator:        false,
+	DisableBlobReader:             false,
+	AlwaysFallbackToParentChainDA: false,
 }
 
 var TestDangerousConfig = DangerousConfig{
-	NoL1Listener:           false,
-	NoSequencerCoordinator: false,
-	DisableBlobReader:      true,
+	NoL1Listener:                  false,
+	NoSequencerCoordinator:        false,
+	DisableBlobReader:             true,
+	AlwaysFallbackToParentChainDA: false,
 }
 
-func DangerousConfigAddOptions(prefix string, f *flag.FlagSet) {
+func DangerousConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".no-l1-listener", DefaultDangerousConfig.NoL1Listener, "DANGEROUS! disables listening to L1. To be used in test nodes only")
 	f.Bool(prefix+".no-sequencer-coordinator", DefaultDangerousConfig.NoSequencerCoordinator, "DANGEROUS! allows sequencing without sequencer-coordinator")
 	f.Bool(prefix+".disable-blob-reader", DefaultDangerousConfig.DisableBlobReader, "DANGEROUS! disables the EIP-4844 blob reader, which is necessary to read batches")
+	f.Bool(prefix+".always-fallback-to-parent-chain-da", DefaultDangerousConfig.AlwaysFallbackToParentChainDA, "DANGEROUS! for chains being retired off AnyTrust: suppresses the AnyTrust writer and halts on any AnyTrust batch when rest-aggregator is disabled")
 }
 
 type Node struct {
-	ArbDB                   ethdb.Database
-	Stack                   *node.Node
-	Execution               execution.FullExecutionClient
-	L1Reader                *headerreader.HeaderReader
-	TxStreamer              *TransactionStreamer
-	DeployInfo              *chaininfo.RollupAddresses
-	BlobReader              arbstate.BlobReader
-	InboxReader             *InboxReader
-	InboxTracker            *InboxTracker
-	DelayedSequencer        *DelayedSequencer
-	BatchPoster             *BatchPoster
-	MessagePruner           *MessagePruner
-	BlockValidator          *staker.BlockValidator
-	StatelessBlockValidator *staker.StatelessBlockValidator
-	Staker                  *staker.Staker
-	BroadcastServer         *broadcaster.Broadcaster
-	BroadcastClients        *broadcastclients.BroadcastClients
-	SeqCoordinator          *SeqCoordinator
-	MaintenanceRunner       *MaintenanceRunner
-	DASLifecycleManager     *das.LifecycleManager
-	SyncMonitor             *SyncMonitor
-	configFetcher           ConfigFetcher
-	ctx                     context.Context
+	ConsensusDB              ethdb.Database
+	Stack                    *node.Node
+	ExecutionClient          execution.ExecutionClient
+	ExecutionSequencer       containers.Option[execution.ExecutionSequencer]
+	ExecutionRecorder        execution.ExecutionRecorder
+	L1Reader                 *headerreader.HeaderReader
+	ParentChain              *parent.ParentChain
+	TxStreamer               *TransactionStreamer
+	DeployInfo               *chaininfo.RollupAddresses
+	BlobReader               containers.Option[daprovider.BlobReader]
+	MELRPCClient             *mel.Client
+	InboxReader              *InboxReader
+	InboxTracker             *InboxTracker
+	DelayedSequencer         *DelayedSequencer
+	BatchPoster              *BatchPoster
+	MessagePruner            *MessagePruner
+	BlockRecordingsPruner    *BlockRecordingsPruner
+	BlockValidator           *staker.BlockValidator
+	StatelessBlockValidator  *staker.StatelessBlockValidator
+	Staker                   *multiprotocolstaker.MultiProtocolStaker
+	BroadcastServer          *broadcaster.Broadcaster
+	BroadcastClients         *broadcastclients.BroadcastClients
+	SeqCoordinator           *SeqCoordinator
+	MaintenanceRunner        *MaintenanceRunner
+	providerServerCloseFn    func()
+	AnyTrustLifecycleManager *anytrust.LifecycleManager
+	SyncMonitor              *SyncMonitor
+	blockMetadataFetcher     *BlockMetadataFetcher
+	configFetcher            ConfigFetcher
+	ctx                      context.Context
+	ConsensusExecutionSyncer *ConsensusExecutionSyncer
 }
 
 type ConfigFetcher interface {
@@ -280,25 +368,29 @@ type ConfigFetcher interface {
 	Started() bool
 }
 
-func checkArbDbSchemaVersion(arbDb ethdb.Database) error {
+func checkConsensusDBSchemaVersion(consensusDB ethdb.Database) error {
 	var version uint64
-	hasVersion, err := arbDb.Has(dbSchemaVersion)
+	hasVersion, err := consensusDB.Has(schema.DbSchemaVersion)
 	if err != nil {
 		return err
 	}
 	if hasVersion {
-		versionBytes, err := arbDb.Get(dbSchemaVersion)
+		versionBytes, err := consensusDB.Get(schema.DbSchemaVersion)
 		if err != nil {
 			return err
 		}
 		version = binary.BigEndian.Uint64(versionBytes)
 	}
-	for version != currentDbSchemaVersion {
-		batch := arbDb.NewBatch()
+	for version != schema.CurrentDbSchemaVersion {
+		batch := consensusDB.NewBatch()
 		switch version {
 		case 0:
 			// No database updates are necessary for database format version 0->1.
 			// This version adds a new format for delayed messages in the inbox tracker,
+			// but it can still read the old format for old messages.
+		case 1:
+			// No database updates are necessary for database format version 1->0.
+			// This version adds a new optional field to L1IncomingMessages,
 			// but it can still read the old format for old messages.
 		default:
 			return fmt.Errorf("unsupported database format version %v", version)
@@ -308,7 +400,7 @@ func checkArbDbSchemaVersion(arbDb ethdb.Database) error {
 		version++
 		versionBytes := make([]uint8, 8)
 		binary.BigEndian.PutUint64(versionBytes, version)
-		err = batch.Put(dbSchemaVersion, versionBytes)
+		err = batch.Put(schema.DbSchemaVersion, versionBytes)
 		if err != nil {
 			return err
 		}
@@ -320,10 +412,33 @@ func checkArbDbSchemaVersion(arbDb ethdb.Database) error {
 	return nil
 }
 
+func DataposterOnlyUsedToCreateValidatorWalletContract(
+	ctx context.Context,
+	l1Reader *headerreader.HeaderReader,
+	transactOpts *bind.TransactOpts,
+	cfg *dataposterconfig.DataPosterConfig,
+	parentChainID *big.Int,
+) (*dataposter.DataPoster, error) {
+	cfg.UseNoOpStorage = true
+	return dataposter.NewDataPoster(ctx,
+		&dataposter.DataPosterOpts{
+			HeaderReader: l1Reader,
+			Auth:         transactOpts,
+			Config: func() *dataposterconfig.DataPosterConfig {
+				return cfg
+			},
+			MetadataRetriever: func(ctx context.Context, blockNum *big.Int) ([]byte, error) {
+				return nil, nil
+			},
+			ParentChain: parent.NewParentChain(ctx, parentChainID, l1Reader),
+		},
+	)
+}
+
 func StakerDataposter(
 	ctx context.Context, db ethdb.Database, l1Reader *headerreader.HeaderReader,
 	transactOpts *bind.TransactOpts, cfgFetcher ConfigFetcher, syncMonitor *SyncMonitor,
-	parentChainID *big.Int,
+	parentChain *parent.ParentChain,
 ) (*dataposter.DataPoster, error) {
 	cfg := cfgFetcher.Get()
 	if transactOpts == nil && cfg.Staker.DataPoster.ExternalSigner.URL == "" {
@@ -336,7 +451,7 @@ func StakerDataposter(
 	if err != nil {
 		return nil, fmt.Errorf("creating redis client from url: %w", err)
 	}
-	dpCfg := func() *dataposter.DataPosterConfig {
+	dpCfg := func() *dataposterconfig.DataPosterConfig {
 		return &cfg.Staker.DataPoster
 	}
 	var sender string
@@ -354,49 +469,42 @@ func StakerDataposter(
 			Config:            dpCfg,
 			MetadataRetriever: mdRetriever,
 			RedisKey:          sender + ".staker-data-poster.queue",
-			ParentChainID:     parentChainID,
+			ParentChain:       parentChain,
 		})
 }
 
-func createNodeImpl(
-	ctx context.Context,
-	stack *node.Node,
-	exec execution.FullExecutionClient,
-	arbDb ethdb.Database,
-	configFetcher ConfigFetcher,
-	l2Config *params.ChainConfig,
-	l1client arbutil.L1Interface,
-	deployInfo *chaininfo.RollupAddresses,
-	txOptsValidator *bind.TransactOpts,
-	txOptsBatchPoster *bind.TransactOpts,
-	dataSigner signature.DataSignerFunc,
-	fatalErrChan chan error,
-	parentChainID *big.Int,
-	blobReader arbstate.BlobReader,
-) (*Node, error) {
-	config := configFetcher.Get()
-
-	err := checkArbDbSchemaVersion(arbDb)
-	if err != nil {
-		return nil, err
-	}
-
-	l2ChainId := l2Config.ChainID.Uint64()
-
+func getSyncMonitor(configFetcher ConfigFetcher) *SyncMonitor {
 	syncConfigFetcher := func() *SyncMonitorConfig {
 		return &configFetcher.Get().SyncMonitor
 	}
-	syncMonitor := NewSyncMonitor(syncConfigFetcher)
+	return NewSyncMonitor(syncConfigFetcher)
+}
 
+func getL1Reader(
+	ctx context.Context,
+	config *Config,
+	configFetcher ConfigFetcher,
+	l1client *ethclient.Client,
+) (*headerreader.HeaderReader, error) {
 	var l1Reader *headerreader.HeaderReader
 	if config.ParentChainReader.Enable {
 		arbSys, _ := precompilesgen.NewArbSys(types.ArbSysAddress, l1client)
+		var err error
 		l1Reader, err = headerreader.New(ctx, l1client, func() *headerreader.Config { return &configFetcher.Get().ParentChainReader }, arbSys)
 		if err != nil {
 			return nil, err
 		}
 	}
+	return l1Reader, nil
+}
 
+func getBroadcastServer(
+	config *Config,
+	configFetcher ConfigFetcher,
+	dataSigner signature.DataSignerFunc,
+	l2ChainId uint64,
+	fatalErrChan chan error,
+) (*broadcaster.Broadcaster, error) {
 	var broadcastServer *broadcaster.Broadcaster
 	if config.Feed.Output.Enable {
 		var maybeDataSigner signature.DataSignerFunc
@@ -408,13 +516,13 @@ func createNodeImpl(
 		}
 		broadcastServer = broadcaster.NewBroadcaster(func() *wsbroadcastserver.BroadcasterConfig { return &configFetcher.Get().Feed.Output }, l2ChainId, fatalErrChan, maybeDataSigner)
 	}
+	return broadcastServer, nil
+}
 
-	transactionStreamerConfigFetcher := func() *TransactionStreamerConfig { return &configFetcher.Get().TransactionStreamer }
-	txStreamer, err := NewTransactionStreamer(arbDb, l2Config, exec, broadcastServer, fatalErrChan, transactionStreamerConfigFetcher)
-	if err != nil {
-		return nil, err
-	}
-	var coordinator *SeqCoordinator
+func getBPVerifier(
+	deployInfo *chaininfo.RollupAddresses,
+	l1client *ethclient.Client,
+) (*contracts.AddressVerifier, error) {
 	var bpVerifier *contracts.AddressVerifier
 	if deployInfo != nil && l1client != nil {
 		sequencerInboxAddr := deployInfo.SequencerInbox
@@ -425,21 +533,25 @@ func createNodeImpl(
 		}
 		bpVerifier = contracts.NewAddressVerifier(seqInboxCaller)
 	}
+	return bpVerifier, nil
+}
 
-	if config.SeqCoordinator.Enable {
-		coordinator, err = NewSeqCoordinator(dataSigner, bpVerifier, txStreamer, exec, syncMonitor, config.SeqCoordinator)
-		if err != nil {
-			return nil, err
-		}
-	} else if config.Sequencer && !config.Dangerous.NoSequencerCoordinator {
-		return nil, errors.New("sequencer must be enabled with coordinator, unless dangerous.no-sequencer-coordinator set")
-	}
-	dbs := []ethdb.Database{arbDb}
-	maintenanceRunner, err := NewMaintenanceRunner(func() *MaintenanceConfig { return &configFetcher.Get().Maintenance }, coordinator, dbs, exec)
-	if err != nil {
-		return nil, err
-	}
+func getMaintenanceRunner(
+	configFetcher ConfigFetcher,
+	coordinator *SeqCoordinator,
+	exec execution.ExecutionClient,
+) (*MaintenanceRunner, error) {
+	return NewMaintenanceRunner(func() *MaintenanceConfig { return &configFetcher.Get().Maintenance }, coordinator, exec)
+}
 
+func getBroadcastClients(
+	config *Config,
+	configFetcher ConfigFetcher,
+	txStreamer *TransactionStreamer,
+	l2ChainId uint64,
+	bpVerifier *contracts.AddressVerifier,
+	fatalErrChan chan error,
+) (*broadcastclients.BroadcastClients, error) {
 	var broadcastClients *broadcastclients.BroadcastClients
 	if config.Feed.Input.Enable() {
 		currentMessageCount, err := txStreamer.GetMessageCount()
@@ -452,6 +564,7 @@ func createNodeImpl(
 			l2ChainId,
 			currentMessageCount,
 			txStreamer,
+			txStreamer,
 			nil,
 			fatalErrChan,
 			bpVerifier,
@@ -460,109 +573,242 @@ func createNodeImpl(
 			return nil, err
 		}
 	}
+	return broadcastClients, nil
+}
 
-	if !config.ParentChainReader.Enable {
-		return &Node{
-			ArbDB:                   arbDb,
-			Stack:                   stack,
-			Execution:               exec,
-			L1Reader:                nil,
-			TxStreamer:              txStreamer,
-			DeployInfo:              nil,
-			BlobReader:              blobReader,
-			InboxReader:             nil,
-			InboxTracker:            nil,
-			DelayedSequencer:        nil,
-			BatchPoster:             nil,
-			MessagePruner:           nil,
-			BlockValidator:          nil,
-			StatelessBlockValidator: nil,
-			Staker:                  nil,
-			BroadcastServer:         broadcastServer,
-			BroadcastClients:        broadcastClients,
-			SeqCoordinator:          coordinator,
-			MaintenanceRunner:       maintenanceRunner,
-			DASLifecycleManager:     nil,
-			SyncMonitor:             syncMonitor,
-			configFetcher:           configFetcher,
-			ctx:                     ctx,
-		}, nil
+func getBlockMetadataFetcher(
+	ctx context.Context,
+	configFetcher ConfigFetcher,
+	l2Config *params.ChainConfig,
+	consensusDB ethdb.Database,
+	exec execution.ExecutionClient,
+	expectedChainId uint64,
+) (*BlockMetadataFetcher, error) {
+	config := configFetcher.Get()
+
+	var blockMetadataFetcher *BlockMetadataFetcher
+	if config.BlockMetadataFetcher.Enable {
+		var err error
+		blockMetadataFetcher, err = NewBlockMetadataFetcher(ctx, config.BlockMetadataFetcher, consensusDB, l2Config.ArbitrumChainParams.GenesisBlockNum, exec, config.TransactionStreamer.TrackBlockMetadataFrom, expectedChainId)
+		if err != nil {
+			return nil, err
+		}
 	}
+	return blockMetadataFetcher, nil
+}
 
+func getDelayedBridgeAndSequencerInbox(
+	deployInfo *chaininfo.RollupAddresses,
+	l1client *ethclient.Client,
+) (*DelayedBridge, *SequencerInbox, error) {
 	if deployInfo == nil {
-		return nil, errors.New("deployinfo is nil")
+		return nil, nil, errors.New("deployinfo is nil")
 	}
 	delayedBridge, err := NewDelayedBridge(l1client, deployInfo.Bridge, deployInfo.DeployedAt)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	// #nosec G115
 	sequencerInbox, err := NewSequencerInbox(l1client, deployInfo.SequencerInbox, int64(deployInfo.DeployedAt))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	return delayedBridge, sequencerInbox, nil
+}
+
+func getDAProviders(
+	ctx context.Context,
+	config *Config,
+	txStreamer *TransactionStreamer,
+	blobReader containers.Option[daprovider.BlobReader],
+	l1Reader *headerreader.HeaderReader,
+	deployInfo *chaininfo.RollupAddresses,
+	dataSigner signature.DataSignerFunc,
+	l1client *ethclient.Client,
+) ([]daprovider.Writer, func(), *daprovider.DAProviderRegistry, error) {
+	var writers []daprovider.Writer
+	var cleanupFuncs []func()
+	var dapRegistry = daprovider.NewDAProviderRegistry()
+
+	// Priority order for writers:
+	// 1. External DA (if enabled)
+	// 2. AnyTrust (if enabled)
+
+	// Create external DA client if enabled
+	if config.DA.ExternalProvider.Enable {
+		providerConfig := &config.DA.ExternalProvider
+
+		log.Info("Creating external DA client", "url", providerConfig.RPC.URL, "withWriter", providerConfig.WithWriter)
+		externalDAClient, err := daclient.NewClient(ctx, providerConfig, data_streaming.PayloadCommiter())
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to create external DA client: %w", err)
+		}
+
+		// Add to writers array if batch poster is enabled and WithWriter is true
+		if providerConfig.WithWriter && config.BatchPoster.Enable {
+			writers = append(writers, externalDAClient)
+			log.Info("Added external DA writer")
+		}
+
+		// Register external DA client as both reader and validator
+		result, err := externalDAClient.GetSupportedHeaderBytes().Await(ctx)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to get supported header bytes from external DA client: %w", err)
+		}
+		for _, hb := range result.HeaderBytes {
+			if err := dapRegistry.Register(hb, externalDAClient, externalDAClient); err != nil {
+				return nil, nil, nil, fmt.Errorf("failed to register DA provider: %w", err)
+			}
+		}
 	}
 
-	var daWriter das.DataAvailabilityServiceWriter
-	var daReader das.DataAvailabilityServiceReader
-	var dasLifecycleManager *das.LifecycleManager
-	if config.DataAvailability.Enable {
-		if config.BatchPoster.Enable {
-			daWriter, daReader, dasLifecycleManager, err = das.CreateBatchPosterDAS(ctx, &config.DataAvailability, dataSigner, l1client, deployInfo.SequencerInbox)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			daReader, dasLifecycleManager, err = das.CreateDAReaderForNode(ctx, &config.DataAvailability, l1Reader, &deployInfo.SequencerInbox)
-			if err != nil {
-				return nil, err
+	if config.DA.AnyTrust.Enable {
+		// Map deprecated BatchPoster.MaxSize to DA.AnyTrust.MaxBatchSize for backward compatibility
+		if config.BatchPoster.MaxSize != 0 && config.DA.AnyTrust.MaxBatchSize == anytrust.DefaultConfig.MaxBatchSize {
+			log.Warn("Using deprecated batch-poster.max-size for AnyTrust max batch size; please migrate to da.anytrust.max-batch-size")
+			config.DA.AnyTrust.MaxBatchSize = config.BatchPoster.MaxSize
+		}
+
+		alwaysFallback := config.Dangerous.AlwaysFallbackToParentChainDA
+
+		var mode anytrust.FactoryMode
+		switch {
+		case alwaysFallback:
+			mode = anytrust.ModeRetiring
+		case config.BatchPoster.Enable:
+			mode = anytrust.ModeWriter
+		default:
+			mode = anytrust.ModeReader
+		}
+
+		if alwaysFallback {
+			if config.DA.AnyTrust.RestAggregator.Enable {
+				log.Info("DANGEROUS: always-fallback-to-parent-chain-da is set; AnyTrust writer suppressed; reader continues serving batches via rest-aggregator")
+			} else {
+				log.Error("DANGEROUS: always-fallback-to-parent-chain-da is set and rest-aggregator is disabled; node will halt on any AnyTrust batch encountered")
 			}
 		}
 
-		daReader = das.NewReaderTimeoutWrapper(daReader, config.DataAvailability.RequestTimeout)
+		log.Info("Creating AnyTrust DA provider", "mode", mode)
 
-		if config.DataAvailability.PanicOnError {
-			if daWriter != nil {
-				daWriter = das.NewWriterPanicWrapper(daWriter)
-			}
-			daReader = das.NewReaderPanicWrapper(daReader)
-		}
-	} else if l2Config.ArbitrumChainParams.DataAvailabilityCommittee {
-		return nil, errors.New("a data availability service is required for this chain, but it was not configured")
-	}
-
-	inboxTracker, err := NewInboxTracker(arbDb, txStreamer, daReader, blobReader)
-	if err != nil {
-		return nil, err
-	}
-	inboxReader, err := NewInboxReader(inboxTracker, l1client, l1Reader, new(big.Int).SetUint64(deployInfo.DeployedAt), delayedBridge, sequencerInbox, func() *InboxReaderConfig { return &configFetcher.Get().InboxReader })
-	if err != nil {
-		return nil, err
-	}
-	txStreamer.SetInboxReaders(inboxReader, delayedBridge)
-
-	var statelessBlockValidator *staker.StatelessBlockValidator
-	if config.BlockValidator.ValidationServerConfigs[0].URL != "" {
-		statelessBlockValidator, err = staker.NewStatelessBlockValidator(
-			inboxReader,
-			inboxTracker,
-			txStreamer,
-			exec,
-			rawdb.NewTable(arbDb, storage.BlockValidatorPrefix),
-			daReader,
-			blobReader,
-			func() *staker.BlockValidatorConfig { return &configFetcher.Get().BlockValidator },
-			stack,
+		daFactory, err := anytrust.NewFactory(
+			&config.DA.AnyTrust,
+			dataSigner,
+			l1client,
+			l1Reader,
+			deployInfo.SequencerInbox,
+			mode,
 		)
-	} else {
-		err = errors.New("no validator url specified")
-	}
-	if err != nil {
-		if config.ValidatorRequired() || config.Staker.Enable {
-			return nil, fmt.Errorf("%w: failed to init block validator", err)
+		if err != nil {
+			return nil, nil, nil, err
 		}
-		log.Warn("validation not supported", "err", err)
-		statelessBlockValidator = nil
+		log.Info("Created AnyTrust DA factory")
+
+		var localCleanupFuncs []func()
+		reader, readerCleanup, err := daFactory.CreateReader(ctx)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if readerCleanup != nil {
+			localCleanupFuncs = append(localCleanupFuncs, readerCleanup)
+		}
+
+		var writer daprovider.Writer
+		if mode == anytrust.ModeWriter {
+			var writerCleanup func()
+			writer, writerCleanup, err = daFactory.CreateWriter(ctx)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if writerCleanup != nil {
+				localCleanupFuncs = append(localCleanupFuncs, writerCleanup)
+			}
+			if writer != nil {
+				writers = append(writers, writer)
+				log.Info("Added AnyTrust writer", "writerIndex", len(writers)-1, "totalWriters", len(writers))
+			}
+		}
+
+		headerBytes := daFactory.GetSupportedHeaderBytes()
+		for _, hb := range headerBytes {
+			if err := dapRegistry.Register(hb, reader, nil); err != nil {
+				return nil, nil, nil, fmt.Errorf("failed to register anytrust reader: %w", err)
+			}
+		}
+
+		anytrustCleanup := func() {
+			for _, cleanup := range localCleanupFuncs {
+				cleanup()
+			}
+		}
+		cleanupFuncs = append(cleanupFuncs, anytrustCleanup)
 	}
 
+	// We support a nil txStreamer for the pruning code.
+	if txStreamer != nil && txStreamer.chainConfig.ArbitrumChainParams.DataAvailabilityCommittee {
+		if !config.DA.AnyTrust.Enable {
+			return nil, nil, nil, errors.New("AnyTrust DA service required but unconfigured")
+		}
+	}
+
+	if blobReader.IsSome() {
+		if err := dapRegistry.SetupBlobReader(daprovider.NewReaderForBlobReader(blobReader.Unwrap())); err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to register blob reader: %w", err)
+		}
+	}
+
+	// Register a fallback DACert reader to treat DACert batches as empty
+	// if no real provider was configured, matching replay behavior.
+	if dapRegistry.GetReader(daprovider.DACertificateMessageHeaderFlag) == nil {
+		if err := dapRegistry.SetupDACertificateReader(&daprovider.FallbackDACertReader{}, nil); err != nil {
+			return nil, nil, nil, fmt.Errorf("failed to register fallback DACert reader: %w", err)
+		}
+	}
+
+	// Combine all cleanup functions
+	combinedCleanup := func() {
+		for _, cleanup := range cleanupFuncs {
+			cleanup()
+		}
+	}
+
+	log.Info("DA providers configured", "totalWriters", len(writers))
+	return writers, combinedCleanup, dapRegistry, nil
+}
+
+func getInboxTrackerAndReader(
+	consensusDB ethdb.Database,
+	txStreamer *TransactionStreamer,
+	dapReaders *daprovider.DAProviderRegistry,
+	configFetcher ConfigFetcher,
+	l1client *ethclient.Client,
+	l1Reader *headerreader.HeaderReader,
+	deployInfo *chaininfo.RollupAddresses,
+	delayedBridge *DelayedBridge,
+	sequencerInbox *SequencerInbox,
+	fatalErrChan chan<- error,
+) (*InboxTracker, *InboxReader, error) {
+	inboxTracker, err := NewInboxTracker(consensusDB, txStreamer, dapReaders)
+	if err != nil {
+		return nil, nil, err
+	}
+	firstMessageBlock := new(big.Int).SetUint64(deployInfo.DeployedAt)
+	inboxReader, err := NewInboxReader(inboxTracker, l1client, l1Reader, firstMessageBlock, delayedBridge, sequencerInbox, func() *InboxReaderConfig { return &configFetcher.Get().InboxReader }, fatalErrChan)
+	if err != nil {
+		return nil, nil, err
+	}
+	return inboxTracker, inboxReader, nil
+}
+
+func getBlockValidator(
+	config *Config,
+	configFetcher ConfigFetcher,
+	statelessBlockValidator *staker.StatelessBlockValidator,
+	inboxTracker *InboxTracker,
+	txStreamer *TransactionStreamer,
+	fatalErrChan chan error,
+) (*staker.BlockValidator, error) {
+	var err error
 	var blockValidator *staker.BlockValidator
 	if config.ValidatorRequired() {
 		blockValidator, err = staker.NewBlockValidator(
@@ -576,133 +822,504 @@ func createNodeImpl(
 			return nil, err
 		}
 	}
+	return blockValidator, err
+}
 
-	var stakerObj *staker.Staker
+func getStaker(
+	ctx context.Context,
+	config *Config,
+	configFetcher ConfigFetcher,
+	consensusDB ethdb.Database,
+	l1Reader *headerreader.HeaderReader,
+	txOptsValidator *bind.TransactOpts,
+	syncMonitor *SyncMonitor,
+	parentChain *parent.ParentChain,
+	l1client *ethclient.Client,
+	deployInfo *chaininfo.RollupAddresses,
+	txStreamer *TransactionStreamer,
+	inboxReader *InboxReader,
+	inboxTracker *InboxTracker,
+	stack *node.Node,
+	fatalErrChan chan error,
+	statelessBlockValidator *staker.StatelessBlockValidator,
+	blockValidator *staker.BlockValidator,
+	dapRegistry *daprovider.DAProviderRegistry,
+	executionRecorder execution.ExecutionRecorder,
+) (*multiprotocolstaker.MultiProtocolStaker, *MessagePruner, *BlockRecordingsPruner, common.Address, error) {
+	var stakerObj *multiprotocolstaker.MultiProtocolStaker
 	var messagePruner *MessagePruner
+	var blockRecordingsPruner *BlockRecordingsPruner
+	var stakerAddr common.Address
 
 	if config.Staker.Enable {
 		dp, err := StakerDataposter(
 			ctx,
-			rawdb.NewTable(arbDb, storage.StakerPrefix),
+			rawdb.NewTable(consensusDB, storage.StakerPrefix),
 			l1Reader,
 			txOptsValidator,
 			configFetcher,
 			syncMonitor,
-			parentChainID,
+			parentChain,
 		)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, common.Address{}, err
 		}
 		getExtraGas := func() uint64 { return configFetcher.Get().Staker.ExtraGas }
 		// TODO: factor this out into separate helper, and split rest of node
 		// creation into multiple helpers.
-		var wallet staker.ValidatorWalletInterface = validatorwallet.NewNoOp(l1client, deployInfo.Rollup)
+		var wallet legacystaker.ValidatorWalletInterface = validatorwallet.NewNoOp(l1client)
 		if !strings.EqualFold(config.Staker.Strategy, "watchtower") {
 			if config.Staker.UseSmartContractWallet || (txOptsValidator == nil && config.Staker.DataPoster.ExternalSigner.URL == "") {
 				var existingWalletAddress *common.Address
 				if len(config.Staker.ContractWalletAddress) > 0 {
 					if !common.IsHexAddress(config.Staker.ContractWalletAddress) {
 						log.Error("invalid validator smart contract wallet", "addr", config.Staker.ContractWalletAddress)
-						return nil, errors.New("invalid validator smart contract wallet address")
+						return nil, nil, nil, common.Address{}, errors.New("invalid validator smart contract wallet address")
 					}
 					tmpAddress := common.HexToAddress(config.Staker.ContractWalletAddress)
 					existingWalletAddress = &tmpAddress
 				}
-				wallet, err = validatorwallet.NewContract(dp, existingWalletAddress, deployInfo.ValidatorWalletCreator, deployInfo.Rollup, l1Reader, txOptsValidator, int64(deployInfo.DeployedAt), func(common.Address) {}, getExtraGas)
+				// #nosec G115
+				wallet, err = validatorwallet.NewContract(dp, existingWalletAddress, deployInfo.ValidatorWalletCreator, l1Reader, txOptsValidator, int64(deployInfo.DeployedAt), func(common.Address) {}, getExtraGas)
 				if err != nil {
-					return nil, err
+					return nil, nil, nil, common.Address{}, err
 				}
 			} else {
 				if len(config.Staker.ContractWalletAddress) > 0 {
-					return nil, errors.New("validator contract wallet specified but flag to use a smart contract wallet was not specified")
+					return nil, nil, nil, common.Address{}, errors.New("validator contract wallet specified but flag to use a smart contract wallet was not specified")
 				}
-				wallet, err = validatorwallet.NewEOA(dp, deployInfo.Rollup, l1client, getExtraGas)
+				wallet, err = validatorwallet.NewEOA(dp, l1client, getExtraGas)
 				if err != nil {
-					return nil, err
+					return nil, nil, nil, common.Address{}, err
 				}
 			}
 		}
 
-		var confirmedNotifiers []staker.LatestConfirmedNotifier
+		var confirmedNotifiers []legacystaker.LatestConfirmedNotifier
 		if config.MessagePruner.Enable {
-			messagePruner = NewMessagePruner(txStreamer, inboxTracker, func() *MessagePrunerConfig { return &configFetcher.Get().MessagePruner })
+			messagePruner = NewMessagePruner(consensusDB, txStreamer, inboxTracker, func() *MessagePrunerConfig { return &configFetcher.Get().MessagePruner })
 			confirmedNotifiers = append(confirmedNotifiers, messagePruner)
 		}
+		if config.BlockRecordingsPruner.Enable && executionRecorder != nil {
+			var validated func() arbutil.MessageIndex
+			if blockValidator != nil {
+				validated = blockValidator.GetValidated
+			}
+			blockRecordingsPruner = NewBlockRecordingsPruner(executionRecorder, validated, func() *BlockRecordingsPrunerConfig { return &configFetcher.Get().BlockRecordingsPruner })
+			confirmedNotifiers = append(confirmedNotifiers, blockRecordingsPruner)
+		}
 
-		stakerObj, err = staker.NewStaker(l1Reader, wallet, bind.CallOpts{}, config.Staker, blockValidator, statelessBlockValidator, nil, confirmedNotifiers, deployInfo.ValidatorUtils, fatalErrChan)
+		stakerObj, err = multiprotocolstaker.NewMultiProtocolStaker(stack, l1Reader, wallet, bind.CallOpts{}, func() *legacystaker.L1ValidatorConfig { return &configFetcher.Get().Staker }, &configFetcher.Get().Bold, blockValidator, statelessBlockValidator, nil, deployInfo.StakeToken, deployInfo.Rollup, confirmedNotifiers, deployInfo.ValidatorUtils, deployInfo.Bridge, txStreamer, inboxTracker, inboxReader, dapRegistry, fatalErrChan)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, common.Address{}, err
 		}
-		if err := wallet.Initialize(ctx); err != nil {
-			return nil, err
-		}
-		var validatorAddr string
-		if txOptsValidator != nil {
-			validatorAddr = txOptsValidator.From.String()
+		if config.Staker.UseSmartContractWallet {
+			if !l1Reader.Started() {
+				l1Reader.Start(ctx)
+			}
+			err = wallet.InitializeAndCreateSCW(ctx)
 		} else {
-			validatorAddr = config.Staker.DataPoster.ExternalSigner.Address
+			err = wallet.Initialize(ctx)
 		}
-		whitelisted, err := stakerObj.IsWhitelisted(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, common.Address{}, err
 		}
-		log.Info("running as validator", "txSender", validatorAddr, "actingAsWallet", wallet.Address(), "whitelisted", whitelisted, "strategy", config.Staker.Strategy)
+		if dp != nil {
+			stakerAddr = dp.Sender()
+		}
 	}
 
+	return stakerObj, messagePruner, blockRecordingsPruner, stakerAddr, nil
+}
+
+func getTransactionStreamer(
+	ctx context.Context,
+	consensusDB ethdb.Database,
+	l2Config *params.ChainConfig,
+	execClient execution.ExecutionClient,
+	execSequencer containers.Option[execution.ExecutionSequencer],
+	broadcastServer *broadcaster.Broadcaster,
+	configFetcher ConfigFetcher,
+	fatalErrChan chan error,
+) (*TransactionStreamer, error) {
+	transactionStreamerConfigFetcher := func() *TransactionStreamerConfig { return &configFetcher.Get().TransactionStreamer }
+	txStreamer, err := NewTransactionStreamer(ctx, consensusDB, l2Config, execClient, execSequencer, broadcastServer, fatalErrChan, transactionStreamerConfigFetcher)
+	if err != nil {
+		return nil, err
+	}
+	return txStreamer, nil
+}
+
+func getSeqCoordinator(
+	config *Config,
+	dataSigner signature.DataSignerFunc,
+	bpVerifier *contracts.AddressVerifier,
+	txStreamer *TransactionStreamer,
+	syncMonitor *SyncMonitor,
+	exec containers.Option[execution.ExecutionSequencer],
+) (*SeqCoordinator, error) {
+	var coordinator *SeqCoordinator
+	if config.SeqCoordinator.Enable {
+		if exec.IsNone() {
+			return nil, errors.New("sequencer coordinator requires an execution sequencer")
+		}
+
+		var err error
+		coordinator, err = NewSeqCoordinator(dataSigner, bpVerifier, txStreamer, exec.Unwrap(), syncMonitor, config.SeqCoordinator)
+		if err != nil {
+			return nil, err
+		}
+	} else if config.Sequencer && !config.Dangerous.NoSequencerCoordinator {
+		return nil, errors.New("sequencer must be enabled with coordinator, unless dangerous.no-sequencer-coordinator set")
+	}
+	return coordinator, nil
+}
+
+func getStatelessBlockValidator(
+	config *Config,
+	configFetcher ConfigFetcher,
+	inboxReader *InboxReader,
+	inboxTracker *InboxTracker,
+	txStreamer *TransactionStreamer,
+	exec execution.ExecutionRecorder,
+	consensusDB ethdb.Database,
+	dapReaders *daprovider.DAProviderRegistry,
+	stack *node.Node,
+	latestWasmModuleRoot common.Hash,
+) (*staker.StatelessBlockValidator, error) {
+	var err error
+	var statelessBlockValidator *staker.StatelessBlockValidator
+	if config.BlockValidator.RedisValidationClientConfig.Enabled() || config.BlockValidator.ValidationServerConfigs[0].URL != "" {
+		if exec == nil {
+			return nil, errors.New("stateless block validator requires an execution recorder")
+		}
+
+		statelessBlockValidator, err = staker.NewStatelessBlockValidator(
+			inboxReader,
+			inboxTracker,
+			txStreamer,
+			exec,
+			rawdb.NewTable(consensusDB, storage.BlockValidatorPrefix),
+			dapReaders,
+			func() *staker.BlockValidatorConfig { return &configFetcher.Get().BlockValidator },
+			stack,
+			latestWasmModuleRoot,
+		)
+	} else {
+		err = errors.New("no validator url specified")
+	}
+	if err != nil {
+		if config.ValidatorRequired() {
+			return nil, fmt.Errorf("%w: failed to init block validator", err)
+		}
+		log.Warn("validation not supported", "err", err)
+		statelessBlockValidator = nil
+	}
+
+	return statelessBlockValidator, nil
+}
+
+func getBatchPoster(
+	ctx context.Context,
+	config *Config,
+	configFetcher ConfigFetcher,
+	l2Config *params.ChainConfig,
+	txOptsBatchPoster *bind.TransactOpts,
+	dapWriters []daprovider.Writer,
+	l1Reader *headerreader.HeaderReader,
+	inboxTracker *InboxTracker,
+	txStreamer *TransactionStreamer,
+	arbOSVersionGetter execution.ArbOSVersionGetter,
+	consensusDB ethdb.Database,
+	syncMonitor *SyncMonitor,
+	deployInfo *chaininfo.RollupAddresses,
+	parentChain *parent.ParentChain,
+	dapReaders *daprovider.DAProviderRegistry,
+	stakerAddr common.Address,
+) (*BatchPoster, error) {
 	var batchPoster *BatchPoster
-	var delayedSequencer *DelayedSequencer
 	if config.BatchPoster.Enable {
+		if arbOSVersionGetter == nil {
+			return nil, errors.New("batch poster requires ArbOS version getter")
+		}
+
 		if txOptsBatchPoster == nil && config.BatchPoster.DataPoster.ExternalSigner.URL == "" {
 			return nil, errors.New("batchposter, but no TxOpts")
 		}
+		if len(dapWriters) > 0 && !config.BatchPoster.CheckBatchCorrectness {
+			return nil, errors.New("when da-provider is used by batch-poster for posting, check-batch-correctness needs to be enabled")
+		}
+		var err error
 		batchPoster, err = NewBatchPoster(ctx, &BatchPosterOpts{
-			DataPosterDB:  rawdb.NewTable(arbDb, storage.BatchPosterPrefix),
-			L1Reader:      l1Reader,
-			Inbox:         inboxTracker,
-			Streamer:      txStreamer,
-			VersionGetter: exec,
-			SyncMonitor:   syncMonitor,
-			Config:        func() *BatchPosterConfig { return &configFetcher.Get().BatchPoster },
-			DeployInfo:    deployInfo,
-			TransactOpts:  txOptsBatchPoster,
-			DAWriter:      daWriter,
-			ParentChainID: parentChainID,
+			DataPosterDB:         rawdb.NewTable(consensusDB, storage.BatchPosterPrefix),
+			L1Reader:             l1Reader,
+			BatchMetadataFetcher: inboxTracker,
+			Streamer:             txStreamer,
+			VersionGetter:        arbOSVersionGetter,
+			SyncMonitor:          syncMonitor,
+			Config:               func() *BatchPosterConfig { return &configFetcher.Get().BatchPoster },
+			DeployInfo:           deployInfo,
+			TransactOpts:         txOptsBatchPoster,
+			DAPWriters:           dapWriters,
+			ParentChain:          parentChain,
+			DAPReaders:           dapReaders,
+			ChainConfig:          l2Config,
 		})
 		if err != nil {
 			return nil, err
 		}
+
+		// Check if staker and batch poster are using the same address
+		if stakerAddr != (common.Address{}) && !strings.EqualFold(config.Staker.Strategy, "watchtower") && stakerAddr == batchPoster.dataPoster.Sender() {
+			return nil, fmt.Errorf("staker and batch poster are using the same address which is not allowed: %v", stakerAddr)
+		}
 	}
 
-	// always create DelayedSequencer, it won't do anything if it is disabled
-	delayedSequencer, err = NewDelayedSequencer(l1Reader, inboxReader, exec, coordinator, func() *DelayedSequencerConfig { return &configFetcher.Get().DelayedSequencer })
+	return batchPoster, nil
+}
+
+func getDelayedSequencer(
+	l1Reader *headerreader.HeaderReader,
+	inboxTracker *InboxTracker,
+	delayedBridge *DelayedBridge,
+	exec containers.Option[execution.ExecutionSequencer],
+	configFetcher ConfigFetcher,
+	coordinator *SeqCoordinator,
+) (*DelayedSequencer, error) {
+	if exec.IsNone() {
+		// No ExecutionSequencer means delayed messages cannot be sequenced.
+		return nil, nil
+	}
+	// always create DelayedSequencer if exec is non nil, it won't do anything if it is disabled
+	return NewDelayedSequencer(l1Reader, inboxTracker, delayedBridge, exec.Unwrap(), coordinator, func() *DelayedSequencerConfig { return &configFetcher.Get().DelayedSequencer })
+}
+
+func getNodeParentChainReaderDisabled(
+	ctx context.Context,
+	consensusDB ethdb.Database,
+	stack *node.Node,
+	executionClient execution.ExecutionClient,
+	executionSequencer containers.Option[execution.ExecutionSequencer],
+	executionRecorder execution.ExecutionRecorder,
+	txStreamer *TransactionStreamer,
+	blobReader containers.Option[daprovider.BlobReader],
+	broadcastServer *broadcaster.Broadcaster,
+	broadcastClients *broadcastclients.BroadcastClients,
+	coordinator *SeqCoordinator,
+	maintenanceRunner *MaintenanceRunner,
+	syncMonitor *SyncMonitor,
+	configFetcher ConfigFetcher,
+	blockMetadataFetcher *BlockMetadataFetcher,
+) *Node {
+	// Create ConsensusExecutionSyncer even in L2-only mode to push sync data
+	consensusExecutionSyncerConfigFetcher := func() *ConsensusExecutionSyncerConfig {
+		return &configFetcher.Get().ConsensusExecutionSyncer
+	}
+	consensusExecutionSyncer := NewConsensusExecutionSyncer(
+		consensusExecutionSyncerConfigFetcher,
+		nil, // inboxReader
+		executionClient,
+		nil, // blockValidator
+		txStreamer,
+		syncMonitor,
+	)
+
+	return &Node{
+		ConsensusDB:              consensusDB,
+		Stack:                    stack,
+		ExecutionClient:          executionClient,
+		ExecutionSequencer:       executionSequencer,
+		ExecutionRecorder:        executionRecorder,
+		L1Reader:                 nil,
+		TxStreamer:               txStreamer,
+		DeployInfo:               nil,
+		BlobReader:               blobReader,
+		InboxReader:              nil,
+		InboxTracker:             nil,
+		DelayedSequencer:         nil,
+		BatchPoster:              nil,
+		MessagePruner:            nil,
+		BlockRecordingsPruner:    nil,
+		BlockValidator:           nil,
+		StatelessBlockValidator:  nil,
+		Staker:                   nil,
+		BroadcastServer:          broadcastServer,
+		BroadcastClients:         broadcastClients,
+		SeqCoordinator:           coordinator,
+		MaintenanceRunner:        maintenanceRunner,
+		SyncMonitor:              syncMonitor,
+		configFetcher:            configFetcher,
+		ctx:                      ctx,
+		blockMetadataFetcher:     blockMetadataFetcher,
+		ConsensusExecutionSyncer: consensusExecutionSyncer,
+	}
+}
+
+func createNodeImpl(
+	ctx context.Context,
+	stack *node.Node,
+	executionClient execution.ExecutionClient,
+	executionSequencer containers.Option[execution.ExecutionSequencer],
+	executionRecorder execution.ExecutionRecorder,
+	arbOSVersionGetter execution.ArbOSVersionGetter,
+	consensusDB ethdb.Database,
+	configFetcher ConfigFetcher,
+	l2Config *params.ChainConfig,
+	l1client *ethclient.Client,
+	deployInfo *chaininfo.RollupAddresses,
+	txOptsValidator *bind.TransactOpts,
+	txOptsBatchPoster *bind.TransactOpts,
+	dataSigner signature.DataSignerFunc,
+	fatalErrChan chan error,
+	blobReader containers.Option[daprovider.BlobReader],
+	latestWasmModuleRoot common.Hash,
+	parentChain *parent.ParentChain,
+) (*Node, error) {
+	config := configFetcher.Get()
+
+	err := checkConsensusDBSchemaVersion(consensusDB)
 	if err != nil {
 		return nil, err
 	}
 
+	syncMonitor := getSyncMonitor(configFetcher)
+
+	l1Reader, err := getL1Reader(ctx, config, configFetcher, l1client)
+	if err != nil {
+		return nil, err
+	}
+
+	broadcastServer, err := getBroadcastServer(config, configFetcher, dataSigner, l2Config.ChainID.Uint64(), fatalErrChan)
+	if err != nil {
+		return nil, err
+	}
+
+	txStreamer, err := getTransactionStreamer(ctx, consensusDB, l2Config, executionClient, executionSequencer, broadcastServer, configFetcher, fatalErrChan)
+	if err != nil {
+		return nil, err
+	}
+
+	bpVerifier, err := getBPVerifier(deployInfo, l1client)
+	if err != nil {
+		return nil, err
+	}
+
+	coordinator, err := getSeqCoordinator(config, dataSigner, bpVerifier, txStreamer, syncMonitor, executionSequencer)
+	if err != nil {
+		return nil, err
+	}
+
+	maintenanceRunner, err := getMaintenanceRunner(configFetcher, coordinator, executionClient)
+	if err != nil {
+		return nil, err
+	}
+
+	broadcastClients, err := getBroadcastClients(config, configFetcher, txStreamer, l2Config.ChainID.Uint64(), bpVerifier, fatalErrChan)
+	if err != nil {
+		return nil, err
+	}
+
+	blockMetadataFetcher, err := getBlockMetadataFetcher(ctx, configFetcher, l2Config, consensusDB, executionClient, l2Config.ChainID.Uint64())
+	if err != nil {
+		return nil, err
+	}
+
+	if !config.ParentChainReader.Enable {
+		return getNodeParentChainReaderDisabled(ctx, consensusDB, stack, executionClient, executionSequencer, executionRecorder, txStreamer, blobReader, broadcastServer, broadcastClients, coordinator, maintenanceRunner, syncMonitor, configFetcher, blockMetadataFetcher), nil
+	}
+
+	delayedBridge, sequencerInbox, err := getDelayedBridgeAndSequencerInbox(deployInfo, l1client)
+	if err != nil {
+		return nil, err
+	}
+
+	dapWriters, providerServerCloseFn, dapRegistry, err := getDAProviders(ctx, config, txStreamer, blobReader, l1Reader, deployInfo, dataSigner, l1client)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := checkNoMELState(consensusDB); err != nil {
+		return nil, fmt.Errorf("%w; restore from a snapshot or sync from an empty database", err)
+	}
+
+	inboxTracker, inboxReader, err := getInboxTrackerAndReader(consensusDB, txStreamer, dapRegistry, configFetcher, l1client, l1Reader, deployInfo, delayedBridge, sequencerInbox, fatalErrChan)
+	if err != nil {
+		return nil, err
+	}
+
+	var melRpcClient *mel.Client
+	if config.MELRPCClient.URL != "" {
+		melCfgFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().MELRPCClient }
+		log.Info("MEL rpc client configured", "url", config.MELRPCClient.URL)
+		melRpcClient = mel.NewClient(melCfgFetcher, stack)
+	}
+
+	if err := txStreamer.SetBatchDataProvider(inboxReader.GetParentChainDataSource(), delayedBridge); err != nil {
+		return nil, err
+	}
+
+	statelessBlockValidator, err := getStatelessBlockValidator(config, configFetcher, inboxReader, inboxTracker, txStreamer, executionRecorder, consensusDB, dapRegistry, stack, latestWasmModuleRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	blockValidator, err := getBlockValidator(config, configFetcher, statelessBlockValidator, inboxTracker, txStreamer, fatalErrChan)
+	if err != nil {
+		return nil, err
+	}
+
+	stakerObj, messagePruner, blockRecordingsPruner, stakerAddr, err := getStaker(ctx, config, configFetcher, consensusDB, l1Reader, txOptsValidator, syncMonitor, parentChain, l1client, deployInfo, txStreamer, inboxReader, inboxTracker, stack, fatalErrChan, statelessBlockValidator, blockValidator, dapRegistry, executionRecorder)
+	if err != nil {
+		return nil, err
+	}
+
+	batchPoster, err := getBatchPoster(ctx, config, configFetcher, l2Config, txOptsBatchPoster, dapWriters, l1Reader, inboxTracker, txStreamer, arbOSVersionGetter, consensusDB, syncMonitor, deployInfo, parentChain, dapRegistry, stakerAddr)
+	if err != nil {
+		return nil, err
+	}
+
+	delayedSequencer, err := getDelayedSequencer(l1Reader, inboxTracker, delayedBridge, executionSequencer, configFetcher, coordinator)
+	if err != nil {
+		return nil, err
+	}
+
+	consensusExecutionSyncerConfigFetcher := func() *ConsensusExecutionSyncerConfig {
+		return &configFetcher.Get().ConsensusExecutionSyncer
+	}
+	msgCountFetcher := MessageCountFetcher(inboxReader)
+	consensusExecutionSyncer := NewConsensusExecutionSyncer(consensusExecutionSyncerConfigFetcher, msgCountFetcher, executionClient, blockValidator, txStreamer, syncMonitor)
+
 	return &Node{
-		ArbDB:                   arbDb,
-		Stack:                   stack,
-		Execution:               exec,
-		L1Reader:                l1Reader,
-		TxStreamer:              txStreamer,
-		DeployInfo:              deployInfo,
-		BlobReader:              blobReader,
-		InboxReader:             inboxReader,
-		InboxTracker:            inboxTracker,
-		DelayedSequencer:        delayedSequencer,
-		BatchPoster:             batchPoster,
-		MessagePruner:           messagePruner,
-		BlockValidator:          blockValidator,
-		StatelessBlockValidator: statelessBlockValidator,
-		Staker:                  stakerObj,
-		BroadcastServer:         broadcastServer,
-		BroadcastClients:        broadcastClients,
-		SeqCoordinator:          coordinator,
-		MaintenanceRunner:       maintenanceRunner,
-		DASLifecycleManager:     dasLifecycleManager,
-		SyncMonitor:             syncMonitor,
-		configFetcher:           configFetcher,
-		ctx:                     ctx,
+		ConsensusDB:              consensusDB,
+		Stack:                    stack,
+		ExecutionClient:          executionClient,
+		ExecutionSequencer:       executionSequencer,
+		ExecutionRecorder:        executionRecorder,
+		L1Reader:                 l1Reader,
+		ParentChain:              parentChain,
+		TxStreamer:               txStreamer,
+		DeployInfo:               deployInfo,
+		BlobReader:               blobReader,
+		InboxReader:              inboxReader,
+		InboxTracker:             inboxTracker,
+		MELRPCClient:             melRpcClient,
+		DelayedSequencer:         delayedSequencer,
+		BatchPoster:              batchPoster,
+		MessagePruner:            messagePruner,
+		BlockRecordingsPruner:    blockRecordingsPruner,
+		BlockValidator:           blockValidator,
+		StatelessBlockValidator:  statelessBlockValidator,
+		Staker:                   stakerObj,
+		BroadcastServer:          broadcastServer,
+		BroadcastClients:         broadcastClients,
+		SeqCoordinator:           coordinator,
+		MaintenanceRunner:        maintenanceRunner,
+		providerServerCloseFn:    providerServerCloseFn,
+		SyncMonitor:              syncMonitor,
+		blockMetadataFetcher:     blockMetadataFetcher,
+		configFetcher:            configFetcher,
+		ctx:                      ctx,
+		ConsensusExecutionSyncer: consensusExecutionSyncer,
 	}, nil
 }
 
@@ -711,87 +1328,142 @@ func (n *Node) OnConfigReload(_ *Config, _ *Config) error {
 	return nil
 }
 
-func CreateNode(
-	ctx context.Context,
-	stack *node.Node,
-	exec execution.FullExecutionClient,
-	arbDb ethdb.Database,
-	configFetcher ConfigFetcher,
-	l2Config *params.ChainConfig,
-	l1client arbutil.L1Interface,
-	deployInfo *chaininfo.RollupAddresses,
-	txOptsValidator *bind.TransactOpts,
-	txOptsBatchPoster *bind.TransactOpts,
-	dataSigner signature.DataSignerFunc,
-	fatalErrChan chan error,
-	parentChainID *big.Int,
-	blobReader arbstate.BlobReader,
-) (*Node, error) {
-	currentNode, err := createNodeImpl(ctx, stack, exec, arbDb, configFetcher, l2Config, l1client, deployInfo, txOptsValidator, txOptsBatchPoster, dataSigner, fatalErrChan, parentChainID, blobReader)
-	if err != nil {
-		return nil, err
-	}
+func registerAPIs(currentNode *Node, stack *node.Node, genesisBlockNum uint64) {
 	var apis []rpc.API
+	apis = append(apis, rpc.API{
+		Namespace: "arb",
+		Version:   "1.0",
+		Service:   NewArbAPI(currentNode, genesisBlockNum),
+		Public:    true,
+	})
+
 	if currentNode.BlockValidator != nil {
 		apis = append(apis, rpc.API{
 			Namespace: "arb",
 			Version:   "1.0",
-			Service:   &BlockValidatorAPI{val: currentNode.BlockValidator},
+			Service:   NewBlockValidatorAPI(currentNode.BlockValidator),
 			Public:    false,
 		})
 	}
 	if currentNode.StatelessBlockValidator != nil {
 		apis = append(apis, rpc.API{
-			Namespace: "arbvalidator",
+			Namespace: "arbdebug",
 			Version:   "1.0",
-			Service: &BlockValidatorDebugAPI{
-				val: currentNode.StatelessBlockValidator,
-			},
-			Public: false,
+			Service:   NewBlockValidatorDebugAPI(currentNode.StatelessBlockValidator),
+			Public:    false,
 		})
 	}
-
+	config := currentNode.configFetcher.Get()
+	if config.RPCServer.Enable {
+		apis = append(apis, rpc.API{
+			Namespace:     consensus.RPCNamespace,
+			Version:       "1.0",
+			Service:       consensusrpcserver.NewConsensusRPCServer(currentNode),
+			Public:        config.RPCServer.Public,
+			Authenticated: config.RPCServer.Authenticated,
+		})
+	}
+	versionAlerterServerCfg := func() *nitroversionalerter.ServerConfig { return &currentNode.configFetcher.Get().VersionAlerterServer }
+	if versionAlerterServerCfg().Enable {
+		apis = append(apis, rpc.API{
+			Namespace: "arb",
+			Version:   "1.0",
+			Service:   nitroversionalerter.NewServer(versionAlerterServerCfg),
+			Public:    true,
+		})
+	}
 	stack.RegisterAPIs(apis)
+}
 
+func CreateConsensusNodeConnectedWithSimpleExecutionClient(
+	ctx context.Context,
+	stack *node.Node,
+	executionClient execution.ExecutionClient,
+	consensusDB ethdb.Database,
+	configFetcher ConfigFetcher,
+	l2Config *params.ChainConfig,
+	l1client *ethclient.Client,
+	deployInfo *chaininfo.RollupAddresses,
+	txOptsValidator *bind.TransactOpts,
+	txOptsBatchPoster *bind.TransactOpts,
+	dataSigner signature.DataSignerFunc,
+	fatalErrChan chan error,
+	blobReader containers.Option[daprovider.BlobReader],
+	latestWasmModuleRoot common.Hash,
+	parentChain *parent.ParentChain,
+) (*Node, error) {
+	if configFetcher.Get().ExecutionRPCClient.URL != "" {
+		execConfigFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().ExecutionRPCClient }
+		executionClient = executionrpcclient.NewClient(execConfigFetcher, stack)
+	}
+	if executionClient == nil {
+		return nil, errors.New("execution client must be non-nil")
+	}
+	currentNode, err := createNodeImpl(ctx, stack, executionClient, containers.None[execution.ExecutionSequencer](), nil, executionClient, consensusDB, configFetcher, l2Config, l1client, deployInfo, txOptsValidator, txOptsBatchPoster, dataSigner, fatalErrChan, blobReader, latestWasmModuleRoot, parentChain)
+	if err != nil {
+		return nil, err
+	}
+	registerAPIs(currentNode, stack, l2Config.ArbitrumChainParams.GenesisBlockNum)
 	return currentNode, nil
 }
 
-func (n *Node) CacheL1PriceDataOfMsg(pos arbutil.MessageIndex, callDataUnits uint64, l1GasCharged uint64) {
-	n.TxStreamer.CacheL1PriceDataOfMsg(pos, callDataUnits, l1GasCharged)
-}
-
-func (n *Node) BacklogL1GasCharged() uint64 {
-	return n.TxStreamer.BacklogL1GasCharged()
-}
-func (n *Node) BacklogCallDataUnits() uint64 {
-	return n.TxStreamer.BacklogCallDataUnits()
+func CreateConsensusNode(
+	ctx context.Context,
+	stack *node.Node,
+	fullExecutionClient execution.FullExecutionClient,
+	consensusDB ethdb.Database,
+	configFetcher ConfigFetcher,
+	l2Config *params.ChainConfig,
+	l1client *ethclient.Client,
+	deployInfo *chaininfo.RollupAddresses,
+	txOptsValidator *bind.TransactOpts,
+	txOptsBatchPoster *bind.TransactOpts,
+	dataSigner signature.DataSignerFunc,
+	fatalErrChan chan error,
+	blobReader containers.Option[daprovider.BlobReader],
+	latestWasmModuleRoot common.Hash,
+	parentChain *parent.ParentChain,
+) (*Node, error) {
+	var executionClient execution.ExecutionClient
+	var executionRecorder execution.ExecutionRecorder
+	var executionSequencer containers.Option[execution.ExecutionSequencer]
+	var arbOSVersionGetter execution.ArbOSVersionGetter
+	if executionRPCClientURL := configFetcher.Get().ExecutionRPCClient.URL; executionRPCClientURL != "" {
+		execConfigFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().ExecutionRPCClient }
+		rpcClient := executionrpcclient.NewClient(execConfigFetcher, stack)
+		executionClient = rpcClient
+		executionRecorder = rpcClient
+		arbOSVersionGetter = rpcClient
+		if executionRPCClientURL == "self" || executionRPCClientURL == "self-auth" {
+			// Sequencing over RPC is not supported yet, so the in-process
+			// execution node handles sequencing.
+			executionSequencer = containers.Some[execution.ExecutionSequencer](fullExecutionClient)
+		} else {
+			executionSequencer = containers.None[execution.ExecutionSequencer]()
+		}
+	} else {
+		executionClient = fullExecutionClient
+		executionRecorder = fullExecutionClient
+		executionSequencer = containers.Some[execution.ExecutionSequencer](fullExecutionClient)
+		arbOSVersionGetter = fullExecutionClient
+	}
+	currentNode, err := createNodeImpl(ctx, stack, executionClient, executionSequencer, executionRecorder, arbOSVersionGetter, consensusDB, configFetcher, l2Config, l1client, deployInfo, txOptsValidator, txOptsBatchPoster, dataSigner, fatalErrChan, blobReader, latestWasmModuleRoot, parentChain)
+	if err != nil {
+		return nil, err
+	}
+	registerAPIs(currentNode, stack, l2Config.ArbitrumChainParams.GenesisBlockNum)
+	return currentNode, nil
 }
 
 func (n *Node) Start(ctx context.Context) error {
-	execClient, ok := n.Execution.(*gethexec.ExecutionNode)
-	if !ok {
-		execClient = nil
-	}
-	if execClient != nil {
-		err := execClient.Initialize(ctx)
-		if err != nil {
-			return fmt.Errorf("error initializing exec client: %w", err)
+	var err error
+	if execRPCClient, ok := n.ExecutionClient.(*executionrpcclient.Client); ok {
+		if err = execRPCClient.Start(ctx); err != nil {
+			return fmt.Errorf("error starting exec rpc client: %w", err)
 		}
 	}
-	n.SyncMonitor.Initialize(n.InboxReader, n.TxStreamer, n.SeqCoordinator)
-	err := n.Stack.Start()
-	if err != nil {
-		return fmt.Errorf("error starting geth stack: %w", err)
-	}
-	if execClient != nil {
-		execClient.SetConsensusClient(n)
-	}
-	err = n.Execution.Start(ctx)
-	if err != nil {
-		return fmt.Errorf("error starting exec client: %w", err)
-	}
-	if n.BlobReader != nil {
-		err = n.BlobReader.Initialize(ctx)
+	if n.BlobReader.IsSome() {
+		err = n.BlobReader.Unwrap().Initialize(ctx)
 		if err != nil {
 			return fmt.Errorf("error initializing blob reader: %w", err)
 		}
@@ -808,14 +1480,6 @@ func (n *Node) Start(ctx context.Context) error {
 			return fmt.Errorf("error initializing feed broadcast server: %w", err)
 		}
 	}
-	if n.InboxTracker != nil && n.BroadcastServer != nil {
-		// Even if the sequencer coordinator will populate this backlog,
-		// we want to make sure it's populated before any clients connect.
-		err = n.InboxTracker.PopulateFeedBacklog(n.BroadcastServer)
-		if err != nil {
-			return fmt.Errorf("error populating feed backlog on startup: %w", err)
-		}
-	}
 	err = n.TxStreamer.Start(ctx)
 	if err != nil {
 		return fmt.Errorf("error starting transaction streamer: %w", err)
@@ -826,8 +1490,20 @@ func (n *Node) Start(ctx context.Context) error {
 			return fmt.Errorf("error starting inbox reader: %w", err)
 		}
 	}
+	// Even if the sequencer coordinator will populate this backlog,
+	// we want to make sure it's populated before any clients connect.
+	if err = n.TxStreamer.PopulateFeedBacklog(); err != nil {
+		return fmt.Errorf("error populating feed backlog on startup: %w", err)
+	}
+	if n.MELRPCClient != nil {
+		if err := n.MELRPCClient.Start(ctx); err != nil {
+			return fmt.Errorf("error starting MEL proof-data client: %w", err)
+		}
+	}
 	// must init broadcast server before trying to sequence anything
 	if n.BroadcastServer != nil {
+		// PopulateFeedBacklog is a synchronous operation, hence we first
+		// call it to populate the backlog and then start the broadcastServer
 		err = n.BroadcastServer.Start(ctx)
 		if err != nil {
 			return fmt.Errorf("error starting feed broadcast server: %w", err)
@@ -835,8 +1511,8 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	if n.SeqCoordinator != nil {
 		n.SeqCoordinator.Start(ctx)
-	} else {
-		n.Execution.Activate()
+	} else if n.ExecutionSequencer.IsSome() {
+		n.ExecutionSequencer.Unwrap().Activate()
 	}
 	if n.MaintenanceRunner != nil {
 		n.MaintenanceRunner.Start(ctx)
@@ -844,11 +1520,17 @@ func (n *Node) Start(ctx context.Context) error {
 	if n.DelayedSequencer != nil {
 		n.DelayedSequencer.Start(ctx)
 	}
+	if n.ParentChain != nil {
+		n.ParentChain.Start(ctx)
+	}
 	if n.BatchPoster != nil {
 		n.BatchPoster.Start(ctx)
 	}
 	if n.MessagePruner != nil {
 		n.MessagePruner.Start(ctx)
+	}
+	if n.BlockRecordingsPruner != nil {
+		n.BlockRecordingsPruner.Start(ctx)
 	}
 	if n.Staker != nil {
 		err = n.Staker.Initialize(ctx)
@@ -880,7 +1562,7 @@ func (n *Node) Start(ctx context.Context) error {
 	if n.Staker != nil {
 		n.Staker.Start(ctx)
 	}
-	if n.L1Reader != nil {
+	if n.L1Reader != nil && !n.L1Reader.Started() {
 		n.L1Reader.Start(ctx)
 	}
 	if n.BroadcastClients != nil {
@@ -893,21 +1575,44 @@ func (n *Node) Start(ctx context.Context) error {
 				}
 			}
 			n.BroadcastClients.Start(ctx)
+			n.SyncMonitor.MarkFeedStarted()
 		}()
+	}
+	if n.blockMetadataFetcher != nil {
+		err = n.blockMetadataFetcher.Start(ctx)
+		if err != nil {
+			return fmt.Errorf("error starting block metadata fetcher: %w", err)
+		}
 	}
 	if n.configFetcher != nil {
 		n.configFetcher.Start(ctx)
 	}
+	// Also make sure to call initialize on the sync monitor after the inbox reader, tx streamer, and block validator are started.
+	// Else sync might call inbox reader or tx streamer before they are started, and it will lead to panic.
+	var syncFetcher MessageSyncProgressFetcher
+	if n.InboxReader != nil {
+		syncFetcher = n.InboxReader
+	}
+	n.SyncMonitor.Initialize(syncFetcher, n.TxStreamer, n.SeqCoordinator, n.BroadcastClients != nil)
 	n.SyncMonitor.Start(ctx)
+	if n.ConsensusExecutionSyncer != nil {
+		n.ConsensusExecutionSyncer.Start(ctx)
+	}
 	return nil
 }
 
 func (n *Node) StopAndWait() {
+	if n.ConsensusExecutionSyncer != nil {
+		n.ConsensusExecutionSyncer.StopAndWait()
+	}
 	if n.MaintenanceRunner != nil && n.MaintenanceRunner.Started() {
 		n.MaintenanceRunner.StopAndWait()
 	}
 	if n.configFetcher != nil && n.configFetcher.Started() {
 		n.configFetcher.StopAndWait()
+	}
+	if n.blockMetadataFetcher != nil {
+		n.blockMetadataFetcher.StopAndWait()
 	}
 	if n.SeqCoordinator != nil && n.SeqCoordinator.Started() {
 		// Releases the chosen sequencer lockout,
@@ -924,8 +1629,8 @@ func (n *Node) StopAndWait() {
 	if n.MessagePruner != nil && n.MessagePruner.Started() {
 		n.MessagePruner.StopAndWait()
 	}
-	if n.BroadcastServer != nil && n.BroadcastServer.Started() {
-		n.BroadcastServer.StopAndWait()
+	if n.BlockRecordingsPruner != nil && n.BlockRecordingsPruner.Started() {
+		n.BlockRecordingsPruner.StopAndWait()
 	}
 	if n.BroadcastClients != nil {
 		n.BroadcastClients.StopAndWait()
@@ -939,8 +1644,14 @@ func (n *Node) StopAndWait() {
 	if n.StatelessBlockValidator != nil {
 		n.StatelessBlockValidator.Stop()
 	}
+	if n.ParentChain != nil && n.ParentChain.Started() {
+		n.ParentChain.StopAndWait()
+	}
 	if n.InboxReader != nil && n.InboxReader.Started() {
 		n.InboxReader.StopAndWait()
+	}
+	if n.MELRPCClient != nil && n.MELRPCClient.Started() {
+		n.MELRPCClient.StopAndWait()
 	}
 	if n.L1Reader != nil && n.L1Reader.Started() {
 		n.L1Reader.StopAndWait()
@@ -948,66 +1659,114 @@ func (n *Node) StopAndWait() {
 	if n.TxStreamer.Started() {
 		n.TxStreamer.StopAndWait()
 	}
+	// n.BroadcastServer is stopped after txStreamer and inboxReader because if done before it would lead to a deadlock, as the threads from these two components
+	// attempt to Broadcast i.e send feedMessage to clientManager's broadcastChan when there won't be any reader to read it as n.BroadcastServer would've been stopped
+	if n.BroadcastServer != nil && n.BroadcastServer.Started() {
+		n.BroadcastServer.StopAndWait()
+	}
 	if n.SeqCoordinator != nil && n.SeqCoordinator.Started() {
 		// Just stops the redis client (most other stuff was stopped earlier)
 		n.SeqCoordinator.StopAndWait()
 	}
 	n.SyncMonitor.StopAndWait()
-	if n.DASLifecycleManager != nil {
-		n.DASLifecycleManager.StopAndWaitUntil(2 * time.Second)
+	if n.providerServerCloseFn != nil {
+		n.providerServerCloseFn()
 	}
-	if n.Execution != nil {
-		n.Execution.StopAndWait()
+	if n.ExecutionClient != nil {
+		if _, ok := n.ExecutionClient.(*executionrpcclient.Client); ok {
+			n.ExecutionClient.StopAndWait()
+		}
 	}
-	if err := n.Stack.Close(); err != nil {
-		log.Error("error on stack close", "err", err)
+}
+
+func (n *Node) BlockMetadataAtMessageIndex(msgIdx arbutil.MessageIndex) containers.PromiseInterface[common.BlockMetadata] {
+	return containers.NewReadyPromise(n.TxStreamer.BlockMetadataAtMessageIndex(msgIdx))
+}
+
+func (n *Node) GetParentChainDataSource() ParentChainDataSource {
+	if n.InboxReader != nil {
+		return n.InboxReader.GetParentChainDataSource()
 	}
+	return nil
 }
 
-func (n *Node) FetchBatch(ctx context.Context, batchNum uint64) ([]byte, common.Hash, error) {
-	return n.InboxReader.GetSequencerMessageBytes(ctx, batchNum)
-}
-
-func (n *Node) FindInboxBatchContainingMessage(message arbutil.MessageIndex) (uint64, bool, error) {
-	return n.InboxTracker.FindInboxBatchContainingMessage(message)
-}
-
-func (n *Node) GetBatchParentChainBlock(seqNum uint64) (uint64, error) {
-	return n.InboxTracker.GetBatchParentChainBlock(seqNum)
-}
-
-func (n *Node) FullSyncProgressMap() map[string]interface{} {
-	return n.SyncMonitor.FullSyncProgressMap()
-}
-
-func (n *Node) Synced() bool {
-	return n.SyncMonitor.Synced()
-}
-
-func (n *Node) SyncTargetMessageCount() arbutil.MessageIndex {
-	return n.SyncMonitor.SyncTargetMessageCount()
-}
-
-// TODO: switch from pulling to pushing safe/finalized
-func (n *Node) GetSafeMsgCount(ctx context.Context) (arbutil.MessageIndex, error) {
-	return n.InboxReader.GetSafeMsgCount(ctx)
-}
-
-func (n *Node) GetFinalizedMsgCount(ctx context.Context) (arbutil.MessageIndex, error) {
-	return n.InboxReader.GetFinalizedMsgCount(ctx)
-}
-
-func (n *Node) WriteMessageFromSequencer(pos arbutil.MessageIndex, msgWithMeta arbostypes.MessageWithMetadata) error {
-	return n.TxStreamer.WriteMessageFromSequencer(pos, msgWithMeta)
-}
-
-func (n *Node) ExpectChosenSequencer() error {
-	return n.TxStreamer.ExpectChosenSequencer()
-}
-
-func (n *Node) ValidatedMessageCount() (arbutil.MessageIndex, error) {
-	if n.BlockValidator == nil {
-		return 0, errors.New("validator not set up")
+func (n *Node) GetL1Confirmations(msgIdx arbutil.MessageIndex) containers.PromiseInterface[uint64] {
+	if n.L1Reader == nil {
+		return containers.NewReadyPromise(uint64(0), nil)
 	}
-	return n.BlockValidator.GetValidated(), nil
+
+	// batches not yet posted have 0 confirmations but no error
+	pcds := n.GetParentChainDataSource()
+	if pcds == nil {
+		return containers.NewReadyPromise(uint64(0), errors.New("no parent chain data source available"))
+	}
+	batchNum, found, err := pcds.FindInboxBatchContainingMessage(msgIdx)
+	if err != nil {
+		return containers.NewReadyPromise(uint64(0), err)
+	}
+	if !found {
+		return containers.NewReadyPromise(uint64(0), nil)
+	}
+	parentChainBlockNum, err := pcds.GetBatchParentChainBlock(batchNum)
+	if err != nil {
+		return containers.NewReadyPromise(uint64(0), err)
+	}
+
+	if n.L1Reader.IsParentChainArbitrum() {
+		return stopwaiter.LaunchPromiseThread(n.L1Reader, func(ctx context.Context) (uint64, error) {
+			parentChainClient := n.L1Reader.Client()
+			parentChainBlock, err := parentChainClient.BlockByNumber(ctx, new(big.Int).SetUint64(parentChainBlockNum))
+			if err != nil {
+				// Hide the parent chain RPC error from the client in case it contains sensitive information.
+				// Likely though, this error is just "not found" because the block got reorg'd.
+				return 0, fmt.Errorf("failed to get parent chain block %v containing batch", parentChainBlockNum)
+			}
+
+			var confs uint64
+			err = parentChainClient.Client().CallContext(ctx, &confs, "arb_getL1Confirmations", parentChainBlock.Number())
+			if err != nil {
+				// falls back to node interface method
+				log.Debug(FailedToUseArbGetL1ConfirmationsRPCFromParentChainLogMsg, "blockNumber", parentChainBlockNum, "blockHash", parentChainBlock.Hash(), "err", err)
+
+				parentNodeInterface, err := node_interfacegen.NewNodeInterface(types.NodeInterfaceAddress, parentChainClient)
+				if err != nil {
+					return 0, err
+				}
+				confs, err = parentNodeInterface.GetL1Confirmations(&bind.CallOpts{Context: ctx}, parentChainBlock.Hash())
+				if err != nil {
+					log.Warn(
+						"Failed to get L1 confirmations from parent chain",
+						"blockNumber", parentChainBlockNum,
+						"blockHash", parentChainBlock.Hash(), "err", err,
+					)
+					return 0, fmt.Errorf("failed to get L1 confirmations from parent chain for block %v", parentChainBlock.Hash())
+				}
+			}
+			return confs, nil
+		})
+	}
+	latestHeader, err := n.L1Reader.LastHeaderWithError()
+	if err != nil {
+		return containers.NewReadyPromise(uint64(0), err)
+	}
+	if latestHeader == nil {
+		return containers.NewReadyPromise(uint64(0), errors.New("no headers read from l1"))
+	}
+	latestBlockNum := latestHeader.Number.Uint64()
+	if latestBlockNum < parentChainBlockNum {
+		return containers.NewReadyPromise(uint64(0), nil)
+	}
+	return containers.NewReadyPromise(latestBlockNum-parentChainBlockNum, nil)
+}
+
+func (n *Node) FindBatchContainingMessage(msgIdx arbutil.MessageIndex) containers.PromiseInterface[uint64] {
+	pcds := n.GetParentChainDataSource()
+	if pcds == nil {
+		return containers.NewReadyPromise(uint64(0), errors.New("no parent chain data source available"))
+	}
+	batchNum, found, err := pcds.FindInboxBatchContainingMessage(msgIdx)
+	if err == nil && !found {
+		return containers.NewReadyPromise(uint64(0), errors.New("block not yet found on any batch"))
+	}
+	return containers.NewReadyPromise(batchNum, err)
 }

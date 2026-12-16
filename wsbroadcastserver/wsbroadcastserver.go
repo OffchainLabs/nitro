@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package wsbroadcastserver
 
@@ -20,10 +20,12 @@ import (
 	"github.com/gobwas/ws-examples/src/gopool"
 	"github.com/gobwas/ws/wsflate"
 	"github.com/mailru/easygo/netpoll"
-	flag "github.com/spf13/pflag"
+	"github.com/spf13/pflag"
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
+
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcaster/backlog"
 	m "github.com/offchainlabs/nitro/broadcaster/message"
@@ -35,8 +37,12 @@ var (
 	HTTPHeaderFeedClientVersion       = textproto.CanonicalMIMEHeaderKey("Arbitrum-Feed-Client-Version")
 	HTTPHeaderRequestedSequenceNumber = textproto.CanonicalMIMEHeaderKey("Arbitrum-Requested-Sequence-Number")
 	HTTPHeaderChainId                 = textproto.CanonicalMIMEHeaderKey("Arbitrum-Chain-Id")
-	upgradeToWSTimer                  = metrics.NewRegisteredTimer("arb/feed/clients/upgrade/duration", nil)
-	startWithHeaderTimer              = metrics.NewRegisteredTimer("arb/feed/clients/start/duration", nil)
+	HTTPHeaderFeedBackfill            = textproto.CanonicalMIMEHeaderKey("Arbitrum-Feed-Backfill")
+)
+
+var (
+	upgradeToWSTimer     = metrics.NewRegisteredHistogram("arb/feed/clients/upgrade/duration", nil, metrics.NewBoundedHistogramSample())
+	startWithHeaderTimer = metrics.NewRegisteredHistogram("arb/feed/clients/start/duration", nil, metrics.NewBoundedHistogramSample())
 )
 
 const (
@@ -57,32 +63,66 @@ type BroadcasterConfig struct {
 	ClientTimeout      time.Duration           `koanf:"client-timeout" reload:"hot"` // reloaded value will affect all clients (next time the timeout is checked)
 	Queue              int                     `koanf:"queue"`
 	Workers            int                     `koanf:"workers"`
-	MaxSendQueue       int                     `koanf:"max-send-queue" reload:"hot"`  // reloaded value will affect only new connections
-	RequireVersion     bool                    `koanf:"require-version" reload:"hot"` // reloaded value will affect only future upgrades to websocket
-	DisableSigning     bool                    `koanf:"disable-signing"`
+	MaxSendQueue       int                     `koanf:"max-send-queue" reload:"hot"`        // reloaded value will affect only new connections
+	RequireVersion     bool                    `koanf:"require-version" reload:"hot"`       // reloaded value will affect only future upgrades to websocket
+	ClientIPHeader     string                  `koanf:"client-ip-header" reload:"hot"`      // reloaded value will affect only future upgrades to websocket
+	ClientIPFromSocket bool                    `koanf:"client-ip-from-socket" reload:"hot"` // reloaded value will affect only future upgrades to websocket
 	LogConnect         bool                    `koanf:"log-connect"`
 	LogDisconnect      bool                    `koanf:"log-disconnect"`
 	EnableCompression  bool                    `koanf:"enable-compression" reload:"hot"`  // if reloaded to false will cause disconnection of clients with enabled compression on next broadcast
 	RequireCompression bool                    `koanf:"require-compression" reload:"hot"` // if reloaded to true will cause disconnection of clients with disabled compression on next broadcast
-	LimitCatchup       bool                    `koanf:"limit-catchup" reload:"hot"`
-	MaxCatchup         int                     `koanf:"max-catchup" reload:"hot"`
+	LimitCatchup       bool                    `koanf:"limit-catchup" reload:"hot"`       // Deprecated: unread; kept decodable so existing configs keep starting
+	MaxCatchup         int                     `koanf:"max-catchup" reload:"hot"`         // Deprecated: unread; kept decodable so existing configs keep starting
 	ConnectionLimits   ConnectionLimiterConfig `koanf:"connection-limits" reload:"hot"`
 	ClientDelay        time.Duration           `koanf:"client-delay" reload:"hot"`
 	Backlog            backlog.Config          `koanf:"backlog" reload:"hot"`
 }
 
 func (bc *BroadcasterConfig) Validate() error {
+	if bc.LimitCatchup != DefaultBroadcasterConfig.LimitCatchup {
+		log.Warn("limit-catchup is deprecated and has no effect; it will be removed in a future release")
+	}
+	if bc.MaxCatchup != DefaultBroadcasterConfig.MaxCatchup {
+		log.Warn("max-catchup is deprecated and has no effect; it will be removed in a future release")
+	}
 	if !bc.EnableCompression && bc.RequireCompression {
 		return errors.New("require-compression cannot be true while enable-compression is false")
+	}
+	if bc.ClientIPFromSocket && bc.ClientIPHeader != "" {
+		return errors.New("client-ip-from-socket and client-ip-header are mutually exclusive")
+	}
+	if bc.ClientIPHeader != "" && !httpguts.ValidHeaderFieldName(bc.ClientIPHeader) {
+		return fmt.Errorf("client-ip-header %q is not a valid HTTP header name", bc.ClientIPHeader)
 	}
 	return nil
 }
 
+// parseClientIPHeader extracts the client IP from a trusted forwarding header,
+// taking the last (proxy-written) entry of a comma-separated list.
+// Unparseable, non-global-unicast, and private values are rejected rather
+// than falling back.
+func parseClientIPHeader(value string) (net.IP, error) {
+	values := strings.Split(value, ",")
+	entry := strings.TrimSpace(values[len(values)-1])
+	ip := net.ParseIP(entry)
+	if ip == nil {
+		// Some load balancers (e.g. Azure Application Gateway) write
+		// "ip:port" entries.
+		if host, _, err := net.SplitHostPort(entry); err == nil {
+			ip = net.ParseIP(host)
+		}
+	}
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return nil, fmt.Errorf("invalid client IP header value: %q", value)
+	}
+	return ip, nil
+}
+
 type BroadcasterConfigFetcher func() *BroadcasterConfig
 
-func BroadcasterConfigAddOptions(prefix string, f *flag.FlagSet) {
+func BroadcasterConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".enable", DefaultBroadcasterConfig.Enable, "enable broadcaster")
-	f.Bool(prefix+".signed", DefaultBroadcasterConfig.Signed, "sign broadcast messages")
+	f.Bool(prefix+".signed", DefaultBroadcasterConfig.Signed, "sign broadcast messages with the batch poster wallet")
 	f.String(prefix+".addr", DefaultBroadcasterConfig.Addr, "address to bind the relay feed output to")
 	f.Duration(prefix+".read-timeout", DefaultBroadcasterConfig.ReadTimeout, "duration to wait before timing out reading data (i.e. pings) from clients")
 	f.Duration(prefix+".write-timeout", DefaultBroadcasterConfig.WriteTimeout, "duration to wait before timing out writing data to clients")
@@ -94,13 +134,14 @@ func BroadcasterConfigAddOptions(prefix string, f *flag.FlagSet) {
 	f.Int(prefix+".workers", DefaultBroadcasterConfig.Workers, "number of threads to reserve for HTTP to WS upgrade")
 	f.Int(prefix+".max-send-queue", DefaultBroadcasterConfig.MaxSendQueue, "maximum number of messages allowed to accumulate before client is disconnected")
 	f.Bool(prefix+".require-version", DefaultBroadcasterConfig.RequireVersion, "don't connect if client version not present")
-	f.Bool(prefix+".disable-signing", DefaultBroadcasterConfig.DisableSigning, "don't sign feed messages")
+	f.String(prefix+".client-ip-header", DefaultBroadcasterConfig.ClientIPHeader, "HTTP header set by a trusted proxy from which to take the client IP for connection limiting, e.g. X-Forwarded-For; defaults to CF-Connecting-IP")
+	f.Bool(prefix+".client-ip-from-socket", DefaultBroadcasterConfig.ClientIPFromSocket, "take the client IP for connection limiting from the TCP socket address instead of a trusted proxy header; mutually exclusive with client-ip-header")
 	f.Bool(prefix+".log-connect", DefaultBroadcasterConfig.LogConnect, "log every client connect")
 	f.Bool(prefix+".log-disconnect", DefaultBroadcasterConfig.LogDisconnect, "log every client disconnect")
 	f.Bool(prefix+".enable-compression", DefaultBroadcasterConfig.EnableCompression, "enable per message deflate compression support")
 	f.Bool(prefix+".require-compression", DefaultBroadcasterConfig.RequireCompression, "require clients to use compression")
-	f.Bool(prefix+".limit-catchup", DefaultBroadcasterConfig.LimitCatchup, "only supply catchup buffer if requested sequence number is reasonable")
-	f.Int(prefix+".max-catchup", DefaultBroadcasterConfig.MaxCatchup, "the maximum size of the catchup buffer (-1 means unlimited)")
+	f.Bool(prefix+".limit-catchup", DefaultBroadcasterConfig.LimitCatchup, "DEPRECATED: has no effect and will be removed in a future release")
+	f.Int(prefix+".max-catchup", DefaultBroadcasterConfig.MaxCatchup, "DEPRECATED: has no effect and will be removed in a future release")
 	ConnectionLimiterConfigAddOptions(prefix+".connection-limits", f)
 	f.Duration(prefix+".client-delay", DefaultBroadcasterConfig.ClientDelay, "delay the first messages sent to each client by this amount")
 	backlog.AddOptions(prefix+".backlog", f)
@@ -120,7 +161,8 @@ var DefaultBroadcasterConfig = BroadcasterConfig{
 	Workers:            100,
 	MaxSendQueue:       4096,
 	RequireVersion:     false,
-	DisableSigning:     true,
+	ClientIPHeader:     "",
+	ClientIPFromSocket: false,
 	LogConnect:         false,
 	LogDisconnect:      false,
 	EnableCompression:  false,
@@ -146,7 +188,8 @@ var DefaultTestBroadcasterConfig = BroadcasterConfig{
 	Workers:            100,
 	MaxSendQueue:       4096,
 	RequireVersion:     false,
-	DisableSigning:     false,
+	ClientIPHeader:     "",
+	ClientIPFromSocket: false,
 	LogConnect:         false,
 	LogDisconnect:      false,
 	EnableCompression:  true,
@@ -213,7 +256,7 @@ func (s *WSBroadcastServer) Start(ctx context.Context) error {
 	startTime := time.Now()
 	err := s.StartWithHeader(ctx, header)
 	elapsed := time.Since(startTime)
-	startWithHeaderTimer.Update(elapsed)
+	startWithHeaderTimer.Update(elapsed.Nanoseconds())
 	return err
 }
 
@@ -222,6 +265,21 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 	defer s.startMutex.Unlock()
 	if s.started {
 		return errors.New("broadcast server already started")
+	}
+
+	// Validate explicitly: the relay wires this config in directly without
+	// going through the node's config Validate chain.
+	startConfig := s.config()
+	if err := startConfig.Validate(); err != nil {
+		return err
+	}
+	switch {
+	case startConfig.ClientIPFromSocket:
+		log.Info("feed client IP detection using TCP socket address")
+	case startConfig.ClientIPHeader == "":
+		log.Info("feed client IP detection using trusted header", "header", HTTPHeaderCloudflareConnectingIP)
+	default:
+		log.Info("feed client IP detection using trusted header", "header", startConfig.ClientIPHeader)
 	}
 
 	s.clientManager.Start(ctx)
@@ -258,6 +316,13 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 		var feedClientVersionSeen bool
 		var connectingIP net.IP
 		var requestedSeqNum arbutil.MessageIndex
+		clientIPHeader := ""
+		if !config.ClientIPFromSocket {
+			clientIPHeader = HTTPHeaderCloudflareConnectingIP
+			if config.ClientIPHeader != "" {
+				clientIPHeader = textproto.CanonicalMIMEHeaderKey(config.ClientIPHeader)
+			}
+		}
 		upgrader := ws.Upgrader{
 			OnRequest: func(uri []byte) error {
 				if strings.Contains(string(uri), LivenessProbeURI) {
@@ -293,8 +358,16 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 						)
 					}
 					requestedSeqNum = arbutil.MessageIndex(num)
-				} else if headerName == HTTPHeaderCloudflareConnectingIP {
-					connectingIP = net.ParseIP(string(value))
+				} else if clientIPHeader != "" && headerName == clientIPHeader {
+					ip, err := parseClientIPHeader(string(value))
+					if err != nil {
+						log.Debug("rejecting feed connection with invalid client IP header", "err", err, "remoteAddr", conn.RemoteAddr())
+						return ws.RejectConnectionError(
+							ws.RejectionStatus(http.StatusBadRequest),
+							ws.RejectionReason(fmt.Sprintf("Invalid %s header", headerName)),
+						)
+					}
+					connectingIP = ip
 					log.Trace("Client IP parsed from header", "ip", connectingIP, "header", headerName, "value", string(value))
 				}
 
@@ -332,7 +405,7 @@ func (s *WSBroadcastServer) StartWithHeader(ctx context.Context, header ws.Hands
 		startTime := time.Now()
 		_, err = upgrader.Upgrade(conn)
 		elapsed := time.Since(startTime)
-		upgradeToWSTimer.Update(elapsed)
+		upgradeToWSTimer.Update(elapsed.Nanoseconds())
 
 		if err != nil {
 			if err.Error() != "" {
@@ -537,6 +610,10 @@ func (s *WSBroadcastServer) Started() bool {
 // Broadcast sends batch item to all clients.
 func (s *WSBroadcastServer) Broadcast(bm *m.BroadcastMessage) {
 	s.clientManager.Broadcast(bm)
+}
+
+func (s *WSBroadcastServer) PopulateFeedBacklog(bm *m.BroadcastMessage) error {
+	return s.clientManager.populateFeedBacklog(bm)
 }
 
 func (s *WSBroadcastServer) ClientCount() int32 {

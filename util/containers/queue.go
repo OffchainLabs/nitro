@@ -1,9 +1,9 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package containers
 
-// Queue of an arbitrary type backed by a slice which is shrinked when it grows too large
+// Queue of an arbitrary type backed by a slice which is shrunk when it grows too large
 type Queue[T any] struct {
 	slice []T
 }
@@ -25,6 +25,14 @@ func (q *Queue[T]) shrink() {
 	}
 }
 
+func (q *Queue[T]) Peek() T {
+	var empty T
+	if len(q.slice) == 0 {
+		return empty
+	}
+	return q.slice[0]
+}
+
 func (q *Queue[T]) Pop() T {
 	var empty T
 	if len(q.slice) == 0 {
@@ -39,4 +47,12 @@ func (q *Queue[T]) Pop() T {
 
 func (q *Queue[T]) Len() int {
 	return len(q.slice)
+}
+
+func (q *Queue[T]) Tail() T {
+	var empty T
+	if len(q.slice) == 0 {
+		return empty
+	}
+	return q.slice[len(q.slice)-1]
 }

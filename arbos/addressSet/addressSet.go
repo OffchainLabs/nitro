@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package addressSet
 
@@ -9,6 +9,8 @@ import (
 	"errors"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 )
@@ -79,6 +81,7 @@ func (as *AddressSet) AllMembers(maxNumToReturn uint64) ([]common.Address, error
 	}
 	ret := make([]common.Address, size)
 	for i := range ret {
+		// #nosec G115
 		sba := as.backingStorage.OpenStorageBackedAddress(uint64(i + 1))
 		ret[i], err = sba.Get()
 		if err != nil {
@@ -183,7 +186,7 @@ func (as *AddressSet) Remove(addr common.Address, arbosVersion uint64) error {
 		if err != nil {
 			return err
 		}
-		if arbosVersion >= 11 {
+		if arbosVersion >= params.ArbosVersion_11 {
 			err = as.byAddress.Set(atSize, util.UintToHash(slot))
 			if err != nil {
 				return err

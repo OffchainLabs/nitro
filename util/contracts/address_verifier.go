@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package contracts
 
@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 )
 
@@ -74,7 +75,7 @@ func (av *AddressVerifier) FlushCache(ctx context.Context) error {
 	return av.flushCache_locked(ctx)
 }
 
-func (av *AddressVerifier) flushCache_locked(ctx context.Context) error {
+func (av *AddressVerifier) flushCache_locked(_ctx context.Context) error {
 	av.cache = make(map[common.Address]bool)
 	av.cacheExpiry = time.Now().Add(addressVerifierLifetime)
 	return nil

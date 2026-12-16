@@ -1,3 +1,5 @@
+// Copyright 2024-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package relay
 
 import (
@@ -6,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/ethereum/go-ethereum/log"
+
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcastclient"
@@ -43,10 +48,11 @@ func (r *DummyUpStream) Start(ctx context.Context) error {
 	return nil
 }
 
-func (r *DummyUpStream) PopulateFeedBacklogByNumber(ctx context.Context, backlogSize, l2MsgSize int) {
+func (r *DummyUpStream) PopulateFeedBacklogByNumber(t *testing.T, backlogSize, l2MsgSize int) {
 	was := r.broadcaster.GetCachedMessageCount()
 	var seqNums []arbutil.MessageIndex
 	for i := was; i < was+backlogSize; i++ {
+		// #nosec G115
 		seqNums = append(seqNums, arbutil.MessageIndex(i))
 	}
 
@@ -62,7 +68,8 @@ func (r *DummyUpStream) PopulateFeedBacklogByNumber(ctx context.Context, backlog
 		}
 		messages = append(messages, broadcastMessage)
 	}
-	r.broadcaster.BroadcastFeedMessages(messages)
+	err := r.broadcaster.BroadcastFeedMessages(messages)
+	require.NoError(t, err)
 	waitForBacklog(r.broadcaster, was, was+backlogSize)
 }
 
@@ -91,7 +98,7 @@ func (ts *dummyTxStreamer) AddBroadcastMessages(feedMessages []*message.Broadcas
 	time.Sleep(50 * time.Millisecond)
 	if !ts.logConnection {
 		ts.logConnection = true
-		log.Info("test client is succesfully receiving messages", "client_Id", ts.id, "msg_size", feedMessages[0].Size())
+		log.Info("test client is successfully receiving messages", "client_Id", ts.id, "msg_size", feedMessages[0].Size())
 	}
 	return nil
 }
@@ -111,7 +118,7 @@ func largeBacklogRelayTestImpl(t *testing.T, numClients, backlogSize, l2MsgSize 
 		t.Fatalf("error starting relay's broadcast client %v", err)
 	}
 	defer upStream.StopOnly()
-	upStream.PopulateFeedBacklogByNumber(ctx, backlogSize, l2MsgSize)
+	upStream.PopulateFeedBacklogByNumber(t, backlogSize, l2MsgSize)
 
 	relayConfig := &ConfigDefault
 	relayConfig.Node.Feed.Input.URL = []string{"ws://127.0.0.1:" + upStreamPort}
@@ -137,12 +144,12 @@ func largeBacklogRelayTestImpl(t *testing.T, numClients, backlogSize, l2MsgSize 
 	for i := 0; i < numClients; i++ {
 		ts := &dummyTxStreamer{id: i}
 		streamers = append(streamers, ts)
-		client, err := broadcastclient.NewBroadcastClient(func() *broadcastclient.Config { return &clientConfig }, relayURL, relayConfig.Chain.ID, 0, ts, nil, fatalErrChan, nil, func(_ int32) {})
+		client, err := broadcastclient.NewBroadcastClient(func() *broadcastclient.Config { return &clientConfig }, relayURL, relayConfig.Chain.ID, 0, ts, nil, fatalErrChan, nil, func(_ int32) {}, false)
 		if err != nil {
 			t.FailNow()
 		}
 		client.Start(ctx)
-		defer client.StopOnly()
+		t.Cleanup(client.StopOnly)
 	}
 
 	// wait for all clients to atleast connect once
@@ -160,7 +167,7 @@ func largeBacklogRelayTestImpl(t *testing.T, numClients, backlogSize, l2MsgSize 
 			connected++
 		}
 	}
-	if int32(connected) != int32(numClients) {
+	if connected != numClients {
 		t.Fail()
 	}
 	log.Info("number of clients connected", "expected", numClients, "got", connected)

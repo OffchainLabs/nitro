@@ -1,11 +1,12 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package merkleAccumulator
 
 import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
@@ -14,6 +15,8 @@ type MerkleAccumulator struct {
 	backingStorage *storage.Storage
 	size           storage.WrappedUint64
 	partials       []*common.Hash // nil if we are using backingStorage (in that case we access partials in backingStorage
+
+	recordPreimages func(common.Hash, []byte)
 }
 
 func InitializeMerkleAccumulator(sto *storage.Storage) {
@@ -22,11 +25,11 @@ func InitializeMerkleAccumulator(sto *storage.Storage) {
 
 func OpenMerkleAccumulator(sto *storage.Storage) *MerkleAccumulator {
 	size := sto.OpenStorageBackedUint64(0)
-	return &MerkleAccumulator{sto, &size, nil}
+	return &MerkleAccumulator{sto, &size, nil, nil}
 }
 
 func NewNonpersistentMerkleAccumulator() *MerkleAccumulator {
-	return &MerkleAccumulator{nil, &storage.MemoryBackedUint64{}, make([]*common.Hash, 0)}
+	return &MerkleAccumulator{nil, &storage.MemoryBackedUint64{}, make([]*common.Hash, 0), nil}
 }
 
 func CalcNumPartials(size uint64) uint64 {
@@ -43,7 +46,13 @@ func NewNonpersistentMerkleAccumulatorFromPartials(partials []*common.Hash) (*Me
 		levelSize *= 2
 	}
 	mbu := &storage.MemoryBackedUint64{}
-	return &MerkleAccumulator{nil, mbu, partials}, mbu.Set(size)
+	return &MerkleAccumulator{nil, mbu, partials, nil}, mbu.Set(size)
+}
+
+func (acc *MerkleAccumulator) RecordPreimagesTo(preimagesMap map[common.Hash][]byte) {
+	acc.recordPreimages = func(key common.Hash, val []byte) {
+		preimagesMap[key] = val
+	}
 }
 
 func (acc *MerkleAccumulator) NonPersistentClone() (*MerkleAccumulator, error) {
@@ -61,7 +70,7 @@ func (acc *MerkleAccumulator) NonPersistentClone() (*MerkleAccumulator, error) {
 		partials[i] = partial
 	}
 	mbu := &storage.MemoryBackedUint64{}
-	return &MerkleAccumulator{nil, mbu, partials}, mbu.Set(size)
+	return &MerkleAccumulator{nil, mbu, partials, nil}, mbu.Set(size)
 }
 
 func (acc *MerkleAccumulator) Keccak(data ...[]byte) ([]byte, error) {
@@ -97,6 +106,7 @@ func (acc *MerkleAccumulator) GetPartials() ([]*common.Hash, error) {
 	}
 	partials := make([]*common.Hash, CalcNumPartials(size))
 	for i := range partials {
+		// #nosec G115
 		p, err := acc.getPartial(uint64(i))
 		if err != nil {
 			return nil, err
@@ -121,7 +131,9 @@ func (acc *MerkleAccumulator) setPartial(level uint64, val *common.Hash) error {
 }
 
 // Note: itemHash is hashed before being included in the tree, to prevent confusing leafs with branches.
-func (acc *MerkleAccumulator) Append(itemHash common.Hash) ([]MerkleTreeNodeEvent, error) {
+// itemBytesToRecord is an optional argument that when provided, the MerkleAccumulator records it as value
+// for itemHash in the underlying preimages map
+func (acc *MerkleAccumulator) Append(itemHash common.Hash, itemBytesToRecord ...byte) ([]MerkleTreeNodeEvent, error) {
 	size, err := acc.size.Increment()
 	if err != nil {
 		return nil, err
@@ -133,8 +145,10 @@ func (acc *MerkleAccumulator) Append(itemHash common.Hash) ([]MerkleTreeNodeEven
 	for {
 		if level == CalcNumPartials(size-1) { // -1 to counteract the acc.size++ at top of this function
 			h := common.BytesToHash(soFar)
-			err := acc.setPartial(level, &h)
-			return events, err
+			if err := acc.setPartial(level, &h); err != nil {
+				return nil, err
+			}
+			break
 		}
 		thisLevel, err := acc.getPartial(level)
 		if err != nil {
@@ -142,21 +156,35 @@ func (acc *MerkleAccumulator) Append(itemHash common.Hash) ([]MerkleTreeNodeEven
 		}
 		if *thisLevel == (common.Hash{}) {
 			h := common.BytesToHash(soFar)
-			err := acc.setPartial(level, &h)
-			return events, err
+			if err := acc.setPartial(level, &h); err != nil {
+				return nil, err
+			}
+			break
+		}
+		var val []byte
+		if acc.recordPreimages != nil {
+			val = append(thisLevel.Bytes(), soFar...)
 		}
 		soFar, err = acc.Keccak(thisLevel.Bytes(), soFar)
 		if err != nil {
 			return nil, err
 		}
+		if acc.recordPreimages != nil {
+			acc.recordPreimages(common.BytesToHash(soFar), val)
+		}
 		h := common.Hash{}
-		err = acc.setPartial(level, &h)
-		if err != nil {
+		if err = acc.setPartial(level, &h); err != nil {
 			return nil, err
 		}
 		level += 1
 		events = append(events, MerkleTreeNodeEvent{level, size - 1, common.BytesToHash(soFar)})
 	}
+	if acc.recordPreimages != nil && itemBytesToRecord != nil {
+		hashItemHash := crypto.Keccak256(itemHash.Bytes())
+		acc.recordPreimages(common.BytesToHash(hashItemHash), itemHash.Bytes())
+		acc.recordPreimages(itemHash, itemBytesToRecord)
+	}
+	return events, nil
 }
 
 func (acc *MerkleAccumulator) Size() (uint64, error) {
@@ -187,12 +215,18 @@ func (acc *MerkleAccumulator) Root() (common.Hash, error) {
 					if err != nil {
 						return common.Hash{}, err
 					}
+					if acc.recordPreimages != nil {
+						acc.recordPreimages(h, append(hashSoFar.Bytes(), make([]byte, 32)...))
+					}
 					hashSoFar = &h
 					capacityInHash *= 2
 				}
 				h, err := acc.KeccakHash(partial.Bytes(), hashSoFar.Bytes())
 				if err != nil {
 					return common.Hash{}, err
+				}
+				if acc.recordPreimages != nil {
+					acc.recordPreimages(h, append(partial.Bytes(), hashSoFar.Bytes()...))
 				}
 				hashSoFar = &h
 				capacityInHash = 2 * capacity

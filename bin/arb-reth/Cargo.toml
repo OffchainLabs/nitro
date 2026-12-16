@@ -1,0 +1,67 @@
+[package]
+name = "arb-reth"
+authors = ["0xBloctopus", "Offchain Labs"]
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "arb-reth"
+path = "src/main.rs"
+
+[dependencies]
+alloy-consensus = { workspace = true }
+alloy-eips = { workspace = true }
+alloy-genesis = { workspace = true }
+alloy-primitives = { workspace = true }
+arb-primitives = { workspace = true }
+arb-node = { workspace = true }
+arbos = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+eyre = { workspace = true }
+metrics-process = { workspace = true }
+reth = { workspace = true }
+reth-chainspec = { workspace = true }
+reth-cli = { workspace = true }
+reth-cli-commands = { workspace = true }
+reth-cli-runner = { workspace = true }
+reth-cli-util = { workspace = true }
+reth-config = { workspace = true }
+reth-consensus = { workspace = true }
+reth-codecs = { workspace = true }
+reth-db = { workspace = true }
+reth-db-api = { workspace = true }
+reth-db-common = { workspace = true }
+reth-downloaders = { workspace = true }
+reth-engine-tree = { workspace = true }
+reth-etl = { workspace = true }
+reth-evm = { workspace = true }
+reth-exex = { workspace = true }
+reth-node-metrics = { workspace = true }
+reth-primitives-traits = { workspace = true }
+reth-provider = { workspace = true }
+reth-prune = { workspace = true }
+reth-revm = { workspace = true, features = ["portable"] }
+reth-stages = { workspace = true }
+reth-stages-types = { workspace = true }
+reth-static-file = { workspace = true }
+reth-static-file-types = { workspace = true }
+reth-tasks = { workspace = true }
+reth-tracing = { workspace = true }
+reth-trie = { workspace = true }
+reth-trie-db = { workspace = true }
+revm-database = { workspace = true }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+arb-chainspec = { workspace = true }
+alloy-trie = { workspace = true }
+reth-provider = { workspace = true, features = ["test-utils"] }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

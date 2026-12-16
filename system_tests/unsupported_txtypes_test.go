@@ -1,9 +1,8 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 // race detection makes things slow and miss timeouts
 //go:build !race
-// +build !race
 
 package arbtest
 
@@ -12,11 +11,13 @@ import (
 	"errors"
 	"math/big"
 	"testing"
+	"time"
+
+	"github.com/holiman/uint256"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/holiman/uint256"
 )
 
 func TestBlobAndInternalTxsReject(t *testing.T) {
@@ -99,10 +100,7 @@ func TestBlobAndInternalTxsAsDelayedMsgReject(t *testing.T) {
 	l1tx = WrapL2ForDelayed(t, delayedTx2, builder.L1Info, "User", 100000)
 	l1Txs = append(l1Txs, l1tx)
 
-	errs := builder.L1.L1Backend.TxPool().Add(l1Txs, true, false)
-	for _, err := range errs {
-		Require(t, err)
-	}
+	builder.L1.AddTransactionsToSingleBlock(t, l1Txs)
 
 	confirmLatestBlock(ctx, t, builder.L1Info, builder.L1.Client)
 	for _, tx := range l1Txs {
@@ -110,10 +108,12 @@ func TestBlobAndInternalTxsAsDelayedMsgReject(t *testing.T) {
 		Require(t, err)
 	}
 
-	blocknum, err := builder.L2.Client.BlockNumber(ctx)
+	receipt, err := WaitForTx(ctx, builder.L2.Client, delayedTx2.Hash(), time.Second*30)
+
+	blocknum := receipt.BlockNumber.Uint64()
 	Require(t, err)
-	for i := int64(0); i <= int64(blocknum); i++ {
-		block, err := builder.L2.Client.BlockByNumber(ctx, big.NewInt(i))
+	for i := uint64(0); i <= blocknum; i++ {
+		block, err := builder.L2.Client.BlockByNumber(ctx, new(big.Int).SetUint64(i))
 		Require(t, err)
 		for _, tx := range block.Transactions() {
 			if _, ok := txAcceptStatus[tx.Hash()]; ok {

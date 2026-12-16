@@ -1,3 +1,5 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package genericconf
 
 import (
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/log"
+
 	"github.com/offchainlabs/nitro/util/stopwaiter"
 )
 
@@ -86,6 +89,9 @@ func (c *LiveConfig[T]) Start(ctxIn context.Context) {
 			}
 			nodeConfig, err := c.parse(ctx, c.args)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Error("error parsing live config", "error", err.Error())
 				continue
 			}

@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbtest
 
@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"math/big"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,32 +16,33 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
+
+	"github.com/offchainlabs/nitro/solgen/go/localgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/colors"
+	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
 func TestSequencerRejection(t *testing.T) {
-	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	feedErrChan := make(chan error, 10)
-	builderSeq := NewNodeBuilder(ctx).DefaultConfig(t, false)
+	builderSeq := NewNodeBuilder(ctx).DefaultConfig(t, false).DontParalellise()
 	builderSeq.nodeConfig.Feed.Output = *newBroadcasterConfigTest()
 	cleanupSeq := builderSeq.Build(t)
 	defer cleanupSeq()
 
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, false)
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, false).DontParalellise()
 	builder.takeOwnership = false
-	port := builderSeq.L2.ConsensusNode.BroadcastServer.ListenerAddr().(*net.TCPAddr).Port
+	port := testhelpers.AddrTCPPort(builderSeq.L2.ConsensusNode.BroadcastServer.ListenerAddr(), t)
 	builder.nodeConfig.Feed.Input = *newBroadcastClientConfigTest(port)
 	cleanup := builder.Build(t)
 	defer cleanup()
 
 	auth := builderSeq.L2Info.GetDefaultTransactOpts("Owner", ctx)
 	simpleAddr, _ := builderSeq.L2.DeploySimple(t, auth)
-	simpleAbi, err := mocksgen.SimpleMetaData.GetAbi()
+	simpleAbi, err := localgen.SimpleMetaData.GetAbi()
 	Require(t, err)
 	noopId := simpleAbi.Methods["noop"].ID
 	revertId := simpleAbi.Methods["pleaseRevert"].ID
@@ -54,7 +54,7 @@ func TestSequencerRejection(t *testing.T) {
 	}
 
 	wg := sync.WaitGroup{}
-	var stopBackground int32
+	var stopBackground atomic.Int32
 	for user := 0; user < 9; user++ {
 		user := user
 		name := fmt.Sprintf("User%v", user)
@@ -78,12 +78,12 @@ func TestSequencerRejection(t *testing.T) {
 				GasFeeCap: arbmath.BigMulByUint(builderSeq.L2Info.GasPrice, 100),
 				Value:     common.Big0,
 			}
-			for atomic.LoadInt32(&stopBackground) == 0 {
-				txData.Nonce = info.Nonce
+			for stopBackground.Load() == 0 {
+				txData.Nonce = info.Nonce.Load()
 				var expectedErr string
 				if user%3 == 0 {
 					txData.Data = noopId
-					info.Nonce += 1
+					info.Nonce.Add(1)
 				} else if user%3 == 1 {
 					txData.Data = revertId
 					expectedErr = "execution reverted: SOLIDITY_REVERTING"
@@ -116,7 +116,7 @@ func TestSequencerRejection(t *testing.T) {
 		}
 	}
 
-	atomic.StoreInt32(&stopBackground, 1)
+	stopBackground.Store(1)
 	wg.Wait()
 
 	header1, err := builderSeq.L2.Client.HeaderByNumber(ctx, nil)

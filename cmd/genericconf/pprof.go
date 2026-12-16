@@ -1,9 +1,10 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package genericconf
 
 import (
 	"fmt"
 	"net/http"
-
 	// Blank import pprof registers its HTTP handlers.
 	_ "net/http/pprof" // #nosec G108
 

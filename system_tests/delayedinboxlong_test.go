@@ -1,9 +1,8 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 // race detection makes things slow and miss timeouts
 //go:build !race
-// +build !race
 
 package arbtest
 
@@ -18,14 +17,13 @@ import (
 )
 
 func TestDelayInboxLong(t *testing.T) {
-	t.Parallel()
 	addLocalLoops := 3
 	messagesPerAddLocal := 1000
 	messagesPerDelayed := 10
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true).DontParalellise()
 	cleanup := builder.Build(t)
 	defer cleanup()
 
@@ -53,10 +51,7 @@ func TestDelayInboxLong(t *testing.T) {
 		}
 
 		// adding multiple messages in the same Add with local=true to get them in the same L1 block
-		errs := builder.L1.L1Backend.TxPool().Add(l1Txs, true, false)
-		for _, err := range errs {
-			Require(t, err)
-		}
+		builder.L1.AddTransactionsToSingleBlock(t, l1Txs)
 		// Checking every tx is expensive, so we just check the last, assuming that the others succeeded too
 		confirmLatestBlock(ctx, t, builder.L1Info, builder.L1.Client)
 		_, err := builder.L1.EnsureTxSucceeded(l1Txs[len(l1Txs)-1])

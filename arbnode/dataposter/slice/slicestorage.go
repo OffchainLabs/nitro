@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package slice
 
@@ -69,6 +69,12 @@ func (s *Storage) Prune(_ context.Context, until uint64) error {
 	return nil
 }
 
+func (s *Storage) PruneAll(_ context.Context) error {
+	s.queue = nil
+	s.firstNonce = 0
+	return nil
+}
+
 func (s *Storage) Put(_ context.Context, index uint64, prev, new *storage.QueuedTransaction) error {
 	if new == nil {
 		return fmt.Errorf("tried to insert nil item at index %v", index)
@@ -89,8 +95,8 @@ func (s *Storage) Put(_ context.Context, index uint64, prev, new *storage.Queued
 		}
 		s.queue = append(s.queue, newEnc)
 	} else if index >= s.firstNonce {
-		queueIdx := int(index - s.firstNonce)
-		if queueIdx > len(s.queue) {
+		queueIdx := index - s.firstNonce
+		if queueIdx > uint64(len(s.queue)) {
 			return fmt.Errorf("attempted to set out-of-bounds index %v in queue starting at %v of length %v", index, s.firstNonce, len(s.queue))
 		}
 		prevEnc, err := s.encDec().Encode(prev)

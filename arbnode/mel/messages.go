@@ -1,0 +1,75 @@
+// Copyright 2025-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+package mel
+
+import (
+	"errors"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rlp"
+
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
+)
+
+var ErrDelayedMessageNotYetFinalized = errors.New("delayed message not yet finalized")
+
+type BatchDataLocation uint8
+
+const (
+	BatchDataTxInput BatchDataLocation = iota
+	BatchDataSeparateEvent
+	BatchDataNone
+	BatchDataBlobHashes
+)
+
+type SequencerInboxBatch struct {
+	BlockHash              common.Hash
+	ParentChainBlockNumber uint64
+	SequenceNumber         uint64
+	BeforeInboxAcc         common.Hash
+	AfterInboxAcc          common.Hash
+	AfterDelayedAcc        common.Hash
+	AfterDelayedCount      uint64
+	TimeBounds             bridgegen.IBridgeTimeBounds
+	RawLog                 types.Log
+	DataLocation           BatchDataLocation
+	BridgeAddress          common.Address
+	Serialized             []byte // nil if serialization isn't cached yet
+}
+
+type DelayedInboxMessage struct {
+	BlockHash              common.Hash
+	BeforeInboxAcc         common.Hash
+	Message                *arbostypes.L1IncomingMessage
+	ParentChainBlockNumber uint64
+}
+
+func (m *DelayedInboxMessage) AfterInboxAcc() common.Hash {
+	msgHash := crypto.Keccak256Hash(delayedMessageHashPreimage(m.Message))
+	return crypto.Keccak256Hash(DelayedAccPreimage(m.BeforeInboxAcc, msgHash))
+}
+
+func (m *DelayedInboxMessage) Hash() common.Hash {
+	encoded, err := rlp.EncodeToBytes(m)
+	if err != nil {
+		panic(err)
+	}
+	return crypto.Keccak256Hash(encoded)
+}
+
+type BatchMetadata struct {
+	Accumulator         common.Hash
+	MessageCount        arbutil.MessageIndex
+	DelayedMessageCount uint64
+	ParentChainBlock    uint64
+}
+
+type MessageSyncProgress struct {
+	BatchSeen      uint64
+	BatchProcessed uint64
+	MsgCount       arbutil.MessageIndex
+}

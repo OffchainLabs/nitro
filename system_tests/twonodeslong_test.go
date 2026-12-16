@@ -1,9 +1,8 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 // race detection makes things slow and miss timeouts
 //go:build !race
-// +build !race
 
 package arbtest
 
@@ -14,14 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/core/types"
+
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbutil"
-
-	"github.com/ethereum/go-ethereum/core/types"
 )
 
-func testTwoNodesLong(t *testing.T, dasModeStr string) {
-	t.Parallel()
+func testTwoNodesLong(t *testing.T, daModeStr string) {
 	largeLoops := 8
 	avgL2MsgsPerLoop := 30
 	avgDelayedMessagesPerLoop := 10
@@ -35,25 +33,26 @@ func testTwoNodesLong(t *testing.T, dasModeStr string) {
 	delayedTransfers := int64(0)
 
 	delayedTxs := make([]*types.Transaction, 0, largeLoops*avgDelayedMessagesPerLoop*2)
+	var lastDirectTx *types.Transaction
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	chainConfig, l1NodeConfigA, lifecycleManager, _, dasSignerKey := setupConfigWithDAS(t, ctx, dasModeStr)
+	chainConfig, l1NodeConfigA, lifecycleManager, _, anyTrustSignerKey := setupConfigWithAnyTrust(t, ctx, daModeStr)
 	defer lifecycleManager.StopAndWaitUntil(time.Second)
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder.nodeConfig = l1NodeConfigA
 	builder.chainConfig = chainConfig
 	builder.L2Info = nil
-	builder.Build(t)
-	defer requireClose(t, builder.L1.Stack)
+	cleanup := builder.Build(t)
+	defer cleanup()
 
-	authorizeDASKeyset(t, ctx, dasSignerKey, builder.L1Info, builder.L1.Client)
+	authorizeAnyTrustKeyset(t, ctx, anyTrustSignerKey, builder.L1Info, builder.L1.Client)
 
-	l1NodeConfigBDataAvailability := l1NodeConfigA.DataAvailability
+	l1NodeConfigBDataAvailability := l1NodeConfigA.DA.AnyTrust
 	l1NodeConfigBDataAvailability.RPCAggregator.Enable = false
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{dasConfig: &l1NodeConfigBDataAvailability})
+	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{anyTrustConfig: &l1NodeConfigBDataAvailability})
 	defer cleanupB()
 
 	builder.L2Info.GenerateAccount("DelayedFaucet")
@@ -63,6 +62,7 @@ func testTwoNodesLong(t *testing.T, dasModeStr string) {
 	builder.L2Info.GenerateAccount("ErrorTxSender")
 
 	builder.L2.SendWaitTestTransactions(t, []*types.Transaction{
+		// #nosec G115
 		builder.L2Info.PrepareTx("Faucet", "ErrorTxSender", builder.L2Info.TransferGas, big.NewInt(l2pricing.InitialBaseFeeWei*int64(builder.L2Info.TransferGas)), nil),
 	})
 
@@ -77,7 +77,7 @@ func testTwoNodesLong(t *testing.T, dasModeStr string) {
 	if delayedFaucetBalance.Cmp(delayedFaucetNeeds) != 0 {
 		t.Fatalf("Unexpected balance, has %v, expects %v", delayedFaucetBalance, delayedFaucetNeeds)
 	}
-	t.Logf("DelayedFaucet has %v, per delayd: %v, baseprice: %v", delayedFaucetBalance, fundsPerDelayed, l2pricing.InitialBaseFeeWei)
+	t.Logf("DelayedFaucet has %v, per delayed: %v, baseprice: %v", delayedFaucetBalance, fundsPerDelayed, l2pricing.InitialBaseFeeWei)
 
 	if avgTotalL1MessagesPerLoop < avgDelayedMessagesPerLoop {
 		Fatal(t, "bad params, avgTotalL1MessagesPerLoop should include avgDelayedMessagesPerLoop")
@@ -100,12 +100,7 @@ func testTwoNodesLong(t *testing.T, dasModeStr string) {
 		}
 
 		// adding multiple messages in the same Add with local=true to get them in the same L1 block
-		errs := builder.L1.L1Backend.TxPool().Add(l1Txs, true, false)
-		for _, err := range errs {
-			if err != nil {
-				Fatal(t, err)
-			}
-		}
+		builder.L1.AddTransactionsToSingleBlock(t, l1Txs)
 		l2TxsThisTime := rand.Int() % (avgL2MsgsPerLoop * 2)
 		l2Txs := make([]*types.Transaction, 0, l2TxsThisTime)
 		for len(l2Txs) < l2TxsThisTime {
@@ -113,6 +108,9 @@ func testTwoNodesLong(t *testing.T, dasModeStr string) {
 		}
 		builder.L2.SendWaitTestTransactions(t, l2Txs)
 		directTransfers += int64(l2TxsThisTime)
+		if l2TxsThisTime > 0 {
+			lastDirectTx = l2Txs[len(l2Txs)-1]
+		}
 		if len(l1Txs) > 0 {
 			_, err := builder.L1.EnsureTxSucceeded(l1Txs[len(l1Txs)-1])
 			if err != nil {
@@ -120,7 +118,7 @@ func testTwoNodesLong(t *testing.T, dasModeStr string) {
 			}
 		}
 		// create bad tx on delayed inbox
-		builder.L2Info.GetInfoWithPrivKey("ErrorTxSender").Nonce = 10
+		builder.L2Info.GetInfoWithPrivKey("ErrorTxSender").Nonce.Store(10)
 		builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
 			WrapL2ForDelayed(t, builder.L2Info.PrepareTx("ErrorTxSender", "DelayedReceiver", 30002, delayedFaucetNeeds, nil), builder.L1Info, "User", 100000),
 		})
@@ -154,11 +152,21 @@ func testTwoNodesLong(t *testing.T, dasModeStr string) {
 		}
 	}
 
-	_, err = builder.L2.EnsureTxSucceededWithTimeout(delayedTxs[len(delayedTxs)-1], time.Second*10)
+	// The delayed sequencer holds this tx until its L1 block is FinalizeDistance blocks
+	// old, and B then has to read and execute it, so allow 60s for each leg.
+	_, err = builder.L2.EnsureTxSucceededWithTimeout(delayedTxs[len(delayedTxs)-1], time.Second*60)
 	Require(t, err, "Failed waiting for Tx on main node")
 
-	_, err = testClientB.EnsureTxSucceededWithTimeout(delayedTxs[len(delayedTxs)-1], time.Second*30)
+	_, err = testClientB.EnsureTxSucceededWithTimeout(delayedTxs[len(delayedTxs)-1], time.Second*60)
 	Require(t, err, "Failed waiting for Tx on secondary node")
+	// The last delayed tx is not necessarily the last message: the delayed
+	// sequencer includes it as soon as its L1 block is old enough, which can be
+	// before the final loop's direct transfers. Wait for those too before
+	// comparing balances.
+	if lastDirectTx != nil {
+		_, err = testClientB.EnsureTxSucceededWithTimeout(lastDirectTx, time.Second*60)
+		Require(t, err, "Failed waiting for direct Tx on secondary node")
+	}
 	delayedBalance, err := testClientB.Client.BalanceAt(ctx, builder.L2Info.GetAddress("DelayedReceiver"), nil)
 	Require(t, err)
 	directBalance, err := testClientB.Client.BalanceAt(ctx, builder.L2Info.GetAddress("DirectReceiver"), nil)
@@ -181,7 +189,7 @@ func testTwoNodesLong(t *testing.T, dasModeStr string) {
 		Require(t, err)
 		timeout := getDeadlineTimeout(t, time.Minute*30)
 		// messageindex is same as block number here
-		if !testClientB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlockHeader.Number.Uint64()), timeout) {
+		if !testClientB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlockHeader.Number.Uint64()), timeout) {
 			Fatal(t, "did not validate all blocks")
 		}
 	}
@@ -191,6 +199,6 @@ func TestTwoNodesLong(t *testing.T) {
 	testTwoNodesLong(t, "onchain")
 }
 
-func TestTwoNodesLongLocalDAS(t *testing.T) {
+func TestTwoNodesLongLocalAnyTrust(t *testing.T) {
 	testTwoNodesLong(t, "files")
 }

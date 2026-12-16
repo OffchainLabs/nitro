@@ -1,18 +1,20 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package main
 
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math/big"
 	"os"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -21,6 +23,7 @@ import (
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/ethereum/go-ethereum/triedb"
 
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbosState"
@@ -29,8 +32,11 @@ import (
 	"github.com/offchainlabs/nitro/arbstate"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/cmd/chaininfo"
-	"github.com/offchainlabs/nitro/das/dastree"
+	"github.com/offchainlabs/nitro/daprovider"
+	"github.com/offchainlabs/nitro/daprovider/anytrust/tree"
+	anytrustutil "github.com/offchainlabs/nitro/daprovider/anytrust/util"
 	"github.com/offchainlabs/nitro/gethhook"
+	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/wavmio"
 )
 
@@ -47,7 +53,33 @@ func getBlockHeaderByHash(hash common.Hash) *types.Header {
 	return header
 }
 
-type WavmChainContext struct{}
+func getLastBlockHeader() *types.Header {
+	lastBlockHash := wavmio.GetLastBlockHash()
+	if lastBlockHash == (common.Hash{}) {
+		return nil
+	}
+	return getBlockHeaderByHash(lastBlockHash)
+}
+
+type WavmChainContext struct {
+	chainConfig *params.ChainConfig
+}
+
+func (c WavmChainContext) CurrentHeader() *types.Header {
+	return getLastBlockHeader()
+}
+
+func (c WavmChainContext) GetHeaderByNumber(number uint64) *types.Header {
+	panic("GetHeaderByNumber should not be called in WavmChainContext")
+}
+
+func (c WavmChainContext) GetHeaderByHash(hash common.Hash) *types.Header {
+	return getBlockHeaderByHash(hash)
+}
+
+func (c WavmChainContext) Config() *params.ChainConfig {
+	return c.chainConfig
+}
 
 func (c WavmChainContext) Engine() consensus.Engine {
 	return arbos.Engine{}
@@ -101,22 +133,30 @@ func (i WavmInbox) ReadDelayedInbox(seqNum uint64) (*arbostypes.L1IncomingMessag
 	})
 }
 
-type PreimageDASReader struct {
+type AnyTrustPreimageReader struct {
 }
 
-func (dasReader *PreimageDASReader) GetByHash(ctx context.Context, hash common.Hash) ([]byte, error) {
+func (*AnyTrustPreimageReader) String() string {
+	return "AnyTrustPreimageReader"
+}
+
+func (r *AnyTrustPreimageReader) GetByHash(ctx context.Context, hash common.Hash) ([]byte, error) {
 	oracle := func(hash common.Hash) ([]byte, error) {
 		return wavmio.ResolveTypedPreimage(arbutil.Keccak256PreimageType, hash)
 	}
-	return dastree.Content(hash, oracle)
+	return tree.Content(hash, oracle)
 }
 
-func (dasReader *PreimageDASReader) HealthCheck(ctx context.Context) error {
+func (r *AnyTrustPreimageReader) GetKeysetByHash(ctx context.Context, hash common.Hash) ([]byte, error) {
+	return r.GetByHash(ctx, hash)
+}
+
+func (r *AnyTrustPreimageReader) HealthCheck(ctx context.Context) error {
 	return nil
 }
 
-func (dasReader *PreimageDASReader) ExpirationPolicy(ctx context.Context) (arbstate.ExpirationPolicy, error) {
-	return arbstate.DiscardImmediately, nil
+func (r *AnyTrustPreimageReader) ExpirationPolicy(ctx context.Context) (anytrustutil.ExpirationPolicy, error) {
+	return anytrustutil.DiscardImmediately, nil
 }
 
 type BlobPreimageReader struct {
@@ -147,40 +187,89 @@ func (r *BlobPreimageReader) Initialize(ctx context.Context) error {
 	return nil
 }
 
-// To generate:
-// key, _ := crypto.HexToECDSA("0000000000000000000000000000000000000000000000000000000000000001")
-// sig, _ := crypto.Sign(make([]byte, 32), key)
-// println(hex.EncodeToString(sig))
-const sampleSignature = "a0b37f8fba683cc68f6574cd43b39f0343a50008bf6ccea9d13231d9e7e2e1e411edc8d307254296264aebfc3dc76cd8b668373a072fd64665b50000e9fcce5201"
+type DACertificatePreimageReader struct {
+}
 
-// We call this early to populate the secp256k1 ecc basepoint cache in the cached early machine state.
-// That means we don't need to re-compute it for every block.
-func populateEcdsaCaches() {
-	signature, err := hex.DecodeString(sampleSignature)
-	if err != nil {
-		log.Warn("failed to decode sample signature to populate ECDSA cache", "err", err)
-		return
-	}
-	_, err = crypto.Ecrecover(make([]byte, 32), signature)
-	if err != nil {
-		log.Warn("failed to recover signature to populate ECDSA cache", "err", err)
-		return
-	}
+func (r *DACertificatePreimageReader) RecoverPayload(
+	batchNum uint64,
+	batchBlockHash common.Hash,
+	sequencerMsg []byte,
+) containers.PromiseInterface[daprovider.PayloadResult] {
+	return containers.DoPromise(context.Background(), func(ctx context.Context) (daprovider.PayloadResult, error) {
+		if len(sequencerMsg) <= 40 {
+			return daprovider.PayloadResult{}, fmt.Errorf("sequencer message too small")
+		}
+		certificate := sequencerMsg[40:]
+
+		// Hash the entire sequencer message to get the preimage key
+		customDAPreimageHash := crypto.Keccak256Hash(certificate)
+
+		// Validate the certificate before trying to read it
+		if !wavmio.ValidateCertificate(arbutil.DACertificatePreimageType, customDAPreimageHash) {
+			// Preimage is not available - treat as invalid batch
+			log.Warn("DACertificate preimage validation failed, treating as invalid batch",
+				"batchNum", batchNum,
+				"batchBlockHash", batchBlockHash,
+				"hash", customDAPreimageHash.Hex())
+			return daprovider.PayloadResult{Payload: []byte{}}, nil
+		}
+
+		// Read the preimage (which contains the actual batch data)
+		payload, err := wavmio.ResolveTypedPreimage(arbutil.DACertificatePreimageType, customDAPreimageHash)
+		if err != nil {
+			// This should not happen after successful validation
+			panic(fmt.Errorf("failed to resolve DACertificate preimage after validation: %w", err))
+		}
+
+		log.Info("DACertificate batch recovered",
+			"batchNum", batchNum,
+			"hash", customDAPreimageHash.Hex(),
+			"payloadSize", len(payload))
+
+		return daprovider.PayloadResult{Payload: payload}, nil
+	})
+}
+
+func (r *DACertificatePreimageReader) CollectPreimages(
+	batchNum uint64,
+	batchBlockHash common.Hash,
+	sequencerMsg []byte,
+) containers.PromiseInterface[daprovider.PreimagesResult] {
+	return containers.DoPromise(context.Background(), func(ctx context.Context) (daprovider.PreimagesResult, error) {
+		// Stub implementation: CollectPreimages is only called by the stateless validator
+		// to gather preimages before replay. In replay context, preimages have already been
+		// collected and injected into the execution environment.
+		return daprovider.PreimagesResult{Preimages: make(daprovider.PreimagesMap)}, nil
+	})
+}
+
+func (r *DACertificatePreimageReader) RecoverPayloadAndPreimages(
+	batchNum uint64,
+	batchBlockHash common.Hash,
+	sequencerMsg []byte,
+) containers.PromiseInterface[daprovider.PayloadAndPreimagesResult] {
+	return containers.DoPromise(context.Background(), func(ctx context.Context) (daprovider.PayloadAndPreimagesResult, error) {
+		// Stub: replay recovers payloads through RecoverPayload and never calls this
+		return daprovider.PayloadAndPreimagesResult{Preimages: make(daprovider.PreimagesMap), Payload: nil}, nil
+	})
 }
 
 func main() {
-	wavmio.StubInit()
+	setupGarbageCollector()
+	wavmio.OnInit()
 	gethhook.RequireHookedGeth()
 
-	glogger := log.NewGlogHandler(log.StreamHandler(os.Stderr, log.TerminalFormat(false)))
-	glogger.Verbosity(log.LvlError)
-	log.Root().SetHandler(glogger)
+	glogger := log.NewGlogHandler(
+		log.NewTerminalHandler(io.Writer(os.Stderr), false))
+	glogger.Verbosity(log.LevelError)
+	log.SetDefault(log.NewLogger(glogger))
 
-	populateEcdsaCaches()
+	wavmio.PopulateEcdsaCaches()
 
 	raw := rawdb.NewDatabase(PreimageDb{})
-	db := state.NewDatabase(raw)
+	db := state.NewDatabase(triedb.NewDatabase(raw, nil), nil)
 
+	wavmio.OnReady()
 	lastBlockHash := wavmio.GetLastBlockHash()
 
 	var lastBlockHeader *types.Header
@@ -196,32 +285,58 @@ func main() {
 		panic(fmt.Sprintf("Error opening state db: %v", err.Error()))
 	}
 
-	readMessage := func(dasEnabled bool) *arbostypes.MessageWithMetadata {
+	batchFetcher := func(batchNum uint64) ([]byte, error) {
+		currentBatch := wavmio.GetInboxPosition()
+		if batchNum > currentBatch {
+			return nil, fmt.Errorf("invalid batch fetch request %d, max %d", batchNum, currentBatch)
+		}
+		return wavmio.ReadInboxMessage(batchNum), nil
+	}
+	readMessage := func(anyTrustEnabled bool, chainConfig *params.ChainConfig) *arbostypes.MessageWithMetadata {
 		var delayedMessagesRead uint64
 		if lastBlockHeader != nil {
 			delayedMessagesRead = lastBlockHeader.Nonce.Uint64()
 		}
-		var dasReader arbstate.DataAvailabilityReader
-		if dasEnabled {
-			dasReader = &PreimageDASReader{}
+		var anyTrustReader anytrustutil.Reader
+		var anyTrustKeysetFetcher anytrustutil.KeysetFetcher
+		if anyTrustEnabled {
+			// AnyTrust batch and keysets are all together in the same preimage binary.
+			anyTrustReader = &AnyTrustPreimageReader{}
+			anyTrustKeysetFetcher = &AnyTrustPreimageReader{}
 		}
 		backend := WavmInbox{}
-		var keysetValidationMode = arbstate.KeysetPanicIfInvalid
+		var keysetValidationMode = daprovider.KeysetPanicIfInvalid
 		if backend.GetPositionWithinMessage() > 0 {
-			keysetValidationMode = arbstate.KeysetDontValidate
+			keysetValidationMode = daprovider.KeysetDontValidate
 		}
-		var daProviders []arbstate.DataAvailabilityProvider
-		if dasReader != nil {
-			daProviders = append(daProviders, arbstate.NewDAProviderDAS(dasReader))
+		dapReaders := daprovider.NewDAProviderRegistry()
+		if anyTrustReader != nil {
+			err = dapReaders.SetupAnyTrustReader(anytrustutil.NewReader(anyTrustReader, anyTrustKeysetFetcher, keysetValidationMode), nil)
+			if err != nil {
+				panic(fmt.Sprintf("Failed to register AnyTrust reader: %v", err))
+			}
 		}
-		daProviders = append(daProviders, arbstate.NewDAProviderBlobReader(&BlobPreimageReader{}))
-		inboxMultiplexer := arbstate.NewInboxMultiplexer(backend, delayedMessagesRead, daProviders, keysetValidationMode)
+		err = dapReaders.SetupBlobReader(daprovider.NewReaderForBlobReader(&BlobPreimageReader{}))
+		if err != nil {
+			panic(fmt.Sprintf("Failed to register blob reader: %v", err))
+		}
+
+		err = dapReaders.SetupDACertificateReader(&DACertificatePreimageReader{}, nil)
+		if err != nil {
+			panic(fmt.Sprintf("Failed to register DA Certificate reader: %v", err))
+		}
+
+		inboxMultiplexer := arbstate.NewInboxMultiplexer(backend, delayedMessagesRead, dapReaders, keysetValidationMode, chainConfig)
 		ctx := context.Background()
 		message, err := inboxMultiplexer.Pop(ctx)
 		if err != nil {
 			panic(fmt.Sprintf("Error reading from inbox multiplexer: %v", err.Error()))
 		}
 
+		err = message.Message.FillInBatchGasFields(batchFetcher)
+		if err != nil {
+			message.Message = arbostypes.InvalidL1Message
+		}
 		return message
 	}
 
@@ -267,21 +382,19 @@ func main() {
 			}
 		}
 
-		message := readMessage(chainConfig.ArbitrumChainParams.DataAvailabilityCommittee)
+		message := readMessage(chainConfig.ArbitrumChainParams.DataAvailabilityCommittee, chainConfig)
 
-		chainContext := WavmChainContext{}
-		batchFetcher := func(batchNum uint64) ([]byte, error) {
-			return wavmio.ReadInboxMessage(batchNum), nil
-		}
-		newBlock, _, err = arbos.ProduceBlock(message.Message, message.DelayedMessagesRead, lastBlockHeader, statedb, chainContext, chainConfig, batchFetcher, false)
+		chainContext := WavmChainContext{chainConfig: chainConfig}
+		newBlock, _, _, err = arbos.ProduceBlock(context.Background(), message.Message, message.DelayedMessagesRead, lastBlockHeader, statedb, chainContext, false, core.NewMessageReplayContext())
 		if err != nil {
 			panic(err)
 		}
-
 	} else {
 		// Initialize ArbOS with this init message and create the genesis block.
 
-		message := readMessage(false)
+		// Currently, the only use of `chainConfig` argument is to get a limit on the uncompressed batch size.
+		// However, the init message is never compressed, so we can safely pass nil here.
+		message := readMessage(false, nil)
 
 		initMessage, err := message.Message.ParseInitMessage()
 		if err != nil {
@@ -296,12 +409,13 @@ func main() {
 			}
 		}
 
-		_, err = arbosState.InitializeArbosState(statedb, burn.NewSystemBurner(nil, false), chainConfig, initMessage)
+		_, err = arbosState.InitializeArbosState(statedb, burn.NewSystemBurner(nil, false), chainConfig, nil, initMessage)
 		if err != nil {
 			panic(fmt.Sprintf("Error initializing ArbOS: %v", err.Error()))
 		}
 
-		newBlock = arbosState.MakeGenesisBlock(common.Hash{}, 0, 0, statedb.IntermediateRoot(true), chainConfig)
+		genesisRules := chainConfig.Rules(new(big.Int).SetUint64(chainConfig.ArbitrumChainParams.GenesisBlockNum), false, 0, chainConfig.ArbitrumChainParams.InitialArbOSVersion)
+		newBlock = arbosState.MakeGenesisBlock(common.Hash{}, 0, 0, statedb.IntermediateRoot(genesisRules), chainConfig)
 
 	}
 
@@ -316,5 +430,5 @@ func main() {
 	wavmio.SetLastBlockHash(newBlockHash)
 	wavmio.SetSendRoot(extraInfo.SendRoot)
 
-	wavmio.StubFinal()
+	wavmio.OnFinal()
 }

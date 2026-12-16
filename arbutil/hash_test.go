@@ -1,11 +1,14 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package arbutil
 
 import (
 	"bytes"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 func TestSlotAddress(t *testing.T) {

@@ -1,0 +1,17 @@
+[package]
+name = "arb-replay-abi"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+description = "Rewrites arb-replay.wasm to the replay machine's host ABI and validates its import table."
+
+[dependencies]
+eyre = { workspace = true }
+wasm-encoder = "0.246"
+wasmparser = "0.246"
+
+[lints]
+workspace = true

@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
@@ -7,15 +7,41 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/offchainlabs/nitro/arbos/storage"
-
 	"github.com/ethereum/go-ethereum/common"
-	templates "github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
+
+	"github.com/offchainlabs/nitro/arbos"
+	"github.com/offchainlabs/nitro/arbos/l2pricing"
+	"github.com/offchainlabs/nitro/arbos/storage"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 )
 
-func TestRetryableRedeem(t *testing.T) {
+func newMockEVMForTestingWithCurrentRefundTo(currentRefundTo *common.Address) *vm.EVM {
 	evm := newMockEVMForTesting()
-	precompileCtx := testContext(common.Address{}, evm)
+	txProcessor := arbos.NewTxProcessor(evm, &core.Message{})
+	txProcessor.CurrentRefundTo = currentRefundTo
+	evm.ProcessingHook = txProcessor
+	return evm
+}
+
+func TestGetCurrentRedeemer(t *testing.T) {
+	currentRefundTo := common.HexToAddress("0x030405")
+
+	evm := newMockEVMForTestingWithCurrentRefundTo(&currentRefundTo)
+	retryableTx := ArbRetryableTx{}
+	context := testContext(common.Address{}, evm)
+
+	currentRedeemer, err := retryableTx.GetCurrentRedeemer(context, evm)
+	Require(t, err)
+	if currentRefundTo.Cmp(currentRedeemer) != 0 {
+		t.Fatal("Expected to be ", currentRefundTo, " but got ", currentRedeemer)
+	}
+}
+
+func testRetryableRedeem(t *testing.T, evm *vm.EVM, precompileCtx *Context, expectedLegacyGas bool) {
+	t.Helper()
 
 	id := common.BigToHash(big.NewInt(978645611142))
 	timeout := evm.Context.Time + 10000000
@@ -38,7 +64,7 @@ func TestRetryableRedeem(t *testing.T) {
 	)
 	Require(t, err)
 
-	retryABI, err := templates.ArbRetryableTxMetaData.GetAbi()
+	retryABI, err := precompilesgen.ArbRetryableTxMetaData.GetAbi()
 	Require(t, err)
 	redeemCalldata, err := retryABI.Pack("redeem", id)
 	Require(t, err)
@@ -46,7 +72,6 @@ func TestRetryableRedeem(t *testing.T) {
 	retryAddress := common.HexToAddress("6e")
 	_, gasLeft, err := Precompiles()[retryAddress].Call(
 		redeemCalldata,
-		retryAddress,
 		retryAddress,
 		common.Address{},
 		big.NewInt(0),
@@ -56,10 +81,105 @@ func TestRetryableRedeem(t *testing.T) {
 	)
 	Require(t, err)
 
-	if gasLeft != storage.StorageWriteCost-storage.StorageWriteZeroCost {
+	expected := uint64(0)
+	if expectedLegacyGas {
+		expected = storage.StorageWriteCost - storage.StorageWriteZeroCost
+	}
+
+	if gasLeft != expected {
 		// We expect to have some gas left over, because in this test we write a zero, but in other
 		//     use cases the precompile would cause a non-zero write. So the precompile allocates enough gas
 		//     to handle both cases, and some will be left over in this test's use case.
-		Fail(t, "didn't consume all the expected gas")
+
+		var delta uint64
+		var relation string
+		if gasLeft > expected {
+			delta = gasLeft - expected
+			relation = "more"
+		} else {
+			delta = expected - gasLeft
+			relation = "less"
+		}
+		t.Fatalf("unexpected gas left: got %d, want %d (%d %s than expected)",
+			gasLeft, expected, delta, relation)
 	}
+}
+
+func TestRetryableRedeemLegacy(t *testing.T) {
+	config59 := devTestChainConfigAt(params.ArbosVersion_59)
+	evm := newMockEVMForTestingWithConfigs(config59, config59)
+	precompileCtx := testContext(common.Address{}, evm)
+
+	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
+	Require(t, err)
+
+	if model != l2pricing.GasModelLegacy {
+		Fail(t, "should use legacy model")
+	}
+
+	testRetryableRedeem(t, evm, precompileCtx, true)
+}
+
+func TestRetryableRedeemLegacyArbOS60(t *testing.T) {
+	// The state starts below ArbOS 60 while the EVM runs at 60.
+	evm := newMockEVMForTestingWithConfigs(devTestChainConfigAt(params.ArbosVersion_59), devTestChainConfigAt(params.ArbosVersion_60))
+	precompileCtx := testContext(common.Address{}, evm)
+
+	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
+	Require(t, err)
+
+	if model != l2pricing.GasModelLegacy {
+		Fail(t, "should use legacy model")
+	}
+
+	testRetryableRedeem(t, evm, precompileCtx, true)
+}
+
+func TestRetryableRedeemWithGasConstraints(t *testing.T) {
+	config59 := devTestChainConfigAt(params.ArbosVersion_59)
+	evm := newMockEVMForTestingWithConfigs(config59, config59)
+	precompileCtx := testContext(common.Address{}, evm)
+
+	for i := range uint64(l2pricing.GasConstraintsMaxNum) {
+		target := (i + 1) * 1000000
+		window := (i + 1) * 10
+		backlog := (i + 1) * 500000
+
+		err := precompileCtx.State.L2PricingState().AddGasConstraint(target, window, backlog)
+		Require(t, err)
+	}
+
+	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
+	Require(t, err)
+
+	if model != l2pricing.GasModelSingleGasConstraints {
+		Fail(t, "should use single-gas constraints model")
+	}
+
+	testRetryableRedeem(t, evm, precompileCtx, true)
+}
+
+func TestRetryableRedeemWithGasConstraintsArbOS60(t *testing.T) {
+	arbosVersion := params.ArbosVersion_60
+	evm := newMockEVMForTestingWithVersion(&arbosVersion)
+
+	precompileCtx := testContextWithVersion(common.Address{}, evm, arbosVersion)
+
+	for i := range uint64(100) {
+		target := (i + 1) * 1000000
+		window := (i + 1) * 10
+		backlog := (i + 1) * 500000
+
+		err := precompileCtx.State.L2PricingState().AddGasConstraint(target, window, backlog)
+		Require(t, err)
+	}
+
+	model, err := precompileCtx.State.L2PricingState().GasModelToUse()
+	Require(t, err)
+
+	if model != l2pricing.GasModelSingleGasConstraints {
+		Fail(t, "should use single-gas constraints model")
+	}
+
+	testRetryableRedeem(t, evm, precompileCtx, false)
 }

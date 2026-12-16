@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/tracing"
 )
 
 // All calls to this precompile are authorized by the DebugPrecompile wrapper,
@@ -24,6 +25,7 @@ type ArbDebug struct {
 	UnusedError func() error
 }
 
+// Emits events with values based on the args provided
 func (con ArbDebug) Events(c ctx, evm mech, paid huge, flag bool, value bytes32) (addr, huge, error) {
 	// Emits 2 events that cover each case
 	//   Basic tests an index'd value & a normal value
@@ -42,13 +44,15 @@ func (con ArbDebug) Events(c ctx, evm mech, paid huge, flag bool, value bytes32)
 	return c.caller, paid, nil
 }
 
+// Tries (and fails) to emit logs in a view context
 func (con ArbDebug) EventsView(c ctx, evm mech) error {
 	_, _, err := con.Events(c, evm, common.Big0, true, bytes32{})
 	return err
 }
 
+// Throws a custom error
 func (con ArbDebug) CustomRevert(c ctx, number uint64) error {
-	return con.CustomError(number, "This spider family wards off bugs: /\\oo/\\ //\\(oo)/\\ /\\oo/\\", true)
+	return con.CustomError(number, "This spider family wards off bugs: /\\oo/\\ //\\(oo)//\\ /\\oo/\\", true)
 }
 
 // Caller becomes a chain owner
@@ -56,6 +60,21 @@ func (con ArbDebug) BecomeChainOwner(c ctx, evm mech) error {
 	return c.State.ChainOwners().Add(c.caller)
 }
 
+// Overwrite an existing contract's code
+func (con ArbDebug) OverwriteContractCode(c ctx, evm mech, addr addr, code []byte) ([]byte, error) {
+	statedb := c.txProcessor.EVM().StateDB
+	// `SetCode`'s return value is empty unless something loaded the code earlier in the block.
+	oldCode := statedb.GetCode(addr)
+	statedb.SetCode(addr, code, tracing.CodeChangeUnspecified)
+	return oldCode, nil
+}
+
+// Halts the chain by panicking in the STF
+func (con ArbDebug) Panic(c ctx, evm mech) error {
+	panic("called ArbDebug's debug-only Panic method")
+}
+
+// Throws a hardcoded error
 func (con ArbDebug) LegacyError(c ctx) error {
 	return errors.New("example legacy error")
 }

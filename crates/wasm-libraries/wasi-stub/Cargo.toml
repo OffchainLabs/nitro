@@ -1,0 +1,20 @@
+[package]
+name = "arb-wasi-stub"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "wasi_stub"
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+paste = { workspace = true }
+caller-env = { workspace = true, features = ["static_caller"] }
+wee_alloc = { workspace = true }

@@ -10,15 +10,39 @@ node_modules
 .DS_Store
 .idea
 .vscode
+.cursor
 cmd/node/data
 cmd/node/node
 solgen/go/
 .make/
 /cmd/statetransfer/statetransfer
 /reproducible-wasm/*.wasm
+**.wat
 target/
 yarn-error.log
 local/
 system_tests/test-data/*
+.configs/
 system_tests/testdata/*
 arbos/testdata/*
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+# Dependency directories (remove the comment below to include it)
+# vendor/
+#other temporaries
+tmp/*
+.env
+go.work
+go.work.sum
+# Fixture-recording binaries are local-only: their output is the recorded
+# fixtures, so checking them in is redundant.
+/bin/arb-arbos-fixture-fill/
+/bin/arb-retryables-fixture-fill/
+/bin/arb-stylus-fixture-fill/
+/bin/gen-genesis/

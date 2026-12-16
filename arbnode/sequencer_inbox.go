@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbnode
 
@@ -14,10 +14,11 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/offchainlabs/nitro/arbstate"
-	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/ethereum/go-ethereum/ethclient"
 
+	"github.com/offchainlabs/nitro/arbnode/mel"
+	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 )
 
@@ -27,15 +28,6 @@ var addSequencerL2BatchFromOriginCallABI abi.Method
 var sequencerBatchDataABI abi.Event
 
 const sequencerBatchDataEvent = "SequencerBatchData"
-
-type batchDataLocation uint8
-
-const (
-	batchDataTxInput batchDataLocation = iota
-	batchDataSeparateEvent
-	batchDataNone
-	batchDataBlobHashes
-)
 
 func init() {
 	var err error
@@ -52,10 +44,10 @@ type SequencerInbox struct {
 	con       *bridgegen.SequencerInbox
 	address   common.Address
 	fromBlock int64
-	client    arbutil.L1Interface
+	client    *ethclient.Client
 }
 
-func NewSequencerInbox(client arbutil.L1Interface, addr common.Address, fromBlock int64) (*SequencerInbox, error) {
+func NewSequencerInbox(client *ethclient.Client, addr common.Address, fromBlock int64) (*SequencerInbox, error) {
 	con, err := bridgegen.NewSequencerInbox(addr, client)
 	if err != nil {
 		return nil, err
@@ -96,25 +88,10 @@ func (i *SequencerInbox) GetAccumulator(ctx context.Context, sequenceNumber uint
 	return acc, err
 }
 
-type SequencerInboxBatch struct {
-	BlockHash              common.Hash
-	ParentChainBlockNumber uint64
-	SequenceNumber         uint64
-	BeforeInboxAcc         common.Hash
-	AfterInboxAcc          common.Hash
-	AfterDelayedAcc        common.Hash
-	AfterDelayedCount      uint64
-	TimeBounds             bridgegen.IBridgeTimeBounds
-	rawLog                 types.Log
-	dataLocation           batchDataLocation
-	bridgeAddress          common.Address
-	serialized             []byte // nil if serialization isn't cached yet
-}
-
-func (m *SequencerInboxBatch) getSequencerData(ctx context.Context, client arbutil.L1Interface) ([]byte, error) {
-	switch m.dataLocation {
-	case batchDataTxInput:
-		data, err := arbutil.GetLogEmitterTxData(ctx, client, m.rawLog)
+func getSequencerDataFromBatch(ctx context.Context, batch *mel.SequencerInboxBatch, client *ethclient.Client) ([]byte, error) {
+	switch batch.DataLocation {
+	case mel.BatchDataTxInput:
+		data, err := arbutil.GetLogEmitterTxData(ctx, client, batch.RawLog)
 		if err != nil {
 			return nil, err
 		}
@@ -123,13 +100,17 @@ func (m *SequencerInboxBatch) getSequencerData(ctx context.Context, client arbut
 		if err != nil {
 			return nil, err
 		}
-		return args["data"].([]byte), nil
-	case batchDataSeparateEvent:
+		dataBytes, ok := args["data"].([]byte)
+		if !ok {
+			return nil, errors.New("args[\"data\"] not a byte array")
+		}
+		return dataBytes, nil
+	case mel.BatchDataSeparateEvent:
 		var numberAsHash common.Hash
-		binary.BigEndian.PutUint64(numberAsHash[(32-8):], m.SequenceNumber)
+		binary.BigEndian.PutUint64(numberAsHash[(32-8):], batch.SequenceNumber)
 		query := ethereum.FilterQuery{
-			BlockHash: &m.BlockHash,
-			Addresses: []common.Address{m.bridgeAddress},
+			BlockHash: &batch.BlockHash,
+			Addresses: []common.Address{batch.BridgeAddress},
 			Topics:    [][]common.Hash{{sequencerBatchDataABI.ID}, {numberAsHash}},
 		}
 		logs, err := client.FilterLogs(ctx, query)
@@ -148,41 +129,41 @@ func (m *SequencerInboxBatch) getSequencerData(ctx context.Context, client arbut
 			return nil, err
 		}
 		return event.Data, nil
-	case batchDataNone:
+	case mel.BatchDataNone:
 		// No data when in a force inclusion batch
 		return nil, nil
-	case batchDataBlobHashes:
-		tx, err := arbutil.GetLogTransaction(ctx, client, m.rawLog)
+	case mel.BatchDataBlobHashes:
+		tx, err := arbutil.GetLogTransaction(ctx, client, batch.RawLog)
 		if err != nil {
 			return nil, err
 		}
 		if len(tx.BlobHashes()) == 0 {
 			return nil, fmt.Errorf("blob batch transaction %v has no blobs", tx.Hash())
 		}
-		data := []byte{arbstate.BlobHashesHeaderFlag}
+		data := []byte{daprovider.BlobHashesHeaderFlag}
 		for _, h := range tx.BlobHashes() {
 			data = append(data, h[:]...)
 		}
 		return data, nil
 	default:
-		return nil, fmt.Errorf("batch has invalid data location %v", m.dataLocation)
+		return nil, fmt.Errorf("batch has invalid data location %v", batch.DataLocation)
 	}
 }
 
-func (m *SequencerInboxBatch) Serialize(ctx context.Context, client arbutil.L1Interface) ([]byte, error) {
-	if m.serialized != nil {
-		return m.serialized, nil
+func SerializeSequencerInboxBatch(ctx context.Context, batch *mel.SequencerInboxBatch, client *ethclient.Client) ([]byte, error) {
+	if batch.Serialized != nil {
+		return batch.Serialized, nil
 	}
 
 	var fullData []byte
 
 	// Serialize the header
 	headerVals := []uint64{
-		m.TimeBounds.MinTimestamp,
-		m.TimeBounds.MaxTimestamp,
-		m.TimeBounds.MinBlockNumber,
-		m.TimeBounds.MaxBlockNumber,
-		m.AfterDelayedCount,
+		batch.TimeBounds.MinTimestamp,
+		batch.TimeBounds.MaxTimestamp,
+		batch.TimeBounds.MinBlockNumber,
+		batch.TimeBounds.MaxBlockNumber,
+		batch.AfterDelayedCount,
 	}
 	for _, bound := range headerVals {
 		var intData [8]byte
@@ -191,17 +172,17 @@ func (m *SequencerInboxBatch) Serialize(ctx context.Context, client arbutil.L1In
 	}
 
 	// Append the batch data
-	data, err := m.getSequencerData(ctx, client)
+	data, err := getSequencerDataFromBatch(ctx, batch, client)
 	if err != nil {
 		return nil, err
 	}
 	fullData = append(fullData, data...)
 
-	m.serialized = fullData
+	batch.Serialized = fullData
 	return fullData, nil
 }
 
-func (i *SequencerInbox) LookupBatchesInRange(ctx context.Context, from, to *big.Int) ([]*SequencerInboxBatch, error) {
+func (i *SequencerInbox) LookupBatchesInRange(ctx context.Context, from, to *big.Int) ([]*mel.SequencerInboxBatch, error) {
 	query := ethereum.FilterQuery{
 		FromBlock: from,
 		ToBlock:   to,
@@ -212,7 +193,7 @@ func (i *SequencerInbox) LookupBatchesInRange(ctx context.Context, from, to *big
 	if err != nil {
 		return nil, err
 	}
-	messages := make([]*SequencerInboxBatch, 0, len(logs))
+	messages := make([]*mel.SequencerInboxBatch, 0, len(logs))
 	var lastSeqNum *uint64
 	for _, log := range logs {
 		if log.Topics[0] != batchDeliveredID {
@@ -232,11 +213,11 @@ func (i *SequencerInbox) LookupBatchesInRange(ctx context.Context, from, to *big
 		seqNum := parsedLog.BatchSequenceNumber.Uint64()
 		if lastSeqNum != nil {
 			if seqNum != *lastSeqNum+1 {
-				return nil, fmt.Errorf("sequencer batches out of order; after batch %v got batch %v", lastSeqNum, seqNum)
+				return nil, fmt.Errorf("sequencer batches out of order; after batch %v got batch %v", *lastSeqNum, seqNum)
 			}
 		}
 		lastSeqNum = &seqNum
-		batch := &SequencerInboxBatch{
+		batch := &mel.SequencerInboxBatch{
 			BlockHash:              log.BlockHash,
 			ParentChainBlockNumber: log.BlockNumber,
 			SequenceNumber:         seqNum,
@@ -244,10 +225,10 @@ func (i *SequencerInbox) LookupBatchesInRange(ctx context.Context, from, to *big
 			AfterInboxAcc:          parsedLog.AfterAcc,
 			AfterDelayedAcc:        parsedLog.DelayedAcc,
 			AfterDelayedCount:      parsedLog.AfterDelayedMessagesRead.Uint64(),
-			rawLog:                 log,
+			RawLog:                 log,
 			TimeBounds:             parsedLog.TimeBounds,
-			dataLocation:           batchDataLocation(parsedLog.DataLocation),
-			bridgeAddress:          log.Address,
+			DataLocation:           mel.BatchDataLocation(parsedLog.DataLocation),
+			BridgeAddress:          log.Address,
 		}
 		messages = append(messages, batch)
 	}

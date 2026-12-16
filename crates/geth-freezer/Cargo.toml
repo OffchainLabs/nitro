@@ -1,0 +1,23 @@
+[package]
+name = "arb-geth-freezer"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+alloy-consensus.workspace = true
+alloy-primitives.workspace = true
+alloy-rlp.workspace = true
+reth-primitives-traits.workspace = true
+snap.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+arb-chainspec = { workspace = true }
+tempfile.workspace = true
+
+[lints]
+workspace = true

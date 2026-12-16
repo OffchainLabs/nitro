@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
@@ -14,6 +14,7 @@ import (
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/burn"
+	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 )
 
@@ -28,29 +29,41 @@ type ctx = *Context
 type Context struct {
 	caller      addr
 	gasSupplied uint64
-	gasLeft     uint64
+	gasUsed     uint64
 	txProcessor *arbos.TxProcessor
 	State       *arbosState.ArbosState
 	tracingInfo *util.TracingInfo
 	readOnly    bool
+	free        bool
 }
 
 func (c *Context) Burn(amount uint64) error {
-	if c.gasLeft < amount {
-		c.gasLeft = 0
-		return vm.ErrOutOfGas
+	if c.free {
+		return nil
 	}
-	c.gasLeft -= amount
+	if c.GasLeft() < amount {
+		return c.BurnOut()
+	}
+	c.gasUsed += amount
 	return nil
 }
 
 //nolint:unused
 func (c *Context) Burned() uint64 {
-	return c.gasSupplied - c.gasLeft
+	return c.gasUsed
+}
+
+func (c *Context) BurnOut() error {
+	c.gasUsed = c.gasSupplied
+	return vm.ErrOutOfGas
+}
+
+func (c *Context) GasLeft() uint64 {
+	return c.gasSupplied - c.gasUsed
 }
 
 func (c *Context) Restrict(err error) {
-	log.Crit("A metered burner was used for access-controlled work", "error", err)
+	panic("A metered burner was used for access-controlled work :" + err.Error())
 }
 
 func (c *Context) HandleError(err error) error {
@@ -61,8 +74,20 @@ func (c *Context) ReadOnly() bool {
 	return c.readOnly
 }
 
+func (c *Context) UnmeteredGasAccounting() bool {
+	return c.free
+}
+
+func (c *Context) SetUnmeteredGasAccounting(enabled bool) {
+	c.free = enabled
+}
+
 func (c *Context) TracingInfo() *util.TracingInfo {
 	return c.tracingInfo
+}
+
+func (c *Context) GetCodeHash(address common.Address) (common.Hash, error) {
+	return c.State.BackingStorage().GetCodeHash(address)
 }
 
 func testContext(caller addr, evm mech) *Context {
@@ -70,19 +95,68 @@ func testContext(caller addr, evm mech) *Context {
 	ctx := &Context{
 		caller:      caller,
 		gasSupplied: ^uint64(0),
-		gasLeft:     ^uint64(0),
 		tracingInfo: tracingInfo,
 		readOnly:    false,
 	}
+
 	state, err := arbosState.OpenArbosState(evm.StateDB, burn.NewSystemBurner(tracingInfo, false))
 	if err != nil {
-		log.Crit("unable to open arbos state", "error", err)
+		panic("unable to open arbos state :" + err.Error())
 	}
 	ctx.State = state
 	var ok bool
 	ctx.txProcessor, ok = evm.ProcessingHook.(*arbos.TxProcessor)
 	if !ok {
-		log.Crit("must have tx processor")
+		panic("must have tx processor")
 	}
 	return ctx
+}
+
+func testContextWithVersion(caller addr, evm mech, version uint64) *Context {
+	versionOffset := uint64(0)
+	versionValue := new(big.Int).SetUint64(version)
+	burner := burn.NewSystemBurner(nil, false)
+	backingStorage := storage.NewGeth(evm.StateDB, burner)
+	_ = backingStorage.SetByUint64(versionOffset, common.BigToHash(versionValue))
+
+	return testContext(caller, evm)
+}
+
+func makeContext(p *Precompile, method *PrecompileMethod, caller common.Address, gas uint64, evm *vm.EVM) (*Context, error) {
+	txProcessor, ok := evm.ProcessingHook.(*arbos.TxProcessor)
+	if !ok {
+		log.Error("processing hook not set")
+		return nil, vm.ErrExecutionReverted
+	}
+
+	readOnly := method.purity <= view
+
+	callerCtx := &Context{
+		caller:      caller,
+		gasSupplied: gas,
+		readOnly:    readOnly,
+		txProcessor: txProcessor,
+		tracingInfo: util.NewTracingInfo(evm, caller, p.address, util.TracingDuringEVM),
+	}
+
+	if method.purity != pure {
+		state, err := arbosState.OpenArbosState(evm.StateDB, callerCtx)
+		if err != nil {
+			return nil, err
+		}
+		callerCtx.State = state
+	}
+
+	if method.purity >= write && evm.ReadOnly() {
+		toBurn, err := callerCtx.State.L2PricingState().PerTxGasLimit()
+		if err != nil {
+			return nil, err
+		}
+		err = callerCtx.Burn(toBurn)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return callerCtx, nil
 }

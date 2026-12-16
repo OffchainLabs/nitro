@@ -1,3 +1,6 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
 package koanf
 
 import (
@@ -126,7 +129,11 @@ func checkFlagDefs(pass *analysis.Pass, f *ast.FuncDecl, cnt map[string]int) Res
 		if !ok {
 			continue
 		}
-		handleSelector(pass, callE.Args[1].(*ast.SelectorExpr), -1, cnt)
+		sel, ok := callE.Args[1].(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		handleSelector(pass, sel, -1, cnt)
 		if normSL := normalizeTag(sl); !strings.EqualFold(normSL, s) {
 			res.Errors = append(res.Errors, koanfError{
 				Pos:     f.Pos(),
@@ -198,7 +205,7 @@ func tagFromField(f *ast.Field) string {
 }
 
 // checkStruct returns violations where koanf tag name doesn't match field names.
-func checkStruct(pass *analysis.Pass, s *ast.StructType) Result {
+func checkStruct(_pass *analysis.Pass, s *ast.StructType) Result {
 	var res Result
 	for _, f := range s.Fields.List {
 		tag := tagFromField(f)

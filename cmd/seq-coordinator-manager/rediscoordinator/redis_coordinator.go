@@ -1,3 +1,5 @@
+// Copyright 2023-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 package rediscoordinator
 
 import (
@@ -5,7 +7,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/go-redis/redis/v8"
+	"github.com/redis/go-redis/v9"
+
 	"github.com/offchainlabs/nitro/util/redisutil"
 )
 

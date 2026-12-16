@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
@@ -13,8 +13,10 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/arbosState"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 )
 
@@ -47,6 +49,12 @@ func TestAddressTable1(t *testing.T) {
 
 	addr := common.BytesToAddress(crypto.Keccak256([]byte{})[:20])
 
+	exists, err := atab.AddressExists(context, evm, addr)
+	Require(t, err)
+	if exists {
+		t.Fatal("Address shouldn't exist")
+	}
+
 	// register addr
 	slot, err := atab.Register(context, evm, addr)
 	Require(t, err)
@@ -59,6 +67,12 @@ func TestAddressTable1(t *testing.T) {
 	Require(t, err)
 	if (!size.IsInt64()) || (size.Int64() != 1) {
 		t.Fatal()
+	}
+
+	exists, err = atab.AddressExists(context, evm, addr)
+	Require(t, err)
+	if !exists {
+		t.Fatal("Address should exist")
 	}
 
 	// verify Lookup of addr returns 0
@@ -154,24 +168,35 @@ func newMockEVMForTesting() *vm.EVM {
 	return newMockEVMForTestingWithVersion(nil)
 }
 
-func newMockEVMForTestingWithVersionAndRunMode(version *uint64, runMode core.MessageRunMode) *vm.EVM {
+func newMockEVMForTestingWithVersionAndRunMode(version *uint64, runCtx *core.MessageRunContext) *vm.EVM {
 	evm := newMockEVMForTestingWithVersion(version)
-	evm.ProcessingHook = arbos.NewTxProcessor(evm, &core.Message{TxRunMode: runMode})
+	evm.ProcessingHook = arbos.NewTxProcessor(evm, &core.Message{TxRunContext: runCtx})
 	return evm
 }
 
 func newMockEVMForTestingWithVersion(version *uint64) *vm.EVM {
-	chainConfig := params.ArbitrumDevTestChainConfig()
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
 	if version != nil {
 		chainConfig.ArbitrumChainParams.InitialArbOSVersion = *version
 	}
-	_, statedb := arbosState.NewArbosMemoryBackedArbOSState()
+	return newMockEVMForTestingWithConfigs(chaininfo.ArbitrumDevTestChainConfig(), chainConfig)
+}
+
+// devTestChainConfigAt is the dev-test chain config starting at the given ArbOS version.
+func devTestChainConfigAt(version uint64) *params.ChainConfig {
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = version
+	return chainConfig
+}
+
+func newMockEVMForTestingWithConfigs(stateChainConfig, evmChainConfig *params.ChainConfig) *vm.EVM {
+	_, statedb := arbosState.NewArbosMemoryBackedArbOSStateWithConfig(stateChainConfig)
 	context := vm.BlockContext{
 		BlockNumber: big.NewInt(0),
 		GasLimit:    ^uint64(0),
 		Time:        0,
 	}
-	evm := vm.NewEVM(context, vm.TxContext{}, statedb, chainConfig, vm.Config{})
+	evm := vm.NewEVM(context, statedb, evmChainConfig, vm.Config{})
 	evm.ProcessingHook = &arbos.TxProcessor{}
 	return evm
 }

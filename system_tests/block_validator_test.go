@@ -1,9 +1,8 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 // race detection makes things slow and miss timeouts
 //go:build !race
-// +build !race
 
 package arbtest
 
@@ -16,16 +15,20 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/execution/gethexec"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
+	"github.com/offchainlabs/nitro/util/redisutil"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
+	"github.com/offchainlabs/nitro/validator/client/redis"
 )
 
 type workloadType uint
@@ -37,55 +40,92 @@ const (
 	upgradeArbOs
 )
 
-func testBlockValidatorSimple(t *testing.T, dasModeString string, workloadLoops int, workload workloadType, arbitrator bool) {
-	t.Parallel()
+type Options struct {
+	workloadLoops   int
+	workload        workloadType
+	arbitrator      bool
+	useRedisStreams bool
+	wasmRootDir     string
+	arbosVersion    uint64 // sets InitialArbOSVersion, overwrites any other operation setting it like upgradeArbOs worload
+	recorderMode    string
+	stateScheme     string
+}
+
+func testBlockValidatorSimple(t *testing.T, opts Options) {
+	if opts.recorderMode == "" {
+		for _, tc := range blockRecorderTestCases() {
+			opts := opts
+			opts.recorderMode = tc.recorderMode
+			opts.stateScheme = tc.stateScheme
+			t.Run(tc.name, func(t *testing.T) {
+				testBlockValidatorSimple(t, opts)
+			})
+		}
+		return
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	chainConfig, l1NodeConfigA, lifecycleManager, _, dasSignerKey := setupConfigWithDAS(t, ctx, dasModeString)
-	defer lifecycleManager.StopAndWaitUntil(time.Second)
-	if workload == upgradeArbOs {
-		chainConfig.ArbitrumChainParams.InitialArbOSVersion = 10
+	chainConfig, l1NodeConfigA, _, _, _ := setupConfigWithAnyTrust(t, ctx, "onchain")
+	if opts.workload == upgradeArbOs {
+		chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_10
 	}
 
 	var delayEvery int
-	if workloadLoops > 1 {
-		l1NodeConfigA.BatchPoster.MaxDelay = time.Millisecond * 500
-		delayEvery = workloadLoops / 3
+	if opts.workloadLoops > 1 {
+		delayEvery = opts.workloadLoops / 3
 	}
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder = builder.WithWasmRootDir(opts.wasmRootDir)
+	builder.execConfig.RecordingDatabase.Mode = opts.recorderMode
+	builder.RequireScheme(t, opts.stateScheme)
+
 	builder.nodeConfig = l1NodeConfigA
 	builder.chainConfig = chainConfig
+	if opts.arbosVersion != 0 {
+		builder.WithArbOSVersion(opts.arbosVersion)
+	}
 	builder.L2Info = nil
+
 	cleanup := builder.Build(t)
 	defer cleanup()
 
-	authorizeDASKeyset(t, ctx, dasSignerKey, builder.L1Info, builder.L1.Client)
-
 	validatorConfig := arbnode.ConfigDefaultL1NonSequencerTest()
 	validatorConfig.BlockValidator.Enable = true
-	validatorConfig.DataAvailability = l1NodeConfigA.DataAvailability
-	validatorConfig.DataAvailability.RPCAggregator.Enable = false
-	AddDefaultValNode(t, ctx, validatorConfig, !arbitrator)
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{nodeConfig: validatorConfig})
+	redisURL := ""
+	if opts.useRedisStreams {
+		redisURL = redisutil.CreateTestRedis(ctx, t)
+		validatorConfig.BlockValidator.RedisValidationClientConfig = redis.TestValidationClientConfig
+		validatorConfig.BlockValidator.RedisValidationClientConfig.RedisURL = redisURL
+	} else {
+		validatorConfig.BlockValidator.RedisValidationClientConfig = redis.ValidationClientConfig{}
+	}
+
+	AddValNode(t, ctx, validatorConfig, !opts.arbitrator, redisURL, opts.wasmRootDir)
+
+	validatorExecConfig := *builder.execConfig
+	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{
+		nodeConfig: validatorConfig,
+		execConfig: &validatorExecConfig,
+	})
 	defer cleanupB()
 	builder.L2Info.GenerateAccount("User2")
 
 	perTransfer := big.NewInt(1e12)
 
-	var simple *mocksgen.Simple
-	if workload != upgradeArbOs {
-		for i := 0; i < workloadLoops; i++ {
+	if opts.workload != upgradeArbOs {
+		for i := 0; i < opts.workloadLoops; i++ {
 			var tx *types.Transaction
 
-			if workload == ethSend {
+			if opts.workload == ethSend {
 				tx = builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, perTransfer, nil)
 			} else {
 				var contractCode []byte
 				var gas uint64
 
-				if workload == smallContract {
+				if opts.workload == smallContract {
 					contractCode = []byte{byte(vm.PUSH0)}
 					contractCode = append(contractCode, byte(vm.PUSH0))
 					contractCode = append(contractCode, byte(vm.PUSH1))
@@ -118,7 +158,7 @@ func testBlockValidatorSimple(t *testing.T, dasModeString string, workloadLoops 
 			err := builder.L2.Client.SendTransaction(ctx, tx)
 			Require(t, err)
 			_, err = builder.L2.EnsureTxSucceeded(tx)
-			if workload != depleteGas {
+			if opts.workload != depleteGas {
 				Require(t, err)
 			}
 			if delayEvery > 0 && i%delayEvery == (delayEvery-1) {
@@ -128,9 +168,7 @@ func testBlockValidatorSimple(t *testing.T, dasModeString string, workloadLoops 
 	} else {
 		auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
 		// deploy a test contract
-		var err error
-		_, _, simple, err = mocksgen.DeploySimple(&auth, builder.L2.Client)
-		Require(t, err, "could not deploy contract")
+		_, simple := builder.L2.DeploySimple(t, auth)
 
 		tx, err := simple.StoreDifficulty(&auth)
 		Require(t, err)
@@ -172,13 +210,11 @@ func testBlockValidatorSimple(t *testing.T, dasModeString string, workloadLoops 
 		Require(t, err)
 	}
 
-	if workload != depleteGas {
+	if opts.workload != depleteGas {
 		delayedTx := builder.L2Info.PrepareTx("Owner", "User2", 30002, perTransfer, nil)
 		builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
 			WrapL2ForDelayed(t, delayedTx, builder.L1Info, "User", 100000),
 		})
-		// give the inbox reader a bit of time to pick up the delayed message
-		time.Sleep(time.Millisecond * 500)
 
 		// sending l1 messages creates l1 blocks.. make enough to get that delayed inbox message in
 		for i := 0; i < 30; i++ {
@@ -191,11 +227,11 @@ func testBlockValidatorSimple(t *testing.T, dasModeString string, workloadLoops 
 		Require(t, err)
 	}
 
-	if workload == ethSend {
+	if opts.workload == ethSend {
 		l2balance, err := testClientB.Client.BalanceAt(ctx, builder.L2Info.GetAddress("User2"), nil)
 		Require(t, err)
 
-		expectedBalance := new(big.Int).Mul(perTransfer, big.NewInt(int64(workloadLoops+1)))
+		expectedBalance := new(big.Int).Mul(perTransfer, big.NewInt(int64(opts.workloadLoops+1)))
 		if l2balance.Cmp(expectedBalance) != 0 {
 			Fatal(t, "Unexpected balance:", l2balance)
 		}
@@ -220,36 +256,89 @@ func testBlockValidatorSimple(t *testing.T, dasModeString string, workloadLoops 
 	t.Log("waiting for block: ", lastBlock.NumberU64())
 	timeout := getDeadlineTimeout(t, time.Minute*10)
 	// messageindex is same as block number here
-	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), timeout) {
+	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), timeout) {
 		Fatal(t, "did not validate all blocks")
 	}
-	gethExec, ok := testClientB.ConsensusNode.Execution.(*gethexec.ExecutionNode)
-	if !ok {
-		t.Fail()
+	switch opts.recorderMode {
+	case gethexec.BlockRecorderModeLegacy:
+		legacyRecorder, ok := testClientB.ExecNode.Recorder.(*gethexec.BlockRecorder)
+		if !ok {
+			Fatal(t, "expected legacy block recorder")
+		}
+		legacyRecorder.TrimAllPrepared()
+		finalRefCount := legacyRecorder.RecordingDBReferenceCount()
+		lastBlockNow, err := testClientB.Client.BlockByNumber(ctx, nil)
+		Require(t, err)
+		// up to 3 extra references: awaiting validation, recently valid, lastValidatedHeader
+		largestRefCount := lastBlockNow.NumberU64() - lastBlock.NumberU64() + 3
+		// #nosec G115
+		if finalRefCount < 0 || finalRefCount > int64(largestRefCount) {
+			Fatal(t, "unexpected refcount:", finalRefCount)
+		}
+	case gethexec.BlockRecorderModeChainTip:
+		tipRecorder, ok := testClientB.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+		if !ok {
+			Fatal(t, "expected chain-tip block recorder")
+		}
+		if tipRecorder.ServedTipRecordings() == 0 {
+			Fatal(t, "expected chain-tip block recorder to serve validation recordings")
+		}
+	default:
+		Fatal(t, "unknown recorder mode:", opts.recorderMode)
 	}
-	gethExec.Recorder.TrimAllPrepared(t)
-	finalRefCount := gethExec.Recorder.RecordingDBReferenceCount()
-	lastBlockNow, err := testClientB.Client.BlockByNumber(ctx, nil)
+}
+
+func TestBlockRecordSimple(t *testing.T) {
+	if !*testflag.RecordBlockInputsEnable {
+		t.Skip("not recording")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder.nodeConfig.BlockValidator.Enable = true
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	builder.L2Info.GenerateAccount("User2")
+
+	tx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, big.NewInt(1e12), nil)
+
+	err := builder.L2.Client.SendTransaction(ctx, tx)
 	Require(t, err)
-	// up to 3 extra references: awaiting validation, recently valid, lastValidatedHeader
-	largestRefCount := lastBlockNow.NumberU64() - lastBlock.NumberU64() + 3
-	if finalRefCount < 0 || finalRefCount > int64(largestRefCount) {
-		Fatal(t, "unexpected refcount:", finalRefCount)
-	}
+
+	receipt, err := builder.L2.EnsureTxSucceeded(tx)
+	Require(t, err)
+
+	recordBlock(t, receipt.BlockNumber.Uint64(), builder, rawdb.TargetWavm, rawdb.LocalTarget())
+	// give the inbox reader a bit of time to pick up the delayed message
+	time.Sleep(time.Millisecond * 100)
 }
 
 func TestBlockValidatorSimpleOnchainUpgradeArbOs(t *testing.T) {
-	testBlockValidatorSimple(t, "onchain", 1, upgradeArbOs, true)
+	opts := Options{
+		workloadLoops: 1,
+		workload:      upgradeArbOs,
+		arbitrator:    true,
+	}
+	testBlockValidatorSimple(t, opts)
 }
 
 func TestBlockValidatorSimpleOnchain(t *testing.T) {
-	testBlockValidatorSimple(t, "onchain", 1, ethSend, true)
+	opts := Options{
+		workloadLoops: 1,
+		workload:      ethSend,
+		arbitrator:    true,
+	}
+	testBlockValidatorSimple(t, opts)
 }
 
-func TestBlockValidatorSimpleLocalDAS(t *testing.T) {
-	testBlockValidatorSimple(t, "files", 1, ethSend, true)
-}
-
-func TestBlockValidatorSimpleJITOnchain(t *testing.T) {
-	testBlockValidatorSimple(t, "files", 8, smallContract, false)
+func TestBlockValidatorSimpleOnchainWithRedisStreams(t *testing.T) {
+	opts := Options{
+		workloadLoops:   1,
+		workload:        ethSend,
+		arbitrator:      true,
+		useRedisStreams: true,
+	}
+	testBlockValidatorSimple(t, opts)
 }

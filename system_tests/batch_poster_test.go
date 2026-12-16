@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbtest
 
@@ -8,258 +8,20 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math/big"
-	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/andybalholm/brotli"
-	"github.com/ethereum/go-ethereum/accounts/abi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbnode/dataposter"
-	"github.com/offchainlabs/nitro/arbnode/dataposter/externalsignertest"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
-	"github.com/offchainlabs/nitro/solgen/go/upgrade_executorgen"
-	"github.com/offchainlabs/nitro/util/redisutil"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 )
-
-func TestBatchPosterParallel(t *testing.T) {
-	testBatchPosterParallel(t, false)
-}
-
-func TestRedisBatchPosterParallel(t *testing.T) {
-	testBatchPosterParallel(t, true)
-}
-
-func addNewBatchPoster(ctx context.Context, t *testing.T, builder *NodeBuilder, address common.Address) {
-	t.Helper()
-	upgradeExecutor, err := upgrade_executorgen.NewUpgradeExecutor(builder.L2.ConsensusNode.DeployInfo.UpgradeExecutor, builder.L1.Client)
-	if err != nil {
-		t.Fatal("Failed to get new upgrade executor", err)
-	}
-	sequencerInboxABI, err := abi.JSON(strings.NewReader(bridgegen.SequencerInboxABI))
-	if err != nil {
-		t.Fatal("Failed to parse sequencer inbox abi", err)
-	}
-	setIsBatchPoster, err := sequencerInboxABI.Pack("setIsBatchPoster", address, true)
-	if err != nil {
-		t.Fatal("Failed to pack setIsBatchPoster", err)
-	}
-	ownerOpts := builder.L1Info.GetDefaultTransactOpts("RollupOwner", ctx)
-	tx, err := upgradeExecutor.ExecuteCall(
-		&ownerOpts,
-		builder.L1Info.GetAddress("SequencerInbox"),
-		setIsBatchPoster)
-	if err != nil {
-		t.Fatalf("Error creating transaction to set batch poster: %v", err)
-	}
-	if _, err := builder.L1.EnsureTxSucceeded(tx); err != nil {
-		t.Fatalf("Error setting batch poster: %v", err)
-	}
-}
-
-func externalSignerTestCfg(addr common.Address) (*dataposter.ExternalSignerCfg, error) {
-	cp, err := externalsignertest.CertPaths()
-	if err != nil {
-		return nil, fmt.Errorf("getting certificates path: %w", err)
-	}
-	return &dataposter.ExternalSignerCfg{
-		Address:          common.Bytes2Hex(addr.Bytes()),
-		URL:              externalsignertest.SignerURL,
-		Method:           externalsignertest.SignerMethod,
-		RootCA:           cp.ServerCert,
-		ClientCert:       cp.ClientCert,
-		ClientPrivateKey: cp.ClientKey,
-	}, nil
-}
-
-func testBatchPosterParallel(t *testing.T, useRedis bool) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	httpSrv, srv := externalsignertest.NewServer(t)
-	cp, err := externalsignertest.CertPaths()
-	if err != nil {
-		t.Fatalf("Error getting cert paths: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := httpSrv.Shutdown(ctx); err != nil {
-			t.Fatalf("Error shutting down http server: %v", err)
-		}
-	})
-	go func() {
-		log.Debug("Server is listening on port 1234...")
-		if err := httpSrv.ListenAndServeTLS(cp.ServerCert, cp.ServerKey); err != nil && err != http.ErrServerClosed {
-			log.Debug("ListenAndServeTLS() failed", "error", err)
-			return
-		}
-	}()
-
-	var redisUrl string
-	if useRedis {
-		redisUrl = redisutil.CreateTestRedis(ctx, t)
-	}
-	parallelBatchPosters := 1
-	if redisUrl != "" {
-		client, err := redisutil.RedisClientFromURL(redisUrl)
-		Require(t, err)
-		err = client.Del(ctx, "data-poster.queue").Err()
-		Require(t, err)
-		parallelBatchPosters = 4
-	}
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.nodeConfig.BatchPoster.Enable = false
-	builder.nodeConfig.BatchPoster.RedisUrl = redisUrl
-	signerCfg, err := externalSignerTestCfg(srv.Address)
-	if err != nil {
-		t.Fatalf("Error getting external signer config: %v", err)
-	}
-	builder.nodeConfig.BatchPoster.DataPoster.ExternalSigner = *signerCfg
-
-	cleanup := builder.Build(t)
-	defer cleanup()
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
-	defer cleanupB()
-	builder.L2Info.GenerateAccount("User2")
-
-	addNewBatchPoster(ctx, t, builder, srv.Address)
-
-	builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-		builder.L1Info.PrepareTxTo("Faucet", &srv.Address, 30000, big.NewInt(1e18), nil)})
-
-	var txs []*types.Transaction
-
-	for i := 0; i < 100; i++ {
-		tx := builder.L2Info.PrepareTx("Owner", "User2", builder.L2Info.TransferGas, common.Big1, nil)
-		txs = append(txs, tx)
-
-		err := builder.L2.Client.SendTransaction(ctx, tx)
-		Require(t, err)
-	}
-
-	for _, tx := range txs {
-		_, err := builder.L2.EnsureTxSucceeded(tx)
-		Require(t, err)
-	}
-
-	firstTxData, err := txs[0].MarshalBinary()
-	Require(t, err)
-	seqTxOpts := builder.L1Info.GetDefaultTransactOpts("Sequencer", ctx)
-	builder.nodeConfig.BatchPoster.Enable = true
-	builder.nodeConfig.BatchPoster.MaxSize = len(firstTxData) * 2
-	startL1Block, err := builder.L1.Client.BlockNumber(ctx)
-	Require(t, err)
-	parentChainID, err := builder.L1.Client.ChainID(ctx)
-	if err != nil {
-		t.Fatalf("Failed to get parent chain id: %v", err)
-	}
-	for i := 0; i < parallelBatchPosters; i++ {
-		// Make a copy of the batch poster config so NewBatchPoster calling Validate() on it doesn't race
-		batchPosterConfig := builder.nodeConfig.BatchPoster
-		batchPoster, err := arbnode.NewBatchPoster(ctx,
-			&arbnode.BatchPosterOpts{
-				DataPosterDB:  nil,
-				L1Reader:      builder.L2.ConsensusNode.L1Reader,
-				Inbox:         builder.L2.ConsensusNode.InboxTracker,
-				Streamer:      builder.L2.ConsensusNode.TxStreamer,
-				VersionGetter: builder.L2.ExecNode,
-				SyncMonitor:   builder.L2.ConsensusNode.SyncMonitor,
-				Config:        func() *arbnode.BatchPosterConfig { return &batchPosterConfig },
-				DeployInfo:    builder.L2.ConsensusNode.DeployInfo,
-				TransactOpts:  &seqTxOpts,
-				DAWriter:      nil,
-				ParentChainID: parentChainID,
-			},
-		)
-		Require(t, err)
-		batchPoster.Start(ctx)
-		defer batchPoster.StopAndWait()
-	}
-
-	lastTxHash := txs[len(txs)-1].Hash()
-	for i := 90; i >= 0; i-- {
-		builder.L1.SendWaitTestTransactions(t, []*types.Transaction{
-			builder.L1Info.PrepareTx("Faucet", "User", 30000, big.NewInt(1e12), nil),
-		})
-		time.Sleep(500 * time.Millisecond)
-		_, err := testClientB.Client.TransactionReceipt(ctx, lastTxHash)
-		if err == nil {
-			break
-		}
-		if i == 0 {
-			Require(t, err)
-		}
-	}
-
-	// TODO: factor this out in separate test case and skip it or delete this
-	// code entirely.
-	// I've locally confirmed that this passes when the clique period is set to 1.
-	// However, setting the clique period to 1 slows everything else (including the L1 deployment for this test) down to a crawl.
-	if false {
-		// Make sure the batch poster is able to post multiple batches in one block
-		endL1Block, err := builder.L1.Client.BlockNumber(ctx)
-		Require(t, err)
-		seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.L2.ConsensusNode.DeployInfo.SequencerInbox, 0)
-		Require(t, err)
-		batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(startL1Block), new(big.Int).SetUint64(endL1Block))
-		Require(t, err)
-		var foundMultipleInBlock bool
-		for i := range batches {
-			if i == 0 {
-				continue
-			}
-			if batches[i-1].ParentChainBlockNumber == batches[i].ParentChainBlockNumber {
-				foundMultipleInBlock = true
-				break
-			}
-		}
-
-		if !foundMultipleInBlock {
-			Fatal(t, "only found one batch per block")
-		}
-	}
-
-	l2balance, err := testClientB.Client.BalanceAt(ctx, builder.L2Info.GetAddress("User2"), nil)
-	Require(t, err)
-
-	if l2balance.Sign() == 0 {
-		Fatal(t, "Unexpected zero balance")
-	}
-}
-
-func TestBatchPosterLargeTx(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.execConfig.Sequencer.MaxTxDataSize = 110000
-	cleanup := builder.Build(t)
-	defer cleanup()
-
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
-	defer cleanupB()
-
-	data := make([]byte, 100000)
-	_, err := rand.Read(data)
-	Require(t, err)
-	faucetAddr := builder.L2Info.GetAddress("Faucet")
-	gas := builder.L2Info.TransferGas + 20000*uint64(len(data))
-	tx := builder.L2Info.PrepareTxTo("Faucet", &faucetAddr, gas, common.Big0, data)
-	err = builder.L2.Client.SendTransaction(ctx, tx)
-	Require(t, err)
-	receiptA, err := builder.L2.EnsureTxSucceeded(tx)
-	Require(t, err)
-	receiptB, err := testClientB.EnsureTxSucceededWithTimeout(tx, time.Second*30)
-	Require(t, err)
-	if receiptA.BlockHash != receiptB.BlockHash {
-		Fatal(t, "receipt A block hash", receiptA.BlockHash, "does not equal receipt B block hash", receiptB.BlockHash)
-	}
-}
 
 func TestBatchPosterKeepsUp(t *testing.T) {
 	t.Skip("This test is for manual inspection and would be unreliable in CI even if automated")
@@ -278,28 +40,159 @@ func TestBatchPosterKeepsUp(t *testing.T) {
 	go func() {
 		data := make([]byte, 90000)
 		_, err := rand.Read(data)
-		Require(t, err)
-		for {
+		if goroutineErrorf(t, ctx, cancel, err, "rand.Read failed: %v", err) {
+			return
+		}
+		for ctx.Err() == nil {
 			gas := builder.L2Info.TransferGas + 20000*uint64(len(data))
 			tx := builder.L2Info.PrepareTx("Faucet", "Faucet", gas, common.Big0, data)
 			err = builder.L2.Client.SendTransaction(ctx, tx)
-			Require(t, err)
+			if goroutineErrorf(t, ctx, cancel, err, "SendTransaction failed: %v", err) {
+				return
+			}
 			_, err := builder.L2.EnsureTxSucceeded(tx)
-			Require(t, err)
+			if goroutineErrorf(t, ctx, cancel, err, "EnsureTxSucceeded failed: %v", err) {
+				return
+			}
 		}
 	}()
 
 	start := time.Now()
 	for {
 		time.Sleep(time.Second)
-		batches, err := builder.L2.ConsensusNode.InboxTracker.GetBatchCount()
+		batches, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchCount()
 		Require(t, err)
-		postedMessages, err := builder.L2.ConsensusNode.InboxTracker.GetBatchMessageCount(batches - 1)
+		if batches == 0 {
+			continue
+		}
+		postedMessages, err := builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchMessageCount(batches - 1)
 		Require(t, err)
 		haveMessages, err := builder.L2.ConsensusNode.TxStreamer.GetMessageCount()
 		Require(t, err)
 		duration := time.Since(start)
 		fmt.Printf("batches posted: %v over %v (%.2f batches/second)\n", batches, duration, float64(batches)/(float64(duration)/float64(time.Second)))
 		fmt.Printf("backlog: %v message\n", haveMessages-postedMessages)
+	}
+}
+
+func GetBatchCount(t *testing.T, builder *NodeBuilder) uint64 {
+	t.Helper()
+	sequenceInbox, err := bridgegen.NewSequencerInbox(builder.L1Info.GetAddress("SequencerInbox"), builder.L1.Client)
+	Require(t, err)
+	batchCount, err := sequenceInbox.BatchCount(&bind.CallOpts{Context: builder.ctx})
+	Require(t, err)
+	return batchCount.Uint64()
+}
+
+func CheckBatchCount(t *testing.T, builder *NodeBuilder, want uint64) {
+	t.Helper()
+	if got := GetBatchCount(t, builder); got != want {
+		t.Fatalf("invalid batch count, want %v, got %v", want, got)
+	}
+}
+
+func TestParentChainNonEIP7623(t *testing.T) {
+	if externall1.ResolveFork(t) >= forks.Amsterdam {
+		t.Skip("the EIP-7623 auto-detection probe is not maintained for Amsterdam parent chains")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+
+	// Build L1 and L2
+	cleanupL1AndL2 := builder.Build(t)
+	defer cleanupL1AndL2()
+
+	// Check if L2's parent chain is using EIP-7623
+	latestHeader, err := builder.L2.ConsensusNode.L1Reader.LastHeader(ctx)
+	Require(t, err)
+	isUsingEIP7623, err := builder.L2.ConsensusNode.BatchPoster.ParentChainIsUsingEIP7623(ctx, latestHeader)
+	Require(t, err)
+	if !isUsingEIP7623 {
+		t.Fatal("L2's parent chain should be using EIP-7623")
+	}
+
+	// Build L3
+	cleanupL3FirstNode := builder.BuildL3OnL2(t)
+	defer cleanupL3FirstNode()
+
+	// Check if L3's parent chain is not using EIP-7623
+	latestHeader, err = builder.L3.ConsensusNode.L1Reader.LastHeader(ctx)
+	Require(t, err)
+	isUsingEIP7623, err = builder.L3.ConsensusNode.BatchPoster.ParentChainIsUsingEIP7623(ctx, latestHeader)
+	Require(t, err)
+	if isUsingEIP7623 {
+		t.Fatal("L3's parent chain should not be using EIP-7623")
+	}
+}
+
+func TestBatchPosterActuallyPostsBlobsToL1(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	// Turn on unconditional blob posting
+	builder.nodeConfig.BatchPoster.Post4844Blobs = true
+	builder.nodeConfig.BatchPoster.IgnoreBlobPrice = true
+
+	// Build L1 + L2
+	cleanup := builder.Build(t)
+	defer cleanup()
+	// Create 2nd node to verify batch gets there
+	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{})
+	defer cleanupB()
+
+	// Post batch and record L1 heights before and after
+	l1HeightBeforeBatch, err := builder.L1.Client.BlockNumber(ctx)
+	require.NoError(t, err)
+
+	checkBatchPosting(t, ctx, builder, testClientB.Client)
+
+	l1HeightAfterBatch, err := builder.L1.Client.BlockNumber(ctx)
+	require.NoError(t, err)
+
+	// Look up the batches posted between the two L1 heights
+	seqInbox, err := arbnode.NewSequencerInbox(builder.L1.Client, builder.addresses.SequencerInbox, int64(l1HeightBeforeBatch)) // nolint: gosec
+	Require(t, err)
+	batches, err := seqInbox.LookupBatchesInRange(ctx, new(big.Int).SetUint64(l1HeightBeforeBatch), new(big.Int).SetUint64(l1HeightAfterBatch))
+	Require(t, err)
+	require.NotZero(t, len(batches), "no batches found between L1 blocks %d and %d", l1HeightBeforeBatch, l1HeightAfterBatch)
+
+	// Make sure the node has read the batch it posted
+	batchCount, err := seqInbox.GetBatchCount(ctx, new(big.Int).SetUint64(l1HeightAfterBatch))
+	Require(t, err)
+	var nodeBatchCount uint64
+	for range 10 {
+		nodeBatchCount, err = builder.L2.ConsensusNode.GetParentChainDataSource().GetBatchCount()
+		Require(t, err)
+		if nodeBatchCount == batchCount {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if nodeBatchCount != batchCount {
+		t.Fatalf("batch count from sequencer inbox: %d doesn't match the node's: %d", batchCount, nodeBatchCount)
+	}
+
+	for _, batch := range batches {
+		sequenceNum := batch.SequenceNumber
+		// Wait for the inbox reader to catch up with this batch
+		var sequencerMessageBytes []byte
+		retryUntilFound(t, ctx, 30, 100*time.Millisecond, fmt.Sprintf("GetSequencerMessageBytes(seq %d)", sequenceNum), "not found in L1 block", func() error {
+			var getErr error
+			sequencerMessageBytes, _, getErr = builder.L2.ConsensusNode.GetParentChainDataSource().GetSequencerMessageBytes(ctx, sequenceNum)
+			return getErr
+		})
+
+		blobVersionedHash := common.BytesToHash(sequencerMessageBytes[41:])
+
+		l1Block, err := builder.L1.Client.HeaderByNumber(ctx, big.NewInt(int64(batch.ParentChainBlockNumber))) // nolint: gosec
+		Require(t, err)
+		require.NotZero(t, l1Block.BlobGasUsed)
+
+		restoredBlobs, err := builder.L1.L1BlobReader.Unwrap().GetBlobs(ctx, l1Block.Hash(), []common.Hash{blobVersionedHash})
+		Require(t, err)
+		require.Len(t, restoredBlobs, 1)
 	}
 }

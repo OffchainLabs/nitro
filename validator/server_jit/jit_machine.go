@@ -1,5 +1,5 @@
-// Copyright 2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2022-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package server_jit
 
@@ -9,14 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
+
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/validator"
 )
@@ -24,17 +27,20 @@ import (
 var jitWasmMemoryUsage = metrics.NewRegisteredHistogram("jit/wasm/memoryusage", nil, metrics.NewBoundedHistogramSample())
 
 type JitMachine struct {
-	binary               string
 	process              *exec.Cmd
 	stdin                io.WriteCloser
 	wasmMemoryUsageLimit int
+	maxExecutionTime     time.Duration
 }
 
-func createJitMachine(jitBinary string, binaryPath string, cranelift bool, wasmMemoryUsageLimit int, moduleRoot common.Hash, fatalErrChan chan error) (*JitMachine, error) {
-	invocation := []string{"--binary", binaryPath, "--forks"}
+func createJitMachine(jitBinary string, machineDir string, cranelift bool, wasmMemoryUsageLimit int, maxExecutionTime time.Duration, _ common.Hash, fatalErrChan chan error) (*JitMachine, error) {
+	// jit takes replay.wasm and the library modules it was built with from this
+	// one directory, so the two cannot be drawn from different builds.
+	invocation := []string{"--machine-dir", machineDir}
 	if cranelift {
 		invocation = append(invocation, "--cranelift")
 	}
+	invocation = append(invocation, "continuous")
 	process := exec.Command(jitBinary, invocation...)
 	stdin, err := process.StdinPipe()
 	if err != nil {
@@ -49,10 +55,10 @@ func createJitMachine(jitBinary string, binaryPath string, cranelift bool, wasmM
 	}()
 
 	machine := &JitMachine{
-		binary:               binaryPath,
 		process:              process,
 		stdin:                stdin,
 		wasmMemoryUsageLimit: wasmMemoryUsageLimit,
+		maxExecutionTime:     maxExecutionTime,
 	}
 	return machine, nil
 }
@@ -71,7 +77,7 @@ func (machine *JitMachine) prove(
 	defer cancel() // ensure our cleanup functions run when we're done
 	state := validator.GoGlobalState{}
 
-	timeout := time.Now().Add(60 * time.Second)
+	timeout := time.Now().Add(machine.maxExecutionTime)
 	tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{
 		IP: []byte{127, 0, 0, 1},
 	})
@@ -98,7 +104,7 @@ func (machine *JitMachine) prove(
 	// Wait for the forked process to connect
 	conn, err := tcp.Accept()
 	if err != nil {
-		return state, err
+		return state, fmt.Errorf("error waiting for jit machine to connect back to validator: %w", err)
 	}
 	go func() {
 		<-ctx.Done()
@@ -121,6 +127,16 @@ func (machine *JitMachine) prove(
 	writeUint8 := func(data uint8) error {
 		return writeExact([]byte{data})
 	}
+	writeUint32 := func(data uint32) error {
+		return writeExact(arbmath.Uint32ToBytes(data))
+	}
+	writeIntAsUint32 := func(data int) error {
+		if data < 0 || data > math.MaxUint32 {
+			return fmt.Errorf("attempted to write out-of-bounds int %v as uint32", data)
+		}
+		// #nosec G115
+		return writeUint32(uint32(data))
+	}
 	writeUint64 := func(data uint64) error {
 		return writeExact(arbmath.UintToBytes(data))
 	}
@@ -142,6 +158,14 @@ func (machine *JitMachine) prove(
 		return state, err
 	}
 	if err := writeExact(entry.StartState.SendRoot[:]); err != nil {
+		return state, err
+	}
+
+	// send the MEL parent-chain inputs, the address left-padded to 32 bytes
+	if err := writeExact(entry.TargetParentChainBlockHash[:]); err != nil {
+		return state, err
+	}
+	if err := writeExact(common.BytesToHash(entry.MelConfigAddress.Bytes()).Bytes()); err != nil {
 		return state, err
 	}
 
@@ -188,14 +212,14 @@ func (machine *JitMachine) prove(
 
 	// send known preimages
 	preimageTypes := entry.Preimages
-	if err := writeUint64(uint64(len(preimageTypes))); err != nil {
+	if err := writeIntAsUint32(len(preimageTypes)); err != nil {
 		return state, err
 	}
 	for ty, preimages := range preimageTypes {
 		if err := writeUint8(uint8(ty)); err != nil {
 			return state, err
 		}
-		if err := writeUint64(uint64(len(preimages))); err != nil {
+		if err := writeIntAsUint32(len(preimages)); err != nil {
 			return state, err
 		}
 		for hash, preimage := range preimages {
@@ -205,6 +229,30 @@ func (machine *JitMachine) prove(
 			if err := writeBytes(preimage); err != nil {
 				return state, err
 			}
+		}
+	}
+
+	localTarget := rawdb.LocalTarget()
+	userWasms := entry.UserWasms[localTarget]
+
+	// if there are user wasms, but only for wrong architecture - error
+	if len(userWasms) == 0 {
+		for arch, userWasms := range entry.UserWasms {
+			if len(userWasms) != 0 {
+				return state, fmt.Errorf("bad stylus arch for validation input. got: %v, expected: %v", arch, localTarget)
+			}
+		}
+	}
+
+	if err := writeIntAsUint32(len(userWasms)); err != nil {
+		return state, err
+	}
+	for moduleHash, program := range userWasms {
+		if err := writeExact(moduleHash[:]); err != nil {
+			return state, err
+		}
+		if err := writeBytes(program); err != nil {
+			return state, err
 		}
 	}
 
@@ -270,9 +318,11 @@ func (machine *JitMachine) prove(
 			if err != nil {
 				return state, fmt.Errorf("failed to read memory usage from Jit machine: %w", err)
 			}
+			// #nosec G115
 			if memoryUsed > uint64(machine.wasmMemoryUsageLimit) {
 				log.Warn("memory used by jit wasm exceeds the wasm memory usage limit", "limit", machine.wasmMemoryUsageLimit, "memoryUsed", memoryUsed)
 			}
+			// #nosec G115
 			jitWasmMemoryUsage.Update(int64(memoryUsed))
 			return state, nil
 		default:

@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package relay
 
@@ -8,15 +8,13 @@ import (
 	"errors"
 	"net"
 
-	flag "github.com/spf13/pflag"
-
-	"github.com/ethereum/go-ethereum/log"
+	"github.com/spf13/pflag"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/broadcastclients"
 	"github.com/offchainlabs/nitro/broadcaster"
-	m "github.com/offchainlabs/nitro/broadcaster/message"
+	"github.com/offchainlabs/nitro/broadcaster/message"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/cmd/util/confighelpers"
 	"github.com/offchainlabs/nitro/util/sharedmetrics"
@@ -29,14 +27,14 @@ type Relay struct {
 	broadcastClients            *broadcastclients.BroadcastClients
 	broadcaster                 *broadcaster.Broadcaster
 	confirmedSequenceNumberChan chan arbutil.MessageIndex
-	messageChan                 chan m.BroadcastFeedMessage
+	messageChan                 chan message.BroadcastFeedMessage
 }
 
 type MessageQueue struct {
-	queue chan m.BroadcastFeedMessage
+	queue chan message.BroadcastFeedMessage
 }
 
-func (q *MessageQueue) AddBroadcastMessages(feedMessages []*m.BroadcastFeedMessage) error {
+func (q *MessageQueue) AddBroadcastMessages(feedMessages []*message.BroadcastFeedMessage) error {
 	for _, feedMessage := range feedMessages {
 		q.queue <- *feedMessage
 	}
@@ -46,7 +44,7 @@ func (q *MessageQueue) AddBroadcastMessages(feedMessages []*m.BroadcastFeedMessa
 
 func NewRelay(config *Config, feedErrChan chan error) (*Relay, error) {
 
-	q := MessageQueue{make(chan m.BroadcastFeedMessage, config.Queue)}
+	q := MessageQueue{make(chan message.BroadcastFeedMessage, config.Queue)}
 
 	confirmedSequenceNumberListener := make(chan arbutil.MessageIndex, config.Queue)
 
@@ -55,6 +53,7 @@ func NewRelay(config *Config, feedErrChan chan error) (*Relay, error) {
 		config.Chain.ID,
 		0,
 		&q,
+		nil, // the relay rebroadcasts the feed, so it must never be served the capped catchup window
 		confirmedSequenceNumberListener,
 		feedErrChan,
 		nil,
@@ -83,12 +82,12 @@ func (r *Relay) Start(ctx context.Context) error {
 	if err != nil {
 		return errors.New("broadcast unable to initialize")
 	}
-	err = r.broadcaster.Start(ctx)
+	err = r.broadcaster.Start(r.GetContext())
 	if err != nil {
 		return errors.New("broadcast unable to start")
 	}
 
-	r.broadcastClients.Start(ctx)
+	r.broadcastClients.Start(r.GetContext())
 
 	r.LaunchThread(func(ctx context.Context) {
 		for {
@@ -97,7 +96,9 @@ func (r *Relay) Start(ctx context.Context) error {
 				return
 			case msg := <-r.messageChan:
 				sharedmetrics.UpdateSequenceNumberGauge(msg.SequenceNumber)
-				r.broadcaster.BroadcastSingleFeedMessage(&msg)
+				if err = r.broadcaster.BroadcastFeedMessages([]*message.BroadcastFeedMessage{&msg}); err != nil {
+					return
+				}
 			case cs := <-r.confirmedSequenceNumberChan:
 				r.broadcaster.Confirm(cs)
 			}
@@ -112,15 +113,15 @@ func (r *Relay) GetListenerAddr() net.Addr {
 }
 
 func (r *Relay) StopAndWait() {
-	r.StopWaiter.StopAndWait()
 	r.broadcastClients.StopAndWait()
 	r.broadcaster.StopAndWait()
+	r.StopWaiter.StopAndWait()
 }
 
 type Config struct {
 	Conf          genericconf.ConfConfig          `koanf:"conf"`
 	Chain         L2Config                        `koanf:"chain"`
-	LogLevel      int                             `koanf:"log-level"`
+	LogLevel      string                          `koanf:"log-level"`
 	LogType       string                          `koanf:"log-type"`
 	Metrics       bool                            `koanf:"metrics"`
 	MetricsServer genericconf.MetricsServerConfig `koanf:"metrics-server"`
@@ -133,7 +134,7 @@ type Config struct {
 var ConfigDefault = Config{
 	Conf:          genericconf.ConfConfigDefault,
 	Chain:         L2ConfigDefault,
-	LogLevel:      int(log.LvlInfo),
+	LogLevel:      "INFO",
 	LogType:       "plaintext",
 	Metrics:       false,
 	MetricsServer: genericconf.MetricsServerConfigDefault,
@@ -143,10 +144,10 @@ var ConfigDefault = Config{
 	Queue:         1024,
 }
 
-func ConfigAddOptions(f *flag.FlagSet) {
+func ConfigAddOptions(f *pflag.FlagSet) {
 	genericconf.ConfConfigAddOptions("conf", f)
 	L2ConfigAddOptions("chain", f)
-	f.Int("log-level", ConfigDefault.LogLevel, "log level")
+	f.String("log-level", ConfigDefault.LogLevel, "log level, valid values are CRIT, ERROR, WARN, INFO, DEBUG, TRACE")
 	f.String("log-type", ConfigDefault.LogType, "log type")
 	f.Bool("metrics", ConfigDefault.Metrics, "enable metrics")
 	genericconf.MetricsServerAddOptions("metrics-server", f)
@@ -164,7 +165,7 @@ var NodeConfigDefault = NodeConfig{
 	Feed: broadcastclient.FeedConfigDefault,
 }
 
-func NodeConfigAddOptions(prefix string, f *flag.FlagSet) {
+func NodeConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	broadcastclient.FeedConfigAddOptions(prefix+".feed", f, true, true)
 }
 
@@ -176,16 +177,16 @@ var L2ConfigDefault = L2Config{
 	ID: 0,
 }
 
-func L2ConfigAddOptions(prefix string, f *flag.FlagSet) {
+func L2ConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".id", L2ConfigDefault.ID, "L2 chain ID")
 }
 
-func ParseRelay(_ context.Context, args []string) (*Config, error) {
-	f := flag.NewFlagSet("", flag.ContinueOnError)
+func ParseRelay(ctx context.Context, args []string) (*Config, error) {
+	f := pflag.NewFlagSet("", pflag.ContinueOnError)
 
 	ConfigAddOptions(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +194,9 @@ func ParseRelay(_ context.Context, args []string) (*Config, error) {
 	var relayConfig Config
 	if err := confighelpers.EndCommonParse(k, &relayConfig); err != nil {
 		return nil, err
+	}
+	if relayConfig.Node.Feed.Input.Rest.Enable {
+		return nil, errors.New("--node.feed.input.rest.enable is not supported by the relay")
 	}
 
 	if relayConfig.Conf.Dump {

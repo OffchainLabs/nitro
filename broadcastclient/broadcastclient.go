@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package broadcastclient
 
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
@@ -21,13 +22,13 @@ import (
 	"github.com/gobwas/httphead"
 	"github.com/gobwas/ws"
 	"github.com/gobwas/ws/wsflate"
-	flag "github.com/spf13/pflag"
+	"github.com/spf13/pflag"
 
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
 
 	"github.com/offchainlabs/nitro/arbutil"
-	m "github.com/offchainlabs/nitro/broadcaster/message"
+	"github.com/offchainlabs/nitro/broadcaster/message"
 	"github.com/offchainlabs/nitro/util/contracts"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -39,16 +40,21 @@ var (
 	sourcesDisconnectedGauge = metrics.NewRegisteredGauge("arb/feed/sources/disconnected", nil)
 )
 
+var TransactionStreamerBlockCreationStopped = errors.New("block creation stopped in transaction streamer")
+
 type FeedConfig struct {
 	Output wsbroadcastserver.BroadcasterConfig `koanf:"output" reload:"hot"`
 	Input  Config                              `koanf:"input" reload:"hot"`
 }
 
 func (fc *FeedConfig) Validate() error {
+	if err := fc.Input.Validate(); err != nil {
+		return err
+	}
 	return fc.Output.Validate()
 }
 
-func FeedConfigAddOptions(prefix string, f *flag.FlagSet, feedInputEnable bool, feedOutputEnable bool) {
+func FeedConfigAddOptions(prefix string, f *pflag.FlagSet, feedInputEnable bool, feedOutputEnable bool) {
 	if feedInputEnable {
 		ConfigAddOptions(prefix+".input", f)
 	}
@@ -72,17 +78,22 @@ type Config struct {
 	SecondaryURL            []string                 `koanf:"secondary-url"`
 	Verify                  signature.VerifierConfig `koanf:"verify"`
 	EnableCompression       bool                     `koanf:"enable-compression" reload:"hot"`
+	Rest                    RestConfig               `koanf:"rest" reload:"hot"`
 }
 
 func (c *Config) Enable() bool {
 	return len(c.URL) > 0 && c.URL[0] != ""
 }
 
+func (c *Config) Validate() error {
+	return c.Rest.Validate()
+}
+
 type ConfigFetcher func() *Config
 
-func ConfigAddOptions(prefix string, f *flag.FlagSet) {
-	f.Duration(prefix+".reconnect-initial-backoff", DefaultConfig.ReconnectInitialBackoff, "initial duration to wait before reconnect")
-	f.Duration(prefix+".reconnect-maximum-backoff", DefaultConfig.ReconnectMaximumBackoff, "maximum duration to wait before reconnect")
+func ConfigAddOptions(prefix string, f *pflag.FlagSet) {
+	f.Duration(prefix+".reconnect-initial-backoff", DefaultConfig.ReconnectInitialBackoff, "initial duration to wait before reconnect, randomized down to zero")
+	f.Duration(prefix+".reconnect-maximum-backoff", DefaultConfig.ReconnectMaximumBackoff, "maximum duration to wait before reconnect, randomized down to half")
 	f.Bool(prefix+".require-chain-id", DefaultConfig.RequireChainId, "require chain id to be present on connect")
 	f.Bool(prefix+".require-feed-version", DefaultConfig.RequireFeedVersion, "require feed version to be present on connect")
 	f.Duration(prefix+".timeout", DefaultConfig.Timeout, "duration to wait before timing out connection to sequencer feed")
@@ -90,6 +101,7 @@ func ConfigAddOptions(prefix string, f *flag.FlagSet) {
 	f.StringSlice(prefix+".secondary-url", DefaultConfig.SecondaryURL, "list of secondary URLs of sequencer feed source. Would be started in the order they appear in the list when primary feeds fails")
 	signature.FeedVerifierConfigAddOptions(prefix+".verify", f)
 	f.Bool(prefix+".enable-compression", DefaultConfig.EnableCompression, "enable per message deflate compression support")
+	RestConfigAddOptions(prefix+".rest", f)
 }
 
 var DefaultConfig = Config{
@@ -97,11 +109,12 @@ var DefaultConfig = Config{
 	ReconnectMaximumBackoff: time.Second * 64,
 	RequireChainId:          false,
 	RequireFeedVersion:      false,
-	Verify:                  signature.DefultFeedVerifierConfig,
+	Verify:                  signature.DefaultFeedVerifierConfig,
 	URL:                     []string{},
 	SecondaryURL:            []string{},
 	Timeout:                 20 * time.Second,
 	EnableCompression:       true,
+	Rest:                    DefaultRestConfig,
 }
 
 var DefaultTestConfig = Config{
@@ -109,15 +122,16 @@ var DefaultTestConfig = Config{
 	ReconnectMaximumBackoff: 0,
 	RequireChainId:          false,
 	RequireFeedVersion:      false,
-	Verify:                  signature.DefultFeedVerifierConfig,
+	Verify:                  signature.DefaultFeedVerifierConfig,
 	URL:                     []string{""},
 	SecondaryURL:            []string{},
-	Timeout:                 200 * time.Millisecond,
+	Timeout:                 10 * time.Second,
 	EnableCompression:       true,
+	Rest:                    RestConfig{Timeout: 2 * time.Second},
 }
 
 type TransactionStreamerInterface interface {
-	AddBroadcastMessages(feedMessages []*m.BroadcastFeedMessage) error
+	AddBroadcastMessages(feedMessages []*message.BroadcastFeedMessage) error
 }
 
 type BroadcastClient struct {
@@ -130,24 +144,131 @@ type BroadcastClient struct {
 
 	chainId uint64
 
-	// Protects conn and shuttingDown
-	connMutex sync.Mutex
-	conn      net.Conn
+	// Protects conn, shuttingDown and compression
+	connMutex   sync.Mutex
+	conn        net.Conn
+	compression bool
 
-	retryCount int64
+	dialCount atomic.Int64
 
-	retrying                        bool
 	shuttingDown                    bool
 	confirmedSequenceNumberListener chan arbutil.MessageIndex
 	txStreamer                      TransactionStreamerInterface
 	fatalErrChan                    chan error
 	adjustCount                     func(int32)
+	advertiseBackfill               bool
 }
 
 var ErrIncorrectFeedServerVersion = errors.New("incorrect feed server version")
 var ErrIncorrectChainId = errors.New("incorrect chain id")
 var ErrMissingChainId = errors.New("missing chain id")
 var ErrMissingFeedServerVersion = errors.New("missing feed server version")
+
+const fallbackReconnectBackoff = 500 * time.Millisecond
+
+const reconnectErrorThreshold = 5 * time.Minute
+
+const minimumHealthyConnection = 10 * time.Second
+
+func isFatalConnectError(err error) bool {
+	return errors.Is(err, ErrMissingChainId) ||
+		errors.Is(err, ErrIncorrectChainId) ||
+		errors.Is(err, ErrMissingFeedServerVersion) ||
+		errors.Is(err, ErrIncorrectFeedServerVersion)
+}
+
+func isRateLimited(err error) bool {
+	var statusErr ws.StatusError
+	return errors.As(err, &statusErr) && int(statusErr) == http.StatusTooManyRequests
+}
+
+func (bc *BroadcastClient) reportFatalConnectError(ctx context.Context, err error) {
+	log.Error("Fatal feed connection error, node will shut down", "url", bc.websocketUrl, "err", err)
+	select {
+	case bc.fatalErrChan <- fmt.Errorf("failed connecting to server feed due to %w", err):
+	case <-ctx.Done():
+	}
+}
+
+func nextReconnectBackoff(current, initial, maximum time.Duration) time.Duration {
+	if initial <= 0 {
+		initial = fallbackReconnectBackoff
+	}
+	if maximum < initial {
+		maximum = initial
+	}
+
+	next := current * 2
+	if next < initial {
+		next = initial
+	}
+	if next > maximum {
+		next = maximum
+	}
+	return next
+}
+
+func withJitter(d time.Duration) time.Duration {
+	half := d / 2
+	if half <= 0 {
+		return d
+	}
+	return d - rand.N(half)
+}
+
+type reconnectBackoff struct {
+	current      time.Duration
+	failingSince time.Time
+}
+
+func (b *reconnectBackoff) next(initial, maximum time.Duration) time.Duration {
+	if b.failingSince.IsZero() {
+		b.failingSince = time.Now()
+	}
+	first := b.current == 0
+	b.current = nextReconnectBackoff(b.current, initial, maximum)
+	if first {
+		return rand.N(b.current)
+	}
+	return withJitter(b.current)
+}
+
+func (b *reconnectBackoff) jumpToMaximum(initial, maximum time.Duration) {
+	b.current = nextReconnectBackoff(maximum, initial, maximum)
+}
+
+func (b *reconnectBackoff) failingFor() time.Duration {
+	if b.failingSince.IsZero() {
+		return 0
+	}
+	return time.Since(b.failingSince)
+}
+
+func (b *reconnectBackoff) failureLogLevel() func(string, ...interface{}) {
+	if b.failingFor() >= reconnectErrorThreshold {
+		return log.Error
+	}
+	return log.Warn
+}
+
+func (b *reconnectBackoff) wait(ctx context.Context, initial, maximum time.Duration) error {
+	delay := b.next(initial, maximum)
+	if delay == 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (b *reconnectBackoff) reset() {
+	*b = reconnectBackoff{}
+}
 
 func NewBroadcastClient(
 	config ConfigFetcher,
@@ -159,6 +280,7 @@ func NewBroadcastClient(
 	fatalErrChan chan error,
 	addrVerifier contracts.AddressVerifierInterface,
 	adjustCount func(int32),
+	advertiseBackfill bool,
 ) (*BroadcastClient, error) {
 	sigVerifier, err := signature.NewVerifier(&config().Verify, addrVerifier)
 	if err != nil {
@@ -174,6 +296,7 @@ func NewBroadcastClient(
 		fatalErrChan:                    fatalErrChan,
 		sigVerifier:                     sigVerifier,
 		adjustCount:                     adjustCount,
+		advertiseBackfill:               advertiseBackfill,
 	}, err
 }
 
@@ -184,32 +307,12 @@ func (bc *BroadcastClient) Start(ctxIn context.Context) {
 		return
 	}
 	bc.LaunchThread(func(ctx context.Context) {
-		backoffDuration := bc.config().ReconnectInitialBackoff
-		for {
-			earlyFrameData, err := bc.connect(ctx, bc.nextSeqNum)
-			if errors.Is(err, ErrMissingChainId) ||
-				errors.Is(err, ErrIncorrectChainId) ||
-				errors.Is(err, ErrMissingFeedServerVersion) ||
-				errors.Is(err, ErrIncorrectFeedServerVersion) {
-				bc.fatalErrChan <- fmt.Errorf("failed connecting to server feed due to %w", err)
-				return
-			}
-			if err == nil {
-				bc.startBackgroundReader(earlyFrameData)
-				break
-			}
-			log.Warn("failed connect to sequencer broadcast, waiting and retrying", "url", bc.websocketUrl, "err", err)
-			timer := time.NewTimer(backoffDuration)
-			if backoffDuration < bc.config().ReconnectMaximumBackoff {
-				backoffDuration *= 2
-			}
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
+		var backoff reconnectBackoff
+		earlyFrameData, err := bc.connectWithBackoff(ctx, &backoff)
+		if err != nil {
+			return
 		}
+		bc.startBackgroundReader(earlyFrameData, &backoff)
 	})
 }
 
@@ -219,10 +322,14 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 		return nil, nil
 	}
 
-	header := ws.HandshakeHeaderHTTP(http.Header{
+	httpHeader := http.Header{
 		wsbroadcastserver.HTTPHeaderFeedClientVersion:       []string{strconv.Itoa(wsbroadcastserver.FeedClientVersion)},
 		wsbroadcastserver.HTTPHeaderRequestedSequenceNumber: []string{strconv.FormatUint(uint64(nextSeqNum), 10)},
-	})
+	}
+	if bc.advertiseBackfill {
+		httpHeader[wsbroadcastserver.HTTPHeaderFeedBackfill] = []string{feedBackfillHeaderValue}
+	}
+	header := ws.HandshakeHeaderHTTP(httpHeader)
 
 	log.Info("connecting to arbitrum inbox message broadcaster", "url", bc.websocketUrl)
 	var foundChainId bool
@@ -281,13 +388,20 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 			MinVersion: tls.VersionTLS12,
 		},
 		Extensions: extensions,
+		NetDial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			var netDialer net.Dialer
+			if network == "tcp" {
+				return netDialer.DialContext(ctx, "tcp4", addr)
+			}
+			return netDialer.DialContext(ctx, network, addr)
+		},
 	}
 
 	if bc.isShuttingDown() {
 		return nil, nil
 	}
 
-	conn, br, _, err := timeoutDialer.Dial(ctx, bc.websocketUrl)
+	conn, br, hs, err := timeoutDialer.Dial(ctx, bc.websocketUrl)
 	if errors.Is(err, ErrIncorrectFeedServerVersion) || errors.Is(err, ErrIncorrectChainId) {
 		return nil, err
 	}
@@ -297,16 +411,34 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 	if config.RequireChainId && !foundChainId {
 		err := conn.Close()
 		if err != nil {
-			return nil, fmt.Errorf("error closing connection when missing chain id: %w", err)
+			return nil, fmt.Errorf("%w; error closing connection: %w", ErrMissingChainId, err)
 		}
 		return nil, ErrMissingChainId
 	}
 	if config.RequireFeedVersion && !foundFeedServerVersion {
 		err := conn.Close()
 		if err != nil {
-			return nil, fmt.Errorf("error closing connection when missing feed server version: %w", err)
+			return nil, fmt.Errorf("%w; error closing connection: %w", ErrMissingFeedServerVersion, err)
 		}
 		return nil, ErrMissingFeedServerVersion
+	}
+
+	compressionNegotiated := false
+	for _, ext := range hs.Extensions {
+		if ext.Equal(deflateExt) {
+			compressionNegotiated = true
+			break
+		}
+	}
+	if !compressionNegotiated && config.EnableCompression {
+		log.Warn("Compression was not negotiated when connecting to feed server, non-critical: node will continue without compression")
+	}
+	if compressionNegotiated && !config.EnableCompression {
+		err := conn.Close()
+		if err != nil {
+			return nil, fmt.Errorf("error closing connection when negotiated disabled extension: %w", err)
+		}
+		return nil, errors.New("error dialing feed server: negotiated compression ws extension, but it is disabled")
 	}
 
 	var earlyFrameData io.Reader
@@ -322,19 +454,26 @@ func (bc *BroadcastClient) connect(ctx context.Context, nextSeqNum arbutil.Messa
 	}
 
 	bc.connMutex.Lock()
+	if bc.shuttingDown {
+		bc.connMutex.Unlock()
+		_ = conn.Close()
+		return nil, nil
+	}
 	bc.conn = conn
+	bc.compression = compressionNegotiated
 	bc.connMutex.Unlock()
 	log.Info("Feed connected", "feedServerVersion", feedServerVersion, "chainId", chainId, "requestedSeqNum", nextSeqNum)
 
 	return earlyFrameData, nil
 }
 
-func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
+func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader, backoff *reconnectBackoff) {
 	bc.LaunchThread(func(ctx context.Context) {
 		connected := false
 		sourcesDisconnectedGauge.Inc(1)
-		backoffDuration := bc.config().ReconnectInitialBackoff
 		flateReader := wsbroadcastserver.NewFlateReader()
+		connectedAt := time.Now()
+		lastConnectionResetByPeerErrorTime := time.Now().Add(-2 * time.Minute)
 		for {
 			select {
 			case <-ctx.Done():
@@ -346,7 +485,7 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 			var op ws.OpCode
 			var err error
 			config := bc.config()
-			msg, op, err = wsbroadcastserver.ReadData(ctx, bc.conn, earlyFrameData, config.Timeout, ws.StateClientSide, config.EnableCompression, flateReader)
+			msg, op, err = wsbroadcastserver.ReadData(ctx, bc.conn, earlyFrameData, config.Timeout, ws.StateClientSide, bc.compression, flateReader)
 			if err != nil {
 				if bc.isShuttingDown() {
 					return
@@ -354,7 +493,14 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 				if strings.Contains(err.Error(), "i/o timeout") {
 					log.Error("Server connection timed out without receiving data", "url", bc.websocketUrl, "err", err)
 				} else if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-					log.Warn("readData returned EOF", "url", bc.websocketUrl, "opcode", int(op), "err", err)
+					backoff.failureLogLevel()("readData returned EOF", "url", bc.websocketUrl, "opcode", int(op), "failingFor", backoff.failingFor(), "err", err)
+				} else if strings.Contains(err.Error(), "connection reset by peer") {
+					logLevel := log.Warn
+					if time.Since(lastConnectionResetByPeerErrorTime) <= time.Minute {
+						logLevel = log.Error
+					}
+					lastConnectionResetByPeerErrorTime = time.Now()
+					logLevel("error calling readData", "url", bc.websocketUrl, "opcode", int(op), "err", err)
 				} else {
 					log.Error("error calling readData", "url", bc.websocketUrl, "opcode", int(op), "err", err)
 				}
@@ -365,23 +511,24 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 					sourcesDisconnectedGauge.Inc(1)
 				}
 				_ = bc.conn.Close()
-				timer := time.NewTimer(backoffDuration)
-				if backoffDuration < bc.config().ReconnectMaximumBackoff {
-					backoffDuration *= 2
-				}
-				select {
-				case <-ctx.Done():
-					timer.Stop()
+
+				if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
 					return
-				case <-timer.C:
 				}
-				earlyFrameData = bc.retryConnect(ctx)
+				earlyFrameData, err = bc.connectWithBackoff(ctx, backoff)
+				if err != nil {
+					return
+				}
+				connectedAt = time.Now()
 				continue
 			}
-			backoffDuration = bc.config().ReconnectInitialBackoff
+			// Pings count as reads, so a server that accepts and then drops clients would otherwise reset the backoff on every connection.
+			if time.Since(connectedAt) >= minimumHealthyConnection {
+				backoff.reset()
+			}
 
 			if msg != nil {
-				res := m.BroadcastMessage{}
+				res := message.BroadcastMessage{}
 				err = json.Unmarshal(msg, &res)
 				if err != nil {
 					log.Error("error unmarshalling message", "msg", msg, "err", err)
@@ -403,6 +550,7 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 				}
 				if res.Version == 1 {
 					if len(res.Messages) > 0 {
+						isValidSignature := true
 						for _, message := range res.Messages {
 							if message == nil {
 								log.Warn("ignoring nil feed message")
@@ -412,18 +560,30 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 							err := bc.isValidSignature(ctx, message)
 							if err != nil {
 								log.Error("error validating feed signature", "error", err, "sequence number", message.SequenceNumber)
-								bc.fatalErrChan <- fmt.Errorf("error validating feed signature %v: %w", message.SequenceNumber, err)
-								continue
+								isValidSignature = false
+								break
 							}
 
 							bc.nextSeqNum = message.SequenceNumber + 1
 						}
+						if !isValidSignature {
+							log.Error("error validating one or more feed signatures, skipping the message")
+							continue
+						}
 						if err := bc.txStreamer.AddBroadcastMessages(res.Messages); err != nil {
+							if errors.Is(err, TransactionStreamerBlockCreationStopped) {
+								log.Info("stopping block creation in broadcast client because transaction streamer has stopped")
+								return
+							}
 							log.Error("Error adding message from Sequencer Feed", "err", err)
 						}
 					}
 					if res.ConfirmedSequenceNumberMessage != nil && bc.confirmedSequenceNumberListener != nil {
-						bc.confirmedSequenceNumberListener <- res.ConfirmedSequenceNumberMessage.SequenceNumber
+						select {
+						case bc.confirmedSequenceNumberListener <- res.ConfirmedSequenceNumberMessage.SequenceNumber:
+						case <-ctx.Done():
+							return
+						}
 					}
 				}
 			}
@@ -431,8 +591,8 @@ func (bc *BroadcastClient) startBackgroundReader(earlyFrameData io.Reader) {
 	})
 }
 
-func (bc *BroadcastClient) GetRetryCount() int64 {
-	return atomic.LoadInt64(&bc.retryCount)
+func (bc *BroadcastClient) GetDialCount() int64 {
+	return bc.dialCount.Load()
 }
 
 func (bc *BroadcastClient) isShuttingDown() bool {
@@ -441,56 +601,54 @@ func (bc *BroadcastClient) isShuttingDown() bool {
 	return bc.shuttingDown
 }
 
-func (bc *BroadcastClient) retryConnect(ctx context.Context) io.Reader {
-	maxWaitDuration := 15 * time.Second
-	waitDuration := 500 * time.Millisecond
-	bc.retrying = true
-
-	for !bc.isShuttingDown() {
-		timer := time.NewTimer(waitDuration)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-
-		atomic.AddInt64(&bc.retryCount, 1)
+func (bc *BroadcastClient) connectWithBackoff(ctx context.Context, backoff *reconnectBackoff) (io.Reader, error) {
+	for {
+		bc.dialCount.Add(1)
 		earlyFrameData, err := bc.connect(ctx, bc.nextSeqNum)
 		if err == nil {
-			bc.retrying = false
-			return earlyFrameData
+			return earlyFrameData, nil
 		}
-
-		if waitDuration < maxWaitDuration {
-			waitDuration += 500 * time.Millisecond
+		if isFatalConnectError(err) {
+			bc.reportFatalConnectError(ctx, err)
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		config := bc.config()
+		if isRateLimited(err) {
+			log.Error("rate limit exceeded, please run own local relay because too many nodes are connecting to feed from same IP address",
+				"url", bc.websocketUrl, "failingFor", backoff.failingFor(), "err", err)
+			backoff.jumpToMaximum(config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff)
+		} else {
+			backoff.failureLogLevel()("failed to connect to sequencer feed, waiting and retrying", "url", bc.websocketUrl, "failingFor", backoff.failingFor(), "err", err)
+		}
+		if err := backoff.wait(ctx, config.ReconnectInitialBackoff, config.ReconnectMaximumBackoff); err != nil {
+			return nil, err
 		}
 	}
-	return nil
 }
 
 func (bc *BroadcastClient) StopAndWait() {
 	log.Debug("closing broadcaster client connection")
-	bc.StopWaiter.StopAndWait()
+	// Cancel before closing so no reader starts after the close, and close before waiting so a blocked read returns.
+	bc.StopWaiter.StopOnly()
 	bc.connMutex.Lock()
-	defer bc.connMutex.Unlock()
-
 	if !bc.shuttingDown {
 		bc.shuttingDown = true
 		if bc.conn != nil {
 			_ = bc.conn.Close()
 		}
 	}
+	bc.connMutex.Unlock()
+	bc.StopWaiter.StopAndWait()
 }
 
-func (bc *BroadcastClient) isValidSignature(ctx context.Context, message *m.BroadcastFeedMessage) error {
+func (bc *BroadcastClient) isValidSignature(ctx context.Context, message *message.BroadcastFeedMessage) error {
 	if bc.config().Verify.Dangerous.AcceptMissing && bc.sigVerifier == nil {
 		// Verifier disabled
 		return nil
 	}
-	hash, err := message.Hash(bc.chainId)
-	if err != nil {
-		return fmt.Errorf("error getting message hash for sequence number %v: %w", message.SequenceNumber, err)
-	}
+	hash := message.SignatureHash(bc.chainId)
 	return bc.sigVerifier.VerifyHash(ctx, message.Signature, hash)
 }

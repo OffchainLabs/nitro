@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package arbnode
 
@@ -13,11 +13,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/log"
-	flag "github.com/spf13/pflag"
+	"github.com/spf13/pflag"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/log"
+
+	"github.com/offchainlabs/nitro/arbnode/mel"
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/broadcastclient"
+	"github.com/offchainlabs/nitro/daprovider"
+	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -26,7 +32,6 @@ import (
 type InboxReaderConfig struct {
 	DelayBlocks         uint64        `koanf:"delay-blocks" reload:"hot"`
 	CheckDelay          time.Duration `koanf:"check-delay" reload:"hot"`
-	HardReorg           bool          `koanf:"hard-reorg" reload:"hot"`
 	MinBlocksToRead     uint64        `koanf:"min-blocks-to-read" reload:"hot"`
 	DefaultBlocksToRead uint64        `koanf:"default-blocks-to-read" reload:"hot"`
 	TargetMessagesRead  uint64        `koanf:"target-messages-read" reload:"hot"`
@@ -47,10 +52,9 @@ func (c *InboxReaderConfig) Validate() error {
 	return nil
 }
 
-func InboxReaderConfigAddOptions(prefix string, f *flag.FlagSet) {
+func InboxReaderConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".delay-blocks", DefaultInboxReaderConfig.DelayBlocks, "number of latest blocks to ignore to reduce reorgs")
 	f.Duration(prefix+".check-delay", DefaultInboxReaderConfig.CheckDelay, "the maximum time to wait between inbox checks (if not enough new blocks are found)")
-	f.Bool(prefix+".hard-reorg", DefaultInboxReaderConfig.HardReorg, "erase future transactions in addition to overwriting existing ones on reorg")
 	f.Uint64(prefix+".min-blocks-to-read", DefaultInboxReaderConfig.MinBlocksToRead, "the minimum number of blocks to read at once (when caught up lowers load on L1)")
 	f.Uint64(prefix+".default-blocks-to-read", DefaultInboxReaderConfig.DefaultBlocksToRead, "the default number of blocks to read at once (will vary based on traffic by default)")
 	f.Uint64(prefix+".target-messages-read", DefaultInboxReaderConfig.TargetMessagesRead, "if adjust-blocks-to-read is enabled, the target number of messages to read at once")
@@ -61,7 +65,6 @@ func InboxReaderConfigAddOptions(prefix string, f *flag.FlagSet) {
 var DefaultInboxReaderConfig = InboxReaderConfig{
 	DelayBlocks:         0,
 	CheckDelay:          time.Minute,
-	HardReorg:           false,
 	MinBlocksToRead:     1,
 	DefaultBlocksToRead: 100,
 	TargetMessagesRead:  500,
@@ -72,7 +75,6 @@ var DefaultInboxReaderConfig = InboxReaderConfig{
 var TestInboxReaderConfig = InboxReaderConfig{
 	DelayBlocks:         0,
 	CheckDelay:          time.Millisecond * 10,
-	HardReorg:           false,
 	MinBlocksToRead:     1,
 	DefaultBlocksToRead: 100,
 	TargetMessagesRead:  500,
@@ -93,15 +95,16 @@ type InboxReader struct {
 	delayedBridge  *DelayedBridge
 	sequencerInbox *SequencerInbox
 	caughtUpChan   chan struct{}
-	client         arbutil.L1Interface
+	client         *ethclient.Client
 	l1Reader       *headerreader.HeaderReader
+	fatalErrChan   chan<- error
 
 	// Atomic
-	lastSeenBatchCount uint64
-	lastReadBatchCount uint64
+	lastSeenBatchCount atomic.Uint64
+	lastReadBatchCount atomic.Uint64
 }
 
-func NewInboxReader(tracker *InboxTracker, client arbutil.L1Interface, l1Reader *headerreader.HeaderReader, firstMessageBlock *big.Int, delayedBridge *DelayedBridge, sequencerInbox *SequencerInbox, config InboxReaderConfigFetcher) (*InboxReader, error) {
+func NewInboxReader(tracker *InboxTracker, client *ethclient.Client, l1Reader *headerreader.HeaderReader, firstMessageBlock *big.Int, delayedBridge *DelayedBridge, sequencerInbox *SequencerInbox, config InboxReaderConfigFetcher, fatalErrChan chan<- error) (*InboxReader, error) {
 	err := config().Validate()
 	if err != nil {
 		return nil, err
@@ -115,32 +118,69 @@ func NewInboxReader(tracker *InboxTracker, client arbutil.L1Interface, l1Reader 
 		firstMessageBlock: firstMessageBlock,
 		caughtUpChan:      make(chan struct{}),
 		config:            config,
+		fatalErrChan:      fatalErrChan,
 	}, nil
 }
 
 func (r *InboxReader) Start(ctxIn context.Context) error {
 	r.StopWaiter.Start(ctxIn, r)
 	hadError := false
-	r.CallIteratively(func(ctx context.Context) time.Duration {
-		err := r.run(ctx, hadError)
-		if err != nil && !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "header not found") {
-			log.Warn("error reading inbox", "err", err)
-			hadError = true
-		} else {
-			hadError = false
-		}
-		return time.Second
-	})
-
-	// Ensure we read the init message before other things start up
+	runChan := make(chan struct{}, 1)
+	var runFatalCause error
+	err := stopwaiter.CallIterativelyWith[struct{}](
+		&r.StopWaiterSafe,
+		func(ctx context.Context, ignored struct{}) time.Duration {
+			err := r.run(ctx, hadError)
+			if errors.Is(err, broadcastclient.TransactionStreamerBlockCreationStopped) {
+				log.Info("stopping block creation in inbox reader because transaction streamer has stopped")
+				close(runChan)
+			}
+			var fallbackErr *daprovider.AnyTrustRequiresFallbackError
+			if errors.As(err, &fallbackErr) {
+				log.Error("inbox reader halting", "batch", fallbackErr.BatchNum, "err", err)
+				wrapped := fmt.Errorf("inbox reader: %w", err)
+				runFatalCause = wrapped
+				close(runChan)
+				select {
+				case r.fatalErrChan <- wrapped:
+				case <-ctx.Done():
+				}
+				return time.Hour
+			}
+			if err != nil && !errors.Is(err, context.Canceled) && !strings.Contains(err.Error(), "header not found") {
+				log.Warn("error reading inbox", "err", err)
+				hadError = true
+			} else {
+				hadError = false
+			}
+			return time.Second
+		},
+		runChan,
+	)
+	if err != nil {
+		return err
+	}
+	// Ensure we read the init message before other things start up.
 	for i := 0; ; i++ {
+		select {
+		case <-runChan:
+			if runFatalCause != nil {
+				return runFatalCause
+			}
+			return errors.New("inbox reader: run loop exited before init message read")
+		default:
+		}
 		batchCount, err := r.tracker.GetBatchCount()
 		if err != nil {
 			return err
 		}
 		if batchCount > 0 {
 			// Validate the init message matches our L2 blockchain
-			message, err := r.tracker.GetDelayedMessage(0)
+			ctx, err := r.StopWaiter.GetContextSafe()
+			if err != nil {
+				return err
+			}
+			message, err := r.tracker.GetDelayedMessage(ctx, 0)
 			if err != nil {
 				return err
 			}
@@ -221,9 +261,29 @@ func (r *InboxReader) CaughtUp() chan struct{} {
 	return r.caughtUpChan
 }
 
+type lazyHashLogging struct {
+	f func() common.Hash
+}
+
+func (l lazyHashLogging) String() string {
+	return l.f().String()
+}
+
+func (l lazyHashLogging) TerminalString() string {
+	return l.f().TerminalString()
+}
+
+func (l lazyHashLogging) MarshalText() ([]byte, error) {
+	return l.f().MarshalText()
+}
+
+func (l lazyHashLogging) Format(s fmt.State, c rune) {
+	l.f().Format(s, c)
+}
+
 func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 	readMode := r.config().ReadMode
-	from, err := r.getNextBlockToRead()
+	from, err := r.getNextBlockToRead(ctx)
 	if err != nil {
 		return err
 	}
@@ -237,7 +297,7 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 	seenBatchCountStored := uint64(math.MaxUint64)
 	storeSeenBatchCount := func() {
 		if seenBatchCountStored != seenBatchCount {
-			atomic.StoreUint64(&r.lastSeenBatchCount, seenBatchCount)
+			r.lastSeenBatchCount.Store(seenBatchCount)
 			seenBatchCountStored = seenBatchCount
 		}
 	}
@@ -326,11 +386,12 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 				return err
 			}
 			if ourLatestDelayedCount < checkingDelayedCount {
+				log.Debug("Expecting to find delayed messages", "checkingDelayedCount", checkingDelayedCount, "ourLatestDelayedCount", ourLatestDelayedCount, "currentHeight", currentHeight)
 				checkingDelayedCount = ourLatestDelayedCount
 				missingDelayed = true
 			} else if ourLatestDelayedCount > checkingDelayedCount {
 				log.Info("backwards reorg of delayed messages", "from", ourLatestDelayedCount, "to", checkingDelayedCount)
-				err = r.tracker.ReorgDelayedTo(checkingDelayedCount, config.HardReorg)
+				err = r.tracker.ReorgDelayedTo(checkingDelayedCount)
 				if err != nil {
 					return err
 				}
@@ -346,6 +407,7 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 					return err
 				}
 				if dbDelayedAcc != l1DelayedAcc {
+					log.Debug("Latest delayed accumulator mismatch", "delayedSeqNum", checkingDelayedSeqNum, "dbDelayedAcc", dbDelayedAcc, "l1DelayedAcc", l1DelayedAcc)
 					reorgingDelayed = true
 				}
 			}
@@ -363,13 +425,9 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 				return err
 			}
 			if ourLatestBatchCount < checkingBatchCount {
+				log.Debug("Expecting to find sequencer batches", "checkingBatchCount", checkingBatchCount, "ourLatestBatchCount", ourLatestBatchCount, "currentHeight", currentHeight)
 				checkingBatchCount = ourLatestBatchCount
 				missingSequencer = true
-			} else if ourLatestBatchCount > checkingBatchCount && config.HardReorg {
-				err = r.tracker.ReorgBatchesTo(checkingBatchCount)
-				if err != nil {
-					return err
-				}
 			}
 			if checkingBatchCount > 0 {
 				checkingBatchSeqNum := checkingBatchCount - 1
@@ -382,6 +440,7 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 					return err
 				}
 				if dbBatchAcc != l1BatchAcc {
+					log.Debug("Latest sequencer batch accumulator mismatch", "batchSeqNum", checkingBatchSeqNum, "dbBatchAcc", dbBatchAcc, "l1BatchAcc", l1BatchAcc)
 					reorgingSequencer = true
 				}
 			}
@@ -391,7 +450,7 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 			// There's nothing to do
 			from = arbmath.BigAddByUint(currentHeight, 1)
 			blocksToFetch = config.DefaultBlocksToRead
-			atomic.StoreUint64(&r.lastReadBatchCount, checkingBatchCount)
+			r.lastReadBatchCount.Store(checkingBatchCount)
 			storeSeenBatchCount()
 			if !r.caughtUp && readMode == "latest" {
 				r.caughtUp = true
@@ -424,19 +483,29 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 			if to.Cmp(currentHeight) > 0 {
 				to.Set(currentHeight)
 			}
+			log.Debug(
+				"Looking up messages",
+				"from", from.String(),
+				"to", to.String(),
+				"missingDelayed", missingDelayed,
+				"missingSequencer", missingSequencer,
+				"reorgingDelayed", reorgingDelayed,
+				"reorgingSequencer", reorgingSequencer,
+			)
 			sequencerBatches, err := r.sequencerInbox.LookupBatchesInRange(ctx, from, to)
 			if err != nil {
 				return err
 			}
-			delayedMessages, err := r.delayedBridge.LookupMessagesInRange(ctx, from, to, func(batchNum uint64) ([]byte, error) {
+			delayedMessages, err := r.delayedBridge.LookupMessagesInRange(ctx, from, to, func(batchNum uint64, parentChainBlockNumber uint64) ([]byte, error) {
 				if len(sequencerBatches) > 0 && batchNum >= sequencerBatches[0].SequenceNumber {
-					idx := int(batchNum - sequencerBatches[0].SequenceNumber)
-					if idx < len(sequencerBatches) {
-						return sequencerBatches[idx].Serialize(ctx, r.l1Reader.Client())
+					idx := batchNum - sequencerBatches[0].SequenceNumber
+					if idx < uint64(len(sequencerBatches)) {
+						return SerializeSequencerInboxBatch(ctx, sequencerBatches[idx], r.l1Reader.Client())
 					}
 					log.Warn("missing mentioned batch in L1 message lookup", "batch", batchNum)
 				}
-				data, _, err := r.GetSequencerMessageBytes(ctx, batchNum)
+				// Here we pass in the local parentChainBlockNumber as LookupMessagesInRange fetches parentChainBlockNumber from the logs
+				data, _, err := r.GetSequencerMessageBytesForParentBlock(ctx, batchNum, parentChainBlockNumber)
 				return data, err
 			})
 			if err != nil {
@@ -449,6 +518,7 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 			if len(sequencerBatches) > 0 {
 				missingSequencer = false
 				reorgingSequencer = false
+				var havePrevAcc common.Hash
 				firstBatch := sequencerBatches[0]
 				if firstBatch.SequenceNumber > 0 {
 					haveAcc, err := r.tracker.GetBatchAcc(firstBatch.SequenceNumber - 1)
@@ -459,7 +529,10 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 					} else if haveAcc != firstBatch.BeforeInboxAcc {
 						reorgingSequencer = true
 					}
+					havePrevAcc = haveAcc
 				}
+				readLastAcc := sequencerBatches[len(sequencerBatches)-1].AfterInboxAcc
+				var duplicateBatches int
 				if !reorgingSequencer {
 					// Skip any batches we already have in the database
 					for len(sequencerBatches) > 0 {
@@ -474,6 +547,7 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 						} else if haveAcc == batch.AfterInboxAcc {
 							// Skip this batch, as we already have it in the database
 							sequencerBatches = sequencerBatches[1:]
+							duplicateBatches++
 						} else {
 							// The first batch AfterInboxAcc matches, but this batch doesn't,
 							// so we'll successfully reorg it when we hit the addMessages
@@ -481,7 +555,18 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 						}
 					}
 				}
+				log.Debug(
+					"Found sequencer batches",
+					"firstSequenceNumber", firstBatch.SequenceNumber,
+					"newBatchesCount", len(sequencerBatches),
+					"duplicateBatches", duplicateBatches,
+					"reorgingSequencer", reorgingSequencer,
+					"readBeforeAcc", firstBatch.BeforeInboxAcc,
+					"haveBeforeAcc", havePrevAcc,
+					"readLastAcc", readLastAcc,
+				)
 			} else if missingSequencer && to.Cmp(currentHeight) >= 0 {
+				log.Debug("Didn't find expected sequencer batches", "from", from, "to", to, "currentHeight", currentHeight)
 				// We were missing sequencer batches but didn't find any.
 				// This must mean that the sequencer batches are in the past.
 				reorgingSequencer = true
@@ -496,6 +581,7 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 				if err != nil {
 					return err
 				}
+				var havePrevAcc common.Hash
 				if beforeCount > 0 {
 					haveAcc, err := r.tracker.GetDelayedAcc(beforeCount - 1)
 					if errors.Is(err, AccumulatorNotFoundErr) {
@@ -505,14 +591,27 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 					} else if haveAcc != beforeAcc {
 						reorgingDelayed = true
 					}
+					havePrevAcc = haveAcc
 				}
+				log.Debug(
+					"Found delayed messages",
+					"firstSequenceNumber", beforeCount,
+					"count", len(delayedMessages),
+					"reorgingDelayed", reorgingDelayed,
+					"readBeforeAcc", beforeAcc,
+					"haveBeforeAcc", havePrevAcc,
+					"readLastAcc", lazyHashLogging{func() common.Hash {
+						// Only compute this if we need to log it, as it's somewhat expensive
+						return delayedMessages[len(delayedMessages)-1].AfterInboxAcc()
+					}},
+				)
 			} else if missingDelayed && to.Cmp(currentHeight) >= 0 {
+				log.Debug("Didn't find expected delayed messages", "from", from, "to", to, "currentHeight", currentHeight)
 				// We were missing delayed messages but didn't find any.
 				// This must mean that the delayed messages are in the past.
 				reorgingDelayed = true
 			}
 
-			log.Trace("looking up messages", "from", from.String(), "to", to.String(), "missingDelayed", missingDelayed, "missingSequencer", missingSequencer, "reorgingDelayed", reorgingDelayed, "reorgingSequencer", reorgingSequencer)
 			if !reorgingDelayed && !reorgingSequencer && (len(delayedMessages) != 0 || len(sequencerBatches) != 0) {
 				delayedMismatch, err := r.addMessages(ctx, sequencerBatches, delayedMessages)
 				if err != nil {
@@ -523,18 +622,11 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 				}
 				if len(sequencerBatches) > 0 {
 					readAnyBatches = true
-					atomic.StoreUint64(&r.lastReadBatchCount, sequencerBatches[len(sequencerBatches)-1].SequenceNumber+1)
+					r.lastReadBatchCount.Store(sequencerBatches[len(sequencerBatches)-1].SequenceNumber + 1)
 					storeSeenBatchCount()
 				}
 			}
-			if reorgingDelayed || reorgingSequencer {
-				from, err = r.getPrevBlockForReorg(from)
-				if err != nil {
-					return err
-				}
-			} else {
-				from = arbmath.BigAddByUint(to, 1)
-			}
+			// #nosec G115
 			haveMessages := uint64(len(delayedMessages) + len(sequencerBatches))
 			if haveMessages <= (config.TargetMessagesRead / 2) {
 				blocksToFetch += (blocksToFetch + 4) / 5
@@ -547,17 +639,25 @@ func (r *InboxReader) run(ctx context.Context, hadError bool) error {
 			} else if blocksToFetch > config.MaxBlocksToRead {
 				blocksToFetch = config.MaxBlocksToRead
 			}
+			if reorgingDelayed || reorgingSequencer {
+				from, err = r.getPrevBlockForReorg(from, blocksToFetch)
+				if err != nil {
+					return err
+				}
+			} else {
+				from = arbmath.BigAddByUint(to, 1)
+			}
 		}
 
 		if !readAnyBatches {
-			atomic.StoreUint64(&r.lastReadBatchCount, checkingBatchCount)
+			r.lastReadBatchCount.Store(checkingBatchCount)
 			storeSeenBatchCount()
 		}
 	}
 }
 
-func (r *InboxReader) addMessages(ctx context.Context, sequencerBatches []*SequencerInboxBatch, delayedMessages []*DelayedInboxMessage) (bool, error) {
-	err := r.tracker.AddDelayedMessages(delayedMessages, r.config().HardReorg)
+func (r *InboxReader) addMessages(ctx context.Context, sequencerBatches []*mel.SequencerInboxBatch, delayedMessages []*mel.DelayedInboxMessage) (bool, error) {
+	err := r.tracker.AddDelayedMessages(delayedMessages)
 	if err != nil {
 		return false, err
 	}
@@ -570,18 +670,18 @@ func (r *InboxReader) addMessages(ctx context.Context, sequencerBatches []*Seque
 	return false, nil
 }
 
-func (r *InboxReader) getPrevBlockForReorg(from *big.Int) (*big.Int, error) {
+func (r *InboxReader) getPrevBlockForReorg(from *big.Int, maxBlocksBackwards uint64) (*big.Int, error) {
 	if from.Cmp(r.firstMessageBlock) <= 0 {
 		return nil, errors.New("can't get older messages")
 	}
-	newFrom := arbmath.BigSub(from, big.NewInt(10))
+	newFrom := arbmath.BigSub(from, new(big.Int).SetUint64(maxBlocksBackwards))
 	if newFrom.Cmp(r.firstMessageBlock) < 0 {
 		newFrom = new(big.Int).Set(r.firstMessageBlock)
 	}
 	return newFrom, nil
 }
 
-func (r *InboxReader) getNextBlockToRead() (*big.Int, error) {
+func (r *InboxReader) getNextBlockToRead(ctx context.Context) (*big.Int, error) {
 	delayedCount, err := r.tracker.GetDelayedCount()
 	if err != nil {
 		return nil, err
@@ -589,7 +689,7 @@ func (r *InboxReader) getNextBlockToRead() (*big.Int, error) {
 	if delayedCount == 0 {
 		return new(big.Int).Set(r.firstMessageBlock), nil
 	}
-	_, _, parentChainBlockNumber, err := r.tracker.GetDelayedMessageAccumulatorAndParentChainBlockNumber(delayedCount - 1)
+	parentChainBlockNumber, err := r.tracker.GetParentChainBlockNumberFor(ctx, delayedCount-1)
 	if err != nil {
 		return nil, err
 	}
@@ -605,24 +705,28 @@ func (r *InboxReader) GetSequencerMessageBytes(ctx context.Context, seqNum uint6
 	if err != nil {
 		return nil, common.Hash{}, err
 	}
-	blockNum := arbmath.UintToBig(metadata.ParentChainBlock)
+	return r.GetSequencerMessageBytesForParentBlock(ctx, seqNum, metadata.ParentChainBlock)
+}
+
+func (r *InboxReader) GetSequencerMessageBytesForParentBlock(ctx context.Context, seqNum uint64, parentChainBlock uint64) ([]byte, common.Hash, error) {
+	blockNum := arbmath.UintToBig(parentChainBlock)
 	seqBatches, err := r.sequencerInbox.LookupBatchesInRange(ctx, blockNum, blockNum)
 	if err != nil {
 		return nil, common.Hash{}, err
 	}
-	var seenBatches []uint64
+	seenBatches := make([]uint64, 0, len(seqBatches))
 	for _, batch := range seqBatches {
 		if batch.SequenceNumber == seqNum {
-			data, err := batch.Serialize(ctx, r.client)
+			data, err := SerializeSequencerInboxBatch(ctx, batch, r.client)
 			return data, batch.BlockHash, err
 		}
 		seenBatches = append(seenBatches, batch.SequenceNumber)
 	}
-	return nil, common.Hash{}, fmt.Errorf("sequencer batch %v not found in L1 block %v (found batches %v)", seqNum, metadata.ParentChainBlock, seenBatches)
+	return nil, common.Hash{}, fmt.Errorf("sequencer batch %v not found in L1 block %v (found batches %v)", seqNum, parentChainBlock, seenBatches)
 }
 
 func (r *InboxReader) GetLastReadBatchCount() uint64 {
-	return atomic.LoadUint64(&r.lastReadBatchCount)
+	return r.lastReadBatchCount.Load()
 }
 
 // GetLastSeenBatchCount returns how many sequencer batches the inbox reader has read in from L1.
@@ -630,9 +734,168 @@ func (r *InboxReader) GetLastReadBatchCount() uint64 {
 // >0 - last batchcount seen in run() - only written after lastReadBatchCount updated
 // 0 - no batch seen, error
 func (r *InboxReader) GetLastSeenBatchCount() uint64 {
-	return atomic.LoadUint64(&r.lastSeenBatchCount)
+	return r.lastSeenBatchCount.Load()
+}
+
+func (r *InboxReader) GetMsgCount() (arbutil.MessageIndex, error) {
+	batchProcessed := r.GetLastReadBatchCount()
+	if batchProcessed == 0 {
+		return 0, nil
+	}
+	return r.tracker.GetBatchMessageCount(batchProcessed - 1)
+}
+
+func (r *InboxReader) GetSyncProgress(_ context.Context) (mel.MessageSyncProgress, error) {
+	batchSeen := r.GetLastSeenBatchCount()
+	batchProcessed := r.GetLastReadBatchCount()
+	var msgCount arbutil.MessageIndex
+	if batchProcessed > 0 {
+		var err error
+		msgCount, err = r.tracker.GetBatchMessageCount(batchProcessed - 1)
+		if err != nil {
+			return mel.MessageSyncProgress{}, err
+		}
+	}
+	return mel.MessageSyncProgress{
+		BatchSeen:      batchSeen,
+		BatchProcessed: batchProcessed,
+		MsgCount:       msgCount,
+	}, nil
+}
+
+func (r *InboxReader) GetL1Reader() *headerreader.HeaderReader {
+	return r.l1Reader
 }
 
 func (r *InboxReader) GetDelayBlocks() uint64 {
 	return r.config().DelayBlocks
+}
+
+func (r *InboxReader) SupportsPushingFinalityData() bool {
+	return true
+}
+
+type ParentChainDataSource interface {
+	BatchDataProvider
+	staker.InboxTrackerInterface
+	staker.InboxReaderInterface
+	GetBatchMetadata(seqNum uint64) (mel.BatchMetadata, error)
+	GetBatchParentChainBlock(seqNum uint64) (uint64, error)
+	GetDelayedCount() (uint64, error)
+}
+
+func (r *InboxReader) GetParentChainDataSource() ParentChainDataSource {
+	return &batchDataProviderImpl{r}
+}
+
+type batchDataProviderImpl struct {
+	r *InboxReader
+}
+
+func (b *batchDataProviderImpl) GetBatchCount() (uint64, error) {
+	count, err := b.r.tracker.GetBatchCount()
+	if err != nil {
+		return 0, fmt.Errorf("batchDataProvider.GetBatchCount: %w", err)
+	}
+	return count, nil
+}
+
+func (b *batchDataProviderImpl) GetBatchMessageCount(seqNum uint64) (arbutil.MessageIndex, error) {
+	count, err := b.r.tracker.GetBatchMessageCount(seqNum)
+	if err != nil {
+		return 0, fmt.Errorf("batchDataProvider.GetBatchMessageCount(%d): %w", seqNum, err)
+	}
+	return count, nil
+}
+
+func (b *batchDataProviderImpl) GetDelayedAcc(seqNum uint64) (common.Hash, error) {
+	acc, err := b.r.tracker.GetDelayedAcc(seqNum)
+	if err != nil {
+		return common.Hash{}, fmt.Errorf("batchDataProvider.GetDelayedAcc(%d): %w", seqNum, err)
+	}
+	return acc, nil
+}
+
+func (b *batchDataProviderImpl) GetSequencerMessageBytes(ctx context.Context, seqNum uint64) ([]byte, common.Hash, error) {
+	data, hash, err := b.r.GetSequencerMessageBytes(ctx, seqNum)
+	if err != nil {
+		return nil, common.Hash{}, fmt.Errorf("batchDataProvider.GetSequencerMessageBytes(%d): %w", seqNum, err)
+	}
+	return data, hash, nil
+}
+
+func (b *batchDataProviderImpl) GetSequencerMessageBytesForParentBlock(ctx context.Context, seqNum uint64, parentChainBlock uint64) ([]byte, common.Hash, error) {
+	data, hash, err := b.r.GetSequencerMessageBytesForParentBlock(ctx, seqNum, parentChainBlock)
+	if err != nil {
+		return nil, common.Hash{}, fmt.Errorf("batchDataProvider.GetSequencerMessageBytesForParentBlock(%d, %d): %w", seqNum, parentChainBlock, err)
+	}
+	return data, hash, nil
+}
+
+func (b *batchDataProviderImpl) FindParentChainBlockContainingDelayed(ctx context.Context, index uint64) (uint64, error) {
+	_, _, localParentChainBlockNumber, err := b.r.tracker.getRawDelayedMessageAccumulatorAndParentChainBlockNumber(ctx, index)
+	if err != nil {
+		return 0, fmt.Errorf("batchDataProvider.FindParentChainBlockContainingDelayed(%d): %w", index, err)
+	}
+	return localParentChainBlockNumber, nil
+}
+
+func (b *batchDataProviderImpl) GetBatchMetadata(seqNum uint64) (mel.BatchMetadata, error) {
+	metadata, err := b.r.tracker.GetBatchMetadata(seqNum)
+	if err != nil {
+		return mel.BatchMetadata{}, fmt.Errorf("batchDataProvider.GetBatchMetadata(%d): %w", seqNum, err)
+	}
+	return metadata, nil
+}
+
+func (b *batchDataProviderImpl) GetBatchParentChainBlock(seqNum uint64) (uint64, error) {
+	block, err := b.r.tracker.GetBatchParentChainBlock(seqNum)
+	if err != nil {
+		return 0, fmt.Errorf("batchDataProvider.GetBatchParentChainBlock(%d): %w", seqNum, err)
+	}
+	return block, nil
+}
+
+func (b *batchDataProviderImpl) FindInboxBatchContainingMessage(pos arbutil.MessageIndex) (uint64, bool, error) {
+	batch, found, err := b.r.tracker.FindInboxBatchContainingMessage(pos)
+	if err != nil {
+		return 0, false, fmt.Errorf("batchDataProvider.FindInboxBatchContainingMessage(%d): %w", pos, err)
+	}
+	return batch, found, nil
+}
+
+func (b *batchDataProviderImpl) GetDelayedCount() (uint64, error) {
+	count, err := b.r.tracker.GetDelayedCount()
+	if err != nil {
+		return 0, fmt.Errorf("batchDataProvider.GetDelayedCount: %w", err)
+	}
+	return count, nil
+}
+
+func (b *batchDataProviderImpl) SetBlockValidator(validator *staker.BlockValidator) {
+	b.r.tracker.SetBlockValidator(validator)
+}
+
+func (b *batchDataProviderImpl) GetDelayedMessageBytes(ctx context.Context, seqNum uint64) ([]byte, error) {
+	data, err := b.r.tracker.GetDelayedMessageBytes(ctx, seqNum)
+	if err != nil {
+		return nil, fmt.Errorf("batchDataProvider.GetDelayedMessageBytes(%d): %w", seqNum, err)
+	}
+	return data, nil
+}
+
+func (b *batchDataProviderImpl) GetBatchAcc(seqNum uint64) (common.Hash, error) {
+	acc, err := b.r.tracker.GetBatchAcc(seqNum)
+	if err != nil {
+		return common.Hash{}, fmt.Errorf("batchDataProvider.GetBatchAcc(%d): %w", seqNum, err)
+	}
+	return acc, nil
+}
+
+func (b *batchDataProviderImpl) GetFinalizedMsgCount(ctx context.Context) (arbutil.MessageIndex, error) {
+	count, err := b.r.GetFinalizedMsgCount(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("batchDataProvider.GetFinalizedMsgCount: %w", err)
+	}
+	return count, nil
 }

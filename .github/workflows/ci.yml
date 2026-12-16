@@ -1,159 +1,151 @@
-name: Go tests CI
-run-name: Go tests CI triggered from @${{ github.actor }} of ${{ github.head_ref }}
+---
+name: CI
+run-name: CI triggered from @${{ github.actor }} of ${{ github.head_ref }}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}-${{ github.ref }}
+  cancel-in-progress: true
 
 on:
   workflow_dispatch:
-  merge_group:
   pull_request:
-  push:
-    branches:
-      - master
-      - develop
 
 jobs:
-  test:
-    name: Go Tests
-    runs-on: ubuntu-8
+  # --- Determine which files have changed ---
+  changes:
+    uses: ./.github/workflows/_detect-changes.yml
+    secrets: inherit
 
-    # Creates a redis container for redis tests
-    services:
-      redis:
-        image: redis
-        ports:
-            - 6379:6379
+  # --- Fast: Build + Lint only (required by can_proceed) ---
+  fast:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
+    uses: ./.github/workflows/_fast.yml
+    secrets: inherit
 
+  # --- Run Rust tests (not required by can_proceed) ---
+  rust-tests:
+    needs: changes
+    if: needs.changes.outputs.rust_changed == 'true'
+    uses: ./.github/workflows/_rust-tests.yml
+    secrets: inherit
+
+  # --- Check Cargo.lock files are in sync (not required by can_proceed) ---
+  cargo-lock-check:
+    needs: changes
+    if: needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.nitro_reth_changed == 'true'
+    uses: ./.github/workflows/_cargo-lock-check.yml
+    secrets: inherit
+
+  # --- Run Nitro Reth tests (not required by can_proceed) ---
+  nitro-reth-tests:
+    needs: changes
+    if: needs.changes.outputs.nitro_reth_changed == 'true'
+    uses: ./.github/workflows/_nitro-reth-tests.yml
+    secrets: inherit
+
+  # --- Build arb-reth once for spec tests, the PR bench, and systest-reth (not required by can_proceed) ---
+  nitro-reth-release:
+    needs: changes
+    if: needs.changes.outputs.nitro_reth_changed == 'true' || needs.changes.outputs.code_changed == 'true'
+    uses: ./.github/workflows/_nitro-reth-release.yml
+    secrets: inherit
+    with:
+      run-spec-tests: ${{ needs.changes.outputs.nitro_reth_changed == 'true' }}
+      run-systest-reth: true
+      run-bench: ${{ github.event_name == 'pull_request' && needs.changes.outputs.nitro_reth_bench_changed == 'true' }}
+      l1-fork: amsterdam
+
+  # --- Full GO tests (not required by can_proceed) ---
+  go-tests:
+    name: go-tests (l1-fork=${{ matrix.l1-fork }})
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
-        test-mode: [defaults, race, challenge]
+        l1-fork: [amsterdam]
+    uses: ./.github/workflows/_standard-go-test-suite.yml
+    secrets: inherit
+    with:
+      l1-fork: ${{ matrix.l1-fork }}
 
+  # --- Record the tested tree so the merge queue can skip an identical re-run ---
+  record-tested-tree:
+    runs-on: ubuntu-4
+    timeout-minutes: 10
+    needs: [go-tests, nitro-reth-release]
+    # The tree is recorded even when go-tests was skipped, because a merge group
+    # with the same tree has no Go change either.
+    if: ${{ !cancelled() && needs.nitro-reth-release.outputs.systest-reth-result == 'success' && contains(fromJSON('["success","skipped"]'), needs.go-tests.result) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
-          submodules: true
+          ref: ${{ github.sha }}
 
-      - name: Install dependencies
-        run: sudo apt update && sudo apt install -y wabt gotestsum
-
-      - name: Setup nodejs
-        uses: actions/setup-node@v3
-        with:
-          node-version: '16'
-          cache: 'yarn'
-          cache-dependency-path: '**/yarn.lock'
-
-      - name: Install go
-        uses: actions/setup-go@v4
-        with:
-          go-version: 1.20.x
-
-      - name: Install wasm-ld
+      - name: Create tree marker
+        id: tree
         run: |
-          sudo apt-get update && sudo apt-get install -y lld-14
-          sudo ln -s /usr/bin/wasm-ld-14 /usr/local/bin/wasm-ld
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          touch go-tests-passed
 
-      - name: Install rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Upload tree marker
+        uses: actions/upload-artifact@v6
         with:
-          targets: 'wasm32-unknown-unknown, wasm32-wasi'
+          name: go-tests-passed-tree-${{ steps.tree.outputs.tree }}
+          path: go-tests-passed
 
-      - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@v1
+  # --- Validation tests (not required by can_proceed) ---
+  validation-tests:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true' || needs.changes.outputs.nitro_reth_changed == 'true'
+    uses: ./.github/workflows/_validation-tests.yml
+    secrets: inherit
 
-      - name: Cache Build Products
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}-${{ matrix.test-mode }}
-          restore-keys: ${{ runner.os }}-go-
+  # --- Summarize test results (not required by can_proceed) ---
+  codecov:
+    needs: [go-tests, nitro-reth-release, rust-tests]
+    if: '!cancelled() && (needs.go-tests.result != ''skipped'' || needs.nitro-reth-release.result != ''skipped'' || needs.rust-tests.result != ''skipped'')'
+    uses: ./.github/workflows/_codecov.yml
+    secrets: inherit
+    permissions:
+      contents: read
+    with:
+      post_comment: true
+      upload_report: false
 
-      - name: Cache Rust Build Products
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cargo/registry/
-            ~/.cargo/git/
-            arbitrator/target/
-            arbitrator/wasm-libraries/target/
-            arbitrator/wasm-libraries/soft-float/SoftFloat/build
-            target/etc/initial-machine-cache/
-          key: ${{ runner.os }}-cargo-${{ steps.install-rust.outputs.rustc_hash }}-min-${{ hashFiles('arbitrator/Cargo.lock') }}-${{ matrix.test-mode }}
-          restore-keys: ${{ runner.os }}-cargo-${{ steps.install-rust.outputs.rustc_hash }}-
+  # --- Ensure changelog is updated (required by can_proceed) ---
+  changelog:
+    needs: changes
+    if: needs.changes.outputs.reth_only != 'true'
+    uses: ./.github/workflows/_changelog.yml
+    secrets: inherit
+    with:
+      changelog_fragments: ${{ needs.changes.outputs.changelog_added }}
 
-      - name: Cache cbrotli
-        uses: actions/cache@v3
-        id: cache-cbrotli
-        with:
-          path: |
-            target/include/brotli/
-            target/lib-wasm/
-            target/lib/libbrotlicommon-static.a
-            target/lib/libbrotlienc-static.a
-            target/lib/libbrotlidec-static.a
-          key: ${{ runner.os }}-brotli-${{ hashFiles('scripts/build-brotli.sh') }}-${{ hashFiles('.github/workflows/arbitrator-ci.yaml') }}-${{ matrix.test-mode }}
-          restore-keys: ${{ runner.os }}-brotli-
-
-      - name: Build cbrotli-local
-        if: steps.cache-cbrotli.outputs.cache-hit != 'true'
-        run: ./scripts/build-brotli.sh -l
-
-      - name: Build cbrotli-wasm in docker
-        if: steps.cache-cbrotli.outputs.cache-hit != 'true'
-        run: ./scripts/build-brotli.sh -w -d
-
-      - name: Build
-        run: make build test-go-deps -j
-
-      - name: Build all lint dependencies
-        run: make -j build-node-deps
-
-      - name: Lint
-        uses: golangci/golangci-lint-action@v3
-        with:
-          version: latest
-          skip-pkg-cache: true
-      - name: Custom Lint
+  can_proceed:
+    name: can_proceed
+    runs-on: ubuntu-4
+    timeout-minutes: 5
+    if: always()
+    needs: [changes, fast, changelog, cargo-lock-check]
+    steps:
+      - name: Verify required jobs passed
         run: |
-          go run ./linters ./...
+          if [[ "${{ needs.changelog.result }}" == "skipped" && "${{ needs.changes.outputs.reth_only }}" == "true" ]]; then
+            echo "Changelog skipped: reth-only PR"
+          elif [[ "${{ needs.changelog.result }}" != "success" ]]; then
+            exit 1
+          fi
+          [[ "${{ needs.fast.result }}" =~ ^(success|skipped)$ ]] || exit 1
+          # Skipped when no Rust manifest changed, which is a pass.
+          [[ "${{ needs['cargo-lock-check'].result }}" =~ ^(success|skipped)$ ]] || exit 1
 
-      - name: Set environment variables
-        run: |
-          mkdir -p target/tmp/deadbeefbee
-          echo "TMPDIR=$(pwd)/target/tmp/deadbeefbee" >> "$GITHUB_ENV"
-          echo "GOMEMLIMIT=6GiB" >> "$GITHUB_ENV"
-          echo "GOGC=80" >> "$GITHUB_ENV"
-
-      - name: run tests without race detection
-        if: matrix.test-mode == 'defaults'
-        run: |
-          packages=`go list ./...`
-          gotestsum --format short-verbose --packages="$packages" --rerun-fails=1 -- -coverprofile=coverage.txt -covermode=atomic -coverpkg=./...,./go-ethereum/... -timeout 20m
-
-      - name: run tests with race detection
-        if: matrix.test-mode == 'race'
-        run:  |
-          packages=`go list ./...`
-          gotestsum --format short-verbose --packages="$packages" --rerun-fails=1 -- -race -timeout 30m
-
-      - name: run redis tests
-        if: matrix.test-mode == 'defaults'
-        run: TEST_REDIS=redis://localhost:6379/0 gotestsum --format short-verbose -- -p 1 -run TestRedis ./arbnode/... ./system_tests/... -coverprofile=coverage-redis.txt -covermode=atomic -coverpkg=./...
-
-      - name: run challenge tests
-        if: matrix.test-mode == 'challenge'
-        run:  |
-          packages=`go list ./...`
-          gotestsum --format short-verbose --packages="$packages" --rerun-fails=1 -- ./... -coverprofile=coverage.txt -covermode=atomic -coverpkg=./...,./go-ethereum/... -tags=challengetest -run=TestChallenge
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v2
-        if: matrix.test-mode == 'defaults'
-        with:
-          fail_ci_if_error: false
-          files: ./coverage.txt,./coverage-redis.txt
-          verbose: false
-          token: ${{ secrets.CODECOV_TOKEN }}
-
+  can_see_status:
+    # Depends on nothing, so it always runs and always reports a status on the
+    # pull request page regardless of which other jobs were skipped.
+    runs-on: ubuntu-4
+    timeout-minutes: 5
+    steps:
+      - run: true

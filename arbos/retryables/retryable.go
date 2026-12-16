@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package retryables
 
@@ -9,9 +9,12 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -23,6 +26,7 @@ const RetryableReapPrice = 58000
 type RetryableState struct {
 	retryables   *storage.Storage
 	TimeoutQueue *storage.Queue
+	ArbosVersion uint64
 }
 
 var (
@@ -34,10 +38,11 @@ func InitializeRetryableState(sto *storage.Storage) error {
 	return storage.InitializeQueue(sto.OpenCachedSubStorage(timeoutQueueKey))
 }
 
-func OpenRetryableState(sto *storage.Storage, statedb vm.StateDB) *RetryableState {
+func OpenRetryableState(sto *storage.Storage, statedb vm.StateDB, arbosVersion uint64) *RetryableState {
 	return &RetryableState{
-		sto,
-		storage.OpenQueue(sto.OpenCachedSubStorage(timeoutQueueKey)),
+		retryables:   sto.WithoutCache(),
+		TimeoutQueue: storage.OpenQueue(sto.OpenCachedSubStorage(timeoutQueueKey)),
+		ArbosVersion: arbosVersion,
 	}
 }
 
@@ -75,16 +80,16 @@ func (rs *RetryableState) CreateRetryable(
 ) (*Retryable, error) {
 	sto := rs.retryables.OpenSubStorage(id.Bytes())
 	ret := &Retryable{
-		id,
-		sto,
-		sto.OpenStorageBackedUint64(numTriesOffset),
-		sto.OpenStorageBackedAddress(fromOffset),
-		sto.OpenStorageBackedAddressOrNil(toOffset),
-		sto.OpenStorageBackedBigUint(callvalueOffset),
-		sto.OpenStorageBackedAddress(beneficiaryOffset),
-		sto.OpenStorageBackedBytes(calldataKey),
-		sto.OpenStorageBackedUint64(timeoutOffset),
-		sto.OpenStorageBackedUint64(timeoutWindowsLeftOffset),
+		id:                 id,
+		backingStorage:     sto,
+		numTries:           sto.OpenStorageBackedUint64(numTriesOffset),
+		from:               sto.OpenStorageBackedAddress(fromOffset),
+		to:                 sto.OpenStorageBackedAddressOrNil(toOffset),
+		callvalue:          sto.OpenStorageBackedBigUint(callvalueOffset),
+		beneficiary:        sto.OpenStorageBackedAddress(beneficiaryOffset),
+		calldata:           sto.OpenStorageBackedBytes(calldataKey),
+		timeout:            sto.OpenStorageBackedUint64(timeoutOffset),
+		timeoutWindowsLeft: sto.OpenStorageBackedUint64(timeoutWindowsLeftOffset),
 	}
 	_ = ret.numTries.Set(0)
 	_ = ret.from.Set(from)
@@ -102,12 +107,31 @@ func (rs *RetryableState) CreateRetryable(
 func (rs *RetryableState) OpenRetryable(id common.Hash, currentTimestamp uint64) (*Retryable, error) {
 	sto := rs.retryables.OpenSubStorage(id.Bytes())
 	timeoutStorage := sto.OpenStorageBackedUint64(timeoutOffset)
+	windowsLeftStorage := sto.OpenStorageBackedUint64(timeoutWindowsLeftOffset)
 	timeout, err := timeoutStorage.Get()
-	if timeout == 0 || timeout < currentTimestamp || err != nil {
-		// Either no retryable here (real retryable never has a zero timeout),
-		// Or the timeout has expired and the retryable will soon be reaped,
+	if timeout == 0 || err != nil {
+		// no retryable here (real retryable never has a zero timeout)
 		// Or the user is out of gas
 		return nil, err
+	}
+	// Past raw timeout at ArbOS v60+, Keepalive may have extended the lifetime
+	// via timeoutWindowsLeft before TryToReapOneRetryable advanced the stored
+	// timeout. Gating the SLOAD on the expired branch keeps live retryables at
+	// pre-v60 gas.
+	if timeout < currentTimestamp {
+		effectiveTimeout := timeout
+		if rs.ArbosVersion >= params.ArbosVersion_60 {
+			var windowsLeft uint64
+			windowsLeft, err = windowsLeftStorage.Get()
+			if err != nil {
+				return nil, err
+			}
+			effectiveTimeout = timeout + windowsLeft*RetryableLifetimeSeconds
+		}
+		if effectiveTimeout < currentTimestamp {
+			// the timeout has expired and the retryable will soon be reaped
+			return nil, nil
+		}
 	}
 	return &Retryable{
 		id:                 id,
@@ -119,7 +143,7 @@ func (rs *RetryableState) OpenRetryable(id common.Hash, currentTimestamp uint64)
 		beneficiary:        sto.OpenStorageBackedAddress(beneficiaryOffset),
 		calldata:           sto.OpenStorageBackedBytes(calldataKey),
 		timeout:            timeoutStorage,
-		timeoutWindowsLeft: sto.OpenStorageBackedUint64(timeoutWindowsLeftOffset),
+		timeoutWindowsLeft: windowsLeftStorage,
 	}, nil
 }
 
@@ -145,7 +169,7 @@ func (rs *RetryableState) DeleteRetryable(id common.Hash, evm *vm.EVM, scenario 
 	escrowAddress := RetryableEscrowAddress(id)
 	beneficiaryAddress := common.BytesToAddress(beneficiary[:])
 	amount := evm.StateDB.GetBalance(escrowAddress)
-	err = util.TransferBalance(&escrowAddress, &beneficiaryAddress, amount, evm, scenario, "escrow")
+	err = util.TransferBalance(&escrowAddress, &beneficiaryAddress, amount.ToBig(), evm, scenario, tracing.BalanceChangeEscrowTransfer)
 	if err != nil {
 		return false, err
 	}
@@ -367,5 +391,7 @@ func RetryableEscrowAddress(ticketId common.Hash) common.Address {
 }
 
 func RetryableSubmissionFee(calldataLengthInBytes int, l1BaseFee *big.Int) *big.Int {
-	return arbmath.BigMulByUint(l1BaseFee, uint64(1400+6*calldataLengthInBytes))
+	// This can't overflow because calldataLengthInBytes would need to be 3 exabytes
+	// #nosec G115
+	return arbmath.BigMulByUint(l1BaseFee, 1400+6*uint64(calldataLengthInBytes))
 }

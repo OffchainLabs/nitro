@@ -1,18 +1,22 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package burn
 
 import (
 	"fmt"
 
-	glog "github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/log"
+
 	"github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
 type Burner interface {
 	Burn(amount uint64) error
 	Burned() uint64
+	GasLeft() uint64 // `SystemBurner`s panic (no notion of GasLeft)
+	BurnOut() error
 	Restrict(err error)
 	HandleError(err error) error
 	ReadOnly() bool
@@ -33,7 +37,7 @@ func NewSystemBurner(tracingInfo *util.TracingInfo, readOnly bool) *SystemBurner
 }
 
 func (burner *SystemBurner) Burn(amount uint64) error {
-	burner.gasBurnt += amount
+	burner.gasBurnt = arbmath.SaturatingUAdd(burner.gasBurnt, amount)
 	return nil
 }
 
@@ -41,9 +45,17 @@ func (burner *SystemBurner) Burned() uint64 {
 	return burner.gasBurnt
 }
 
+func (burner *SystemBurner) BurnOut() error {
+	panic("called BurnOut on a system burner")
+}
+
+func (burner *SystemBurner) GasLeft() uint64 {
+	panic("called GasLeft on a system burner")
+}
+
 func (burner *SystemBurner) Restrict(err error) {
 	if err != nil {
-		glog.Error("Restrict() received an error", "err", err)
+		log.Error("Restrict() received an error", "err", err)
 	}
 }
 

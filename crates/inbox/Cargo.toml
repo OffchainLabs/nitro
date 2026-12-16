@@ -1,0 +1,34 @@
+[package]
+name = "arb-inbox"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# Exposes the batch-wire-format encoders and the mock DA reader. Native-only;
+# tests and fixtures only.
+test-utils = []
+
+[dependencies]
+num_enum = { workspace = true, default-features = true }
+thiserror.workspace = true
+tracing.workspace = true
+
+# Alloy
+alloy-primitives.workspace = true
+alloy-rlp.workspace = true
+
+# Internal
+arbos-types.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+brotli = { workspace = true, features = ["cc_brotli"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+brotli = { workspace = true }
+
+[lints]
+workspace = true

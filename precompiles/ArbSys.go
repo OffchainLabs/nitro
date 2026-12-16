@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package precompiles
 
@@ -7,8 +7,12 @@ import (
 	"errors"
 	"math/big"
 
+	"github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/merkletree"
@@ -36,7 +40,7 @@ func (con *ArbSys) ArbBlockNumber(c ctx, evm mech) (huge, error) {
 // ArbBlockHash gets the L2 block hash, if sufficiently recent
 func (con *ArbSys) ArbBlockHash(c ctx, evm mech, arbBlockNumber *big.Int) (bytes32, error) {
 	if !arbBlockNumber.IsUint64() {
-		if c.State.ArbOSVersion() >= 11 {
+		if c.State.ArbOSVersion() >= params.ArbosVersion_11 {
 			return bytes32{}, con.InvalidBlockNumberError(arbBlockNumber, evm.Context.BlockNumber)
 		}
 		return bytes32{}, errors.New("invalid block number")
@@ -45,7 +49,7 @@ func (con *ArbSys) ArbBlockHash(c ctx, evm mech, arbBlockNumber *big.Int) (bytes
 
 	currentNumber := evm.Context.BlockNumber.Uint64()
 	if requestedBlockNum >= currentNumber || requestedBlockNum+256 < currentNumber {
-		if c.State.ArbOSVersion() >= 11 {
+		if c.State.ArbOSVersion() >= params.ArbosVersion_11 {
 			return common.Hash{}, con.InvalidBlockNumberError(arbBlockNumber, evm.Context.BlockNumber)
 		}
 		return common.Hash{}, errors.New("invalid block number for ArbBlockHAsh")
@@ -83,7 +87,7 @@ func (con *ArbSys) MapL1SenderContractAddressToL2Alias(c ctx, sender addr, dest 
 // WasMyCallersAddressAliased checks if the caller's caller was aliased
 func (con *ArbSys) WasMyCallersAddressAliased(c ctx, evm mech) (bool, error) {
 	topLevel := con.isTopLevel(c, evm)
-	if c.State.ArbOSVersion() < 6 {
+	if c.State.ArbOSVersion() < params.ArbosVersion_6 {
 		topLevel = evm.Depth() == 2
 	}
 	aliased := topLevel && util.DoesTxTypeAlias(c.txProcessor.TopTxType)
@@ -92,11 +96,10 @@ func (con *ArbSys) WasMyCallersAddressAliased(c ctx, evm mech) (bool, error) {
 
 // MyCallersAddressWithoutAliasing gets the caller's caller without any potential aliasing
 func (con *ArbSys) MyCallersAddressWithoutAliasing(c ctx, evm mech) (addr, error) {
-
 	address := addr{}
 
 	if evm.Depth() > 1 {
-		address = c.txProcessor.Callers[evm.Depth()-2]
+		address = c.txProcessor.Contracts[evm.Depth()-2].Caller()
 	}
 
 	aliased, err := con.WasMyCallersAddressAliased(c, evm)
@@ -108,13 +111,43 @@ func (con *ArbSys) MyCallersAddressWithoutAliasing(c ctx, evm mech) (addr, error
 
 // SendTxToL1 sends a transaction to L1, adding it to the outbox
 func (con *ArbSys) SendTxToL1(c ctx, evm mech, value huge, destination addr, calldataForL1 []byte) (huge, error) {
+	evm.StateDB.TouchAddress(&filter.FilteredAddressWithReason{
+		Address:      destination,
+		FilterReason: filter.FilterReason{Reason: filter.ReasonToL1, EventRuleMatch: nil},
+	})
+
 	l1BlockNum, err := c.txProcessor.L1BlockNumber(vm.BlockContext{})
 	if err != nil {
 		return nil, err
 	}
+	arbosState := c.State
+
+	if arbosState.ArbOSVersion() >= params.ArbosVersion_41 && value.BitLen() != 0 {
+		// As of ArbOS 41, the concept of "native token owners" was introduced.
+		// Native token owners are accounts that are allowed to mint and burn
+		// the chain's native token to and from their own address.
+		//
+		// Without the "mint" and "burn" functionality, a "bridge" contract on
+		// the parent chain (L1) locks up funds equivalent to all the funds on
+		// the child chain, so it is always safe to withdraw funds from the
+		// child chain to the parent chain.
+		//
+		// With the "mint" and "burn" functionality, a "bridge" contract on
+		// the parent chain can become under collateralized because the native
+		// token owners can mint funds on the child chain without putting
+		// funds into the bridge contract. So, it is not safe to withdraw funds
+		// from the child chain to the parent chain in the normal way.
+		numOwners, err := arbosState.NativeTokenOwners().Size()
+		if err != nil {
+			return nil, err
+		}
+		if numOwners > 0 {
+			return nil, errors.New("not allowed to send value when native token owners exist")
+		}
+	}
+
 	bigL1BlockNum := arbmath.UintToBig(l1BlockNum)
 
-	arbosState := c.State
 	var t big.Int
 	t.SetUint64(evm.Context.Time)
 	sendHash, err := arbosState.KeccakHash(
@@ -141,7 +174,7 @@ func (con *ArbSys) SendTxToL1(c ctx, evm mech, value huge, destination addr, cal
 	}
 
 	// burn the callvalue, which was previously deposited to this precompile's account
-	if err := util.BurnBalance(&con.Address, value, evm, util.TracingDuringEVM, "withdraw"); err != nil {
+	if err := util.BurnBalance(&con.Address, value, evm, util.TracingDuringEVM, tracing.BalanceDecreaseWithdrawToL1); err != nil {
 		return nil, err
 	}
 
@@ -162,7 +195,7 @@ func (con *ArbSys) SendTxToL1(c ctx, evm mech, value huge, destination addr, cal
 		}
 	}
 
-	leafNum := big.NewInt(int64(size - 1))
+	leafNum := new(big.Int).SetUint64(size - 1)
 
 	var blockTime big.Int
 	blockTime.SetUint64(evm.Context.Time)
@@ -180,7 +213,7 @@ func (con *ArbSys) SendTxToL1(c ctx, evm mech, value huge, destination addr, cal
 		calldataForL1,
 	)
 
-	if c.State.ArbOSVersion() >= 4 {
+	if c.State.ArbOSVersion() >= params.ArbosVersion_4 {
 		return leafNum, nil
 	}
 	return sendHash.Big(), err
@@ -199,7 +232,7 @@ func (con ArbSys) SendMerkleTreeState(c ctx, evm mech) (huge, bytes32, []bytes32
 	for i, par := range rawPartials {
 		partials[i] = par
 	}
-	return big.NewInt(int64(size)), rootHash, partials, nil
+	return new(big.Int).SetUint64(size), rootHash, partials, nil
 }
 
 // WithdrawEth send paid eth to the destination on L1
@@ -209,5 +242,5 @@ func (con ArbSys) WithdrawEth(c ctx, evm mech, value huge, destination addr) (hu
 
 func (con ArbSys) isTopLevel(c ctx, evm mech) bool {
 	depth := evm.Depth()
-	return depth < 2 || evm.Origin == c.txProcessor.Callers[depth-2]
+	return depth < 2 || evm.Origin == c.txProcessor.Contracts[depth-2].Caller()
 }

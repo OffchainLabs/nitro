@@ -1,5 +1,5 @@
-// Copyright 2021-2022, Offchain Labs, Inc.
-// For license information, see https://github.com/nitro/blob/master/LICENSE
+// Copyright 2021-2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
 package l1pricing
 
@@ -8,22 +8,21 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"sync/atomic"
-
-	"github.com/ethereum/go-ethereum/crypto"
-
-	"github.com/ethereum/go-ethereum/core/vm"
-	"github.com/ethereum/go-ethereum/params"
-
-	"github.com/offchainlabs/nitro/arbcompress"
-	"github.com/offchainlabs/nitro/util/arbmath"
-	am "github.com/offchainlabs/nitro/util/arbmath"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
+
+	"github.com/offchainlabs/nitro/arbcompress"
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/cmd/chaininfo"
+	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
 type L1PricingState struct {
@@ -45,13 +44,15 @@ type L1PricingState struct {
 	perBatchGasCost      storage.StorageBackedInt64   // introduced in ArbOS version 3
 	amortizedCostCapBips storage.StorageBackedUint64  // in basis points; introduced in ArbOS version 3
 	l1FeesAvailable      storage.StorageBackedBigUint
+	gasFloorPerToken     storage.StorageBackedUint64 // introduced in arbos version 50, default 0
+
+	ArbosVersion uint64
 }
 
 var (
-	BatchPosterTableKey      = []byte{0}
-	BatchPosterAddress       = common.HexToAddress("0xA4B000000000000000000073657175656e636572")
-	BatchPosterPayToAddress  = BatchPosterAddress
-	L1PricerFundsPoolAddress = common.HexToAddress("0xA4B00000000000000000000000000000000000f6")
+	BatchPosterTableKey     = []byte{0}
+	BatchPosterAddress      = common.HexToAddress("0xA4B000000000000000000073657175656e636572")
+	BatchPosterPayToAddress = BatchPosterAddress
 
 	ErrInvalidTime = errors.New("invalid timestamp")
 )
@@ -69,6 +70,7 @@ const (
 	perBatchGasCostOffset
 	amortizedCostCapBipsOffset
 	l1FeesAvailableOffset
+	gasFloorPerTokenOffset
 )
 
 const (
@@ -76,6 +78,10 @@ const (
 	InitialPerUnitReward      = 10
 	InitialPerBatchGasCostV6  = 100_000
 	InitialPerBatchGasCostV12 = 210_000 // overridden as part of the upgrade
+	// set on Arbitrum One and Nova by https://github.com/ArbitrumFoundation/governance/pull/384
+	GlamsterdamCompensatedPerBatchGasCost = 480_000
+	// GlamsterdamCostForStats now charges the repriced storage writes itself
+	InitialPerBatchGasCostV70 = GlamsterdamCompensatedPerBatchGasCost - int64(arbostypes.GlamsterdamBatchPostingGasIncrease)
 )
 
 // one minute at 100000 bytes / sec
@@ -115,22 +121,24 @@ func InitializeL1PricingState(sto *storage.Storage, initialRewardsRecipient comm
 	return nil
 }
 
-func OpenL1PricingState(sto *storage.Storage) *L1PricingState {
+func OpenL1PricingState(sto *storage.Storage, arbosVersion uint64) *L1PricingState {
 	return &L1PricingState{
-		sto,
-		OpenBatchPostersTable(sto.OpenCachedSubStorage(BatchPosterTableKey)),
-		sto.OpenStorageBackedAddress(payRewardsToOffset),
-		sto.OpenStorageBackedBigUint(equilibrationUnitsOffset),
-		sto.OpenStorageBackedUint64(inertiaOffset),
-		sto.OpenStorageBackedUint64(perUnitRewardOffset),
-		sto.OpenStorageBackedUint64(lastUpdateTimeOffset),
-		sto.OpenStorageBackedBigInt(fundsDueForRewardsOffset),
-		sto.OpenStorageBackedUint64(unitsSinceOffset),
-		sto.OpenStorageBackedBigUint(pricePerUnitOffset),
-		sto.OpenStorageBackedBigInt(lastSurplusOffset),
-		sto.OpenStorageBackedInt64(perBatchGasCostOffset),
-		sto.OpenStorageBackedUint64(amortizedCostCapBipsOffset),
-		sto.OpenStorageBackedBigUint(l1FeesAvailableOffset),
+		storage:              sto,
+		batchPosterTable:     OpenBatchPostersTable(sto.OpenCachedSubStorage(BatchPosterTableKey)),
+		payRewardsTo:         sto.OpenStorageBackedAddress(payRewardsToOffset),
+		equilibrationUnits:   sto.OpenStorageBackedBigUint(equilibrationUnitsOffset),
+		inertia:              sto.OpenStorageBackedUint64(inertiaOffset),
+		perUnitReward:        sto.OpenStorageBackedUint64(perUnitRewardOffset),
+		lastUpdateTime:       sto.OpenStorageBackedUint64(lastUpdateTimeOffset),
+		fundsDueForRewards:   sto.OpenStorageBackedBigInt(fundsDueForRewardsOffset),
+		unitsSinceUpdate:     sto.OpenStorageBackedUint64(unitsSinceOffset),
+		pricePerUnit:         sto.OpenStorageBackedBigUint(pricePerUnitOffset),
+		lastSurplus:          sto.OpenStorageBackedBigInt(lastSurplusOffset),
+		perBatchGasCost:      sto.OpenStorageBackedInt64(perBatchGasCostOffset),
+		amortizedCostCapBips: sto.OpenStorageBackedUint64(amortizedCostCapBipsOffset),
+		l1FeesAvailable:      sto.OpenStorageBackedBigUint(l1FeesAvailableOffset),
+		gasFloorPerToken:     sto.OpenStorageBackedUint64(gasFloorPerTokenOffset),
+		ArbosVersion:         arbosVersion,
 	}
 }
 
@@ -217,7 +225,7 @@ func (ps *L1PricingState) LastSurplus() (*big.Int, error) {
 }
 
 func (ps *L1PricingState) SetLastSurplus(val *big.Int, arbosVersion uint64) error {
-	if arbosVersion < 7 {
+	if arbosVersion < params.ArbosVersion_7 {
 		return ps.lastSurplus.Set_preVersion7(val)
 	}
 	return ps.lastSurplus.SetSaturatingWithWarning(val, "L1 pricer last surplus")
@@ -237,6 +245,20 @@ func (ps *L1PricingState) PricePerUnit() (*big.Int, error) {
 
 func (ps *L1PricingState) SetPricePerUnit(price *big.Int) error {
 	return ps.pricePerUnit.SetChecked(price)
+}
+
+func (ps *L1PricingState) SetParentGasFloorPerToken(floor uint64) error {
+	if ps.ArbosVersion < params.ArbosVersion_50 {
+		return fmt.Errorf("not supported")
+	}
+	return ps.gasFloorPerToken.Set(floor)
+}
+
+func (ps *L1PricingState) ParentGasFloorPerToken() (uint64, error) {
+	if ps.ArbosVersion < params.ArbosVersion_50 {
+		return 0, nil
+	}
+	return ps.gasFloorPerToken.Get()
 }
 
 func (ps *L1PricingState) PerBatchGasCost() (int64, error) {
@@ -280,9 +302,9 @@ func (ps *L1PricingState) TransferFromL1FeesAvailable(
 	amount *big.Int,
 	evm *vm.EVM,
 	scenario util.TracingScenario,
-	purpose string,
+	reason tracing.BalanceChangeReason,
 ) (*big.Int, error) {
-	if err := util.TransferBalance(&L1PricerFundsPoolAddress, &recipient, amount, evm, scenario, purpose); err != nil {
+	if err := util.TransferBalance(&types.L1PricerFundsPoolAddress, &recipient, amount, evm, scenario, reason); err != nil {
 		return nil, err
 	}
 	old, err := ps.L1FeesAvailable()
@@ -310,7 +332,7 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 	l1Basefee *big.Int,
 	scenario util.TracingScenario,
 ) error {
-	if arbosVersion < 10 {
+	if arbosVersion < params.ArbosVersion_10 {
 		return ps._preversion10_UpdateForBatchPosterSpending(statedb, evm, arbosVersion, updateTime, currentTime, batchPoster, weiSpent, l1Basefee, scenario)
 	}
 
@@ -353,24 +375,24 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 	if err != nil {
 		return err
 	}
-	unitsAllocated := am.SaturatingUMul(unitsSinceUpdate, allocationNumerator) / allocationDenominator
+	unitsAllocated := arbmath.SaturatingUMul(unitsSinceUpdate, allocationNumerator) / allocationDenominator
 	unitsSinceUpdate -= unitsAllocated
 	if err := ps.SetUnitsSinceUpdate(unitsSinceUpdate); err != nil {
 		return err
 	}
 
 	// impose cap on amortized cost, if there is one
-	if arbosVersion >= 3 {
+	if arbosVersion >= params.ArbosVersion_3 {
 		amortizedCostCapBips, err := ps.AmortizedCostCapBips()
 		if err != nil {
 			return err
 		}
 		if amortizedCostCapBips != 0 {
-			weiSpentCap := am.BigMulByBips(
-				am.BigMulByUint(l1Basefee, unitsAllocated),
-				am.SaturatingCastToBips(amortizedCostCapBips),
+			weiSpentCap := arbmath.BigMulByBips(
+				arbmath.BigMulByUint(l1Basefee, unitsAllocated),
+				arbmath.SaturatingCastToBips(amortizedCostCapBips),
 			)
-			if am.BigLessThan(weiSpentCap, weiSpent) {
+			if arbmath.BigLessThan(weiSpentCap, weiSpent) {
 				// apply the cap on assignment of amortized cost;
 				// the difference will be a loss for the batch poster
 				weiSpent = weiSpentCap
@@ -382,7 +404,7 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 	if err != nil {
 		return err
 	}
-	err = posterState.SetFundsDue(am.BigAdd(dueToPoster, weiSpent))
+	err = posterState.SetFundsDue(arbmath.BigAdd(dueToPoster, weiSpent))
 	if err != nil {
 		return err
 	}
@@ -390,17 +412,17 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 	if err != nil {
 		return err
 	}
-	fundsDueForRewards = am.BigAdd(fundsDueForRewards, am.BigMulByUint(am.UintToBig(unitsAllocated), perUnitReward))
+	fundsDueForRewards = arbmath.BigAdd(fundsDueForRewards, arbmath.BigMulByUint(arbmath.UintToBig(unitsAllocated), perUnitReward))
 	if err := ps.SetFundsDueForRewards(fundsDueForRewards); err != nil {
 		return err
 	}
 
 	// pay rewards, as much as possible
-	paymentForRewards := am.BigMulByUint(am.UintToBig(perUnitReward), unitsAllocated)
-	if am.BigLessThan(l1FeesAvailable, paymentForRewards) {
+	paymentForRewards := arbmath.BigMulByUint(arbmath.UintToBig(perUnitReward), unitsAllocated)
+	if arbmath.BigLessThan(l1FeesAvailable, paymentForRewards) {
 		paymentForRewards = l1FeesAvailable
 	}
-	fundsDueForRewards = am.BigSub(fundsDueForRewards, paymentForRewards)
+	fundsDueForRewards = arbmath.BigSub(fundsDueForRewards, paymentForRewards)
 	if err := ps.SetFundsDueForRewards(fundsDueForRewards); err != nil {
 		return err
 	}
@@ -409,7 +431,7 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 		return err
 	}
 	l1FeesAvailable, err = ps.TransferFromL1FeesAvailable(
-		payRewardsTo, paymentForRewards, evm, scenario, "batchPosterReward",
+		payRewardsTo, paymentForRewards, evm, scenario, tracing.BalanceChangeTransferBatchposterReward,
 	)
 	if err != nil {
 		return err
@@ -421,7 +443,7 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 		return err
 	}
 	balanceToTransfer := balanceDueToPoster
-	if am.BigLessThan(l1FeesAvailable, balanceToTransfer) {
+	if arbmath.BigLessThan(l1FeesAvailable, balanceToTransfer) {
 		balanceToTransfer = l1FeesAvailable
 	}
 	if balanceToTransfer.Sign() > 0 {
@@ -430,12 +452,12 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 			return err
 		}
 		l1FeesAvailable, err = ps.TransferFromL1FeesAvailable(
-			addrToPay, balanceToTransfer, evm, scenario, "batchPosterRefund",
+			addrToPay, balanceToTransfer, evm, scenario, tracing.BalanceChangeTransferBatchposterRefund,
 		)
 		if err != nil {
 			return err
 		}
-		balanceDueToPoster = am.BigSub(balanceDueToPoster, balanceToTransfer)
+		balanceDueToPoster = arbmath.BigSub(balanceDueToPoster, balanceToTransfer)
 		err = posterState.SetFundsDue(balanceDueToPoster)
 		if err != nil {
 			return err
@@ -457,7 +479,7 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 		if err != nil {
 			return err
 		}
-		surplus := am.BigSub(l1FeesAvailable, am.BigAdd(totalFundsDue, fundsDueForRewards))
+		surplus := arbmath.BigSub(l1FeesAvailable, arbmath.BigAdd(totalFundsDue, fundsDueForRewards))
 
 		inertia, err := ps.Inertia()
 		if err != nil {
@@ -467,27 +489,27 @@ func (ps *L1PricingState) UpdateForBatchPosterSpending(
 		if err != nil {
 			return err
 		}
-		inertiaUnits := am.BigDivByUint(equilUnits, inertia)
+		inertiaUnits := arbmath.BigDivByUint(equilUnits, inertia)
 		price, err := ps.PricePerUnit()
 		if err != nil {
 			return err
 		}
 
-		allocPlusInert := am.BigAddByUint(inertiaUnits, unitsAllocated)
+		allocPlusInert := arbmath.BigAddByUint(inertiaUnits, unitsAllocated)
 		oldSurplus, err := ps.LastSurplus()
 		if err != nil {
 			return err
 		}
 
-		desiredDerivative := am.BigDiv(new(big.Int).Neg(surplus), equilUnits)
-		actualDerivative := am.BigDivByUint(am.BigSub(surplus, oldSurplus), unitsAllocated)
-		changeDerivativeBy := am.BigSub(desiredDerivative, actualDerivative)
-		priceChange := am.BigDiv(am.BigMulByUint(changeDerivativeBy, unitsAllocated), allocPlusInert)
+		desiredDerivative := arbmath.BigDiv(new(big.Int).Neg(surplus), equilUnits)
+		actualDerivative := arbmath.BigDivByUint(arbmath.BigSub(surplus, oldSurplus), unitsAllocated)
+		changeDerivativeBy := arbmath.BigSub(desiredDerivative, actualDerivative)
+		priceChange := arbmath.BigDiv(arbmath.BigMulByUint(changeDerivativeBy, unitsAllocated), allocPlusInert)
 
 		if err := ps.SetLastSurplus(surplus, arbosVersion); err != nil {
 			return err
 		}
-		newPrice := am.BigAdd(price, priceChange)
+		newPrice := arbmath.BigAdd(price, priceChange)
 		if newPrice.Sign() < 0 {
 			newPrice = common.Big0
 		}
@@ -509,11 +531,11 @@ func (ps *L1PricingState) getPosterUnitsWithoutCache(tx *types.Transaction, post
 		return 0
 	}
 
-	l1Bytes, err := byteCountAfterBrotliLevel(txBytes, int(brotliCompressionLevel))
+	l1Bytes, err := byteCountAfterBrotliLevel(txBytes, brotliCompressionLevel)
 	if err != nil {
 		panic(fmt.Sprintf("failed to compress tx: %v", err))
 	}
-	return l1Bytes * params.TxDataNonZeroGasEIP2028
+	return arbmath.SaturatingUMul(params.TxDataNonZeroGasEIP2028, l1Bytes)
 }
 
 // GetPosterInfo returns the poster cost and the calldata units for a transaction
@@ -521,26 +543,30 @@ func (ps *L1PricingState) GetPosterInfo(tx *types.Transaction, poster common.Add
 	if poster != BatchPosterAddress {
 		return common.Big0, 0
 	}
-	units := atomic.LoadUint64(&tx.CalldataUnits)
-	if units == 0 {
+	var units uint64
+	if cachedUnits := tx.GetCachedCalldataUnits(brotliCompressionLevel); cachedUnits != nil {
+		units = *cachedUnits
+	} else {
+		// The cache is empty or invalid, so we need to compute the calldata units
 		units = ps.getPosterUnitsWithoutCache(tx, poster, brotliCompressionLevel)
-		atomic.StoreUint64(&tx.CalldataUnits, units)
+		tx.SetCachedCalldataUnits(brotliCompressionLevel, units)
 	}
 
 	// Approximate the l1 fee charged for posting this tx's calldata
 	pricePerUnit, _ := ps.PricePerUnit()
-	return am.BigMulByUint(pricePerUnit, units), units
+	return arbmath.BigMulByUint(pricePerUnit, units), units
 }
 
 // We don't have the full tx in gas estimation, so we assume it might be a bit bigger in practice.
-const estimationPaddingUnits = 16 * params.TxDataNonZeroGasEIP2028
+var estimationPaddingUnits uint64 = 16 * params.TxDataNonZeroGasEIP2028
+
 const estimationPaddingBasisPoints = 100
 
 var randomNonce = binary.BigEndian.Uint64(crypto.Keccak256([]byte("Nonce"))[:8])
 var randomGasTipCap = new(big.Int).SetBytes(crypto.Keccak256([]byte("GasTipCap"))[:4])
 var randomGasFeeCap = new(big.Int).SetBytes(crypto.Keccak256([]byte("GasFeeCap"))[:4])
 var RandomGas = uint64(binary.BigEndian.Uint32(crypto.Keccak256([]byte("Gas"))[:4]))
-var randV = arbmath.BigMulByUint(params.ArbitrumOneChainConfig().ChainID, 3)
+var randV = arbmath.BigMulByUint(chaininfo.ArbitrumOneChainConfig().ChainID, 3)
 var randR = crypto.Keccak256Hash([]byte("R")).Big()
 var randS = crypto.Keccak256Hash([]byte("S")).Big()
 
@@ -551,17 +577,17 @@ func makeFakeTxForMessage(message *core.Message) *types.Transaction {
 	if nonce == 0 {
 		nonce = randomNonce
 	}
-	gasTipCap := message.GasTipCap
+	gasTipCap := message.GasTipCap.ToBig()
 	if gasTipCap.Sign() == 0 {
 		gasTipCap = randomGasTipCap
 	}
-	gasFeeCap := message.GasFeeCap
+	gasFeeCap := message.GasFeeCap.ToBig()
 	if gasFeeCap.Sign() == 0 {
 		gasFeeCap = randomGasFeeCap
 	}
 	// During gas estimation, we don't want the gas limit variability to change the L1 cost.
 	gas := message.GasLimit
-	if gas == 0 || message.TxRunMode == core.MessageGasEstimationMode {
+	if gas == 0 || message.TxRunContext.IsGasEstimation() {
 		gas = RandomGas
 	}
 	return types.NewTx(&types.DynamicFeeTx{
@@ -570,7 +596,7 @@ func makeFakeTxForMessage(message *core.Message) *types.Transaction {
 		GasFeeCap:  gasFeeCap,
 		Gas:        gas,
 		To:         message.To,
-		Value:      message.Value,
+		Value:      message.Value.ToBig(),
 		Data:       message.Data,
 		AccessList: message.AccessList,
 		V:          randV,
@@ -591,10 +617,10 @@ func (ps *L1PricingState) PosterDataCost(message *core.Message, poster common.Ad
 	units := ps.getPosterUnitsWithoutCache(tx, poster, brotliCompressionLevel)
 	units = arbmath.UintMulByBips(units+estimationPaddingUnits, arbmath.OneInBips+estimationPaddingBasisPoints)
 	pricePerUnit, _ := ps.PricePerUnit()
-	return am.BigMulByUint(pricePerUnit, units), units
+	return arbmath.BigMulByUint(pricePerUnit, units), units
 }
 
-func byteCountAfterBrotliLevel(input []byte, level int) (uint64, error) {
+func byteCountAfterBrotliLevel(input []byte, level uint64) (uint64, error) {
 	compressed, err := arbcompress.CompressLevel(input, level)
 	if err != nil {
 		return 0, err
