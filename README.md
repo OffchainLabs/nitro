@@ -43,7 +43,7 @@ Arbitrum One successfully migrated from the Classic Arbitrum stack onto Nitro on
 
 ## License
 
-Nitro is currently licensed under a [Business Source License](./LICENSE.md), similar to our friends at Uniswap and Aave, with an "Additional Use Grant" to ensure that everyone can have full comfort using and running nodes on all public Arbitrum chains.
+This repository uses the [Business Source License](./LICENSE.md) 1.1 (BUSL-1.1) similar to our friends at Uniswap and Aave, with an "Additional Use Grant" to ensure that everyone can have full comfort using and running nodes on all public Arbitrum chains. Under the terms of BUSL-1.1, the license applies separately to each specific version of the software, and each version has its own Change Date and (if applicable) Additional Use Grant. Each release in this repository is a separate version, and its Change Date is four years from the date that release was first made publicly available. For the BUSL-1.1 parameters governing a particular version, please refer to the LICENSE.md file included in that version’s release.
 
 The Additional Use Grant also permits the deployment of the Nitro software, in a permissionless fashion and without cost, as a new blockchain provided that the chain settles to either Arbitrum One or Arbitrum Nova. 
 
