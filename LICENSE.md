@@ -31,7 +31,7 @@ Additional Use Grant: You may use the Licensed Work in a production environment 
                       Covered Arbitrum Chain.
 
 
-Change Date:          Dec 31, 2030
+Change Date:          For each version of the Licensed Work, four years from the date that version is first made publicly available.
 
 Change License:       Apache License Version 2.0
 
