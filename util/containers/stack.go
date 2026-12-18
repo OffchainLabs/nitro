@@ -34,6 +34,7 @@ func (s *Stack[T]) Pop() (T, error) {
 	}
 	i := len(*s) - 1
 	val := (*s)[i]
+	clear((*s)[i:])
 	*s = (*s)[:i]
 	return val, nil
 }
