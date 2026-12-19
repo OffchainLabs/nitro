@@ -13,6 +13,7 @@ import (
 
 // EphemeralErrorHandler handles errors that are ephemeral in nature i.e. these are errors
 // that we would like to log as a warning unless they repeat for more than a certain duration of time.
+// lint:require-exhaustive-initialization
 type EphemeralErrorHandler struct {
 	Duration        time.Duration
 	ErrorString     string
@@ -27,6 +28,7 @@ func NewEphemeralErrorHandler(duration time.Duration, errorString string, ignore
 	return &EphemeralErrorHandler{
 		Duration:           duration,
 		ErrorString:        errorString,
+		Sentinel:           nil,
 		FirstOccurrence:    &time.Time{},
 		IgnoreDuration:     ignoreDuration,
 		IgnoredErrLogLevel: log.Debug,
@@ -39,6 +41,7 @@ func NewEphemeralErrorHandler(duration time.Duration, errorString string, ignore
 func NewEphemeralErrorHandlerWithSentinel(duration time.Duration, sentinel error, ignoreDuration time.Duration) *EphemeralErrorHandler {
 	return &EphemeralErrorHandler{
 		Duration:           duration,
+		ErrorString:        "",
 		Sentinel:           sentinel,
 		FirstOccurrence:    &time.Time{},
 		IgnoreDuration:     ignoreDuration,
