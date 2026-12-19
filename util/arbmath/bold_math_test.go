@@ -4,6 +4,7 @@
 package arbmath
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"testing"
@@ -172,4 +173,23 @@ func BenchmarkMathLog2Ceil(b *testing.B) {
 		r = int(math.Ceil(math.Log2(float64(i))))
 	}
 	benchResult = r
+}
+
+func TestBisectOverflow(t *testing.T) {
+	errorTestCases := []struct {
+		pre  uint64
+		post uint64
+	}{
+		{math.MaxUint64, math.MaxUint64},
+		{math.MaxUint64 - 1, math.MaxUint64},
+		{math.MaxUint64 - 1, 0},
+		{math.MaxUint64, 1},
+		{math.MaxUint64, 5},
+	}
+	for _, tc := range errorTestCases {
+		res, err := Bisect(tc.pre, tc.post)
+		if !errors.Is(err, ErrUnableToBisect) {
+			t.Fatalf("Bisect(%d, %d) = (%d, %v), want ErrUnableToBisect", tc.pre, tc.post, res, err)
+		}
+	}
 }

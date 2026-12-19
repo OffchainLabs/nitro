@@ -13,10 +13,10 @@ var ErrUnableToBisect = errors.New("unable to bisect")
 
 // Bisect returns the midpoint in (pre, post] aligned to the highest matching prefix.
 func Bisect(pre, post uint64) (uint64, error) {
-	if pre+2 > post {
+	if post <= pre || post-pre < 2 {
 		return 0, ErrUnableToBisect
 	}
-	if pre+2 == post {
+	if post-pre == 2 {
 		return pre + 1, nil
 	}
 	matchingBits := bits.LeadingZeros64((post - 1) ^ pre)
