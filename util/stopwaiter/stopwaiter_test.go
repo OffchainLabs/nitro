@@ -74,6 +74,30 @@ func TestStopWaiterStopAndWaitAfterStop(t *testing.T) {
 	sw.StopAndWait()
 }
 
+func TestLaunchPromiseThreadOnStoppedStopWaiter(t *testing.T) {
+	sw := StopWaiter{}
+	sw.Start(context.Background(), &TestStruct{})
+	sw.StopAndWait()
+
+	var producerCalled atomic.Bool
+	promise := LaunchPromiseThread(&sw, func(context.Context) (int, error) {
+		producerCalled.Store(true)
+		return 42, nil
+	})
+
+	if !promise.Ready() {
+		t.Fatal("promise should be ready after launching on a stopped StopWaiter")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := promise.Await(ctx); err == nil || err.Error() != "stopped" {
+		t.Fatalf("Await returned %v, want stopped error", err)
+	}
+	if producerCalled.Load() {
+		t.Error("producer should not run on a stopped StopWaiter")
+	}
+}
+
 func TestStopWaiterStopAndWaitMultipleTimes(t *testing.T) {
 	sw := StopWaiter{}
 	sw.StopAndWait()

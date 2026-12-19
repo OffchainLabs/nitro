@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethereum/go-ethereum/log"
@@ -341,7 +342,12 @@ func LaunchPromiseThread[T any](
 	}
 	innerCtx, cancel := context.WithCancel(ctx)
 	promise := containers.NewPromise[T](cancel)
+	// Either the worker owns completion or the caller resolves a skipped launch.
+	var claimed atomic.Bool
 	err = s.LaunchThreadSafe(func(context.Context) { // we don't use the param's context
+		if !claimed.CompareAndSwap(false, true) {
+			return
+		}
 		val, err := foo(innerCtx)
 		if err != nil {
 			promise.ProduceError(err)
@@ -350,8 +356,14 @@ func LaunchPromiseThread[T any](
 		}
 		cancel()
 	})
-	if err != nil {
-		promise.ProduceError(err)
+	if err != nil || s.Stopped() {
+		if claimed.CompareAndSwap(false, true) {
+			if err == nil {
+				err = errors.New("stopped")
+			}
+			promise.ProduceError(err)
+			cancel()
+		}
 	}
 	return &promise
 }
