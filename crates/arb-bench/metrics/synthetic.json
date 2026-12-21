@@ -1,0 +1,26 @@
+{
+  "threshold": 0.1,
+  "metrics": [
+    { "kind": "series", "name": "reth_arb_block_producer_blocks_produced_total", "threshold": 0.01 },
+    { "kind": "series", "name": "reth_arb_block_producer_gas_processed_total", "threshold": 0.01 },
+    { "kind": "series", "name": "reth_arb_block_producer_transactions_processed_total", "threshold": 0.01 },
+    { "kind": "series", "name": "reth_process_resident_memory_bytes", "unit": "B", "threshold": 0.02 },
+    { "kind": "series", "name": "reth_process_cpu_seconds_total", "unit": "s" },
+    { "kind": "series", "name": "reth_arb_block_producer_cache_account_hits_total" },
+    { "kind": "series", "name": "reth_arb_block_producer_cache_account_misses_total" },
+    { "kind": "series", "name": "reth_arb_block_producer_cache_storage_hits_total", "threshold": 0.01 },
+    { "kind": "series", "name": "reth_arb_block_producer_cache_storage_misses_total", "threshold": 0.01 },
+    { "kind": "series", "name": "reth_arb_block_producer_cache_code_hits_total", "threshold": 0.01 },
+    { "kind": "series", "name": "reth_arb_block_producer_cache_code_misses_total", "threshold": 0.01 },
+    { "kind": "histogram", "name": "reth_sync_block_validation_total_duration", "unit": "s" },
+    { "kind": "histogram", "name": "reth_sync_execution_execution_histogram", "unit": "s" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_message_parse_duration_seconds", "unit": "s" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_preparation_duration_seconds", "unit": "s" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_sender_recovery_duration_seconds", "unit": "s" },
+    { "kind": "histogram", "name": "reth_sync_block_validation_state_root_histogram", "unit": "s" },
+    { "kind": "histogram", "name": "reth_arb_block_producer_post_processing_duration_seconds", "unit": "s" },
+    { "kind": "rate", "name": "bench_gas_per_second", "unit": "gas/s", "counter": "reth_arb_block_producer_gas_processed_total" },
+    { "kind": "rate", "name": "bench_transactions_per_second", "unit": "tx/s", "counter": "reth_arb_block_producer_transactions_processed_total" },
+    { "kind": "rate", "name": "bench_blocks_per_second", "unit": "blocks/s", "counter": "reth_arb_block_producer_blocks_produced_total" }
+  ]
+}

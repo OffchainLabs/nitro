@@ -1,0 +1,64 @@
+name: nitro-reth setup
+description: >
+  Common setup for nitro-reth CI jobs: submodules, C build deps, prebuilt brotli
+  static libs, the Rust toolchain, and the shared cargo cache. Run after checkout.
+
+inputs:
+  client-id:
+    description: GitHub App client id for submodule access
+    required: true
+  app-private-key:
+    description: GitHub App private key for submodule access
+    required: true
+  toolchain:
+    description: Rust toolchain to install (empty means the channel rust-toolchain.toml pins)
+    default: ""
+  components:
+    description: Extra toolchain components (comma-separated)
+    default: ""
+  targets:
+    description: Extra compilation targets (comma-separated)
+    default: ""
+  brotli:
+    description: Build the prebuilt brotli static libs (needed by jobs that link)
+    default: "false"
+  cache-shared-key:
+    description: rust-cache shared-key (empty means per-job default keys)
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/init-submodules
+      with:
+        client-id: ${{ inputs.client-id }}
+        app-private-key: ${{ inputs.app-private-key }}
+    - name: Install build deps
+      shell: bash
+      run: '"${{ github.action_path }}/../../workflows/ci-apt-install.sh" build-essential clang libclang-dev cmake'
+    - name: Read the Rust channel
+      id: toolchain
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+      run: |
+        channel=${TOOLCHAIN:-$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$GITHUB_WORKSPACE/rust-toolchain.toml")}
+        if [[ -z "$channel" ]]; then
+          echo "::error file=rust-toolchain.toml::Cannot read the channel"
+          exit 1
+        fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ steps.toolchain.outputs.channel }}
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: .
+        shared-key: ${{ inputs.cache-shared-key }}
+    # After the cache restore, which cleans everything in target that is not Cargo output.
+    - name: Build brotli static libs
+      if: inputs.brotli == 'true'
+      shell: bash
+      run: ./scripts/build-brotli.sh -l

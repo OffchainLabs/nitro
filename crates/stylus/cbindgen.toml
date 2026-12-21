@@ -3,8 +3,8 @@ include_guard = "arbitrator_bindings"
 
 [parse]
 parse_deps = true
-include = ["arbutil", "prover", "prover-ffi", "brotli"]
-extra_bindings = ["arbutil", "prover", "prover-ffi", "brotli"]
+include = ["arb-util", "arb-prover", "arb-prover-ffi", "arb-brotli"]
+extra_bindings = ["arb-util", "arb-prover", "arb-prover-ffi", "arb-brotli"]
 
 [enum]
 prefix_with_name = true

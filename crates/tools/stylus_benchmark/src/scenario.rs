@@ -6,9 +6,9 @@ use std::{fs::File, io::Write, path::PathBuf};
 use clap::ValueEnum;
 
 use crate::scenarios::{
-    br, br_if, br_table, call, call_indirect, convert, data_type::DataType, global_get, global_set,
-    if_op, instruction_with_1_arg_1_return, instruction_with_2_args_1_return, load, local_get,
-    local_set, local_tee, select, store,
+    br, br_if, br_table, call, call_indirect, call_with_arguments, convert, data_type::DataType,
+    global_get, global_set, if_op, instruction_with_1_arg_1_return,
+    instruction_with_2_args_1_return, load, local_get, local_set, local_tee, select, store,
 };
 
 #[derive(ValueEnum, Copy, Clone, PartialEq, Eq, Debug)]
@@ -84,6 +84,9 @@ pub enum Scenario {
     BrTable,
     Call,
     CallIndirect,
+    CallWithI32Arguments,
+    CallWithI64Arguments,
+    CallIndirectWithI32Arguments,
     GlobalGet,
     GlobalSet,
     If,
@@ -94,15 +97,32 @@ pub enum Scenario {
 }
 
 trait ScenarioWatGenerator {
-    fn write_specific_wat_beginning(&self, wat: &mut Vec<u8>);
+    fn write_specific_wat_beginning(&self, wat: &mut Vec<u8>, number_of_arguments: usize);
     fn write_specific_exported_func_beginning(&self, wat: &mut Vec<u8>);
-    fn write_wat_ops(&self, wat: &mut Vec<u8>, number_of_ops_per_loop_iteration: usize);
+    fn write_wat_ops(
+        &self,
+        wat: &mut Vec<u8>,
+        number_of_ops_per_loop_iteration: usize,
+        number_of_arguments: usize,
+    );
 }
 
 impl ScenarioWatGenerator for Scenario {
-    fn write_specific_wat_beginning(&self, wat: &mut Vec<u8>) {
+    fn write_specific_wat_beginning(&self, wat: &mut Vec<u8>, number_of_arguments: usize) {
         match self {
             Scenario::Call => call::write_specific_wat_beginning(wat),
+            Scenario::CallWithI32Arguments | Scenario::CallIndirectWithI32Arguments => {
+                call_with_arguments::write_specific_wat_beginning(
+                    wat,
+                    DataType::I32,
+                    number_of_arguments,
+                )
+            }
+            Scenario::CallWithI64Arguments => call_with_arguments::write_specific_wat_beginning(
+                wat,
+                DataType::I64,
+                number_of_arguments,
+            ),
             Scenario::CallIndirect => call_indirect::write_specific_wat_beginning(wat),
             Scenario::GlobalGet => global_get::write_specific_wat_beginning(wat),
             Scenario::GlobalSet => global_set::write_specific_wat_beginning(wat),
@@ -119,7 +139,12 @@ impl ScenarioWatGenerator for Scenario {
         }
     }
 
-    fn write_wat_ops(&self, wat: &mut Vec<u8>, number_of_ops_per_loop_iteration: usize) {
+    fn write_wat_ops(
+        &self,
+        wat: &mut Vec<u8>,
+        number_of_ops_per_loop_iteration: usize,
+        number_of_arguments: usize,
+    ) {
         match self {
             Scenario::Br => br::write_wat_ops(wat, number_of_ops_per_loop_iteration),
             Scenario::BrIf => br_if::write_wat_ops(wat, number_of_ops_per_loop_iteration),
@@ -128,6 +153,24 @@ impl ScenarioWatGenerator for Scenario {
             Scenario::CallIndirect => {
                 call_indirect::write_wat_ops(wat, number_of_ops_per_loop_iteration)
             }
+            Scenario::CallWithI32Arguments => call_with_arguments::write_wat_ops(
+                wat,
+                number_of_ops_per_loop_iteration,
+                DataType::I32,
+                number_of_arguments,
+            ),
+            Scenario::CallWithI64Arguments => call_with_arguments::write_wat_ops(
+                wat,
+                number_of_ops_per_loop_iteration,
+                DataType::I64,
+                number_of_arguments,
+            ),
+            Scenario::CallIndirectWithI32Arguments => call_with_arguments::write_indirect_wat_ops(
+                wat,
+                number_of_ops_per_loop_iteration,
+                DataType::I32,
+                number_of_arguments,
+            ),
             Scenario::GlobalGet => global_get::write_wat_ops(wat, number_of_ops_per_loop_iteration),
             Scenario::GlobalSet => global_set::write_wat_ops(wat, number_of_ops_per_loop_iteration),
             Scenario::I32Add => instruction_with_2_args_1_return::write_wat_ops(
@@ -587,20 +630,33 @@ fn write_wat_end(
     wat.write_all(b")").unwrap();
 }
 
-pub fn generate_wat(scenario: Scenario, output_wat_dir_path: Option<PathBuf>) -> Vec<u8> {
+pub fn generate_wat(
+    scenario: Scenario,
+    number_of_arguments: usize,
+    output_wat_dir_path: Option<PathBuf>,
+) -> Vec<u8> {
     let number_of_loop_iterations = 200_000;
-    let number_of_ops_per_loop_iteration = 2000;
+    let number_of_ops_per_loop_iteration = match scenario {
+        Scenario::CallWithI32Arguments
+        | Scenario::CallWithI64Arguments
+        | Scenario::CallIndirectWithI32Arguments => (2000 / (number_of_arguments + 1)).max(1),
+        _ => 2000,
+    };
 
     let mut wat = Vec::new();
 
     write_common_wat_beginning(&mut wat);
-    scenario.write_specific_wat_beginning(&mut wat);
+    scenario.write_specific_wat_beginning(&mut wat, number_of_arguments);
 
     write_exported_func_beginning(&mut wat);
     scenario.write_specific_exported_func_beginning(&mut wat);
     write_loop_beginning(&mut wat);
 
-    scenario.write_wat_ops(&mut wat, number_of_ops_per_loop_iteration);
+    scenario.write_wat_ops(
+        &mut wat,
+        number_of_ops_per_loop_iteration,
+        number_of_arguments,
+    );
 
     write_wat_end(
         &mut wat,

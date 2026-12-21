@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"strings"
 	gotesting "testing"
 	"time"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/eth"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/ethdb"
 	"github.com/ethereum/go-ethereum/log"
@@ -24,7 +24,8 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode"
-	"github.com/offchainlabs/nitro/arbnode/dataposter"
+	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
+	"github.com/offchainlabs/nitro/arbnode/dataposter/externalsigner"
 	"github.com/offchainlabs/nitro/arbnode/dataposter/externalsignertest"
 	"github.com/offchainlabs/nitro/arbnode/dataposter/storage"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -38,9 +39,9 @@ import (
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/mocksgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker/bold"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util"
@@ -48,14 +49,17 @@ import (
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	"github.com/offchainlabs/nitro/validator/server_common"
 )
 
+// The Batch>1 (pre-BoLD migration) path requires a real BOLDUpgradeAction
+// migration against a legacy rollup, which this harness cannot reproduce.
 func TestValidateGenesisAssertion(t *gotesting.T) {
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
 	var transferGas = util.NormalizeL2GasForL1GasInitial(800_000, params.GWei) // include room for aggregator L1 costs
-	l2chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	l2chainConfig := devTestChainConfig()
 	l2info := NewBlockChainTestInfo(
 		t,
 		types.NewArbitrumSigner(types.NewLondonSigner(l2chainConfig.ChainID)), big.NewInt(l2pricing.InitialBaseFeeWei*2),
@@ -71,13 +75,12 @@ func TestValidateGenesisAssertion(t *gotesting.T) {
 		MinimumAssertionPeriod: 0,
 	}
 
-	_, l2nodeA, _, _, _, _, _, l1client, l1stack, _, _, _, l2blockchain, addresses := createCompleteTestNodeOnL1(
+	_, l2nodeA, _, _, _, _, l1client, _, _, _, l2blockchain, addresses := createCompleteTestNodeOnL1(
 		t,
 		ctx,
 		true,
 		nil,
 		l2chainConfig,
-		nil,
 		sconf,
 		l2info,
 		false,
@@ -87,7 +90,6 @@ func TestValidateGenesisAssertion(t *gotesting.T) {
 	if l2blockchain == nil || addresses == nil {
 		t.Fatal("Both l2blockchain and addresses have to be non nil")
 	}
-	defer requireClose(t, l1stack)
 	defer l2nodeA.StopAndWait()
 
 	// Chain assertion info contains a BeforeState and AfterState which are used to dictate if genesis
@@ -142,25 +144,53 @@ func TestValidateGenesisAssertionWithBuilder(t *gotesting.T) {
 	Require(t, err)
 }
 
+// A rollup address pointing at something that isn't an initialized rollup must
+// not be mistaken for a migrated chain and waved through.
+func TestGetAndValidateGenesisAssertion_Uninitialized(t *gotesting.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	owner := builder.L1Info.GetDefaultTransactOpts("RollupOwner", ctx)
+	bareAddr, tx, _, err := rollupgen.DeployRollupUserLogic(&owner, builder.L1.Client)
+	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, builder.L1.Client, tx)
+	Require(t, err)
+
+	fakeAddrs := &chaininfo.RollupAddresses{Rollup: bareAddr, Bridge: builder.addresses.Bridge}
+	initDataReader := statetransfer.NewMemoryInitDataReader(&statetransfer.ArbosInitializationInfo{NextBlockNumber: 0})
+
+	err = nitroinit.GetAndValidateGenesisAssertion(ctx, builder.L2.ExecNode.Backend.ArbInterface().BlockChain(), initDataReader, fakeAddrs, builder.L1.Client, true)
+	if err == nil {
+		t.Fatal("expected error for uninitialized rollup, got nil")
+	}
+	if !strings.Contains(err.Error(), "reports chainId") {
+		t.Fatalf("expected the error to name the chainId mismatch, got: %v", err)
+	}
+}
+
 func createCompleteTestNodeOnL1(
 	t *gotesting.T,
 	ctx context.Context,
 	isSequencer bool,
 	nodeConfig *arbnode.Config,
 	chainConfig *params.ChainConfig,
-	_ *node.Config,
 	rollupStackConf setup.RollupStackConfig,
 	l2infoIn info,
 	useExternalSigner bool,
 	enableCustomDA bool,
+	execConfigOpts ...func(*gethexec.Config),
 ) (
 	l2info info, currentNode *arbnode.Node, execNode *gethexec.ExecutionNode, l2client *ethclient.Client, l2stack *node.Node,
-	l1info info, l1backend *eth.Ethereum, l1client *ethclient.Client, l1stack *node.Node,
+	l1info info, l1client *ethclient.Client,
 	assertionChain *sol.AssertionChain, stakeTokenAddr common.Address, asserterOpts *bind.TransactOpts, l2blockchain *core.BlockChain, addresses *chaininfo.RollupAddresses,
 ) {
 	// First set up L1 and deploy contracts
-	var signerCfg *dataposter.ExternalSignerCfg
-	l1info, l1backend, l1client, l1stack, addresses, stakeTokenAddr, asserterOpts, signerCfg = setupL1WithRollupAddresses(
+	var signerCfg *dataposterconfig.ExternalSignerConfig
+	l1info, l1client, addresses, stakeTokenAddr, asserterOpts, signerCfg = setupL1WithRollupAddresses(
 		t, ctx, rollupStackConf, useExternalSigner, nodeConfig, chainConfig, enableCustomDA,
 	)
 
@@ -168,7 +198,7 @@ func createCompleteTestNodeOnL1(
 	l2info, currentNode, execNode, l2client, l2stack, assertionChain, l2blockchain = createL2NodeWithRollupAddresses(
 		t, ctx, isSequencer, nodeConfig, chainConfig, l2infoIn,
 		l1info, l1client, addresses,
-		useExternalSigner, asserterOpts, signerCfg,
+		useExternalSigner, asserterOpts, signerCfg, execConfigOpts...,
 	)
 
 	return
@@ -183,9 +213,9 @@ func setupL1WithRollupAddresses(
 	chainConfig *params.ChainConfig,
 	enableCustomDA bool,
 ) (
-	l1info info, l1backend *eth.Ethereum, l1client *ethclient.Client, l1stack *node.Node,
-	addresses *chaininfo.RollupAddresses, stakeTokenAddr common.Address, asserterOpts *bind.TransactOpts,
-	signerCfg *dataposter.ExternalSignerCfg,
+	l1info info, l1client *ethclient.Client, addresses *chaininfo.RollupAddresses,
+	stakeTokenAddr common.Address, asserterOpts *bind.TransactOpts,
+	signerCfg *dataposterconfig.ExternalSignerConfig,
 ) {
 	var srv *externalsignertest.SignerServer
 	if useExternalSigner {
@@ -203,20 +233,23 @@ func setupL1WithRollupAddresses(
 	}
 	nodeConfig.ParentChainReader.OldHeaderTimeout = time.Minute * 10
 	if chainConfig == nil {
-		chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+		chainConfig = devTestChainConfig()
 	}
 	nodeConfig.BatchPoster.DataPoster.MaxMempoolTransactions = 18
-	withoutClientWrapper := false
-	l1info, l1client, l1backend, l1stack, _, _ = createTestL1BlockChain(t, nil, withoutClientWrapper, testhelpers.CreateStackConfigForTest(""), nil)
+	// The external harness registers its process cleanup directly on the test.
+	fork := externall1.ResolveFork(t)
+	extL1 := CreateExternalL1(t, ctx, ExternalL1Params{Fork: fork})
+	l1info, l1client = extL1.Info, extL1.Client
 
 	var err error
 	if useExternalSigner {
-		signerCfg, err = dataposter.ExternalSignerTestCfg(srv.Address, srv.URL())
+		signerCfg, err = dataposterconfig.ExternalSignerTestConfig(srv.Address, srv.URL())
 		if err != nil {
 			t.Fatalf("Error getting external signer config: %v", err)
 		}
-		asserterOpts, err = dataposter.ExternalSignerTxOpts(ctx, signerCfg)
+		externalSigner, err := externalsigner.NewExternalSigner(ctx, signerCfg)
 		Require(t, err)
+		asserterOpts = externalSigner.TxOpts()
 	} else {
 		l1info.GenerateAccount("Asserter")
 		tmpOpts := l1info.GetDefaultTransactOpts("Asserter", ctx)
@@ -228,12 +261,15 @@ func setupL1WithRollupAddresses(
 	startingBal := big.NewInt(params.Ether)
 	startingBal.Mul(startingBal, big.NewInt(100))
 
+	// These transfers create their recipients, so the limit must cover the
+	// selected fork's account-creation cost.
+	transferGas := max(uint64(30000), l1info.NewAccountTransferGas)
 	SendWaitTestTransactions(t, ctx, l1client, []*types.Transaction{
-		l1info.PrepareTx("Faucet", "RollupOwner", 30000, startingBal, nil),
-		l1info.PrepareTx("Faucet", "Sequencer", 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTx("Faucet", "User", 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTxTo("Faucet", &asserterOpts.From, 30000, big.NewInt(9223372036854775807), nil),
-		l1info.PrepareTx("Faucet", "EvilAsserter", 30000, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "RollupOwner", transferGas, startingBal, nil),
+		l1info.PrepareTx("Faucet", "Sequencer", transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "User", transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTxTo("Faucet", &asserterOpts.From, transferGas, big.NewInt(9223372036854775807), nil),
+		l1info.PrepareTx("Faucet", "EvilAsserter", transferGas, big.NewInt(9223372036854775807), nil),
 	})
 
 	l1TransactionOpts := l1info.GetDefaultTransactOpts("RollupOwner", ctx)
@@ -265,7 +301,7 @@ func setupL1WithRollupAddresses(
 	l1info.SetContract("Rollup", addresses.Rollup)
 	l1info.SetContract("UpgradeExecutor", addresses.UpgradeExecutor)
 
-	return l1info, l1backend, l1client, l1stack, addresses, stakeTokenAddr, asserterOpts, signerCfg
+	return l1info, l1client, addresses, stakeTokenAddr, asserterOpts, signerCfg
 }
 
 func createL2NodeWithRollupAddresses(
@@ -280,7 +316,8 @@ func createL2NodeWithRollupAddresses(
 	addresses *chaininfo.RollupAddresses,
 	useExternalSigner bool,
 	asserterOpts *bind.TransactOpts,
-	signerCfg *dataposter.ExternalSignerCfg,
+	signerCfg *dataposterconfig.ExternalSignerConfig,
+	execConfigOpts ...func(*gethexec.Config),
 ) (
 	l2info info, currentNode *arbnode.Node, execNode *gethexec.ExecutionNode, l2client *ethclient.Client, l2stack *node.Node,
 	assertionChain *sol.AssertionChain, l2blockchain *core.BlockChain,
@@ -291,6 +328,9 @@ func createL2NodeWithRollupAddresses(
 	fatalErrChan := make(chan error, 10)
 
 	execConfig := ExecConfigDefaultNonSequencerTest(t, rawdb.HashScheme)
+	for _, opt := range execConfigOpts {
+		opt(execConfig)
+	}
 
 	Require(t, execConfig.Validate())
 	stackConfig := testhelpers.CreateStackConfigForTest("")
@@ -300,7 +340,7 @@ func createL2NodeWithRollupAddresses(
 
 	var l2executionDB ethdb.Database
 	var l2consensusDB ethdb.Database
-	l2info, l2stack, l2executionDB, l2consensusDB, l2blockchain = createNonL1BlockChainWithStackConfig(t, l2infoIn, "", chainConfig, nil, initMessage, stackConfig, execConfig, false)
+	l2info, l2stack, l2executionDB, l2consensusDB, l2blockchain = createNonL1BlockChainWithStackConfig(t, l2infoIn, "", chainConfig, nil, initMessage, stackConfig, execConfig, false, false)
 	var sequencerTxOptsPtr *bind.TransactOpts
 	var dataSigner signature.DataSignerFunc
 	if isSequencer {
@@ -324,7 +364,7 @@ func createL2NodeWithRollupAddresses(
 	l1Reader, err := headerreader.New(ctx, l1client, func() *headerreader.Config { return &nodeConfig.ParentChainReader }, arbSys)
 	Require(t, err)
 	parentChain := parent.NewParentChain(ctx, parentChainId, l1Reader)
-	execNode, err = gethexec.CreateExecutionNode(ctx, l2stack, l2executionDB, l2blockchain, containers.Some(l1client), NewCommonConfigFetcher(execConfig), 0, parentChain)
+	execNode, err = gethexec.CreateExecutionNode(ctx, l2stack, l2executionDB, l2blockchain, NewCommonConfigFetcher(execConfig), gethexec.WithL1Client(containers.Some(l1client)), gethexec.WithParentChain(parentChain), gethexec.WithFatalErrChan(fatalErrChan))
 	Require(t, err)
 
 	locator, err := server_common.NewMachineLocator("")
@@ -422,7 +462,7 @@ func deployContractsOnly(
 		challenge_testing.WithNumBigStepLevels(uint8(3)),       // TODO: Hardcoded.
 		challenge_testing.WithConfirmPeriodBlocks(uint64(120)), // TODO: Hardcoded.
 	)
-	config, err := json.Marshal(chaininfo.ArbitrumDevTestChainConfig())
+	config, err := json.Marshal(devTestChainConfig())
 	Require(t, err)
 	cfg.ChainConfig = string(config)
 

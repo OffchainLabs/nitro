@@ -4,6 +4,7 @@ package util
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,6 +29,25 @@ func TestSimple(t *testing.T) {
 	logLevel = allErrHandler.LogLevel(err, log.Error)
 	if !CompareLogLevels(log.Error, logLevel) {
 		t.Fatalf("incorrect loglevel output. Want: Error")
+	}
+}
+
+func TestSentinelMatching(t *testing.T) {
+	sentinel := errors.New("accumulator not found")
+	handler := NewEphemeralErrorHandlerWithSentinel(time.Second, sentinel, 0)
+
+	wrapped := fmt.Errorf("failed to fetch batch: %w: no metadata for batch 5", sentinel)
+	if !CompareLogLevels(log.Warn, handler.LogLevel(wrapped, log.Error)) {
+		t.Fatal("wrapped sentinel should engage the handler. Want: Warn")
+	}
+
+	// Same text, different value: substring matching would throttle this, errors.Is must not.
+	impostor := errors.New("accumulator not found")
+	if !CompareLogLevels(log.Error, handler.LogLevel(impostor, log.Error)) {
+		t.Fatal("error with identical text should not engage the handler. Want: Error")
+	}
+	if !handler.FirstOccurrence.Equal(time.Time{}) {
+		t.Fatal("non-matching error should reset FirstOccurrence")
 	}
 }
 

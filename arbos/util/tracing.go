@@ -38,7 +38,7 @@ func NewTracingInfo(evm *vm.EVM, from, to common.Address, scenario TracingScenar
 	return &TracingInfo{
 		Tracer:       evm.Config.Tracer,
 		Scenario:     scenario,
-		Contract:     vm.NewContract(to, from, uint256.NewInt(0), 0, evm.JumpDests()),
+		Contract:     vm.NewContract(to, from, uint256.NewInt(0), vm.NewGasBudget(0, 0), evm.JumpDests()),
 		Depth:        evm.Depth(),
 		storageCache: newStorageCache(),
 	}
@@ -84,7 +84,7 @@ func (info *TracingInfo) MockCall(input []byte, gas uint64, from, to common.Addr
 	tracer := info.Tracer
 	depth := info.Depth
 
-	contract := vm.NewContract(to, from, uint256.MustFromBig(amount), gas, info.Contract.Jumpdest())
+	contract := vm.NewContract(to, from, uint256.MustFromBig(amount), vm.NewGasBudget(gas, 0), info.Contract.Jumpdest())
 
 	scope := &vm.ScopeContext{
 		Memory: TracingMemoryFromBytes(input),
@@ -268,6 +268,10 @@ func (info *TracingInfo) CaptureEVMTraceForHostio(name string, args, outs []byte
 			return
 		}
 		numTopics := int(binary.BigEndian.Uint32(args[:4]))
+		if numTopics > 4 {
+			log.Warn("tracing: too many topics for emit_log", "numTopics", numTopics)
+			return
+		}
 		dataOffset := 4 + 32*numTopics
 		if !checkArgs(dataOffset) {
 			return

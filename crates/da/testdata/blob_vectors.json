@@ -1,0 +1,81 @@
+[
+  {
+    "name": "empty",
+    "input_hex": "",
+    "blob_keccaks": [
+      "cad4ae5d7dd503fbdc1bd0289253748799e658ccc9fce1bcebf8eb65734a2632"
+    ]
+  },
+  {
+    "name": "byte_00",
+    "input_hex": "00",
+    "blob_keccaks": [
+      "6387d10d3fe6d4fcb51c9f9caf0c34f88526afc3d0c6a2b80adfceeea2b4a701"
+    ]
+  },
+  {
+    "name": "byte_7f",
+    "input_hex": "7f",
+    "blob_keccaks": [
+      "4eb07a31b559be328b10a481f8156e603db48ff02bb6c25026d56e3984f04df7"
+    ]
+  },
+  {
+    "name": "byte_80",
+    "input_hex": "80",
+    "blob_keccaks": [
+      "142f5879326f29762ae5e0bc6ca095b93854dd65f873eaebc618a0dd6e40ef2b"
+    ]
+  },
+  {
+    "name": "len_55",
+    "generated": {
+      "seed": 55,
+      "len": 55
+    },
+    "blob_keccaks": [
+      "a89b94ce651f7cec3856917a523253aaae9a302d17d9c8f55b9e26bac830d912"
+    ]
+  },
+  {
+    "name": "len_56",
+    "generated": {
+      "seed": 56,
+      "len": 56
+    },
+    "blob_keccaks": [
+      "890a80b8eed3188514250204538a1b61cfa6ecece5be88a29a4788c01e64221d"
+    ]
+  },
+  {
+    "name": "spare_bits_tail",
+    "generated": {
+      "seed": 128000,
+      "len": 128000
+    },
+    "blob_keccaks": [
+      "c9d75f2545c7d7a02d836001b556ab2b6839ce3377f8108289b842f0dc94f173"
+    ]
+  },
+  {
+    "name": "one_blob_exactly",
+    "generated": {
+      "seed": 130044,
+      "len": 130044
+    },
+    "blob_keccaks": [
+      "49b64fd94e12a29eb393a6b35f9d0c6b680970eff5a1996a351063d3aa424895"
+    ]
+  },
+  {
+    "name": "spills_to_two_blobs",
+    "generated": {
+      "seed": 130045,
+      "len": 130045
+    },
+    "blob_keccaks": [
+      "2c9fd671e79b2a2b8c73d541c9858c40c33627a37853dc28caf642c6e601270b",
+      "8d2d76ce34bd53451d1757dd93c02b15dd255dd8627f78c76ace509212b1778d"
+    ]
+  }
+]

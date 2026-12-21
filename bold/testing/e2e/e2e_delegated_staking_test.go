@@ -23,9 +23,9 @@ import (
 	"github.com/offchainlabs/nitro/bold/testing/e2e/backend"
 	"github.com/offchainlabs/nitro/bold/testing/mocks/state-provider"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/mocksgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 )
 
 func TestEndToEnd_DelegatedStaking(t *testing.T) {

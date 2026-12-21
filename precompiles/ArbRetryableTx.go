@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math/big"
 
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
@@ -39,6 +38,10 @@ type ArbRetryableTx struct {
 
 var ErrSelfModifyingRetryable = errors.New("retryable cannot modify itself")
 
+// redeemGasPerWord is the gas burned per 32-byte word of retryable data when
+// scheduling a redeem. It is consensus-relevant and must not change.
+const redeemGasPerWord uint64 = 50
+
 func (con ArbRetryableTx) oldNotFoundError(c ctx) error {
 	if c.State.ArbOSVersion() >= params.ArbosVersion_3 {
 		return con.NoTicketWithIDError()
@@ -57,7 +60,7 @@ func (con ArbRetryableTx) Redeem(c ctx, evm mech, ticketId bytes32) (bytes32, er
 		return hash{}, err
 	}
 	writeBytes := arbmath.WordsForBytes(byteCount)
-	if err := c.Burn(multigas.ResourceKindStorageAccessWrite, params.SloadGas*writeBytes); err != nil {
+	if err := c.Burn(redeemGasPerWord * writeBytes); err != nil {
 		return hash{}, err
 	}
 
@@ -107,7 +110,7 @@ func (con ArbRetryableTx) Redeem(c ctx, evm mech, ticketId bytes32) (bytes32, er
 	// futureGasCosts contains gas that wasn't charged yet but will be before the end of the transaction.
 	futureGasCosts := eventCost + gasCostToReturnResult + backlogUpdateCost
 	if c.GasLeft() < futureGasCosts {
-		return hash{}, c.Burn(multigas.ResourceKindComputation, futureGasCosts) // this will error
+		return hash{}, c.Burn(futureGasCosts) // this will error
 	}
 
 	// gasToDonate is the remaining gas that will be donated to the retryable execution.
@@ -129,20 +132,18 @@ func (con ArbRetryableTx) Redeem(c ctx, evm mech, ticketId bytes32) (bytes32, er
 
 	// To prepare for the enqueued retry event, we burn gas here, adding it back to the pool right before retrying.
 	// The gas payer for this tx will get a credit for the wei they paid for this gas when retrying.
-	// We burn as much single-dimensional gas as we can, leaving only enough to pay for copying out the return data.
-	const donationResource = multigas.ResourceKindSingleDim
-	if err := c.Burn(donationResource, gasToDonate); err != nil {
+	// We burn as much gas as we can, leaving only enough to pay for copying out the return data.
+	if err := c.Burn(gasToDonate); err != nil {
 		return hash{}, err
 	}
 
-	// Starting from ArbosVersion_MultiGasConstraintsVersion, charge a fixed amount of gas for the ShrinkBacklog
-	// call because multi-gas constraints may have multiple backlogs and it would be too expensive to the user.
-	// Since these backlogs are manipulated by the system in every transaction, they are already fresh in cache and
+	// Starting from ArbOS 60, charge a fixed amount of gas for the ShrinkBacklog call.
+	// Since the backlogs are manipulated by the system in every transaction, they are already fresh in cache and
 	// we don't need to penalize the user.
-	chargeFixedAmount := c.State.L2PricingState().ArbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion
+	chargeFixedAmount := c.State.L2PricingState().ArbosVersion >= params.ArbosVersion_60
 	if chargeFixedAmount {
 		// Manually charge the fixed amount.
-		if err := c.Burn(multigas.ResourceKindComputation, l2pricing.MultiConstraintStaticBacklogUpdateCost); err != nil {
+		if err := c.Burn(l2pricing.MultiConstraintStaticBacklogUpdateCost); err != nil {
 			return hash{}, err
 		}
 
@@ -151,11 +152,10 @@ func (con ArbRetryableTx) Redeem(c ctx, evm mech, ticketId bytes32) (bytes32, er
 		defer c.SetUnmeteredGasAccounting(false)
 	}
 
-	// Shrink the backlog because the transaction didn't use these resources.
-	// Even though the single-dimensional gas backlog doesn't affect multi-gas prices, we still do this in case multi-gas is disabled.
-	// Later, the retryable attempt will use this gas and increase the resource-backlogs it actually uses.
+	// Shrink the backlog because the transaction didn't use this gas.
+	// Later, the retryable attempt will use this gas and increase the backlog.
 	// This ensures we don't increase the L2 base fee unnecessarily.
-	return retryTxHash, c.State.L2PricingState().ShrinkBacklog(gasToDonate, multigas.NewMultiGas(donationResource, gasToDonate))
+	return retryTxHash, c.State.L2PricingState().ShrinkBacklog(gasToDonate)
 }
 
 // GetLifetime gets the default lifetime period a retryable has at creation
@@ -192,7 +192,7 @@ func (con ArbRetryableTx) Keepalive(c ctx, evm mech, ticketId bytes32) (huge, er
 		return nil, con.oldNotFoundError(c)
 	}
 	updateCost := arbmath.WordsForBytes(nbytes) * params.SstoreSetGas / 100
-	if err := c.Burn(multigas.ResourceKindStorageAccessWrite, updateCost); err != nil {
+	if err := c.Burn(updateCost); err != nil {
 		return big.NewInt(0), err
 	}
 

@@ -54,30 +54,37 @@ var stackOverflowWat = `(module
 
 var (
 	stackOverflowWatPath string
+	stackOverflowWatErr  error
 	stackOverflowWatOnce sync.Once
 )
 
-// stackOverflowWatFile returns the path to a temp .wat file containing the
-// stack-overflow program. The file is created once and reused across tests.
-// deployWasm expects a file path, and .wat files are globally gitignored
-// so we can't check one in.
+// stackOverflowWatFile returns the path to a temp .wat file holding the
+// stack-overflow program. deployWasm wants a path and .wat is globally
+// gitignored, so one cannot be checked in.
 func stackOverflowWatFile(t *testing.T) string {
 	t.Helper()
 	stackOverflowWatOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "stylus-test-wat-*")
-		Require(t, err)
-		stackOverflowWatPath = filepath.Join(dir, "stack-overflow.wat")
-		err = os.WriteFile(stackOverflowWatPath, []byte(stackOverflowWat), 0644) //nolint:gosec
-		Require(t, err)
+		var dir string
+		dir, stackOverflowWatErr = os.MkdirTemp("", "stylus-test-wat-*")
+		if stackOverflowWatErr != nil {
+			return
+		}
+		path := filepath.Join(dir, "stack-overflow.wat")
+		stackOverflowWatErr = os.WriteFile(path, []byte(stackOverflowWat), 0644) //nolint:gosec
+		if stackOverflowWatErr != nil {
+			return
+		}
+		stackOverflowWatPath = path
 	})
+	// sync.Once completes on the Goexit a t.Fatal inside it would trigger.
+	Require(t, stackOverflowWatErr)
 	return stackOverflowWatPath
 }
 
-// saveAndRestoreNativeStackGlobals saves the current process-wide Wasmer stack
-// size and allowFallback flag, restoring both when the test finishes. Tests that
-// modify these via StylusTargetConfig must call this to avoid polluting other
-// tests running in the same process.
-func saveAndRestoreNativeStackGlobals(t *testing.T) {
+// isolateStylusProcessState registers a cleanup that restores the stack size and
+// allowFallback flag and drops the compiled-module cache a cranelift retry
+// replaces. Call before the node is built, or it saves the test's own values.
+func isolateStylusProcessState(t *testing.T) {
 	t.Helper()
 	savedSize := programs.GetNativeStackSize()
 	savedFallback := programs.GetAllowFallback()
@@ -85,6 +92,9 @@ func saveAndRestoreNativeStackGlobals(t *testing.T) {
 		programs.SetInitialNativeStackSize(savedSize)
 		programs.DrainStackPool()
 		programs.SetAllowFallback(savedFallback)
+		// Clearing the long-term cache moves its entries into the LRU.
+		programs.ClearWasmLongTermCache()
+		programs.ClearWasmLruCache()
 	})
 }
 
@@ -96,20 +106,27 @@ func saveAndRestoreNativeStackGlobals(t *testing.T) {
 // It deploys a WAT program that recurses 1,000 times and configures a small
 // initial native stack size (64KB) so the first call overflows.
 func TestProgramNativeStackOverflowRecovery(t *testing.T) {
-	saveAndRestoreNativeStackGlobals(t)
-	builder, auth, cleanup := setupProgramTest(t, true, func(b *NodeBuilder) {
+	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
+		testProgramNativeStackOverflowRecovery(t, recorderOpt)
+	})
+}
+
+func testProgramNativeStackOverflowRecovery(t *testing.T, builderOpts ...func(*NodeBuilder)) {
+	isolateStylusProcessState(t)
+	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.DontParalellise()                                   // mutates process-wide native stack size
 		b.execConfig.StylusTarget.NativeStackSize = 64 * 1024 // 64 KB
 		b.execConfig.StylusTarget.AllowFallback = true
 		b.WithExtraArchs([]string{string(rawdb.LocalTarget())})
 	})
+	builder, auth, cleanup := setupProgramTest(t, true, builderOpts...)
 	ctx := builder.ctx
 	l2client := builder.L2.Client
 	defer cleanup()
 
 	programAddress := deployWasm(t, ctx, auth, l2client, stackOverflowWatFile(t))
 
-	// eth_call (off-chain): handleNativeStackOverflow skips all retries
+	// eth_call (off-chain): handleSystemError skips all retries
 	// for off-chain execution, so the call should fail.
 	msg := ethereum.CallMsg{
 		To:    &programAddress,
@@ -144,13 +161,20 @@ func TestProgramNativeStackOverflowRecovery(t *testing.T) {
 // fallback is disabled. No cranelift retry or stack doubling is attempted
 // and the call panics with a native stack overflow error.
 func TestProgramNativeStackOverflowNoFallback(t *testing.T) {
-	saveAndRestoreNativeStackGlobals(t)
-	builder, auth, cleanup := setupProgramTest(t, true, func(b *NodeBuilder) {
+	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
+		testProgramNativeStackOverflowNoFallback(t, recorderOpt)
+	})
+}
+
+func testProgramNativeStackOverflowNoFallback(t *testing.T, builderOpts ...func(*NodeBuilder)) {
+	isolateStylusProcessState(t)
+	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.DontParalellise() // mutates process-wide native stack size
 		b.execConfig.StylusTarget.NativeStackSize = 64 * 1024
 		b.execConfig.StylusTarget.AllowFallback = false
 		b.WithExtraArchs([]string{string(rawdb.LocalTarget())})
 	})
+	builder, auth, cleanup := setupProgramTest(t, true, builderOpts...)
 	ctx := builder.ctx
 	l2client := builder.L2.Client
 	defer cleanup()
@@ -194,13 +218,20 @@ func TestProgramNativeStackOverflowNoFallback(t *testing.T) {
 //  3. Cranelift ASM is persisted to the wasm store
 //  4. A second on-chain tx reuses the persisted cranelift ASM (no recompilation)
 func TestProgramCraneliftPersistenceIntegration(t *testing.T) {
-	saveAndRestoreNativeStackGlobals(t)
-	builder, auth, cleanup := setupProgramTest(t, true, func(b *NodeBuilder) {
+	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
+		testProgramCraneliftPersistenceIntegration(t, recorderOpt)
+	})
+}
+
+func testProgramCraneliftPersistenceIntegration(t *testing.T, builderOpts ...func(*NodeBuilder)) {
+	isolateStylusProcessState(t)
+	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.DontParalellise() // mutates process-wide native stack size
 		b.execConfig.StylusTarget.NativeStackSize = 64 * 1024
 		b.execConfig.StylusTarget.AllowFallback = true
 		b.WithExtraArchs([]string{string(rawdb.LocalTarget())})
 	})
+	builder, auth, cleanup := setupProgramTest(t, true, builderOpts...)
 	ctx := builder.ctx
 	l2client := builder.L2.Client
 	defer cleanup()
@@ -208,7 +239,7 @@ func TestProgramCraneliftPersistenceIntegration(t *testing.T) {
 	programAddress := deployWasm(t, ctx, auth, l2client, stackOverflowWatFile(t))
 
 	// Verify wasm store has NO cranelift ASM before the overflow-triggering call.
-	wasmDB := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().StateCache().WasmStore()
+	wasmDB := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().WasmStore()
 	asmBefore := readCraneliftAsm(t, wasmDB)
 	if len(asmBefore) > 0 {
 		t.Fatalf("expected no cranelift ASM before overflow trigger, found %d bytes", len(asmBefore))
@@ -265,13 +296,20 @@ func TestProgramCraneliftPersistenceIntegration(t *testing.T) {
 // side fails with "arch not set", cranelift compilation fails, and the
 // overflow cannot be recovered — causing a panic.
 func TestProgramCraneliftTargetCacheRegistration(t *testing.T) {
-	saveAndRestoreNativeStackGlobals(t)
-	builder, auth, cleanup := setupProgramTest(t, true, func(b *NodeBuilder) {
+	testProgramDefaultRecorderOnly(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
+		testProgramCraneliftTargetCacheRegistration(t, recorderOpt)
+	})
+}
+
+func testProgramCraneliftTargetCacheRegistration(t *testing.T, builderOpts ...func(*NodeBuilder)) {
+	isolateStylusProcessState(t)
+	builderOpts = append(builderOpts, func(b *NodeBuilder) {
 		b.DontParalellise()                                   // mutates process-wide native stack size
 		b.execConfig.StylusTarget.NativeStackSize = 64 * 1024 // small stack to trigger overflow
 		b.execConfig.StylusTarget.AllowFallback = true
 		b.WithExtraArchs([]string{string(rawdb.LocalTarget())})
 	})
+	builder, auth, cleanup := setupProgramTest(t, true, builderOpts...)
 	ctx := builder.ctx
 	l2client := builder.L2.Client
 	defer cleanup()
@@ -279,7 +317,7 @@ func TestProgramCraneliftTargetCacheRegistration(t *testing.T) {
 	programAddress := deployWasm(t, ctx, auth, l2client, stackOverflowWatFile(t))
 
 	// Verify no cranelift ASM exists before the overflow.
-	wasmDB := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().StateCache().WasmStore()
+	wasmDB := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().WasmStore()
 	if asm := readCraneliftAsm(t, wasmDB); len(asm) > 0 {
 		t.Fatalf("expected no cranelift ASM before overflow, found %d bytes", len(asm))
 	}

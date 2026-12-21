@@ -19,6 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/arbitrum_types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -103,8 +104,13 @@ func getOptions(address common.Address, rootHash common.Hash, slotValueMap map[c
 	}
 }
 
+// The sequencer checks timestamp bounds against its own clock when it builds the block
+// (Sequencer.PreTxFilter), not against the head the test sampled, so a bound meant to stay in the
+// future has to outlive the send loops, which run for minutes under CI load.
+const conditionalTxFarFutureSeconds = 24 * 60 * 60
+
 func getFulfillableBlockTimeLimits(t *testing.T, blockNumber uint64, timestamp uint64) []*arbitrum_types.ConditionalOptions {
-	future := math.HexOrDecimal64(timestamp + 70)
+	future := math.HexOrDecimal64(timestamp + conditionalTxFarFutureSeconds)
 	past := math.HexOrDecimal64(timestamp - 1)
 	futureBlockNumber := math.HexOrDecimal64(blockNumber + 1000)
 	currentBlockNumber := math.HexOrDecimal64(blockNumber)
@@ -112,7 +118,7 @@ func getFulfillableBlockTimeLimits(t *testing.T, blockNumber uint64, timestamp u
 }
 
 func getUnfulfillableBlockTimeLimits(t *testing.T, blockNumber uint64, timestamp uint64) []*arbitrum_types.ConditionalOptions {
-	future := math.HexOrDecimal64(timestamp + 30)
+	future := math.HexOrDecimal64(timestamp + conditionalTxFarFutureSeconds)
 	past := math.HexOrDecimal64(timestamp - 1)
 	futureBlockNumber := math.HexOrDecimal64(blockNumber + 1000)
 	previousBlockNumber := math.HexOrDecimal64(blockNumber - 1)
@@ -388,7 +394,7 @@ func TestSendRawTransactionConditionalMultiRoutine(t *testing.T) {
 
 	succeeded := 0
 	for _, receipt := range receipts {
-		if receipt.Status == types.ReceiptStatusSuccessful && len(receipt.Logs) == 1 {
+		if receipt.Status == types.ReceiptStatusSuccessful && len(receipt.Logs) == 1 && receipt.Logs[0].Address == contractAddress {
 			parsed, err := simple.ParseLogAndIncrementCalled(*receipt.Logs[0])
 			Require(t, err)
 			if parsed.Expected.Int64() != parsed.Have.Int64() {
@@ -403,14 +409,32 @@ func TestSendRawTransactionConditionalMultiRoutine(t *testing.T) {
 	}
 }
 
+// waitForRequiredStateAge returns once the pre-checker will accept conditions against the L2 head
+// without walking back to an older block, using the same whole-second arithmetic as PreCheckTx.
+func waitForRequiredStateAge(t *testing.T, ctx context.Context, builder *NodeBuilder) {
+	t.Helper()
+	age := builder.execConfig.TxPreChecker.RequiredStateAge
+	bc := builder.L2.ExecNode.Backend.ArbInterface().BlockChain()
+	pollUntil(t, ctx, time.Duration(age)*time.Second+time.Second, 10*time.Millisecond, "required state age", func() bool {
+		// #nosec G115
+		return time.Now().Unix()-int64(bc.CurrentBlock().Time) >= age
+	})
+}
+
 func TestSendRawTransactionConditionalPreCheck(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
-	builder.execConfig.Sequencer.MaxBlockSpeed = 0
+	builder.execConfig.Sequencer.MaxBlockSpeed = 5 * time.Millisecond
 	builder.execConfig.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessLikelyCompatible
-	builder.execConfig.TxPreChecker.RequiredStateAge = 1
+	// Age is measured in whole seconds, so a block created just before a second boundary already
+	// reads as a second old: 3 buys a budget from creation of (2s, 3s], at least two seconds wide.
+	// Ample for idx 0 and idx 2, one RPC each; idx 3 fills it with a whole tx round trip, and once
+	// the Increment block ages out the cap-2 walkback stops there and accepts what idx 3 asserts is
+	// rejected. That also assumes the head stays one block past Increment -- a background L2 block
+	// lands the walk on Increment regardless of age.
+	builder.execConfig.TxPreChecker.RequiredStateAge = 3
 	builder.execConfig.TxPreChecker.RequiredStateMaxBlocks = 2
 	cleanup := builder.Build(t)
 	defer cleanup()
@@ -420,12 +444,7 @@ func TestSendRawTransactionConditionalPreCheck(t *testing.T) {
 	builder.L2Info.GenerateAccount("User2")
 
 	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
-	start := time.Now().Unix()
 	contractAddress, simple := builder.L2.DeploySimple(t, auth)
-	if time.Since(time.Unix(start, 0)) > 200*time.Millisecond {
-		start++
-		time.Sleep(time.Until(time.Unix(start, 0)))
-	}
 	tx, err := simple.Increment(&auth)
 	Require(t, err, "failed to call Increment()")
 	_, err = builder.L2.EnsureTxSucceeded(tx)
@@ -437,14 +456,10 @@ func TestSendRawTransactionConditionalPreCheck(t *testing.T) {
 		},
 	}
 	testConditionalTxThatShouldFail(t, ctx, 0, builder.L2Info, rpcClient, options, -32003)
-	time.Sleep(time.Until(time.Unix(start+1, 0)))
+	waitForRequiredStateAge(t, ctx, builder)
 	testConditionalTxThatShouldSucceed(t, ctx, 1, builder.L2Info, rpcClient, options)
+	waitForRequiredStateAge(t, ctx, builder)
 
-	start = time.Now().Unix()
-	if time.Since(time.Unix(start, 0)) > 200*time.Millisecond {
-		start++
-		time.Sleep(time.Until(time.Unix(start, 0)))
-	}
 	tx, err = simple.Increment(&auth)
 	Require(t, err, "failed to call Increment()")
 	_, err = builder.L2.EnsureTxSucceeded(tx)
@@ -466,4 +481,61 @@ func TestSendRawTransactionConditionalPreCheck(t *testing.T) {
 	_, err = builder.L2.EnsureTxSucceeded(tx)
 	Require(t, err)
 	testConditionalTxThatShouldSucceed(t, ctx, 4, builder.L2Info, rpcClient, options)
+}
+
+func TestSendRawTransactionConditionalUnfundedSender(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
+	builder.execConfig.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessLikelyCompatible
+	cleanup := builder.Build(t)
+	defer cleanup()
+
+	rpcClient := builder.L2.ConsensusNode.Stack.Attach()
+	builder.L2Info.GenerateAccount("User2")
+	builder.L2Info.GenerateAccount("Unfunded")
+
+	auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
+	contractAddress, simple := builder.L2.DeploySimple(t, auth)
+	tx, err := simple.Increment(&auth)
+	Require(t, err, "failed to call Increment()")
+	_, err = builder.L2.EnsureTxSucceeded(tx)
+	Require(t, err)
+
+	currentRootHash := getStorageRootHash(t, builder.L2.ExecNode, contractAddress)
+	staleRootHash := common.Hash{1}
+	headTime := builder.L2.ExecNode.Backend.ArbInterface().BlockChain().CurrentBlock().Time
+	farFuture := math.HexOrDecimal64(headTime + conditionalTxFarFutureSeconds)
+	conditions := []struct {
+		name    string
+		options *arbitrum_types.ConditionalOptions
+	}{
+		{"holds", &arbitrum_types.ConditionalOptions{
+			KnownAccounts: map[common.Address]arbitrum_types.RootHashOrSlots{contractAddress: {RootHash: &currentRootHash}},
+		}},
+		{"stale root hash", &arbitrum_types.ConditionalOptions{
+			KnownAccounts: map[common.Address]arbitrum_types.RootHashOrSlots{contractAddress: {RootHash: &staleRootHash}},
+		}},
+		{"future timestamp", &arbitrum_types.ConditionalOptions{TimestampMin: &farFuture}},
+	}
+	waitForRequiredStateAge(t, ctx, builder)
+	testConditionalTxThatShouldSucceed(t, ctx, 0, builder.L2Info, rpcClient, conditions[0].options)
+	for i, condition := range conditions[1:] {
+		testConditionalTxThatShouldFail(t, ctx, i+1, builder.L2Info, rpcClient, condition.options, -32003)
+	}
+
+	tx = builder.L2Info.PrepareTx("Unfunded", "User2", builder.L2Info.TransferGas, common.Big0, nil)
+	var firstErr string
+	for i, condition := range conditions {
+		err := arbitrum.SendConditionalTransactionRPC(ctx, rpcClient, tx, condition.options)
+		if err == nil || !strings.Contains(err.Error(), core.ErrInsufficientFunds.Error()) {
+			Fatal(t, "condition:", condition.name, "want:", core.ErrInsufficientFunds, "have:", err)
+		}
+		if i == 0 {
+			firstErr = err.Error()
+		} else if err.Error() != firstErr {
+			Fatal(t, "condition:", condition.name, "have:", err, "want:", firstErr)
+		}
+	}
 }

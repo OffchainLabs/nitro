@@ -6,25 +6,20 @@ package arbtest
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"math/big"
 	"math/rand"
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum"
-	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/ethclient/gethclient"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbcompress"
-	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbstate"
@@ -41,54 +36,6 @@ type blockTestState struct {
 }
 
 const seqInboxTestIters = 40
-
-func encodeAddBatch(seqABI *abi.ABI, seqNum *big.Int, message []byte, afterDelayedMsgRead *big.Int, gasRefunder common.Address) ([]byte, error) {
-	method, ok := seqABI.Methods["addSequencerL2BatchFromOrigin0"]
-	if !ok {
-		return nil, errors.New("failed to find add addSequencerL2BatchFromOrigin0 method")
-	}
-	inputData, err := method.Inputs.Pack(
-		seqNum,
-		message,
-		afterDelayedMsgRead,
-		gasRefunder,
-		new(big.Int).SetUint64(uint64(1)),
-		new(big.Int).SetUint64(uint64(1)),
-	)
-	if err != nil {
-		return nil, err
-	}
-	fullData := append([]byte{}, method.ID...)
-	fullData = append(fullData, inputData...)
-	return fullData, nil
-}
-func diffAccessList(accessed, al types.AccessList) string {
-	m := make(map[common.Address]map[common.Hash]bool)
-	for i := 0; i < len(al); i++ {
-		if _, ok := m[al[i].Address]; !ok {
-			m[al[i].Address] = make(map[common.Hash]bool)
-		}
-		for _, slot := range al[i].StorageKeys {
-			m[al[i].Address][slot] = true
-		}
-	}
-
-	diff := ""
-	for i := 0; i < len(accessed); i++ {
-		addr := accessed[i].Address
-		if _, ok := m[addr]; !ok {
-			diff += fmt.Sprintf("contract address: %q wasn't accessed\n", addr)
-			continue
-		}
-		for j := 0; j < len(accessed[i].StorageKeys); j++ {
-			slot := accessed[i].StorageKeys[j]
-			if _, ok := m[addr][slot]; !ok {
-				diff += fmt.Sprintf("storage slot: %v for contract: %v wasn't accessed\n", slot, addr)
-			}
-		}
-	}
-	return diff
-}
 
 func deployGasRefunder(ctx context.Context, t *testing.T, builder *NodeBuilder) common.Address {
 	t.Helper()
@@ -147,11 +94,6 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 
 	l2Backend := builder.L2.ExecNode.Backend
 
-	l1BlockChain := builder.L1.L1Backend.BlockChain()
-
-	rpcC := builder.L1.Stack.Attach()
-	gethClient := gethclient.New(rpcC)
-
 	seqInbox, err := bridgegen.NewSequencerInbox(builder.L1Info.GetAddress("SequencerInbox"), builder.L1.Client)
 	Require(t, err)
 	seqOpts := builder.L1Info.GetDefaultTransactOpts("Sequencer", ctx)
@@ -192,14 +134,9 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 	var faucetTxs []*types.Transaction
 	for _, acct := range accounts {
 		builder.L1Info.GenerateAccount(acct)
-		faucetTxs = append(faucetTxs, builder.L1Info.PrepareTx("Faucet", acct, 30000, big.NewInt(1e16), nil))
+		faucetTxs = append(faucetTxs, builder.L1Info.PrepareTx("Faucet", acct, max(uint64(30000), builder.L1Info.NewAccountTransferGas), big.NewInt(1e16), nil))
 	}
 	builder.L1.SendWaitTestTransactions(t, faucetTxs)
-
-	seqABI, err := bridgegen.SequencerInboxMetaData.GetAbi()
-	if err != nil {
-		t.Fatalf("Error getting sequencer inbox abi: %v", err)
-	}
 
 	for i := 1; i < seqInboxTestIters; i++ {
 		if i%10 == 0 {
@@ -226,8 +163,10 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 				Fatal(t, "Less than 65 blocks of difference between current block", currentHeader.Number, "and target", reorgTargetNumber)
 			}
 			t.Logf("Reorganizing to L1 block %v", reorgTargetNumber)
-			reorgTarget := l1BlockChain.GetBlockByNumber(reorgTargetNumber)
-			err = l1BlockChain.ReorgToOldBlock(reorgTarget)
+			// #nosec G115
+			reorgTarget, err := builder.L1.Client.BlockByNumber(ctx, new(big.Int).SetUint64(reorgTargetNumber))
+			Require(t, err)
+			err = builder.L1.ReorgToOldBlock(reorgTarget)
 			Require(t, err)
 			blockStates = blockStates[:(reorgTo + 1)]
 
@@ -240,7 +179,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 			Require(t, err)
 			_, _ = WaitForTx(ctx, builder.L1.Client, tx.Hash(), time.Second)
 
-			// Advance L1 to currentHeader+1 block so that MEL can detect reorg
+			// Advance L1 to currentHeader+1 block so that the node can detect the reorg
 			builder.L1.RecalibrateNonce(t, builder.L1Info)
 			// #nosec G115
 			builder.L1.AdvanceBlocks(t, int(currentHeader.Number.Uint64()-reorgTargetNumber+1), builder.L1Info)
@@ -328,30 +267,6 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 				t.Fatalf("BalanceAt(%v) unexpected error: %v", seqOpts.From, err)
 			}
 
-			data, err := encodeAddBatch(seqABI, big.NewInt(int64(len(blockStates))), batchData, big.NewInt(1), gasRefunderAddr)
-			if err != nil {
-				t.Fatalf("Error encoding batch data: %v", err)
-			}
-			si := builder.L1Info.GetAddress("SequencerInbox")
-			wantAL, _, _, err := gethClient.CreateAccessList(ctx, ethereum.CallMsg{
-				From: seqOpts.From,
-				To:   &si,
-				Data: data,
-			})
-			if err != nil {
-				t.Fatalf("Error creating access list: %v", err)
-			}
-			accessed := arbnode.AccessList(&arbnode.AccessListOpts{
-				SequencerInboxAddr:       builder.L1Info.GetAddress("SequencerInbox"),
-				BridgeAddr:               builder.L1Info.GetAddress("Bridge"),
-				DataPosterAddr:           seqOpts.From,
-				GasRefunderAddr:          gasRefunderAddr,
-				SequencerInboxAccs:       uint64(len(blockStates)),
-				AfterDelayedMessagesRead: 1,
-			})
-			if diff := diffAccessList(accessed, *wantAL); diff != "" {
-				t.Errorf("Access list mismatch:\n%s\n", diff)
-			}
 			if i%5 == 0 {
 				tx, err = seqInbox.AddSequencerL2Batch(&seqOpts, big.NewInt(int64(len(blockStates))), batchData, big.NewInt(1), gasRefunderAddr, big.NewInt(0), big.NewInt(0))
 			} else {
@@ -388,7 +303,7 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 		t.Logf("Iteration %v: state %v block %v", i, len(blockStates)-1, blockStates[len(blockStates)-1].l2BlockNumber)
 
 		// Wait for the on-chain batch count to reflect the batch we just posted.
-		// Under -race the simulated L1 RPC calls become 5-10x slower, and after
+		// Under -race the L1 RPC calls become 5-10x slower, and after
 		// reorg iterations (every 10th) the node must reprocess 65+ blocks.
 		for i := 0; ; i++ {
 			batchCount, err := seqInbox.BatchCount(&bind.CallOpts{})
@@ -407,21 +322,46 @@ func testSequencerInboxReaderImpl(t *testing.T, validator bool) {
 		}
 
 		expectedBlockNumber := blockStates[len(blockStates)-1].l2BlockNumber
-		for i := 0; ; i++ {
-			blockNumber := l2Backend.APIBackend().CurrentHeader().Number.Uint64()
-			if blockNumber >= expectedBlockNumber {
-				break
-			} else if i >= 1000 {
-				Fatal(t, "timed out waiting for l2 block update; have", blockNumber, "want", expectedBlockNumber)
-			}
-			time.Sleep(10 * time.Millisecond)
+		if i%10 != 0 {
+			// The node may not notice a previous iteration's L1 reorg until it
+			// ingests the batch we just posted: the inbox reader's accumulator
+			// check only inspects the last batch still on the L1 chain, which is
+			// shared history, so the stale post-reorg batches and messages linger
+			// until the new batch mismatches them and triggers a confirmed reorg
+			// in the TransactionStreamer. That reorg rewinds the execution chain
+			// and re-applies the new messages asynchronously (especially with
+			// consensus->execution communicating over RPC). Waiting for
+			// blockNumber >= expectedBlockNumber is therefore insufficient: the
+			// stale pre-reorg head satisfies it, and the state checks below can
+			// then observe the execution chain mid-rewind and find expected
+			// blocks missing. Instead, wait for the consensus node to have
+			// ingested exactly the batches we've posted, and then for the
+			// execution head to land exactly on the expected block (messages map
+			// 1:1 to blocks, so the head never legitimately exceeds it).
+			pollUntil(t, ctx, 60*time.Second, 20*time.Millisecond, "consensus node to ingest posted batches", func() bool {
+				batchCount, err := builder.L2.ConsensusNode.InboxTracker.GetBatchCount()
+				if err != nil {
+					t.Logf("error getting consensus batch count: %v", err)
+					return false
+				}
+				// #nosec G115
+				return batchCount == uint64(len(blockStates))
+			})
+			pollUntil(t, ctx, 60*time.Second, 10*time.Millisecond, "l2 head to reach expected block", func() bool {
+				return l2Backend.APIBackend().CurrentHeader().Number.Uint64() == expectedBlockNumber
+			})
 		}
+		// On reorg iterations (i%10 == 0) no new batch is posted, so the node
+		// intentionally still has the stale pre-reorg chain; the states checked
+		// below are all part of the shared history, which the stale chain also
+		// contains, so no wait is needed (nor possible: the node only detects
+		// the reorg once the next batch arrives).
 
 		if validator && i%15 == 0 {
 			for i := 0; ; i++ {
 				expectedPos, err := builder.L2.ExecNode.ExecEngine.BlockNumberToMessageIndex(expectedBlockNumber)
 				Require(t, err)
-				lastValidated := builder.L2.ConsensusNode.BlockValidator.Validated(t)
+				lastValidated := builder.L2.ConsensusNode.BlockValidator.GetValidated()
 				if lastValidated == expectedPos+1 {
 					break
 				} else if i >= 1000 {

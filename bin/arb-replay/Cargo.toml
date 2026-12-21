@@ -1,0 +1,68 @@
+[package]
+name = "arb-replay"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+description = "The classic replay entrypoint: re-executes one block inside the prover's wasm machine."
+
+[[bin]]
+name = "arb-replay"
+path = "src/main.rs"
+
+[features]
+mel = []
+
+[dependencies]
+alloy-consensus = { workspace = true, features = ["k256"] }
+alloy-evm = { workspace = true }
+alloy-genesis = { workspace = true }
+alloy-primitives = { workspace = true }
+arb-chain-state = { workspace = true }
+arb-chainspec = { workspace = true }
+arb-da = { workspace = true }
+arb-evm = { workspace = true }
+arb-inbox = { workspace = true }
+arb-primitives = { workspace = true }
+arb-state-root = { workspace = true }
+arb-storage = { workspace = true }
+arb-wavmio = { workspace = true }
+arbos = { workspace = true }
+arbos-types = { workspace = true }
+cfg-if = { workspace = true }
+mel-chain-storage = { workspace = true }
+reth-chainspec = { workspace = true }
+reth-primitives-traits = { workspace = true }
+reth-evm = { workspace = true }
+reth-trie-common = { workspace = true }
+revm = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+wat = { workspace = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+alloy-primitives = { workspace = true, features = ["native-keccak"] }
+arb-crypto = { workspace = true }
+brotli = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+brotli = { workspace = true, features = ["link"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+arb-replay-abi = { workspace = true }
+arb-chain-state = { workspace = true, features = ["test-utils"] }
+arb-storage = { workspace = true }
+arb-stylus = { workspace = true }
+arb-test-utils = { workspace = true }
+caller-env = { workspace = true, features = ["brotli", "wasmer_traits"] }
+eyre = { workspace = true }
+arbutil = { workspace = true }
+mel-chain-storage = { workspace = true, features = ["test-utils"] }
+prover = { workspace = true }
+validation = { workspace = true }
+wasmer = { workspace = true, features = ["sys", "cranelift"] }
+
+[lints]
+workspace = true

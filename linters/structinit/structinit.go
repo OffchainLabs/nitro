@@ -35,7 +35,7 @@ var Analyzer = &analysis.Analyzer{
 
 // Mapping from a struct identifier to the number of declared fields.
 type fieldCounts struct {
-	counts map[string]int
+	Counts map[string]int
 }
 
 // AFact required implementation for `fieldCounts` to be usable as a `Fact`.
@@ -59,7 +59,7 @@ func run(pass *analysis.Pass) (interface{}, error) {
 			if cl, ok := node.(*ast.CompositeLit); ok {
 				stName := pass.TypesInfo.Types[cl].Type.String()
 				initializedFields := len(cl.Elts)
-				if declaredFields, found := markedStructs.counts[stName]; found && declaredFields != initializedFields {
+				if declaredFields, found := markedStructs.Counts[stName]; found && declaredFields != initializedFields {
 					foundErrors = append(foundErrors, structError{
 						Pos:     cl.Pos(),
 						Message: errorMessage(stName, initializedFields, declaredFields),
@@ -96,7 +96,7 @@ func countFieldsInPackageAndItsDeps(pass *analysis.Pass) fieldCounts {
 			case *ast.TypeSpec:
 				if structDecl, ok := n.Type.(*ast.StructType); ok {
 					if markedStructs[getNodePosition(pass, node)] {
-						accumulator.counts[pass.Pkg.Path()+"."+n.Name.Name] = countStructFields(structDecl)
+						accumulator.Counts[pass.Pkg.Path()+"."+n.Name.Name] = countStructFields(structDecl)
 					}
 				}
 			}
@@ -112,12 +112,12 @@ func mergeFieldCountsAcrossVisitedPackages(pass *analysis.Pass) fieldCounts {
 	merged := make(map[string]int)
 	for _, packageFact := range pass.AllPackageFacts() {
 		if fieldCounts, ok := packageFact.Fact.(*fieldCounts); ok {
-			for k, v := range fieldCounts.counts {
+			for k, v := range fieldCounts.Counts {
 				merged[k] = v
 			}
 		}
 	}
-	return fieldCounts{counts: merged}
+	return fieldCounts{Counts: merged}
 }
 
 // Given a struct declaration AST node, count all its fields (including unnamed and single-type-multi name).

@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use eyre::Result;
+use eyre::{Result, bail};
 use prover::{
     binary::parse,
     machine::{GlobalState, MachineStatus},
@@ -114,6 +114,33 @@ fn test_memory_fill_overflow_native_trap() -> Result<()> {
     let fill = exports.get_typed_function::<(), ()>(&native_v3.store, "fill_overflow")?;
     native_v3.call_func(fill, ink)?;
 
+    Ok(())
+}
+
+#[test]
+fn test_call_priced_by_argument_count() -> Result<()> {
+    let filename = "tests/call-with-arguments.wat";
+    let (_, _, ink) = test_configs();
+
+    let ink_spent = |version| -> Result<u64> {
+        let mut compile = CompileConfig::version(version, true);
+        compile.debug.count_ops = true;
+
+        let mut native = NativeInstance::new_test(filename, compile.clone())?;
+        let exports = &native.instance.exports;
+        let call = exports.get_typed_function::<(), ()>(&native.store, "call_with_arguments")?;
+        native.call_func(call, ink)?;
+        let MachineMeter::Ready(ink_left) = native.ink_left() else {
+            bail!("ran out of ink under Stylus version {version}")
+        };
+
+        let mut machine = new_test_machine(filename, &compile)?;
+        machine.call_user_func("call_with_arguments", vec![], ink)?;
+        check_instrumentation(native, machine)?;
+        Ok(ink.0 - ink_left.0)
+    };
+
+    assert_eq!(ink_spent(4)?, ink_spent(3)? + 10 * 400);
     Ok(())
 }
 

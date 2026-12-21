@@ -20,10 +20,10 @@ members = [
 authors = ["Offchain Labs"]
 edition = "2024"
 homepage = "https://arbitrum.io"
-license = "BSL"
+license = "BUSL-1.1"
 publish = false
 repository = "https://github.com/OffchainLabs/nitro.git"
-rust-version = "1.93"
+rust-version = "1.99"
 
 [workspace.dependencies]
 stylus-sdk = { path = "../../langs/rust/stylus-sdk" }

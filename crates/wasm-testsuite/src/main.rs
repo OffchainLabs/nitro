@@ -11,6 +11,7 @@ use std::{
 };
 
 use arbutil::Color;
+use clap::Parser;
 use eyre::{ErrReport, bail};
 use prover::{
     machine,
@@ -18,10 +19,9 @@ use prover::{
     value::Value,
 };
 use serde::{Deserialize, Serialize};
-use structopt::StructOpt;
 
-#[derive(StructOpt)]
-#[structopt(name = "wasm-testsuite")]
+#[derive(Parser)]
+#[command(name = "wasm-testsuite")]
 struct Opts {
     json: PathBuf,
 }
@@ -168,7 +168,7 @@ fn pretty_print_values(prefix: &str, values: Vec<Value>) {
 }
 
 fn main() -> eyre::Result<()> {
-    let opts = Opts::from_args();
+    let opts = Opts::parse();
     println!("test {:?}", opts.json);
 
     let mut path = PathBuf::from("tests/");

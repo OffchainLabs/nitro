@@ -35,6 +35,7 @@ const (
 	MachineStatusFinished MachineStatus = 1
 	MachineStatusErrored  MachineStatus = 2
 	MachineStatusTooFar   MachineStatus = 3
+	MachineStatusYielded  MachineStatus = 4
 )
 
 type ExecutionState struct {

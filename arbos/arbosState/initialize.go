@@ -76,7 +76,9 @@ func InitializeArbosInDatabase(db ethdb.Database, cacheConfig *core.BlockChainCo
 	// commit avoids keeping the entire state in memory while importing the state.
 	// At some time it was also used to avoid reprocessing the whole import in case of a crash.
 	commit := func() (common.Hash, error) {
-		root, err := statedb.Commit(chainConfig.ArbitrumChainParams.GenesisBlockNum, true, false)
+		genesisBlockNum := chainConfig.ArbitrumChainParams.GenesisBlockNum
+		rules := chainConfig.Rules(new(big.Int).SetUint64(genesisBlockNum), false, timestamp, chainConfig.ArbitrumChainParams.InitialArbOSVersion)
+		root, err := statedb.Commit(rules, genesisBlockNum)
 		if err != nil {
 			return common.Hash{}, err
 		}

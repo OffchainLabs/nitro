@@ -21,8 +21,8 @@ import (
 	challenge_testing "github.com/offchainlabs/nitro/bold/testing"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/mocksgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -614,4 +614,31 @@ func Test_autoDepositFunds_SkipsIfAlreadyStaked(t *testing.T) {
 	newBalance, err = erc20.BalanceOf(&bind.CallOpts{}, account.AccountAddr)
 	require.NoError(t, err)
 	require.True(t, oldBalance.Cmp(newBalance) > 0)
+}
+
+func TestNewAssertionChain_RoutesAMel0ParentToTheMel0Codec(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := setup.ChainsWithEdgeChallengeManager()
+	require.NoError(t, err)
+	chain := cfg.Chains[0]
+
+	genesisHash, err := chain.GenesisAssertionHash(ctx)
+	require.NoError(t, err)
+	parent, err := chain.ReadAssertionCreationInfo(ctx, protocol.AssertionHash{Hash: genesisHash})
+	require.NoError(t, err)
+	// Tag the genesis assertion as mel0. The test rollup is v3_2_0, so it
+	// rejects the mel0 calldata. That shows the write went through the mel0
+	// codec rather than failing as an unsupported generation.
+	parent.Generation = protocol.ContractGenerationMel0
+	parent.InboxMaxCount = nil
+	parent.TargetParentChainBlockHash = common.Hash{0x01}
+	postState := &protocol.ExecutionState{
+		GlobalState:   protocol.GoGlobalState{Batch: 1},
+		MachineStatus: protocol.MachineStatusFinished,
+	}
+
+	_, err = chain.StakeOnNewAssertion(ctx, parent, postState)
+	require.NotErrorIs(t, err, protocol.ErrUnsupportedContractGeneration)
+	require.NotContains(t, err.Error(), "could not auto-deposit", "the revert must come from the stake, not the deposit")
+	require.ErrorContains(t, err, "execution reverted")
 }

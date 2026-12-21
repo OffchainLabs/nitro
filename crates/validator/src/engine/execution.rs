@@ -22,7 +22,6 @@ use validation::{GoGlobalState, ValidationInput, ValidationRequest, local_target
 
 use crate::engine::{
     DEFAULT_JIT_CRANELIFT, ModuleRoot, machine::JitProcessManager, machine_locator::MachineLocator,
-    replay_binary,
 };
 
 pub async fn validate_native(
@@ -33,13 +32,12 @@ pub async fn validate_native(
 ) -> Result<Json<GoGlobalState>, String> {
     let module_root = module_root.unwrap_or(locator.latest_wasm_module_root().module_root);
 
-    let binary_path = locator.get_machine_path(module_root)?;
-    let binary = replay_binary(&binary_path);
+    let machine_dir = locator.get_machine_path(module_root)?;
     info!("validate native serving request with module root {module_root}");
 
     let opts = jit::Opts {
         validator: jit::ValidatorOpts {
-            binary: binary.clone(),
+            machine_dir: machine_dir.clone(),
             cranelift: DEFAULT_JIT_CRANELIFT,
             debug: false, /* JIT's debug messages are using printlns, which would clutter the
                            * server logs */

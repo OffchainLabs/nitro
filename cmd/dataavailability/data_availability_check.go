@@ -106,7 +106,7 @@ func newDataAvailabilityCheck(ctx context.Context, dataAvailabilityCheckConfig *
 	}, nil
 }
 
-func parseDataAvailabilityCheckConfig(args []string) (*DataAvailabilityCheckConfig, error) {
+func parseDataAvailabilityCheckConfig(ctx context.Context, args []string) (*DataAvailabilityCheckConfig, error) {
 	f := pflag.NewFlagSet("dataavailabilitycheck", pflag.ContinueOnError)
 	f.String("online-url-list", DefaultDataAvailabilityCheckConfig.OnlineUrlList, "a URL to a list of URLs of REST AnyTrust endpoints that is checked for data availability")
 	f.String("l1-node-url", DefaultDataAvailabilityCheckConfig.L1NodeURL, "URL for L1 node")
@@ -115,7 +115,7 @@ func parseDataAvailabilityCheckConfig(args []string) (*DataAvailabilityCheckConf
 	f.Uint64("l1-blocks-per-read", DefaultDataAvailabilityCheckConfig.L1BlocksPerRead, "max l1 blocks to read per poll")
 	f.Duration("check-interval", DefaultDataAvailabilityCheckConfig.CheckInterval, "interval for running data availability check")
 	f.Duration("connection-wait", DefaultDataAvailabilityCheckConfig.ConnectionWait, "how long to wait for initial connection")
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func parseDataAvailabilityCheckConfig(args []string) (*DataAvailabilityCheckConf
 func main() {
 	ctx, cancelFunc := context.WithCancel(context.Background())
 	defer cancelFunc()
-	dataAvailabilityCheckConfig, err := parseDataAvailabilityCheckConfig(os.Args[1:])
+	dataAvailabilityCheckConfig, err := parseDataAvailabilityCheckConfig(ctx, os.Args[1:])
 	if err != nil {
 		panic(err)
 	}

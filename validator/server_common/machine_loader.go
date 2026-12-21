@@ -53,7 +53,7 @@ func (l *MachineLoader[M]) GetMachine(ctx context.Context, moduleRoot common.Has
 		status = newMachineStatus[M]()
 		l.machines[moduleRoot] = status
 		go func() {
-			machine, err := l.createMachine(context.Background(), moduleRoot)
+			machine, err := l.createMachine(context.WithoutCancel(ctx), moduleRoot)
 			if err != nil {
 				status.ProduceError(err)
 				return

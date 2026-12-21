@@ -25,6 +25,9 @@ type ValidationInput struct {
 	DelayedMsg    []byte
 	StartState    GoGlobalState
 	DebugChain    bool
+	// MEL parent-chain inputs, served to replay through GetParentChainInput.
+	TargetParentChainBlockHash common.Hash
+	MelConfigAddress           common.Address
 }
 
 func CopyPreimagesInto(dest, source daprovider.PreimagesMap) {

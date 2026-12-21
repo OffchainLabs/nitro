@@ -25,15 +25,13 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/offchainlabs/nitro/arbnode/dataposter"
+	dataposterconfig "github.com/offchainlabs/nitro/arbnode/dataposter/config"
 	"github.com/offchainlabs/nitro/arbnode/dataposter/storage"
-	"github.com/offchainlabs/nitro/arbnode/db/read"
 	"github.com/offchainlabs/nitro/arbnode/db/schema"
 	"github.com/offchainlabs/nitro/arbnode/mel"
-	melrunner "github.com/offchainlabs/nitro/arbnode/mel/runner"
 	nitroversionalerter "github.com/offchainlabs/nitro/arbnode/nitro-version-alerter"
 	"github.com/offchainlabs/nitro/arbnode/parent"
 	"github.com/offchainlabs/nitro/arbnode/resourcemanager"
-	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcastclient"
 	"github.com/offchainlabs/nitro/broadcastclients"
@@ -70,18 +68,18 @@ import (
 var FailedToUseArbGetL1ConfirmationsRPCFromParentChainLogMsg = "Failed to get L1 confirmations from parent chain via arb_getL1Confirmations"
 
 type Config struct {
-	Sequencer         bool                              `koanf:"sequencer"`
-	ParentChainReader headerreader.Config               `koanf:"parent-chain-reader" reload:"hot"`
-	InboxReader       InboxReaderConfig                 `koanf:"inbox-reader" reload:"hot"`
-	DelayedSequencer  DelayedSequencerConfig            `koanf:"delayed-sequencer" reload:"hot"`
-	BatchPoster       BatchPosterConfig                 `koanf:"batch-poster" reload:"hot"`
-	MessagePruner     MessagePrunerConfig               `koanf:"message-pruner" reload:"hot"`
-	MessageExtraction melrunner.MessageExtractionConfig `koanf:"message-extraction" reload:"hot"`
-	BlockValidator    staker.BlockValidatorConfig       `koanf:"block-validator" reload:"hot"`
-	Feed              broadcastclient.FeedConfig        `koanf:"feed" reload:"hot"`
-	Staker            legacystaker.L1ValidatorConfig    `koanf:"staker" reload:"hot"`
-	Bold              bold.BoldConfig                   `koanf:"bold"`
-	SeqCoordinator    SeqCoordinatorConfig              `koanf:"seq-coordinator"`
+	Sequencer             bool                           `koanf:"sequencer"`
+	ParentChainReader     headerreader.Config            `koanf:"parent-chain-reader" reload:"hot"`
+	InboxReader           InboxReaderConfig              `koanf:"inbox-reader" reload:"hot"`
+	DelayedSequencer      DelayedSequencerConfig         `koanf:"delayed-sequencer" reload:"hot"`
+	BatchPoster           BatchPosterConfig              `koanf:"batch-poster" reload:"hot"`
+	MessagePruner         MessagePrunerConfig            `koanf:"message-pruner" reload:"hot"`
+	BlockRecordingsPruner BlockRecordingsPrunerConfig    `koanf:"block-recordings-pruner" reload:"hot"`
+	BlockValidator        staker.BlockValidatorConfig    `koanf:"block-validator" reload:"hot"`
+	Feed                  broadcastclient.FeedConfig     `koanf:"feed" reload:"hot"`
+	Staker                legacystaker.L1ValidatorConfig `koanf:"staker" reload:"hot"`
+	Bold                  bold.BoldConfig                `koanf:"bold"`
+	SeqCoordinator        SeqCoordinatorConfig           `koanf:"seq-coordinator"`
 	// Deprecated: Use DA.AnyTrust instead. Will be removed in a future release.
 	DataAvailability         anytrust.Config                  `koanf:"data-availability"`
 	DA                       daconfig.DAConfig                `koanf:"da" reload:"hot"`
@@ -94,6 +92,7 @@ type Config struct {
 	ConsensusExecutionSyncer ConsensusExecutionSyncerConfig   `koanf:"consensus-execution-syncer"`
 	RPCServer                rpcserver.Config                 `koanf:"rpc-server"`
 	ExecutionRPCClient       rpcclient.ClientConfig           `koanf:"execution-rpc-client" reload:"hot"`
+	MELRPCClient             rpcclient.ClientConfig           `koanf:"mel-rpc-client" reload:"hot"`
 	VersionAlerterServer     nitroversionalerter.ServerConfig `koanf:"version-alerter-server" reload:"hot"`
 }
 
@@ -114,9 +113,6 @@ func (c *Config) Validate() error {
 	if err := c.BlockValidator.Validate(); err != nil {
 		return err
 	}
-	if err := c.MessageExtraction.Validate(); err != nil {
-		return err
-	}
 	if err := c.InboxReader.Validate(); err != nil {
 		return err
 	}
@@ -135,11 +131,20 @@ func (c *Config) Validate() error {
 	if err := c.DA.Validate(); err != nil {
 		return err
 	}
+	if c.Dangerous.AlwaysFallbackToParentChainDA && !c.DA.AnyTrust.Enable {
+		return errors.New("dangerous always-fallback-to-parent-chain-da requires da.anytrust.enable=true (the flag skips factory wiring but the chain config still requires AnyTrust)")
+	}
+	if c.Dangerous.AlwaysFallbackToParentChainDA && !c.DA.AnyTrust.RestAggregator.Enable && c.BlockValidator.Enable {
+		return errors.New("dangerous always-fallback-to-parent-chain-da with da.anytrust.rest-aggregator.enable=false is incompatible with block-validator.enable=true: the validator cannot fetch preimages for historical AnyTrust batches and will stall silently")
+	}
 	if c.TransactionStreamer.TrackBlockMetadataFrom != 0 && !c.BlockMetadataFetcher.Enable {
 		log.Warn("track-block-metadata-from is set but blockMetadata fetcher is not enabled")
 	}
 	if err := c.ExecutionRPCClient.Validate(); err != nil {
 		return fmt.Errorf("error validating Client config: %w", err)
+	}
+	if err := c.MELRPCClient.Validate(); err != nil {
+		return fmt.Errorf("error validating MEL RPC client config: %w", err)
 	}
 	// Check that sync-interval is not more than msg-lag / 2
 	if c.ConsensusExecutionSyncer.SyncInterval > c.SyncMonitor.MsgLag/2 {
@@ -178,7 +183,7 @@ func ConfigAddOptions(prefix string, f *pflag.FlagSet, feedInputEnable bool, fee
 	DelayedSequencerConfigAddOptions(prefix+".delayed-sequencer", f)
 	BatchPosterConfigAddOptions(prefix+".batch-poster", f)
 	MessagePrunerConfigAddOptions(prefix+".message-pruner", f)
-	melrunner.MessageExtractionConfigAddOptions(prefix+".message-extraction", f)
+	BlockRecordingsPrunerConfigAddOptions(prefix+".block-recordings-pruner", f)
 	staker.BlockValidatorConfigAddOptions(prefix+".block-validator", f)
 	broadcastclient.FeedConfigAddOptions(prefix+".feed", f, feedInputEnable, feedOutputEnable)
 	legacystaker.L1ValidatorConfigAddOptions(prefix+".staker", f)
@@ -195,6 +200,7 @@ func ConfigAddOptions(prefix string, f *pflag.FlagSet, feedInputEnable bool, fee
 	ConsensusExecutionSyncerConfigAddOptions(prefix+".consensus-execution-syncer", f)
 	rpcserver.ConfigAddOptions(prefix+".rpc-server", "consensus", f)
 	rpcclient.RPCClientAddOptions(prefix+".execution-rpc-client", f, &ConfigDefault.ExecutionRPCClient)
+	rpcclient.RPCClientAddOptions(prefix+".mel-rpc-client", f, &ConfigDefault.MELRPCClient)
 	nitroversionalerter.ServerConfigAddOptions(prefix+".version-alerter-server", f)
 }
 
@@ -205,10 +211,10 @@ var ConfigDefault = Config{
 	DelayedSequencer:         DefaultDelayedSequencerConfig,
 	BatchPoster:              DefaultBatchPosterConfig,
 	MessagePruner:            DefaultMessagePrunerConfig,
+	BlockRecordingsPruner:    DefaultBlockRecordingsPrunerConfig,
 	BlockValidator:           staker.DefaultBlockValidatorConfig,
 	Feed:                     broadcastclient.FeedConfigDefault,
 	Staker:                   legacystaker.DefaultL1ValidatorConfig,
-	MessageExtraction:        melrunner.DefaultMessageExtractionConfig,
 	Bold:                     bold.DefaultBoldConfig,
 	SeqCoordinator:           DefaultSeqCoordinatorConfig,
 	DataAvailability:         anytrust.DefaultConfigForNode,
@@ -223,6 +229,14 @@ var ConfigDefault = Config{
 	VersionAlerterServer:     nitroversionalerter.DefaultServerConfig,
 	RPCServer:                rpcserver.DefaultConfig,
 	ExecutionRPCClient: rpcclient.ClientConfig{
+		URL:                       "",
+		JWTSecret:                 "",
+		Retries:                   3,
+		RetryErrors:               "websocket: close.*|dial tcp .*|.*i/o timeout|.*connection reset by peer|.*connection refused",
+		ArgLogLimit:               2048,
+		WebsocketMessageSizeLimit: 256 * 1024 * 1024,
+	},
+	MELRPCClient: rpcclient.ClientConfig{
 		URL:                       "",
 		JWTSecret:                 "",
 		Retries:                   3,
@@ -246,7 +260,6 @@ func ConfigDefaultL1Test() *Config {
 
 func ConfigDefaultL1NonSequencerTest() *Config {
 	config := ConfigDefault
-	config.MessageExtraction = melrunner.TestMessageExtractionConfig
 	config.Dangerous = TestDangerousConfig
 	config.ParentChainReader = headerreader.TestConfig
 	config.InboxReader = TestInboxReaderConfig
@@ -260,13 +273,13 @@ func ConfigDefaultL1NonSequencerTest() *Config {
 	config.Staker.Enable = false
 	config.BlockValidator.ValidationServerConfigs = []rpcclient.ClientConfig{{URL: ""}}
 	config.Bold.MinimumGapToParentAssertion = 0
+	config.BlockRecordingsPruner = TestBlockRecordingsPrunerConfig
 
 	return &config
 }
 
 func ConfigDefaultL2Test() *Config {
 	config := ConfigDefault
-	config.MessageExtraction = melrunner.TestMessageExtractionConfig
 	config.Dangerous = TestDangerousConfig
 	config.ParentChainReader.Enable = false
 	config.SeqCoordinator = TestSeqCoordinatorConfig
@@ -281,32 +294,37 @@ func ConfigDefaultL2Test() *Config {
 	config.BlockValidator.ValidationServerConfigs = []rpcclient.ClientConfig{{URL: ""}}
 	config.TransactionStreamer = DefaultTransactionStreamerConfig
 	config.Bold.MinimumGapToParentAssertion = 0
+	config.BlockRecordingsPruner = TestBlockRecordingsPrunerConfig
 
 	return &config
 }
 
 type DangerousConfig struct {
-	NoL1Listener           bool `koanf:"no-l1-listener"`
-	NoSequencerCoordinator bool `koanf:"no-sequencer-coordinator"`
-	DisableBlobReader      bool `koanf:"disable-blob-reader"`
+	NoL1Listener                  bool `koanf:"no-l1-listener"`
+	NoSequencerCoordinator        bool `koanf:"no-sequencer-coordinator"`
+	DisableBlobReader             bool `koanf:"disable-blob-reader"`
+	AlwaysFallbackToParentChainDA bool `koanf:"always-fallback-to-parent-chain-da"`
 }
 
 var DefaultDangerousConfig = DangerousConfig{
-	NoL1Listener:           false,
-	NoSequencerCoordinator: false,
-	DisableBlobReader:      false,
+	NoL1Listener:                  false,
+	NoSequencerCoordinator:        false,
+	DisableBlobReader:             false,
+	AlwaysFallbackToParentChainDA: false,
 }
 
 var TestDangerousConfig = DangerousConfig{
-	NoL1Listener:           false,
-	NoSequencerCoordinator: false,
-	DisableBlobReader:      true,
+	NoL1Listener:                  false,
+	NoSequencerCoordinator:        false,
+	DisableBlobReader:             true,
+	AlwaysFallbackToParentChainDA: false,
 }
 
 func DangerousConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".no-l1-listener", DefaultDangerousConfig.NoL1Listener, "DANGEROUS! disables listening to L1. To be used in test nodes only")
 	f.Bool(prefix+".no-sequencer-coordinator", DefaultDangerousConfig.NoSequencerCoordinator, "DANGEROUS! allows sequencing without sequencer-coordinator")
 	f.Bool(prefix+".disable-blob-reader", DefaultDangerousConfig.DisableBlobReader, "DANGEROUS! disables the EIP-4844 blob reader, which is necessary to read batches")
+	f.Bool(prefix+".always-fallback-to-parent-chain-da", DefaultDangerousConfig.AlwaysFallbackToParentChainDA, "DANGEROUS! for chains being retired off AnyTrust: suppresses the AnyTrust writer and halts on any AnyTrust batch when rest-aggregator is disabled")
 }
 
 type Node struct {
@@ -320,12 +338,13 @@ type Node struct {
 	TxStreamer               *TransactionStreamer
 	DeployInfo               *chaininfo.RollupAddresses
 	BlobReader               containers.Option[daprovider.BlobReader]
-	MessageExtractor         *melrunner.MessageExtractor
+	MELRPCClient             *mel.Client
 	InboxReader              *InboxReader
 	InboxTracker             *InboxTracker
 	DelayedSequencer         *DelayedSequencer
 	BatchPoster              *BatchPoster
 	MessagePruner            *MessagePruner
+	BlockRecordingsPruner    *BlockRecordingsPruner
 	BlockValidator           *staker.BlockValidator
 	StatelessBlockValidator  *staker.StatelessBlockValidator
 	Staker                   *multiprotocolstaker.MultiProtocolStaker
@@ -340,7 +359,6 @@ type Node struct {
 	configFetcher            ConfigFetcher
 	ctx                      context.Context
 	ConsensusExecutionSyncer *ConsensusExecutionSyncer
-	sequencerInbox           *SequencerInbox
 }
 
 type ConfigFetcher interface {
@@ -398,7 +416,7 @@ func DataposterOnlyUsedToCreateValidatorWalletContract(
 	ctx context.Context,
 	l1Reader *headerreader.HeaderReader,
 	transactOpts *bind.TransactOpts,
-	cfg *dataposter.DataPosterConfig,
+	cfg *dataposterconfig.DataPosterConfig,
 	parentChainID *big.Int,
 ) (*dataposter.DataPoster, error) {
 	cfg.UseNoOpStorage = true
@@ -406,7 +424,7 @@ func DataposterOnlyUsedToCreateValidatorWalletContract(
 		&dataposter.DataPosterOpts{
 			HeaderReader: l1Reader,
 			Auth:         transactOpts,
-			Config: func() *dataposter.DataPosterConfig {
+			Config: func() *dataposterconfig.DataPosterConfig {
 				return cfg
 			},
 			MetadataRetriever: func(ctx context.Context, blockNum *big.Int) ([]byte, error) {
@@ -433,7 +451,7 @@ func StakerDataposter(
 	if err != nil {
 		return nil, fmt.Errorf("creating redis client from url: %w", err)
 	}
-	dpCfg := func() *dataposter.DataPosterConfig {
+	dpCfg := func() *dataposterconfig.DataPosterConfig {
 		return &cfg.Staker.DataPoster
 	}
 	var sender string
@@ -546,6 +564,7 @@ func getBroadcastClients(
 			l2ChainId,
 			currentMessageCount,
 			txStreamer,
+			txStreamer,
 			nil,
 			fatalErrChan,
 			bpVerifier,
@@ -643,7 +662,6 @@ func getDAProviders(
 		}
 	}
 
-	// Create AnyTrust DA provider if enabled (can coexist with external DA)
 	if config.DA.AnyTrust.Enable {
 		// Map deprecated BatchPoster.MaxSize to DA.AnyTrust.MaxBatchSize for backward compatibility
 		if config.BatchPoster.MaxSize != 0 && config.DA.AnyTrust.MaxBatchSize == anytrust.DefaultConfig.MaxBatchSize {
@@ -651,22 +669,40 @@ func getDAProviders(
 			config.DA.AnyTrust.MaxBatchSize = config.BatchPoster.MaxSize
 		}
 
-		log.Info("Creating AnyTrust DA provider", "batchPosterEnabled", config.BatchPoster.Enable)
+		alwaysFallback := config.Dangerous.AlwaysFallbackToParentChainDA
 
-		// Create AnyTrust factory
-		daFactory := anytrust.NewFactory(
+		var mode anytrust.FactoryMode
+		switch {
+		case alwaysFallback:
+			mode = anytrust.ModeRetiring
+		case config.BatchPoster.Enable:
+			mode = anytrust.ModeWriter
+		default:
+			mode = anytrust.ModeReader
+		}
+
+		if alwaysFallback {
+			if config.DA.AnyTrust.RestAggregator.Enable {
+				log.Info("DANGEROUS: always-fallback-to-parent-chain-da is set; AnyTrust writer suppressed; reader continues serving batches via rest-aggregator")
+			} else {
+				log.Error("DANGEROUS: always-fallback-to-parent-chain-da is set and rest-aggregator is disabled; node will halt on any AnyTrust batch encountered")
+			}
+		}
+
+		log.Info("Creating AnyTrust DA provider", "mode", mode)
+
+		daFactory, err := anytrust.NewFactory(
 			&config.DA.AnyTrust,
 			dataSigner,
 			l1client,
 			l1Reader,
 			deployInfo.SequencerInbox,
-			config.BatchPoster.Enable,
+			mode,
 		)
-		log.Info("Created AnyTrust DA factory")
-
-		if err := daFactory.ValidateConfig(); err != nil {
+		if err != nil {
 			return nil, nil, nil, err
 		}
+		log.Info("Created AnyTrust DA factory")
 
 		var localCleanupFuncs []func()
 		reader, readerCleanup, err := daFactory.CreateReader(ctx)
@@ -678,7 +714,7 @@ func getDAProviders(
 		}
 
 		var writer daprovider.Writer
-		if config.BatchPoster.Enable {
+		if mode == anytrust.ModeWriter {
 			var writerCleanup func()
 			writer, writerCleanup, err = daFactory.CreateWriter(ctx)
 			if err != nil {
@@ -694,14 +730,12 @@ func getDAProviders(
 		}
 
 		headerBytes := daFactory.GetSupportedHeaderBytes()
-		// Register AnyTrust reader directly (no validator for AnyTrust)
 		for _, hb := range headerBytes {
 			if err := dapRegistry.Register(hb, reader, nil); err != nil {
 				return nil, nil, nil, fmt.Errorf("failed to register anytrust reader: %w", err)
 			}
 		}
 
-		// Create cleanup function for AnyTrust
 		anytrustCleanup := func() {
 			for _, cleanup := range localCleanupFuncs {
 				cleanup()
@@ -710,8 +744,7 @@ func getDAProviders(
 		cleanupFuncs = append(cleanupFuncs, anytrustCleanup)
 	}
 
-	// Check if chain requires AnyTrust but none is configured
-	// We support a nil txStreamer for the pruning code
+	// We support a nil txStreamer for the pruning code.
 	if txStreamer != nil && txStreamer.chainConfig.ArbitrumChainParams.DataAvailabilityCommittee {
 		if !config.DA.AnyTrust.Enable {
 			return nil, nil, nil, errors.New("AnyTrust DA service required but unconfigured")
@@ -744,7 +777,6 @@ func getDAProviders(
 }
 
 func getInboxTrackerAndReader(
-	config *Config,
 	consensusDB ethdb.Database,
 	txStreamer *TransactionStreamer,
 	dapReaders *daprovider.DAProviderRegistry,
@@ -754,235 +786,25 @@ func getInboxTrackerAndReader(
 	deployInfo *chaininfo.RollupAddresses,
 	delayedBridge *DelayedBridge,
 	sequencerInbox *SequencerInbox,
+	fatalErrChan chan<- error,
 ) (*InboxTracker, *InboxReader, error) {
-	if config.MessageExtraction.Enable {
-		log.Info("Inbox reader and tracker disabled")
-		return nil, nil, nil
-	}
 	inboxTracker, err := NewInboxTracker(consensusDB, txStreamer, dapReaders)
 	if err != nil {
 		return nil, nil, err
 	}
 	firstMessageBlock := new(big.Int).SetUint64(deployInfo.DeployedAt)
-	inboxReader, err := NewInboxReader(inboxTracker, l1client, l1Reader, firstMessageBlock, delayedBridge, sequencerInbox, func() *InboxReaderConfig { return &configFetcher.Get().InboxReader })
+	inboxReader, err := NewInboxReader(inboxTracker, l1client, l1Reader, firstMessageBlock, delayedBridge, sequencerInbox, func() *InboxReaderConfig { return &configFetcher.Get().InboxReader }, fatalErrChan)
 	if err != nil {
 		return nil, nil, err
 	}
 	return inboxTracker, inboxReader, nil
 }
 
-// computeMigrationStartBlock determines the parent chain block number to anchor
-// the initial MEL state during legacy migration. Uses the finalized block (capped
-// at the last batch's block) to ensure the initial state cannot be reorged out.
-// For Arbitrum parent chains (no native finality), uses the last batch's block directly.
-func computeMigrationStartBlock(
-	ctx context.Context,
-	l1client *ethclient.Client,
-	consensusDB ethdb.Database,
-	deployInfo *chaininfo.RollupAddresses,
-	parentChainIsArbitrum bool,
-) (uint64, error) {
-	totalBatchCount, err := read.Value[uint64](consensusDB, schema.SequencerBatchCountKey)
-	if err != nil {
-		return 0, fmt.Errorf("failed to read legacy batch count: %w", err)
-	}
-	if totalBatchCount == 0 {
-		return deployInfo.DeployedAt - 1, nil
-	}
-	lastBatchMeta, err := read.BatchMetadata(consensusDB, totalBatchCount-1)
-	if err != nil {
-		return 0, fmt.Errorf("failed to read last legacy batch metadata: %w", err)
-	}
-	startBlockNum := lastBatchMeta.ParentChainBlock
-	if !parentChainIsArbitrum {
-		finalizedHeader, err := l1client.HeaderByNumber(ctx, big.NewInt(rpc.FinalizedBlockNumber.Int64()))
-		if err != nil {
-			return 0, fmt.Errorf("failed to get finalized block: %w", err)
-		}
-		startBlockNum = min(startBlockNum, finalizedHeader.Number.Uint64())
-	}
-	return startBlockNum, nil
-}
-
-func validateAndInitializeDBForMEL(
-	ctx context.Context,
-	l1client *ethclient.Client,
-	deployInfo *chaininfo.RollupAddresses,
-	consensusDB ethdb.Database,
-	parentChainIsArbitrum bool,
-) (*melrunner.Database, error) {
-	melDB, err := melrunner.NewDatabase(consensusDB)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create MEL database: %w", err)
-	}
-	_, err = melDB.GetHeadMelState()
-	if err != nil {
-		if !rawdb.IsDbErrNotFound(err) {
-			return nil, err
-		}
-		// No existing MEL state. Check if this is a legacy node (has inbox reader/tracker keys).
-		hasSequencerBatchCountKey, err := consensusDB.Has(schema.SequencerBatchCountKey)
-		if err != nil {
-			return nil, err
-		}
-		hasDelayedMessageCountKey, err := consensusDB.Has(schema.DelayedMessageCountKey)
-		if err != nil {
-			return nil, err
-		}
-		if hasSequencerBatchCountKey || hasDelayedMessageCountKey {
-			// Legacy node migration: construct initial MEL state from existing data.
-			log.Info("Migrating legacy inbox reader/tracker data to MEL")
-			chainId, err := l1client.ChainID(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get chain ID: %w", err)
-			}
-			// Determine startBlockNum: use the finalized block (capped at last batch's block)
-			// to ensure the initial state cannot be reorged out.
-			startBlockNum, err := computeMigrationStartBlock(ctx, l1client, consensusDB, deployInfo, parentChainIsArbitrum)
-			if err != nil {
-				return nil, fmt.Errorf("failed to compute migration start block: %w", err)
-			}
-			// Query the on-chain bridge contract for the authoritative delayed message
-			// count at startBlockNum. This is more reliable than scanning the legacy DB.
-			delayedBridge, err := NewDelayedBridge(l1client, deployInfo.Bridge, deployInfo.DeployedAt)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create delayed bridge: %w", err)
-			}
-			delayedSeenAtBlock, err := delayedBridge.GetMessageCount(ctx, new(big.Int).SetUint64(startBlockNum))
-			if err != nil {
-				return nil, fmt.Errorf("failed to get on-chain delayed message count at block %d: %w", startBlockNum, err)
-			}
-			initialState, err := melrunner.CreateInitialMELStateFromLegacyDB(
-				consensusDB,
-				deployInfo.SequencerInbox,
-				deployInfo.Bridge,
-				chainId.Uint64(),
-				func(blockNum uint64) (common.Hash, common.Hash, error) {
-					block, err := l1client.BlockByNumber(ctx, new(big.Int).SetUint64(blockNum))
-					if err != nil {
-						return common.Hash{}, common.Hash{}, err
-					}
-					return block.Hash(), block.ParentHash(), nil
-				},
-				startBlockNum,
-				delayedSeenAtBlock,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create initial MEL state from legacy DB: %w", err)
-			}
-			if err = melDB.SaveInitialMelState(initialState); err != nil {
-				return nil, fmt.Errorf("failed to save initial mel state: %w", err)
-			}
-			log.Info("MEL migration from legacy data complete",
-				"delayedSeen", initialState.DelayedMessagesSeen,
-				"delayedRead", initialState.DelayedMessagesRead,
-				"batchCount", initialState.BatchCount,
-				"msgCount", initialState.MsgCount,
-				"parentChainBlock", initialState.ParentChainBlockNumber,
-			)
-		} else {
-			// Fresh node: no legacy keys exist.
-			// MessageCountKey should be zero (since TxStreamer initializes it to zero if it doesn't exist)
-			msgCount, err := read.Value[uint64](consensusDB, schema.MessageCountKey)
-			if err != nil {
-				return nil, err
-			}
-			if msgCount != 0 {
-				return nil, errors.New("MEL being initialized when DB already has stale msgs")
-			}
-			// Create Initial MEL state
-			initialState, err := createInitialMELState(ctx, deployInfo, l1client)
-			if err != nil {
-				return nil, err
-			}
-			if err = melDB.SaveState(initialState); err != nil {
-				return nil, fmt.Errorf("failed to save initial mel state: %w", err)
-			}
-		}
-	}
-	return melDB, nil
-}
-
-func getMessageExtractor(
-	ctx context.Context,
-	config *Config,
-	l2Config *params.ChainConfig,
-	l1client *ethclient.Client,
-	deployInfo *chaininfo.RollupAddresses,
-	consensusDB ethdb.Database,
-	dapRegistry *daprovider.DAProviderRegistry,
-	sequencerInbox *SequencerInbox,
-	l1Reader *headerreader.HeaderReader,
-) (*melrunner.MessageExtractor, error) {
-	if !config.MessageExtraction.Enable {
-		// Prevent database corruption. If HeadMelStateBlockNumKey exists,
-		// it indicates this node was previously run with Message Extraction (MEL) enabled.
-		// Switching back to the standard inbox reader/tracker is not allowed.
-		hasHeadMelStateBlockNumKey, err := consensusDB.Has(schema.HeadMelStateBlockNumKey)
-		if err != nil {
-			return nil, err
-		}
-		if hasHeadMelStateBlockNumKey {
-			return nil, errors.New("node already has MEL related database entries and is trying to start inbox reader and tracker, not allowed")
-		}
-		return nil, nil
-	}
-	melDB, err := validateAndInitializeDBForMEL(ctx, l1client, deployInfo, consensusDB, l1Reader.IsParentChainArbitrum())
-	if err != nil {
-		return nil, err
-	}
-	msgExtractor, err := melrunner.NewMessageExtractor(
-		config.MessageExtraction,
-		l1client,
-		l2Config,
-		deployInfo,
-		melDB,
-		dapRegistry,
-		sequencerInbox,
-		l1Reader,
-		nil,
-	)
-	if err != nil {
-		return nil, err
-	}
-	log.Info("Message extractor enabled")
-	return msgExtractor, nil
-}
-
-func createInitialMELState(
-	ctx context.Context,
-	deployInfo *chaininfo.RollupAddresses,
-	client *ethclient.Client,
-) (*mel.State, error) {
-	// Create an initial MEL state from the latest confirmed assertion.
-	startBlock, err := client.BlockByNumber(ctx, new(big.Int).SetUint64(deployInfo.DeployedAt-1))
-	if err != nil {
-		return nil, err
-	}
-	chainId, err := client.ChainID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &mel.State{
-		Version:                            0,
-		BatchPostingTargetAddress:          deployInfo.SequencerInbox,
-		DelayedMessagePostingTargetAddress: deployInfo.Bridge,
-		ParentChainId:                      chainId.Uint64(),
-		ParentChainBlockNumber:             startBlock.NumberU64(),
-		ParentChainBlockHash:               startBlock.Hash(),
-		ParentChainPreviousBlockHash:       startBlock.ParentHash(),
-		DelayedMessagesSeen:                0,
-		DelayedMessagesRead:                0,
-		MsgCount:                           0,
-		BatchCount:                         0,
-	}, nil
-}
-
 func getBlockValidator(
 	config *Config,
 	configFetcher ConfigFetcher,
 	statelessBlockValidator *staker.StatelessBlockValidator,
-	inboxTracker staker.InboxTrackerInterface,
+	inboxTracker *InboxTracker,
 	txStreamer *TransactionStreamer,
 	fatalErrChan chan error,
 ) (*staker.BlockValidator, error) {
@@ -1015,18 +837,18 @@ func getStaker(
 	l1client *ethclient.Client,
 	deployInfo *chaininfo.RollupAddresses,
 	txStreamer *TransactionStreamer,
-	inboxReader staker.InboxReaderInterface,
-	inboxTracker staker.InboxTrackerInterface,
-	batchMetaFetcher BatchMetadataFetcher,
+	inboxReader *InboxReader,
+	inboxTracker *InboxTracker,
 	stack *node.Node,
 	fatalErrChan chan error,
 	statelessBlockValidator *staker.StatelessBlockValidator,
 	blockValidator *staker.BlockValidator,
 	dapRegistry *daprovider.DAProviderRegistry,
-	messageExtractor *melrunner.MessageExtractor,
-) (*multiprotocolstaker.MultiProtocolStaker, *MessagePruner, common.Address, error) {
+	executionRecorder execution.ExecutionRecorder,
+) (*multiprotocolstaker.MultiProtocolStaker, *MessagePruner, *BlockRecordingsPruner, common.Address, error) {
 	var stakerObj *multiprotocolstaker.MultiProtocolStaker
 	var messagePruner *MessagePruner
+	var blockRecordingsPruner *BlockRecordingsPruner
 	var stakerAddr common.Address
 
 	if config.Staker.Enable {
@@ -1040,7 +862,7 @@ func getStaker(
 			parentChain,
 		)
 		if err != nil {
-			return nil, nil, common.Address{}, err
+			return nil, nil, nil, common.Address{}, err
 		}
 		getExtraGas := func() uint64 { return configFetcher.Get().Staker.ExtraGas }
 		// TODO: factor this out into separate helper, and split rest of node
@@ -1052,7 +874,7 @@ func getStaker(
 				if len(config.Staker.ContractWalletAddress) > 0 {
 					if !common.IsHexAddress(config.Staker.ContractWalletAddress) {
 						log.Error("invalid validator smart contract wallet", "addr", config.Staker.ContractWalletAddress)
-						return nil, nil, common.Address{}, errors.New("invalid validator smart contract wallet address")
+						return nil, nil, nil, common.Address{}, errors.New("invalid validator smart contract wallet address")
 					}
 					tmpAddress := common.HexToAddress(config.Staker.ContractWalletAddress)
 					existingWalletAddress = &tmpAddress
@@ -1060,43 +882,36 @@ func getStaker(
 				// #nosec G115
 				wallet, err = validatorwallet.NewContract(dp, existingWalletAddress, deployInfo.ValidatorWalletCreator, l1Reader, txOptsValidator, int64(deployInfo.DeployedAt), func(common.Address) {}, getExtraGas)
 				if err != nil {
-					return nil, nil, common.Address{}, err
+					return nil, nil, nil, common.Address{}, err
 				}
 			} else {
 				if len(config.Staker.ContractWalletAddress) > 0 {
-					return nil, nil, common.Address{}, errors.New("validator contract wallet specified but flag to use a smart contract wallet was not specified")
+					return nil, nil, nil, common.Address{}, errors.New("validator contract wallet specified but flag to use a smart contract wallet was not specified")
 				}
 				wallet, err = validatorwallet.NewEOA(dp, l1client, getExtraGas)
 				if err != nil {
-					return nil, nil, common.Address{}, err
+					return nil, nil, nil, common.Address{}, err
 				}
 			}
 		}
 
 		var confirmedNotifiers []legacystaker.LatestConfirmedNotifier
 		if config.MessagePruner.Enable {
-			if batchMetaFetcher == nil {
-				return nil, nil, common.Address{}, errors.New("MessagePruner requires either inbox tracker or message extractor")
-			}
-			messagePruner = NewMessagePruner(consensusDB, txStreamer, batchMetaFetcher, func() *MessagePrunerConfig { return &configFetcher.Get().MessagePruner })
+			messagePruner = NewMessagePruner(consensusDB, txStreamer, inboxTracker, func() *MessagePrunerConfig { return &configFetcher.Get().MessagePruner })
 			confirmedNotifiers = append(confirmedNotifiers, messagePruner)
 		}
+		if config.BlockRecordingsPruner.Enable && executionRecorder != nil {
+			var validated func() arbutil.MessageIndex
+			if blockValidator != nil {
+				validated = blockValidator.GetValidated
+			}
+			blockRecordingsPruner = NewBlockRecordingsPruner(executionRecorder, validated, func() *BlockRecordingsPrunerConfig { return &configFetcher.Get().BlockRecordingsPruner })
+			confirmedNotifiers = append(confirmedNotifiers, blockRecordingsPruner)
+		}
 
-		var tracker staker.InboxTrackerInterface
-		var reader staker.InboxReaderInterface
-		if messageExtractor != nil {
-			tracker = messageExtractor
-			reader = messageExtractor
-		} else {
-			tracker = inboxTracker
-			reader = inboxReader
-		}
-		if tracker == nil || reader == nil {
-			return nil, nil, common.Address{}, errors.New("staker requires either message extractor or inbox tracker/reader")
-		}
-		stakerObj, err = multiprotocolstaker.NewMultiProtocolStaker(stack, l1Reader, wallet, bind.CallOpts{}, func() *legacystaker.L1ValidatorConfig { return &configFetcher.Get().Staker }, &configFetcher.Get().Bold, blockValidator, statelessBlockValidator, nil, deployInfo.StakeToken, deployInfo.Rollup, confirmedNotifiers, deployInfo.ValidatorUtils, deployInfo.Bridge, txStreamer, tracker, reader, dapRegistry, fatalErrChan)
+		stakerObj, err = multiprotocolstaker.NewMultiProtocolStaker(stack, l1Reader, wallet, bind.CallOpts{}, func() *legacystaker.L1ValidatorConfig { return &configFetcher.Get().Staker }, &configFetcher.Get().Bold, blockValidator, statelessBlockValidator, nil, deployInfo.StakeToken, deployInfo.Rollup, confirmedNotifiers, deployInfo.ValidatorUtils, deployInfo.Bridge, txStreamer, inboxTracker, inboxReader, dapRegistry, fatalErrChan)
 		if err != nil {
-			return nil, nil, common.Address{}, err
+			return nil, nil, nil, common.Address{}, err
 		}
 		if config.Staker.UseSmartContractWallet {
 			if !l1Reader.Started() {
@@ -1107,27 +922,28 @@ func getStaker(
 			err = wallet.Initialize(ctx)
 		}
 		if err != nil {
-			return nil, nil, common.Address{}, err
+			return nil, nil, nil, common.Address{}, err
 		}
 		if dp != nil {
 			stakerAddr = dp.Sender()
 		}
 	}
 
-	return stakerObj, messagePruner, stakerAddr, nil
+	return stakerObj, messagePruner, blockRecordingsPruner, stakerAddr, nil
 }
 
 func getTransactionStreamer(
 	ctx context.Context,
 	consensusDB ethdb.Database,
 	l2Config *params.ChainConfig,
-	exec execution.ExecutionClient,
+	execClient execution.ExecutionClient,
+	execSequencer containers.Option[execution.ExecutionSequencer],
 	broadcastServer *broadcaster.Broadcaster,
 	configFetcher ConfigFetcher,
 	fatalErrChan chan error,
 ) (*TransactionStreamer, error) {
 	transactionStreamerConfigFetcher := func() *TransactionStreamerConfig { return &configFetcher.Get().TransactionStreamer }
-	txStreamer, err := NewTransactionStreamer(ctx, consensusDB, l2Config, exec, broadcastServer, fatalErrChan, transactionStreamerConfigFetcher)
+	txStreamer, err := NewTransactionStreamer(ctx, consensusDB, l2Config, execClient, execSequencer, broadcastServer, fatalErrChan, transactionStreamerConfigFetcher)
 	if err != nil {
 		return nil, err
 	}
@@ -1162,8 +978,8 @@ func getSeqCoordinator(
 func getStatelessBlockValidator(
 	config *Config,
 	configFetcher ConfigFetcher,
-	inboxReader staker.InboxReaderInterface,
-	inboxTracker staker.InboxTrackerInterface,
+	inboxReader *InboxReader,
+	inboxTracker *InboxTracker,
 	txStreamer *TransactionStreamer,
 	exec execution.ExecutionRecorder,
 	consensusDB ethdb.Database,
@@ -1211,7 +1027,7 @@ func getBatchPoster(
 	txOptsBatchPoster *bind.TransactOpts,
 	dapWriters []daprovider.Writer,
 	l1Reader *headerreader.HeaderReader,
-	batchMetaFetcher BatchMetadataFetcher,
+	inboxTracker *InboxTracker,
 	txStreamer *TransactionStreamer,
 	arbOSVersionGetter execution.ArbOSVersionGetter,
 	consensusDB ethdb.Database,
@@ -1223,9 +1039,6 @@ func getBatchPoster(
 ) (*BatchPoster, error) {
 	var batchPoster *BatchPoster
 	if config.BatchPoster.Enable {
-		if batchMetaFetcher == nil {
-			return nil, errors.New("batch poster requires either an inbox tracker or a message extractor")
-		}
 		if arbOSVersionGetter == nil {
 			return nil, errors.New("batch poster requires ArbOS version getter")
 		}
@@ -1240,7 +1053,7 @@ func getBatchPoster(
 		batchPoster, err = NewBatchPoster(ctx, &BatchPosterOpts{
 			DataPosterDB:         rawdb.NewTable(consensusDB, storage.BatchPosterPrefix),
 			L1Reader:             l1Reader,
-			BatchMetadataFetcher: batchMetaFetcher,
+			BatchMetadataFetcher: inboxTracker,
 			Streamer:             txStreamer,
 			VersionGetter:        arbOSVersionGetter,
 			SyncMonitor:          syncMonitor,
@@ -1267,7 +1080,7 @@ func getBatchPoster(
 
 func getDelayedSequencer(
 	l1Reader *headerreader.HeaderReader,
-	delayedMessageFetcher DelayedMessageFetcher,
+	inboxTracker *InboxTracker,
 	delayedBridge *DelayedBridge,
 	exec containers.Option[execution.ExecutionSequencer],
 	configFetcher ConfigFetcher,
@@ -1277,11 +1090,8 @@ func getDelayedSequencer(
 		// No ExecutionSequencer means delayed messages cannot be sequenced.
 		return nil, nil
 	}
-	if delayedMessageFetcher == nil {
-		return nil, errors.New("delayed sequencer requires either an inbox tracker or a message extractor")
-	}
 	// always create DelayedSequencer if exec is non nil, it won't do anything if it is disabled
-	return NewDelayedSequencer(l1Reader, delayedMessageFetcher, delayedBridge, exec.Unwrap(), coordinator, func() *DelayedSequencerConfig { return &configFetcher.Get().DelayedSequencer })
+	return NewDelayedSequencer(l1Reader, inboxTracker, delayedBridge, exec.Unwrap(), coordinator, func() *DelayedSequencerConfig { return &configFetcher.Get().DelayedSequencer })
 }
 
 func getNodeParentChainReaderDisabled(
@@ -1329,6 +1139,7 @@ func getNodeParentChainReaderDisabled(
 		DelayedSequencer:         nil,
 		BatchPoster:              nil,
 		MessagePruner:            nil,
+		BlockRecordingsPruner:    nil,
 		BlockValidator:           nil,
 		StatelessBlockValidator:  nil,
 		Staker:                   nil,
@@ -1383,7 +1194,7 @@ func createNodeImpl(
 		return nil, err
 	}
 
-	txStreamer, err := getTransactionStreamer(ctx, consensusDB, l2Config, executionClient, broadcastServer, configFetcher, fatalErrChan)
+	txStreamer, err := getTransactionStreamer(ctx, consensusDB, l2Config, executionClient, executionSequencer, broadcastServer, configFetcher, fatalErrChan)
 	if err != nil {
 		return nil, err
 	}
@@ -1427,80 +1238,47 @@ func createNodeImpl(
 		return nil, err
 	}
 
-	inboxTracker, inboxReader, err := getInboxTrackerAndReader(config, consensusDB, txStreamer, dapRegistry, configFetcher, l1client, l1Reader, deployInfo, delayedBridge, sequencerInbox)
+	if err := checkNoMELState(consensusDB); err != nil {
+		return nil, fmt.Errorf("%w; restore from a snapshot or sync from an empty database", err)
+	}
+
+	inboxTracker, inboxReader, err := getInboxTrackerAndReader(consensusDB, txStreamer, dapRegistry, configFetcher, l1client, l1Reader, deployInfo, delayedBridge, sequencerInbox, fatalErrChan)
 	if err != nil {
 		return nil, err
 	}
 
-	messageExtractor, err := getMessageExtractor(ctx, config, l2Config, l1client, deployInfo, consensusDB, dapRegistry, sequencerInbox, l1Reader)
-	if err != nil {
+	var melRpcClient *mel.Client
+	if config.MELRPCClient.URL != "" {
+		melCfgFetcher := func() *rpcclient.ClientConfig { return &configFetcher.Get().MELRPCClient }
+		log.Info("MEL rpc client configured", "url", config.MELRPCClient.URL)
+		melRpcClient = mel.NewClient(melCfgFetcher, stack)
+	}
+
+	if err := txStreamer.SetBatchDataProvider(inboxReader.GetParentChainDataSource(), delayedBridge); err != nil {
 		return nil, err
 	}
-	if messageExtractor != nil {
-		if err := messageExtractor.SetMessageConsumer(txStreamer); err != nil {
-			return nil, err
-		}
-	}
 
-	var batchDataProvider BatchDataProvider
-	if inboxReader != nil && inboxTracker != nil {
-		batchDataProvider = inboxReader.GetParentChainDataSource()
-	} else if messageExtractor != nil {
-		batchDataProvider = messageExtractor
-	}
-	if batchDataProvider != nil {
-		if err := txStreamer.SetBatchDataProvider(batchDataProvider, delayedBridge); err != nil {
-			return nil, err
-		}
-	}
-
-	// TODO: rename staker.InboxReaderInterface and staker.InboxTrackerInterface to a better name
-	var validatorInboxReader staker.InboxReaderInterface
-	var validatorInboxTracker staker.InboxTrackerInterface
-	if messageExtractor != nil {
-		validatorInboxReader = messageExtractor
-		validatorInboxTracker = messageExtractor
-	} else {
-		validatorInboxReader = inboxReader
-		validatorInboxTracker = inboxTracker
-	}
-
-	statelessBlockValidator, err := getStatelessBlockValidator(config, configFetcher, validatorInboxReader, validatorInboxTracker, txStreamer, executionRecorder, consensusDB, dapRegistry, stack, latestWasmModuleRoot)
+	statelessBlockValidator, err := getStatelessBlockValidator(config, configFetcher, inboxReader, inboxTracker, txStreamer, executionRecorder, consensusDB, dapRegistry, stack, latestWasmModuleRoot)
 	if err != nil {
 		return nil, err
 	}
 
-	blockValidator, err := getBlockValidator(config, configFetcher, statelessBlockValidator, validatorInboxTracker, txStreamer, fatalErrChan)
+	blockValidator, err := getBlockValidator(config, configFetcher, statelessBlockValidator, inboxTracker, txStreamer, fatalErrChan)
 	if err != nil {
 		return nil, err
 	}
 
-	var batchMetaFetcher BatchMetadataFetcher
-	if inboxTracker != nil {
-		batchMetaFetcher = inboxTracker
-	} else if messageExtractor != nil {
-		batchMetaFetcher = messageExtractor
-	}
-
-	stakerObj, messagePruner, stakerAddr, err := getStaker(ctx, config, configFetcher, consensusDB, l1Reader, txOptsValidator, syncMonitor, parentChain, l1client, deployInfo, txStreamer, validatorInboxReader, validatorInboxTracker, batchMetaFetcher, stack, fatalErrChan, statelessBlockValidator, blockValidator, dapRegistry, messageExtractor)
+	stakerObj, messagePruner, blockRecordingsPruner, stakerAddr, err := getStaker(ctx, config, configFetcher, consensusDB, l1Reader, txOptsValidator, syncMonitor, parentChain, l1client, deployInfo, txStreamer, inboxReader, inboxTracker, stack, fatalErrChan, statelessBlockValidator, blockValidator, dapRegistry, executionRecorder)
 	if err != nil {
 		return nil, err
 	}
 
-	batchPoster, err := getBatchPoster(ctx, config, configFetcher, l2Config, txOptsBatchPoster, dapWriters, l1Reader, batchMetaFetcher, txStreamer, arbOSVersionGetter, consensusDB, syncMonitor, deployInfo, parentChain, dapRegistry, stakerAddr)
+	batchPoster, err := getBatchPoster(ctx, config, configFetcher, l2Config, txOptsBatchPoster, dapWriters, l1Reader, inboxTracker, txStreamer, arbOSVersionGetter, consensusDB, syncMonitor, deployInfo, parentChain, dapRegistry, stakerAddr)
 	if err != nil {
 		return nil, err
 	}
 
-	// Convert typed nil *MessageExtractor to untyped nil so the interface parameter
-	// in NewDelayedSequencer is properly nil (Go nil-interface semantics).
-	var delayedMessageFetcher DelayedMessageFetcher
-	if inboxTracker != nil {
-		delayedMessageFetcher = inboxTracker
-	} else if messageExtractor != nil {
-		delayedMessageFetcher = messageExtractor
-	}
-	delayedSequencer, err := getDelayedSequencer(l1Reader, delayedMessageFetcher, delayedBridge, executionSequencer, configFetcher, coordinator)
+	delayedSequencer, err := getDelayedSequencer(l1Reader, inboxTracker, delayedBridge, executionSequencer, configFetcher, coordinator)
 	if err != nil {
 		return nil, err
 	}
@@ -1508,12 +1286,7 @@ func createNodeImpl(
 	consensusExecutionSyncerConfigFetcher := func() *ConsensusExecutionSyncerConfig {
 		return &configFetcher.Get().ConsensusExecutionSyncer
 	}
-	var msgCountFetcher MessageCountFetcher
-	if messageExtractor != nil {
-		msgCountFetcher = messageExtractor
-	} else {
-		msgCountFetcher = inboxReader
-	}
+	msgCountFetcher := MessageCountFetcher(inboxReader)
 	consensusExecutionSyncer := NewConsensusExecutionSyncer(consensusExecutionSyncerConfigFetcher, msgCountFetcher, executionClient, blockValidator, txStreamer, syncMonitor)
 
 	return &Node{
@@ -1529,10 +1302,11 @@ func createNodeImpl(
 		BlobReader:               blobReader,
 		InboxReader:              inboxReader,
 		InboxTracker:             inboxTracker,
-		MessageExtractor:         messageExtractor,
+		MELRPCClient:             melRpcClient,
 		DelayedSequencer:         delayedSequencer,
 		BatchPoster:              batchPoster,
 		MessagePruner:            messagePruner,
+		BlockRecordingsPruner:    blockRecordingsPruner,
 		BlockValidator:           blockValidator,
 		StatelessBlockValidator:  statelessBlockValidator,
 		Staker:                   stakerObj,
@@ -1546,7 +1320,6 @@ func createNodeImpl(
 		configFetcher:            configFetcher,
 		ctx:                      ctx,
 		ConsensusExecutionSyncer: consensusExecutionSyncer,
-		sequencerInbox:           sequencerInbox,
 	}, nil
 }
 
@@ -1719,13 +1492,12 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	// Even if the sequencer coordinator will populate this backlog,
 	// we want to make sure it's populated before any clients connect.
-	if err = n.TxStreamer.PopulateFeedBacklog(ctx); err != nil {
+	if err = n.TxStreamer.PopulateFeedBacklog(); err != nil {
 		return fmt.Errorf("error populating feed backlog on startup: %w", err)
 	}
-	if n.MessageExtractor != nil {
-		err = n.MessageExtractor.Start(ctx)
-		if err != nil {
-			return fmt.Errorf("error starting message extractor: %w", err)
+	if n.MELRPCClient != nil {
+		if err := n.MELRPCClient.Start(ctx); err != nil {
+			return fmt.Errorf("error starting MEL proof-data client: %w", err)
 		}
 	}
 	// must init broadcast server before trying to sequence anything
@@ -1756,6 +1528,9 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	if n.MessagePruner != nil {
 		n.MessagePruner.Start(ctx)
+	}
+	if n.BlockRecordingsPruner != nil {
+		n.BlockRecordingsPruner.Start(ctx)
 	}
 	if n.Staker != nil {
 		err = n.Staker.Initialize(ctx)
@@ -1792,13 +1567,7 @@ func (n *Node) Start(ctx context.Context) error {
 	}
 	if n.BroadcastClients != nil {
 		go func() {
-			if n.MessageExtractor != nil {
-				select {
-				case <-n.MessageExtractor.CaughtUp():
-				case <-ctx.Done():
-					return
-				}
-			} else if n.InboxReader != nil {
+			if n.InboxReader != nil {
 				select {
 				case <-n.InboxReader.CaughtUp():
 				case <-ctx.Done():
@@ -1806,6 +1575,7 @@ func (n *Node) Start(ctx context.Context) error {
 				}
 			}
 			n.BroadcastClients.Start(ctx)
+			n.SyncMonitor.MarkFeedStarted()
 		}()
 	}
 	if n.blockMetadataFetcher != nil {
@@ -1820,12 +1590,10 @@ func (n *Node) Start(ctx context.Context) error {
 	// Also make sure to call initialize on the sync monitor after the inbox reader, tx streamer, and block validator are started.
 	// Else sync might call inbox reader or tx streamer before they are started, and it will lead to panic.
 	var syncFetcher MessageSyncProgressFetcher
-	if n.MessageExtractor != nil {
-		syncFetcher = n.MessageExtractor
-	} else if n.InboxReader != nil {
+	if n.InboxReader != nil {
 		syncFetcher = n.InboxReader
 	}
-	n.SyncMonitor.Initialize(syncFetcher, n.TxStreamer, n.SeqCoordinator)
+	n.SyncMonitor.Initialize(syncFetcher, n.TxStreamer, n.SeqCoordinator, n.BroadcastClients != nil)
 	n.SyncMonitor.Start(ctx)
 	if n.ConsensusExecutionSyncer != nil {
 		n.ConsensusExecutionSyncer.Start(ctx)
@@ -1861,6 +1629,9 @@ func (n *Node) StopAndWait() {
 	if n.MessagePruner != nil && n.MessagePruner.Started() {
 		n.MessagePruner.StopAndWait()
 	}
+	if n.BlockRecordingsPruner != nil && n.BlockRecordingsPruner.Started() {
+		n.BlockRecordingsPruner.StopAndWait()
+	}
 	if n.BroadcastClients != nil {
 		n.BroadcastClients.StopAndWait()
 	}
@@ -1879,8 +1650,8 @@ func (n *Node) StopAndWait() {
 	if n.InboxReader != nil && n.InboxReader.Started() {
 		n.InboxReader.StopAndWait()
 	}
-	if n.MessageExtractor != nil && n.MessageExtractor.Started() {
-		n.MessageExtractor.StopAndWait()
+	if n.MELRPCClient != nil && n.MELRPCClient.Started() {
+		n.MELRPCClient.StopAndWait()
 	}
 	if n.L1Reader != nil && n.L1Reader.Started() {
 		n.L1Reader.StopAndWait()
@@ -1908,24 +1679,11 @@ func (n *Node) StopAndWait() {
 	}
 }
 
-func (n *Node) WriteMessageFromSequencer(pos arbutil.MessageIndex, msgWithMeta arbostypes.MessageWithMetadata, msgResult execution.MessageResult, blockMetadata common.BlockMetadata) containers.PromiseInterface[struct{}] {
-	err := n.TxStreamer.WriteMessageFromSequencer(pos, msgWithMeta, msgResult, blockMetadata)
-	return containers.NewReadyPromise(struct{}{}, err)
-}
-
-func (n *Node) ExpectChosenSequencer() containers.PromiseInterface[struct{}] {
-	err := n.TxStreamer.ExpectChosenSequencer()
-	return containers.NewReadyPromise(struct{}{}, err)
-}
-
 func (n *Node) BlockMetadataAtMessageIndex(msgIdx arbutil.MessageIndex) containers.PromiseInterface[common.BlockMetadata] {
 	return containers.NewReadyPromise(n.TxStreamer.BlockMetadataAtMessageIndex(msgIdx))
 }
 
 func (n *Node) GetParentChainDataSource() ParentChainDataSource {
-	if n.MessageExtractor != nil {
-		return n.MessageExtractor
-	}
 	if n.InboxReader != nil {
 		return n.InboxReader.GetParentChainDataSource()
 	}

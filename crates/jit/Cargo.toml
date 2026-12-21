@@ -1,5 +1,5 @@
 [package]
-name = "jit"
+name = "arb-jit"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -9,9 +9,16 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "jit"
+
+[[bin]]
+name = "jit"
+path = "src/main.rs"
+
 [dependencies]
 arbutil = { workspace = true }
-brotli = { workspace = true, features = ["wasmer_traits"] }
+brotli = { workspace = true, default-features = true, features = ["wasmer_traits"] }
 caller-env = { workspace = true, features = ["brotli", "wasmer_traits", "integrity_check"] }
 clap = { workspace = true, features = ["derive"] }
 eyre = { workspace = true }
@@ -24,7 +31,7 @@ serde_json = { workspace = true }
 stylus = { workspace = true }
 thiserror = { workspace = true }
 validation = { workspace = true, features = ["transfer"] }
-wasmer = { workspace = true }
+wasmer = { workspace = true, default-features = true }
 wasmer-compiler-cranelift = { workspace = true }
 wasmer-compiler-llvm = { workspace = true, optional = true }
 

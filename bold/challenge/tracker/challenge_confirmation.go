@@ -6,14 +6,8 @@ package tracker
 import (
 	"context"
 	"fmt"
-	"math/big"
 	"strings"
-	"time"
 
-	"github.com/ccoveille/go-safecast"
-	"github.com/pkg/errors"
-
-	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/metrics"
@@ -30,12 +24,11 @@ var onchainTimerDifferAfterConfirmationJobCounter = metrics.NewRegisteredCounter
 // it ensures to confirm that edge. If this is not the case, it will return an error
 // and write data to disk to help with debugging the issue.
 type challengeConfirmer struct {
-	reader                      HonestChallengeTreeReader
-	writer                      ChainWriter
-	backend                     protocol.ChainBackend
-	validatorName               string
-	averageTimeForBlockCreation time.Duration
-	chain                       protocol.Protocol
+	reader        HonestChallengeTreeReader
+	writer        ChainWriter
+	backend       protocol.ChainBackend
+	validatorName string
+	chain         protocol.Protocol
 }
 
 // Defines a chain writer interface that is
@@ -157,11 +150,7 @@ func (cc *challengeConfirmer) beginConfirmationJob(
 	// Instead, we wait for the last transaction we made to reach `safe` head if it is not nil
 	// so that we can avoid unnecessary delays per tx.
 	if lastPropagationTx != nil {
-		receipt, innerErr := cc.backend.TransactionReceipt(ctx, lastPropagationTx.Hash())
-		if innerErr != nil {
-			return innerErr
-		}
-		if err = cc.waitForTxToBeSafe(ctx, cc.backend, lastPropagationTx, receipt); err != nil {
+		if _, err = protocol.WaitForTxToBeSafe(ctx, cc.backend, lastPropagationTx.Hash(), cc.chain.GetDesiredRpcHeadBlockNumber()); err != nil {
 			return err
 		}
 	}
@@ -290,63 +279,4 @@ func (cc *challengeConfirmer) propageTimerUpdateToBranch(
 	}
 	log.Info("Essential root edge confirmed by timer", fields...)
 	return tx, nil
-}
-
-// waitForTxToBeSafe waits for the transaction to be mined in a block that is safe.
-func (cc *challengeConfirmer) waitForTxToBeSafe(
-	ctx context.Context,
-	backend protocol.ChainBackend,
-	tx *types.Transaction,
-	receipt *types.Receipt,
-) error {
-	for {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		safeBlockNum := cc.chain.GetDesiredRpcHeadBlockNumber()
-		latestSafeHeader, err := backend.HeaderByNumber(ctx, big.NewInt(int64(safeBlockNum)))
-		if err != nil {
-			return err
-		}
-		if !latestSafeHeader.Number.IsUint64() {
-			return errors.New("block number is not uint64")
-		}
-		latestSafeHeaderNumber := latestSafeHeader.Number.Uint64()
-		txSafe := latestSafeHeaderNumber >= receipt.BlockNumber.Uint64()
-
-		// If the tx is not yet safe, we can simply wait.
-		if !txSafe {
-			var blocksLeftForTxToBeSafe int64
-			if receipt.BlockNumber.Uint64() > latestSafeHeaderNumber {
-				// Wait for safe head to catch up to the receipt block
-				blocksLeftForTxToBeSafe, err = safecast.ToInt64(receipt.BlockNumber.Uint64() - latestSafeHeaderNumber)
-				if err != nil {
-					return errors.Wrap(err, "could not convert blocks left for tx to be safe to int64")
-				}
-			} else {
-				blocksLeftForTxToBeSafe = 0
-			}
-			timeToWait := cc.averageTimeForBlockCreation * time.Duration(blocksLeftForTxToBeSafe)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(timeToWait):
-			}
-		} else {
-			break
-		}
-	}
-
-	// This is to handle the case where the transaction is mined in a block, but then the block is reorged.
-	// In this case, we want to wait for the transaction to be mined again.
-	receiptLatest, err := bind.WaitMined(ctx, backend, tx)
-	if err != nil {
-		return err
-	}
-	// If the receipt block number is different from the latest receipt block number, we wait for the transaction
-	// to be in the safe block again.
-	if receiptLatest.BlockNumber.Cmp(receipt.BlockNumber) != 0 {
-		return cc.waitForTxToBeSafe(ctx, backend, tx, receiptLatest)
-	}
-	return nil
 }

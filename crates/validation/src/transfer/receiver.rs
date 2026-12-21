@@ -18,6 +18,7 @@ use crate::{
 
 pub fn receive_validation_input(reader: &mut impl Read) -> IOResult<ValidationInput> {
     let (small_globals, large_globals) = receive_globals(reader)?;
+    let [target_parent_chain_block_hash, mel_config_address] = receive_parent_chain_inputs(reader)?;
     let sequencer_messages = receive_inbox(reader)?;
     let delayed_messages = receive_inbox(reader)?;
     let preimages = receive_preimages(reader)?;
@@ -31,6 +32,8 @@ pub fn receive_validation_input(reader: &mut impl Read) -> IOResult<ValidationIn
         sequencer_messages,
         delayed_messages,
         module_asms,
+        target_parent_chain_block_hash,
+        mel_config_address,
     })
 }
 
@@ -54,6 +57,13 @@ pub fn receive_response(reader: &mut impl Read) -> IOResult<Result<(GoGlobalStat
         }
         other => Ok(Err(format!("unexpected response byte: {other}"))),
     }
+}
+
+fn receive_parent_chain_inputs(reader: &mut impl Read) -> IOResult<[[u8; 32]; 2]> {
+    let mut inputs = [[0u8; 32]; 2];
+    reader.read_exact(&mut inputs[0])?;
+    reader.read_exact(&mut inputs[1])?;
+    Ok(inputs)
 }
 
 fn receive_globals(reader: &mut impl Read) -> IOResult<([u64; 2], [[u8; 32]; 2])> {

@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"sync"
 
 	"github.com/ethereum/go-ethereum/core/types"
 
@@ -13,8 +14,9 @@ import (
 
 type simpleHeaderProvider struct {
 	stopwaiter.StopWaiter
-	b   backend.Backend
-	chs []chan<- *types.Header
+	b     backend.Backend
+	chsMu sync.Mutex
+	chs   []chan<- *types.Header
 }
 
 func (s *simpleHeaderProvider) Start(ctx context.Context) {
@@ -32,10 +34,21 @@ func (s *simpleHeaderProvider) listenToHeaders(ctx context.Context) {
 	for {
 		select {
 		case header := <-ch:
-			for _, sch := range s.chs {
-				sch <- header
-			}
-		case <-sub.Err():
+			s.broadcast(ctx, header)
+		case <-sub.Err(): //nolint:errcheck
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// broadcast holds chsMu across the sends so an unsubscribe can't close a channel mid-send.
+func (s *simpleHeaderProvider) broadcast(ctx context.Context, header *types.Header) {
+	s.chsMu.Lock()
+	defer s.chsMu.Unlock()
+	for _, sch := range s.chs {
+		select {
+		case sch <- header:
 		case <-ctx.Done():
 			return
 		}
@@ -44,7 +57,9 @@ func (s *simpleHeaderProvider) listenToHeaders(ctx context.Context) {
 
 func (s *simpleHeaderProvider) Subscribe(requireBlockNrUpdates bool) (<-chan *types.Header, func()) {
 	ch := make(chan *types.Header, 100)
+	s.chsMu.Lock()
 	s.chs = append(s.chs, ch)
+	s.chsMu.Unlock()
 	return ch, func() {
 		s.removeChannel(ch)
 		close(ch)
@@ -52,6 +67,8 @@ func (s *simpleHeaderProvider) Subscribe(requireBlockNrUpdates bool) (<-chan *ty
 }
 
 func (s *simpleHeaderProvider) removeChannel(ch chan<- *types.Header) {
+	s.chsMu.Lock()
+	defer s.chsMu.Unlock()
 	for i, sch := range s.chs {
 		if sch == ch {
 			s.chs = append(s.chs[:i], s.chs[i+1:]...)

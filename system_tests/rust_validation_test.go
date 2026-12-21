@@ -8,8 +8,6 @@ package arbtest
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"io"
 	"os"
 	"os/exec"
@@ -23,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 
 	"github.com/offchainlabs/nitro/arbutil"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 	"github.com/offchainlabs/nitro/util/testhelpers"
@@ -31,20 +30,6 @@ import (
 	"github.com/offchainlabs/nitro/validator/server_api"
 )
 
-// TestRustValidationServerAPI verifies that the Go ValidationClient can connect
-// to the Rust validation server and that all handshake API methods work.
-//
-// Prerequisites: make build-validation-server && make build-replay-env
-func TestRustValidationServerAPI(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	rvAddr := startRustValidatorServer(t, ctx, "")
-	valClient := connectValidationClient(t, ctx, rvAddr, "")
-	defer valClient.Stop()
-	assertAPIHandshake(t, valClient)
-}
-
 // TestRustServerValidation proves end-to-end block validation through
 // the Rust validation server. It deploys and calls a Stylus contract,
 // computes the expected GoGlobalState locally, sends the block to the
@@ -52,7 +37,13 @@ func TestRustValidationServerAPI(t *testing.T) {
 //
 // Prerequisites: make build-validation-server && make build-replay-env
 func TestRustServerValidation(t *testing.T) {
-	builder, auth, cleanup := setupProgramTest(t, false)
+	testProgramRecorderModes(t, func(t *testing.T, recorderOpt func(*NodeBuilder)) {
+		testRustServerValidation(t, recorderOpt)
+	})
+}
+
+func testRustServerValidation(t *testing.T, builderOpts ...func(*NodeBuilder)) {
+	builder, auth, cleanup := setupProgramTest(t, false, builderOpts...)
 	defer cleanup()
 	ctx, cancel := context.WithTimeout(builder.ctx, 120*time.Second)
 	defer cancel()
@@ -88,6 +79,8 @@ func startRustValidatorServer(t *testing.T, ctx context.Context, jwtSecretFile s
 		args = append(args, "--jwt-secret", jwtSecretFile)
 	}
 	cmd := exec.CommandContext(ctx, validatorBin, args...)
+	// The test discovers the kernel-assigned port from the server's info log.
+	cmd.Env = append(os.Environ(), "RUST_LOG=info")
 	stdout, err := cmd.StdoutPipe()
 	Require(t, err)
 	cmd.Stderr = os.Stderr
@@ -101,21 +94,6 @@ func startRustValidatorServer(t *testing.T, ctx context.Context, jwtSecretFile s
 	addr := scanListeningAddr(t, stdout)
 	waitForTCP(t, addr, 30*time.Second)
 	return addr
-}
-
-// writeJWTSecretFile generates a random 32-byte secret, writes it as a hex file,
-// and returns both the file path and the hex string.
-func writeJWTSecretFile(t *testing.T) (filePath string, hexSecret string) {
-	t.Helper()
-	var secret [32]byte
-	_, err := rand.Read(secret[:])
-	Require(t, err)
-	hexSecret = hex.EncodeToString(secret[:])
-
-	dir := t.TempDir()
-	filePath = filepath.Join(dir, "jwt.hex")
-	Require(t, os.WriteFile(filePath, []byte(hexSecret), 0600))
-	return filePath, hexSecret
 }
 
 // scanListeningAddr reads lines from the validator's stdout until it finds
@@ -146,82 +124,12 @@ func connectValidationClient(t *testing.T, ctx context.Context, addr, jwtSecretF
 	return valClient
 }
 
-func assertAPIHandshake(t *testing.T, valClient *client.ValidationClient) {
-	t.Helper()
-	if valClient.Name() != "Rust JIT validator" {
-		Fatal(t, "unexpected validator name:", valClient.Name())
-	}
-	if valClient.Capacity() < 2 {
-		Fatal(t, "unexpected capacity:", valClient.Capacity())
-	}
-	roots, err := valClient.WasmModuleRoots()
-	Require(t, err)
-	if len(roots) == 0 {
-		Fatal(t, "server reported no WASM module roots")
-	}
-	archs := valClient.StylusArchs()
-	if len(archs) == 0 {
-		Fatal(t, "server reported no stylus architectures")
-	}
-}
-
 func rustValidatorClientConfig(addr string, jwtSecretFile string) rpcclient.ClientConfig {
 	return rpcclient.ClientConfig{
 		URL:       "http://" + addr,
 		JWTSecret: jwtSecretFile,
 		Timeout:   120 * time.Second,
 		Retries:   3,
-	}
-}
-
-// TestRustValidationServerAPIWithJWT verifies that when the Rust server is started
-// with a JWT secret, a client carrying the correct secret can connect and use all
-// handshake API methods.
-//
-// Prerequisites: make build-validation-server && make build-replay-env
-func TestRustValidationServerAPIWithJWT(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	secretFile, _ := writeJWTSecretFile(t)
-	rvAddr := startRustValidatorServer(t, ctx, secretFile)
-	valClient := connectValidationClient(t, ctx, rvAddr, secretFile)
-	defer valClient.Stop()
-	assertAPIHandshake(t, valClient)
-}
-
-// TestRustValidationServerJWTRejected verifies that a client with a missing or
-// wrong JWT secret cannot connect to a server that requires one.
-//
-// Prerequisites: make build-validation-server && make build-replay-env
-func TestRustValidationServerJWTRejected(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	secretFile, _ := writeJWTSecretFile(t)
-	rvAddr := startRustValidatorServer(t, ctx, secretFile)
-
-	wrongSecretFile, _ := writeJWTSecretFile(t)
-	tests := []struct {
-		name         string
-		clientSecret string
-	}{
-		{"no secret", ""},
-		{"wrong secret", wrongSecretFile},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			config := rustValidatorClientConfig(rvAddr, tc.clientSecret)
-			valClient := client.NewValidationClient(StaticFetcherFrom(t, &config), nil)
-			defer valClient.Stop()
-			err := valClient.Start(ctx)
-			if err == nil {
-				Fatal(t, "expected connection to fail with", tc.name, "but it succeeded")
-			}
-			if !strings.Contains(err.Error(), "401") {
-				Fatal(t, "expected HTTP 401 error, got:", err)
-			}
-		})
 	}
 }
 
@@ -284,8 +192,16 @@ func validateBlockViaRustServer(
 	t.Helper()
 	sbv := builder.L2.ConsensusNode.StatelessBlockValidator
 
+	tipRecorder, _ := builder.L2.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+	var servedTipRecordingsBefore uint64
+	if tipRecorder != nil {
+		servedTipRecordingsBefore = tipRecorder.ServedTipRecordings()
+	}
 	inputJSON, err := sbv.ValidationInputsAt(ctx, pos, rawdb.LocalTarget())
 	Require(t, err)
+	if tipRecorder != nil && tipRecorder.ServedTipRecordings() == servedTipRecordingsBefore {
+		t.Fatal("expected ValidationInputsAt to serve a chain-tip recording")
+	}
 	valInput, err := server_api.ValidationInputFromJson(&inputJSON)
 	Require(t, err)
 

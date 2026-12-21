@@ -1,5 +1,5 @@
 [package]
-name = "prover"
+name = "arb-prover"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -7,14 +7,20 @@ homepage.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# SP1 builds this crate with its Rust 1.93 toolchain.
+rust-version = "1.93"
+
+[[bin]]
+name = "prover"
+path = "src/main.rs"
 
 [dependencies]
 arbutil = { workspace = true }
 bincode = { workspace = true }
 bitvec = { workspace = true, features = ["serde"] }
-brotli = { workspace = true }
+brotli = { workspace = true, default-features = true }
 c-kzg = { workspace = true, optional = true }
+clap = { workspace = true, optional = true, features = ["derive"] }
 derivative = { workspace = true }
 digest = { workspace = true }
 enum-iterator = { workspace = true }
@@ -35,12 +41,12 @@ serde_json = { workspace = true }
 serde_with = { workspace = true, features = ["base64"] }
 sha2 = { workspace = true }
 smallvec = { workspace = true, features = ["serde"] }
-structopt = { workspace = true, optional = true }
 tiny-keccak = { workspace = true, features = ["keccak"] }
 validation = { workspace = true, features = ["std"] }
-wasmer = { workspace = true, optional = true }
+wasmer = { workspace = true, default-features = true, optional = true }
 wasmer-compiler-singlepass = { workspace = true, optional = true, features = ["std", "unwind", "avx"] }
 wasmer-types = { workspace = true }
+wasmer-vm = { workspace = true, optional = true }
 wasmparser = { workspace = true }
 wat = { workspace = true }
 
@@ -60,10 +66,11 @@ name = "prover"
 crate-type = ["lib"]
 
 [features]
-default = ["native", "rayon", "singlepass_rayon", "dep:structopt"]
+default = ["native", "rayon", "kzg", "dep:clap"]
+cc_brotli = ["brotli/cc_brotli"]
 counters = []
+kzg = ["dep:c-kzg"]
 libc = ["dep:libc"]
-native = ["dep:wasmer", "dep:wasmer-compiler-singlepass", "brotli/wasmer_traits", "dep:c-kzg"]
+native = ["dep:wasmer", "dep:wasmer-compiler-singlepass", "dep:wasmer-vm", "brotli/wasmer_traits"]
 singlepass_rayon = ["wasmer-compiler-singlepass?/rayon"]
 rayon = ["dep:rayon"]
-cc_brotli = ["brotli/cc_brotli"]

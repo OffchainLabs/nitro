@@ -5,10 +5,7 @@ package l2pricing
 
 import (
 	"fmt"
-	"math"
 	"math/big"
-
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/util/arbmath"
@@ -25,8 +22,6 @@ type L2PricingState struct {
 	backlogTolerance    storage.StorageBackedUint64
 	perTxGasLimit       storage.StorageBackedUint64
 	gasConstraints      *storage.SubStorageVector
-	multiGasConstraints *storage.SubStorageVector
-	multiGasFees        *MultiGasFees
 
 	ArbosVersion uint64
 }
@@ -43,8 +38,6 @@ const (
 )
 
 var gasConstraintsKey []byte = []byte{0}
-var multiGasConstraintsKey []byte = []byte{1}
-var multiGasBaseFeesKey []byte = []byte{2}
 
 const GethBlockGasLimit = 1 << 50
 
@@ -77,8 +70,6 @@ func OpenL2PricingState(sto *storage.Storage, arbosVersion uint64) *L2PricingSta
 		backlogTolerance:    sto.OpenStorageBackedUint64(backlogToleranceOffset),
 		perTxGasLimit:       sto.OpenStorageBackedUint64(perTxGasLimitOffset),
 		gasConstraints:      storage.OpenSubStorageVector(sto.OpenSubStorage(gasConstraintsKey)),
-		multiGasConstraints: storage.OpenSubStorageVector(sto.OpenSubStorage(multiGasConstraintsKey)),
-		multiGasFees:        OpenMultiGasFees(sto.OpenCachedSubStorage(multiGasBaseFeesKey)),
 		ArbosVersion:        arbosVersion,
 	}
 }
@@ -178,62 +169,6 @@ func (ps *L2PricingState) setGasConstraintsFromLegacy() error {
 	return ps.AddGasConstraint(target, adjustmentWindow, backlog)
 }
 
-func (ps *L2PricingState) setMultiGasConstraintsFromSingleGasConstraints() error {
-	if err := ps.ClearMultiGasConstraints(); err != nil {
-		return err
-	}
-
-	length, err := ps.GasConstraintsLength()
-	if err != nil {
-		return err
-	}
-
-	for i := range length {
-		c := ps.OpenGasConstraintAt(i)
-
-		target, err := c.Target()
-		if err != nil {
-			return fmt.Errorf("failed to read target from constraint %d: %w", i, err)
-		}
-		window, err := c.AdjustmentWindow()
-		if err != nil {
-			return fmt.Errorf("failed to read adjustment window from constraint %d: %w", i, err)
-		}
-		backlog, err := c.Backlog()
-		if err != nil {
-			return fmt.Errorf("failed to read backlog from constraint %d: %w", i, err)
-		}
-
-		// Transfer to multi-gas constraint with equal weights
-		weights := map[uint8]uint64{
-			uint8(multigas.ResourceKindComputation):        1,
-			uint8(multigas.ResourceKindHistoryGrowth):      1,
-			uint8(multigas.ResourceKindStorageAccessRead):  1,
-			uint8(multigas.ResourceKindStorageAccessWrite): 1,
-			uint8(multigas.ResourceKindStorageGrowth):      1,
-			uint8(multigas.ResourceKindL2Calldata):         1,
-			uint8(multigas.ResourceKindWasmComputation):    1,
-		}
-
-		var adjustmentWindow uint32
-		if window > math.MaxUint32 {
-			adjustmentWindow = math.MaxUint32
-		} else {
-			adjustmentWindow = uint32(window)
-		}
-
-		if err := ps.AddMultiGasConstraint(
-			target,
-			adjustmentWindow,
-			backlog,
-			weights,
-		); err != nil {
-			return fmt.Errorf("failed to add multi-gas constraint %d: %w", i, err)
-		}
-	}
-	return nil
-}
-
 func (ps *L2PricingState) AddGasConstraint(target uint64, adjustmentWindow uint64, backlog uint64) error {
 	subStorage, err := ps.gasConstraints.Push()
 	if err != nil {
@@ -271,59 +206,6 @@ func (ps *L2PricingState) ClearGasConstraints() error {
 			return err
 		}
 		constraint := OpenGasConstraint(subStorage)
-		if err := constraint.Clear(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (ps *L2PricingState) MultiGasConstraintsLength() (uint64, error) {
-	return ps.multiGasConstraints.Length()
-}
-
-func (ps *L2PricingState) OpenMultiGasConstraintAt(i uint64) *MultiGasConstraint {
-	return OpenMultiGasConstraint(ps.multiGasConstraints.At(i))
-}
-
-func (ps *L2PricingState) AddMultiGasConstraint(
-	target uint64,
-	adjustmentWindow uint32,
-	backlog uint64,
-	weights map[uint8]uint64,
-) error {
-	subStorage, err := ps.multiGasConstraints.Push()
-	if err != nil {
-		return fmt.Errorf("failed to push multi-gas constraint: %w", err)
-	}
-
-	constraint := OpenMultiGasConstraint(subStorage)
-	if err := constraint.SetTarget(target); err != nil {
-		return fmt.Errorf("failed to set target: %w", err)
-	}
-	if err := constraint.SetAdjustmentWindow(adjustmentWindow); err != nil {
-		return fmt.Errorf("failed to set adjustment window: %w", err)
-	}
-	if err := constraint.SetBacklog(backlog); err != nil {
-		return fmt.Errorf("failed to set backlog: %w", err)
-	}
-	if err := constraint.SetResourceWeights(weights); err != nil {
-		return fmt.Errorf("failed to set resource weights: %w", err)
-	}
-	return nil
-}
-
-func (ps *L2PricingState) ClearMultiGasConstraints() error {
-	length, err := ps.MultiGasConstraintsLength()
-	if err != nil {
-		return err
-	}
-	for range length {
-		subStorage, err := ps.multiGasConstraints.Pop()
-		if err != nil {
-			return err
-		}
-		constraint := OpenMultiGasConstraint(subStorage)
 		if err := constraint.Clear(); err != nil {
 			return err
 		}

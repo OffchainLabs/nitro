@@ -24,9 +24,9 @@ import (
 	"github.com/offchainlabs/nitro/bold/commitment/history"
 	"github.com/offchainlabs/nitro/bold/containers"
 	"github.com/offchainlabs/nitro/bold/protocol"
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
-	"github.com/offchainlabs/nitro/solgen/go/ospgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/ospgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	util_containers "github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -410,21 +410,27 @@ type specChallengeManager struct {
 	caller                *challengeV2gen.EdgeChallengeManagerCaller
 	writer                *challengeV2gen.EdgeChallengeManagerTransactor
 	filterer              *challengeV2gen.EdgeChallengeManagerFilterer
+	codec                 challengeCodec
 	layerZeroHeights      *protocol.LayerZeroHeights
 	challengePeriodBlocks uint64
 	numBigStepLevel       uint8
 }
 
-// NewSpecChallengeManager returns an instance of the spec challenge manager
-// used by the assertion chain.
+// NewSpecChallengeManager returns an adapter for the challenge manager at addr.
+// It sends confirmEdgeByOneStepProof through the bindings of gen.
 func NewSpecChallengeManager(
 	ctx context.Context,
 	addr common.Address,
+	gen protocol.ContractGeneration,
 	assertionChain *AssertionChain,
 	backend protocol.ChainBackend,
 	txOpts *bind.TransactOpts,
 ) (protocol.SpecChallengeManager, error) {
 	managerBinding, err := challengeV2gen.NewEdgeChallengeManager(addr, backend)
+	if err != nil {
+		return nil, err
+	}
+	codec, err := newChallengeCodec(gen, addr, backend)
 	if err != nil {
 		return nil, err
 	}
@@ -449,6 +455,7 @@ func NewSpecChallengeManager(
 		caller:                &managerBinding.EdgeChallengeManagerCaller,
 		writer:                &managerBinding.EdgeChallengeManagerTransactor,
 		filterer:              &managerBinding.EdgeChallengeManagerFilterer,
+		codec:                 codec,
 		layerZeroHeights:      lzh,
 		challengePeriodBlocks: challengePeriodBlocks,
 		numBigStepLevel:       numBigStepLevel,
@@ -769,17 +776,8 @@ func (cm *specChallengeManager) ConfirmEdgeByOneStepProof(
 	if err != nil {
 		return err
 	}
-	if !creationInfo.InboxMaxCount.IsUint64() {
+	if !hasValidInboxMaxCount(creationInfo) {
 		return errors.New("inbox max count not a uint64")
-	}
-
-	pre := make([][32]byte, len(preHistoryInclusionProof))
-	for i, r := range preHistoryInclusionProof {
-		pre[i] = r
-	}
-	post := make([][32]byte, len(postHistoryInclusionProof))
-	for i, r := range postHistoryInclusionProof {
-		post[i] = r
 	}
 
 	machineStep, _ := edge.Unwrap().StartCommitment()
@@ -824,22 +822,13 @@ func (cm *specChallengeManager) ConfirmEdgeByOneStepProof(
 		ctx,
 		cm.assertionChain.backend,
 		func(opts *bind.TransactOpts) (*types.Transaction, error) {
-			return cm.writer.ConfirmEdgeByOneStepProof(
+			return cm.codec.confirmEdgeByOneStepProof(
 				opts,
 				tentativeWinnerId.Hash,
-				challengeV2gen.OneStepData{
-					BeforeHash: oneStepData.BeforeHash,
-					Proof:      oneStepData.Proof,
-				},
-				challengeV2gen.ConfigData{
-					WasmModuleRoot:      creationInfo.WasmModuleRoot,
-					RequiredStake:       creationInfo.RequiredStake,
-					ChallengeManager:    creationInfo.ChallengeManager,
-					ConfirmPeriodBlocks: creationInfo.ConfirmPeriodBlocks,
-					NextInboxPosition:   creationInfo.InboxMaxCount.Uint64(),
-				},
-				pre,
-				post,
+				*oneStepData,
+				creationInfo,
+				preHistoryInclusionProof,
+				postHistoryInclusionProof,
 			)
 		}); err != nil {
 		errorConfirmingEdgeByOneStepProofCounter.Inc(1)

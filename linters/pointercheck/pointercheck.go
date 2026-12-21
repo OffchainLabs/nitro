@@ -9,9 +9,13 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 )
+
+// allowMarker on the line where a comparison starts suppresses the finding.
+const allowMarker = "// lint:allow-pointer-comparison"
 
 var Analyzer = &analysis.Analyzer{
 	Name:       "pointercheck",
@@ -35,6 +39,7 @@ type Result struct {
 func run(pass *analysis.Pass) (interface{}, error) {
 	var ret Result
 	for _, f := range pass.Files {
+		allowedLines := markedLines(pass, f)
 		ast.Inspect(f, func(node ast.Node) bool {
 			var res *Result
 			switch e := node.(type) {
@@ -46,6 +51,9 @@ func run(pass *analysis.Pass) (interface{}, error) {
 				return true
 			}
 			for _, err := range res.Errors {
+				if allowedLines[err.Pos.Line] {
+					continue
+				}
 				ret.Errors = append(ret.Errors, err)
 				pass.Report(analysis.Diagnostic{
 					Pos:      pass.Fset.File(f.Pos()).Pos(err.Pos.Offset),
@@ -58,6 +66,18 @@ func run(pass *analysis.Pass) (interface{}, error) {
 		)
 	}
 	return ret, nil
+}
+
+func markedLines(pass *analysis.Pass, f *ast.File) map[int]bool {
+	lines := make(map[int]bool)
+	for _, group := range f.Comments {
+		for _, comment := range group.List {
+			if strings.HasPrefix(comment.Text, allowMarker) {
+				lines[pass.Fset.Position(comment.Pos()).Line] = true
+			}
+		}
+	}
+	return lines
 }
 
 func checkExpr(pass *analysis.Pass, e *ast.BinaryExpr) *Result {

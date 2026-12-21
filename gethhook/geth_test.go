@@ -140,9 +140,12 @@ func RunMessagesThroughAPI(t *testing.T, msgs [][]byte, statedb *state.StateDB) 
 		if err != nil {
 			t.Error(err)
 		}
-		txes, err := arbos.ParseL2Transactions(msg, chainId, params.MaxDebugArbosVersionSupported)
+		txes, buildOnErr, err := arbos.ParseL2Transactions(msg, chainId, params.MaxDebugArbosVersionSupported)
 		if err != nil {
 			t.Error(err)
+		}
+		if !buildOnErr {
+			t.Error("unexpected build on error")
 		}
 		chainContext := &TestChainContext{chainConfig: testChainConfig}
 		header := &types.Header{
@@ -151,15 +154,15 @@ func RunMessagesThroughAPI(t *testing.T, msgs [][]byte, statedb *state.StateDB) 
 		}
 		blockContext := core.NewEVMBlockContext(header, chainContext, nil)
 		evm := vm.NewEVM(blockContext, statedb, testChainConfig, vm.Config{})
-		gasPool := core.GasPool(100000)
+		gasPool := core.NewGasPool(100000)
 		for _, tx := range txes {
-			_, _, err := core.ApplyTransaction(evm, &gasPool, statedb, header, tx, &header.GasUsed)
+			_, _, _, err := core.ApplyTransaction(t.Context(), evm, gasPool, statedb, header, tx)
 			if err != nil {
 				Fail(t, err)
 			}
 		}
 
-		arbos.FinalizeBlock(nil, nil, statedb, testChainConfig)
+		arbos.FinalizeBlock(nil, statedb, testChainConfig)
 	}
 }
 
@@ -181,7 +184,7 @@ func TestPrecompileBucketMembership(t *testing.T) {
 	//
 	// If a new ArbOS version is introduced, add a new bucket entry below and bump
 	// maxKnownArbosVersion.
-	const maxKnownArbosVersion = params.ArbosVersion_61
+	const maxKnownArbosVersion = params.ArbosVersion_70
 
 	if params.MaxDebugArbosVersionSupported > maxKnownArbosVersion {
 		t.Errorf("MaxDebugArbosVersionSupported (%d) > maxKnownArbosVersion (%d); add a new bucket and bump the constant",

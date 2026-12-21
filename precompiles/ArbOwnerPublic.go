@@ -46,7 +46,7 @@ func (con ArbOwnerPublic) GetAllNativeTokenOwners(c ctx, evm mech) ([]common.Add
 	return c.State.NativeTokenOwners().AllMembers(maxGetAllMembers)
 }
 
-// GetNativeTokenMangementFrom returns the time in epoch seconds when the
+// GetNativeTokenManagementFrom returns the time in epoch seconds when the
 // native token management becomes enabled
 func (con ArbOwnerPublic) GetNativeTokenManagementFrom(c ctx, evm mech) (uint64, error) {
 	return c.State.NativeTokenManagementFromTime()
@@ -109,6 +109,12 @@ func (con ArbOwnerPublic) GetScheduledUpgrade(c ctx, evm mech) (uint64, uint64, 
 // (EIP-7623) is enabled
 func (con ArbOwnerPublic) IsCalldataPriceIncreaseEnabled(c ctx, _ mech) (bool, error) {
 	return c.State.Features().IsIncreasedCalldataPriceEnabled()
+}
+
+// IsCalldataPriceIncrease7976And7981Enabled checks if the EIP-7976 calldata
+// floor and the EIP-7981 access list pricing are enabled
+func (con ArbOwnerPublic) IsCalldataPriceIncrease7976And7981Enabled(c ctx, _ mech) (bool, error) {
+	return c.State.Features().IsCalldataPriceIncrease7976And7981Enabled()
 }
 
 // Get how much L1 charges per non-zero byte of calldata

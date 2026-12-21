@@ -1,5 +1,5 @@
 [package]
-name = "caller-env"
+name = "arb-caller-env"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -7,22 +7,28 @@ homepage.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# SP1 builds this crate with its Rust 1.93 toolchain.
+rust-version = "1.93"
+
+[lib]
+name = "caller_env"
 
 [dependencies]
 arbutil = { workspace = true, optional = true }
-brotli = { workspace = true, optional = true }
+brotli = { workspace = true, default-features = true, optional = true }
 hex = { workspace = true, features = ["alloc"] }
 k256 = { workspace = true, features = ["ecdsa"] }
+prover = { workspace = true, optional = true }
 rand = { workspace = true }
 validation = { workspace = true }
 rand_pcg = { workspace = true }
 sha2 = { workspace = true, optional = true }
 spin = { workspace = true }
 tiny-keccak = { workspace = true, features = ["keccak"] }
-wasmer = { workspace = true, optional = true }
+wasmer = { workspace = true, default-features = true, optional = true }
 
 [features]
+activation = ["dep:prover", "dep:arbutil"]
 default = ["brotli"]
 brotli = ["dep:brotli"]
 static_caller = []

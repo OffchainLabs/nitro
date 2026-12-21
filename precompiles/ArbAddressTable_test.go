@@ -182,6 +182,13 @@ func newMockEVMForTestingWithVersion(version *uint64) *vm.EVM {
 	return newMockEVMForTestingWithConfigs(chaininfo.ArbitrumDevTestChainConfig(), chainConfig)
 }
 
+// devTestChainConfigAt is the dev-test chain config starting at the given ArbOS version.
+func devTestChainConfigAt(version uint64) *params.ChainConfig {
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = version
+	return chainConfig
+}
+
 func newMockEVMForTestingWithConfigs(stateChainConfig, evmChainConfig *params.ChainConfig) *vm.EVM {
 	_, statedb := arbosState.NewArbosMemoryBackedArbOSStateWithConfig(stateChainConfig)
 	context := vm.BlockContext{

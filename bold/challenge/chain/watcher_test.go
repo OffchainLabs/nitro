@@ -17,7 +17,7 @@ import (
 	"github.com/offchainlabs/nitro/bold/protocol"
 	"github.com/offchainlabs/nitro/bold/state"
 	"github.com/offchainlabs/nitro/bold/testing/mocks"
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 

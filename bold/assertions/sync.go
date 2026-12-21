@@ -6,10 +6,12 @@ package assertions
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/pkg/errors"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/log"
@@ -19,7 +21,6 @@ import (
 	"github.com/offchainlabs/nitro/bold/protocol/sol"
 	"github.com/offchainlabs/nitro/bold/retry"
 	"github.com/offchainlabs/nitro/bold/state"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -51,13 +52,6 @@ func (m *Manager) syncAssertions(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	filterer, err := retry.UntilSucceeds(ctx, func() (*rollupgen.RollupUserLogicFilterer, error) {
-		return rollupgen.NewRollupUserLogicFilterer(m.rollupAddr, m.backend)
-	})
-	if err != nil {
-		log.Error("Could not get rollup user logic filterer", "err", err)
-		return
-	}
 	toBlock, err := retry.UntilSucceeds(ctx, func() (uint64, error) {
 		return m.chain.DesiredHeaderU64(ctx)
 	})
@@ -71,13 +65,8 @@ func (m *Manager) syncAssertions(ctx context.Context) {
 			if endBlock > toBlock {
 				endBlock = toBlock
 			}
-			filterOpts := &bind.FilterOpts{
-				Start:   startBlock,
-				End:     &endBlock,
-				Context: ctx,
-			}
 			_, err = retry.UntilSucceeds(ctx, func() (bool, error) {
-				innerErr := m.processAllAssertionsInRange(ctx, filterer, filterOpts)
+				innerErr := m.processAllAssertionsInRange(ctx, startBlock, endBlock)
 				if innerErr != nil {
 					log.Error("Could not process assertions in range", "err", innerErr)
 					return false, innerErr
@@ -110,13 +99,8 @@ func (m *Manager) syncAssertions(ctx context.Context) {
 				if endBlock > toBlock {
 					endBlock = toBlock
 				}
-				filterOpts := &bind.FilterOpts{
-					Start:   startBlock,
-					End:     &endBlock,
-					Context: ctx,
-				}
 				_, err = retry.UntilSucceeds(ctx, func() (bool, error) {
-					innerErr := m.processAllAssertionsInRange(ctx, filterer, filterOpts)
+					innerErr := m.processAllAssertionsInRange(ctx, startBlock, endBlock)
 					if innerErr != nil {
 						log.Error("Could not process assertions in range", "err", innerErr)
 						return false, innerErr
@@ -142,63 +126,10 @@ type assertionAndParentCreationInfo struct {
 
 // This function will scan for all assertion creation events to determine which
 // ones are canonical and which ones must be challenged.
-func (m *Manager) processAllAssertionsInRange(
-	ctx context.Context,
-	filterer *rollupgen.RollupUserLogicFilterer,
-	filterOpts *bind.FilterOpts,
-) error {
-	it, err := filterer.FilterAssertionCreated(filterOpts, nil, nil)
+func (m *Manager) processAllAssertionsInRange(ctx context.Context, fromBlock, toBlock uint64) error {
+	assertions, err := m.assertionsCreatedInRange(ctx, fromBlock, toBlock)
 	if err != nil {
 		return err
-	}
-	defer func() {
-		if err = it.Close(); err != nil {
-			log.Error("Could not close filter iterator", "err", err)
-		}
-	}()
-
-	// Extract all assertion creation events from the log filter iterator.
-	assertions := make([]assertionAndParentCreationInfo, 0)
-	assertionsByHash := make(map[protocol.AssertionHash]*protocol.AssertionCreatedInfo)
-	for it.Next() {
-		if it.Error() != nil {
-			return errors.Wrapf(
-				it.Error(),
-				"got iterator error when scanning assertion creations from block %d to %d",
-				filterOpts.Start,
-				*filterOpts.End,
-			)
-		}
-		assertionOpt, err := retry.UntilSucceeds(ctx, func() (containers.Option[*protocol.AssertionCreatedInfo], error) {
-			item, innerErr := m.extractAssertionFromEvent(ctx, it.Event)
-			if innerErr != nil {
-				log.Error("Could not extract assertion from event", "err", innerErr)
-				return containers.None[*protocol.AssertionCreatedInfo](), innerErr
-			}
-			return item, nil
-		})
-		if err != nil {
-			return err
-		}
-		if assertionOpt.IsSome() {
-			creationInfo := assertionOpt.Unwrap()
-			assertionsByHash[creationInfo.AssertionHash] = creationInfo
-			fullInfo := assertionAndParentCreationInfo{
-				assertion: creationInfo,
-				parent:    assertionsByHash[creationInfo.ParentAssertionHash],
-			}
-			if fullInfo.parent == nil {
-				parentInfo, err := retry.UntilSucceeds(ctx, func() (*protocol.AssertionCreatedInfo, error) {
-					return m.chain.ReadAssertionCreationInfo(ctx, creationInfo.ParentAssertionHash)
-				})
-				if err != nil {
-					return errors.Wrapf(err, "could not read assertion creation info for %#x (parent of %#x)", creationInfo.ParentAssertionHash, creationInfo.AssertionHash)
-				}
-				assertionsByHash[creationInfo.ParentAssertionHash] = parentInfo
-				fullInfo.parent = parentInfo
-			}
-			assertions = append(assertions, fullInfo)
-		}
 	}
 
 	// Save all observed assertions to the database.
@@ -244,20 +175,79 @@ func (m *Manager) processAllAssertionsInRange(
 	return nil
 }
 
-// Extracts a valid assertion creation from an event log. Returns none
-// if the assertion is genesis or if the hash is the zero hash.
+// assertionsCreatedInRange returns the assertions created in the block range,
+// each with its parent's creation info. It filters the rollup's logs on the
+// AssertionCreated topic of every contract generation, then reads each
+// assertion's creation info from the chain by the hash the log carries.
+// Genesis and zero-hash logs are skipped.
+func (m *Manager) assertionsCreatedInRange(ctx context.Context, fromBlock, toBlock uint64) ([]assertionAndParentCreationInfo, error) {
+	// The two empty positions match any value of the event's two indexed
+	// arguments. A log with fewer than three topics does not match. The
+	// generated binding's filter has the same rule.
+	logs, err := m.backend.FilterLogs(ctx, ethereum.FilterQuery{
+		FromBlock: new(big.Int).SetUint64(fromBlock),
+		ToBlock:   new(big.Int).SetUint64(toBlock),
+		Addresses: []common.Address{m.rollupAddr},
+		Topics:    [][]common.Hash{sol.AssertionCreatedTopics(), {}, {}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	assertions := make([]assertionAndParentCreationInfo, 0)
+	assertionsByHash := make(map[protocol.AssertionHash]*protocol.AssertionCreatedInfo)
+	for _, ethLog := range logs {
+		created, err := sol.DecodeAssertionCreated(ethLog)
+		if err != nil {
+			return nil, errors.Wrapf(err, "could not decode assertion creation log in block %d", ethLog.BlockNumber)
+		}
+		assertionOpt, err := retry.UntilSucceeds(ctx, func() (containers.Option[*protocol.AssertionCreatedInfo], error) {
+			item, innerErr := m.extractAssertionFromEvent(ctx, created)
+			if innerErr != nil {
+				log.Error("Could not extract assertion from event", "err", innerErr)
+				return containers.None[*protocol.AssertionCreatedInfo](), innerErr
+			}
+			return item, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if assertionOpt.IsSome() {
+			creationInfo := assertionOpt.Unwrap()
+			assertionsByHash[creationInfo.AssertionHash] = creationInfo
+			fullInfo := assertionAndParentCreationInfo{
+				assertion: creationInfo,
+				parent:    assertionsByHash[creationInfo.ParentAssertionHash],
+			}
+			if fullInfo.parent == nil {
+				parentInfo, err := retry.UntilSucceeds(ctx, func() (*protocol.AssertionCreatedInfo, error) {
+					return m.chain.ReadAssertionCreationInfo(ctx, creationInfo.ParentAssertionHash)
+				})
+				if err != nil {
+					return nil, errors.Wrapf(err, "could not read assertion creation info for %#x (parent of %#x)", creationInfo.ParentAssertionHash, creationInfo.AssertionHash)
+				}
+				assertionsByHash[creationInfo.ParentAssertionHash] = parentInfo
+				fullInfo.parent = parentInfo
+			}
+			assertions = append(assertions, fullInfo)
+		}
+	}
+	return assertions, nil
+}
+
+// Extracts a valid assertion creation from a decoded AssertionCreated event.
+// Returns none if the assertion is genesis or if the hash is the zero hash.
 func (m *Manager) extractAssertionFromEvent(
 	ctx context.Context,
-	event *rollupgen.RollupUserLogicAssertionCreated,
+	event *protocol.AssertionCreatedInfo,
 ) (containers.Option[*protocol.AssertionCreatedInfo], error) {
 	none := containers.None[*protocol.AssertionCreatedInfo]()
-	if event.AssertionHash == (common.Hash{}) {
+	if event.AssertionHash.Hash == (common.Hash{}) {
 		log.Warn("Encountered an assertion with a zero hash",
 			"creationEvent", fmt.Sprintf("%+v", event),
 		)
 		return none, nil
 	}
-	assertionHash := protocol.AssertionHash{Hash: event.AssertionHash}
+	assertionHash := event.AssertionHash
 	creationInfo, err := m.chain.ReadAssertionCreationInfo(ctx, assertionHash)
 	if err != nil {
 		return none, errors.Wrapf(err, "could not read assertion creation info for %#x", assertionHash.Hash)

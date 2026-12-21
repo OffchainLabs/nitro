@@ -14,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/params"
 
 	"github.com/offchainlabs/nitro/arbos/burn"
 	"github.com/offchainlabs/nitro/arbos/storage"
@@ -53,7 +54,7 @@ func TestAddressSet(t *testing.T) {
 	version := chaininfo.ArbitrumDevTestParams().InitialArbOSVersion
 
 	statedb, _ := (db).(*state.StateDB)
-	stateHashBeforeChanges := statedb.IntermediateRoot(false)
+	stateHashBeforeChanges := statedb.IntermediateRoot(params.Rules{})
 
 	addr1 := testhelpers.RandomAddress()
 	addr2 := testhelpers.RandomAddress()
@@ -124,9 +125,9 @@ func TestAddressSet(t *testing.T) {
 		}
 	}
 
-	stateHashAfterChanges := statedb.IntermediateRoot(false)
+	stateHashAfterChanges := statedb.IntermediateRoot(params.Rules{})
 	Require(t, aset.Clear())
-	stateHashAfterClear := statedb.IntermediateRoot(false)
+	stateHashAfterClear := statedb.IntermediateRoot(params.Rules{})
 
 	colors.PrintBlue("prior ", stateHashBeforeChanges)
 	colors.PrintGrey("after ", stateHashAfterChanges)

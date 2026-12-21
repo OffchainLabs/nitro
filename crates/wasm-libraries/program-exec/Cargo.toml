@@ -1,5 +1,5 @@
 [package]
-name = "program-exec"
+name = "arb-program-exec"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -10,5 +10,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [lib]
+name = "program_exec"
 path = "lib.rs"
 crate-type = ["cdylib"]

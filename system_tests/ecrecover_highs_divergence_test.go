@@ -28,7 +28,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/rawdb"
-	"github.com/ethereum/go-ethereum/core/vm"
 
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
@@ -56,27 +55,6 @@ func buildHighSInput() [128]byte {
 	sBytes := sVal.Bytes()
 	copy(input[128-len(sBytes):128], sBytes)
 	return input
-}
-
-// TestEcrecoverHighSDivergencePrecompile verifies directly that the native Go ECRECOVER
-// precompile (address 0x1) accepts a high-S signature and returns a 32-byte address.
-// The WASM prover uses k256 which rejects high-S and would return 0 bytes, causing a
-// state-root mismatch.
-func TestEcrecoverHighSDivergencePrecompile(t *testing.T) {
-	precompile := vm.PrecompiledContractsOsaka[common.BytesToAddress([]byte{1})]
-	if precompile == nil {
-		t.Fatal("ecrecover precompile not found at address 0x1")
-	}
-
-	input := buildHighSInput()
-	out, err := precompile.Run(input[:])
-	if err != nil {
-		t.Fatalf("native ECRECOVER returned an error for high-S input: %v", err)
-	}
-	if len(out) != 32 {
-		t.Fatalf("native ECRECOVER returned %d bytes for high-S input, expected 32 — divergence not reproduced", len(out))
-	}
-	t.Logf("native ECRECOVER accepted high-S: recovered address %x", out[12:32])
 }
 
 // TestEcrecoverHighSDivergence deploys a contract that triggers the ECRECOVER precompile

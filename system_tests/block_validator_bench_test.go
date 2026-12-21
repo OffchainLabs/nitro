@@ -12,7 +12,6 @@ import (
 
 func TestBlockValidatorBenchmark(t *testing.T) {
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      depleteGas,
 		arbitrator:    true,

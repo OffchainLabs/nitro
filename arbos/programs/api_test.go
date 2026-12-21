@@ -20,7 +20,7 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 )
 
-func TestApiClosuresMultiGas_GetBytes32(t *testing.T) {
+func TestApiClosures_GetBytes32(t *testing.T) {
 	// EVM + state setup
 	statedb, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	evm := vm.NewEVM(vm.BlockContext{}, statedb, params.TestChainConfig, vm.Config{})
@@ -30,22 +30,16 @@ func TestApiClosuresMultiGas_GetBytes32(t *testing.T) {
 	acting := common.Address{1}
 	var key common.Hash // dummy hash
 	contractGas := uint64(1_000_000)
-	contract := vm.NewContract(caller, acting, new(uint256.Int), contractGas, nil)
+	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(contractGas, 0), nil)
 	scope := &vm.ScopeContext{Contract: contract}
 
-	// Execute handler to update contract multi-gas usage
 	handler := newApiClosures(evm, nil, scope, &MemoryModel{}, nil, nil)
-	_, _, expectedCost := handler(GetBytes32, key[:])
+	_, _, gotCost := handler(GetBytes32, key[:])
 
 	statedb_testing, _ := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
 	storageAccessGas := vm.WasmStateLoadCost(statedb_testing, acting, key)
 
-	require.Equal(t, expectedCost, storageAccessGas.SingleGas(), "storage-access single gas mismatch")
-	require.Equal(t, storageAccessGas, scope.Contract.UsedMultiGas, "contract used multigas mismatch")
-
-	if gotTotal := scope.Contract.UsedMultiGas.SingleGas(); gotTotal != expectedCost {
-		t.Fatalf("total multigas mismatch: got %d, want %d", gotTotal, expectedCost)
-	}
+	require.Equal(t, storageAccessGas, gotCost, "storage-access gas mismatch")
 }
 
 // buildAddPagesTestHandler is the shared setup used by newTestHandler (exercises
@@ -56,12 +50,12 @@ func TestApiClosuresMultiGas_GetBytes32(t *testing.T) {
 func buildAddPagesTestHandler(t *testing.T, coinbase common.Address, runCtx *core.MessageRunContext, maxPages, pageLimit uint16, arbosVersion uint64) (RequestHandler, vm.StateDB, *MemoryModel) {
 	t.Helper()
 	db := state.NewDatabaseForTesting()
-	db.SetArbNodeConfig(&ArbNodeConfig{MaxOpenPages: maxPages})
 	statedb, _ := state.New(types.EmptyRootHash, db)
+	statedb.Database().CodeDB().SetArbNodeConfig(&StylusTargetConfig{MaxOpenPages: maxPages})
 	evm := vm.NewEVM(vm.BlockContext{Coinbase: coinbase, ArbOSVersion: arbosVersion}, statedb, params.TestChainConfig, vm.Config{})
 	caller := common.Address{}
 	acting := common.Address{1}
-	contract := vm.NewContract(caller, acting, new(uint256.Int), 1_000_000, nil)
+	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(1_000_000, 0), nil)
 	scope := &vm.ScopeContext{Contract: contract}
 	model := NewMemoryModel(InitialFreePages, InitialPageGas)
 	stylusParams := &StylusParams{PageLimit: pageLimit}
@@ -263,12 +257,12 @@ func TestAddPages_WrongConfigTypeFailsOpen(t *testing.T) {
 	// Stuff a value of the wrong concrete type through the any slot. The type
 	// assertion in addPages (raw.(*ArbNodeConfig)) will fail, triggering the
 	// fail-open branch.
-	db.SetArbNodeConfig("not a *ArbNodeConfig")
 	statedb, _ := state.New(types.EmptyRootHash, db)
+	statedb.Database().CodeDB().SetArbNodeConfig("not a *ArbNodeConfig")
 	evm := vm.NewEVM(vm.BlockContext{}, statedb, params.TestChainConfig, vm.Config{})
 	caller := common.Address{}
 	acting := common.Address{1}
-	contract := vm.NewContract(caller, acting, new(uint256.Int), 1_000_000, nil)
+	contract := vm.NewContract(caller, acting, new(uint256.Int), vm.NewGasBudget(1_000_000, 0), nil)
 	scope := &vm.ScopeContext{Contract: contract}
 	model := NewMemoryModel(InitialFreePages, InitialPageGas)
 	// Use an eth_call runCtx so that if the limit *were* enforced, we'd expect
@@ -380,10 +374,10 @@ func TestAddPages_StylusPageLimit_ArbOS59_Zero_Disabled(t *testing.T) {
 func buildEnforceTestArgs(t *testing.T, maxPages uint16, setConfig bool, arbosVersion uint64) (*vm.EVM, vm.StateDB) {
 	t.Helper()
 	db := state.NewDatabaseForTesting()
-	if setConfig {
-		db.SetArbNodeConfig(&ArbNodeConfig{MaxOpenPages: maxPages})
-	}
 	statedb, _ := state.New(types.EmptyRootHash, db)
+	if setConfig {
+		statedb.Database().CodeDB().SetArbNodeConfig(&StylusTargetConfig{MaxOpenPages: maxPages})
+	}
 	evm := vm.NewEVM(vm.BlockContext{ArbOSVersion: arbosVersion}, statedb, params.TestChainConfig, vm.Config{})
 	return evm, statedb
 }
@@ -397,8 +391,8 @@ func TestEnforce_NilConfig_ReturnsZero(t *testing.T) {
 
 func TestEnforce_WrongConfigType_ReturnsZero(t *testing.T) {
 	db := state.NewDatabaseForTesting()
-	db.SetArbNodeConfig("not a *ArbNodeConfig")
 	statedb, _ := state.New(types.EmptyRootHash, db)
+	statedb.Database().CodeDB().SetArbNodeConfig("not a *ArbNodeConfig")
 	evm := vm.NewEVM(vm.BlockContext{}, statedb, params.TestChainConfig, vm.Config{})
 	penalty := enforceStylusPageLimit(evm, statedb, core.NewMessageEthcallContext(), 200, common.Address{1}, nil, pageLimitCallProgram)
 	require.Equal(t, uint64(0), penalty, "wrong config type should fail open")

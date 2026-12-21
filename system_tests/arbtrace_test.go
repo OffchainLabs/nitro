@@ -153,7 +153,7 @@ func TestArbTraceForwarding(t *testing.T) {
 	l2rpc := builder.L2.Stack.Attach()
 	txArgs := callTxArgs{}
 	traceTypes := []string{"trace"}
-	blockNum := rpc.BlockNumberOrHash{}
+	blockNum := rpc.BlockNumberOrHashWithNumber(0)
 	traceRequests := make([]*callTraceRequest, 1)
 	traceRequests[0] = &callTraceRequest{callArgs: callTxArgs{}, traceTypes: traceTypes}
 	txHash := hexutil.Bytes{}

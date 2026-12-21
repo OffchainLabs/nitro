@@ -26,6 +26,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/keystore"
 	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -54,9 +55,10 @@ import (
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	_ "github.com/offchainlabs/nitro/execution/nodeinterface"
 	"github.com/offchainlabs/nitro/execution_consensus"
+	"github.com/offchainlabs/nitro/nitroversion"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	legacystaker "github.com/offchainlabs/nitro/staker/legacy"
 	"github.com/offchainlabs/nitro/staker/validatorwallet"
 	nitroutil "github.com/offchainlabs/nitro/util"
@@ -140,12 +142,24 @@ func main() {
 	os.Exit(mainImpl())
 }
 
+type blockchainStopper struct {
+	blockchain *core.BlockChain
+}
+
+func (blockchainStopper) Start() error { return nil }
+
+func (s blockchainStopper) Stop() error {
+	s.blockchain.Stop()
+	return nil
+}
+
 // Returns the exit code
 func mainImpl() int {
 	ctx, cancelFunc := context.WithCancel(context.Background())
 	defer cancelFunc()
 
 	args := os.Args[1:]
+	nitroVersion := nitroversion.Current()
 	nodeConfig, l2DevWallet, err := config.ParseNode(ctx, args)
 	if err != nil {
 		confighelpers.PrintErrorAndExit(err, printSampleUsage)
@@ -162,8 +176,7 @@ func mainImpl() int {
 	stackConf.P2P.ListenAddr = ""
 	stackConf.P2P.NoDial = true
 	stackConf.P2P.NoDiscovery = true
-	vcsRevision, strippedRevision, vcsTime := confighelpers.GetVersion()
-	stackConf.Version = strippedRevision
+	stackConf.Version = nitroVersion.GethVersion()
 
 	if stackConf.JWTSecret == "" && stackConf.AuthAddr != "" {
 		filename := genericconf.DefaultPathResolver(nodeConfig.Persistent.GlobalConfig)("jwtsecret")
@@ -179,7 +192,7 @@ func mainImpl() int {
 		return 1
 	}
 
-	log.Info("Running Arbitrum nitro node", "revision", vcsRevision, "vcs.time", vcsTime)
+	log.Info("Running Arbitrum nitro node", "version", nitroVersion)
 	log.Info("Resources detected", "GOMAXPROCS", nitroutil.GoMaxProcs())
 
 	if nodeConfig.Execution.LegacyZeroBaseFeeUntil != 0 {
@@ -262,6 +275,11 @@ func mainImpl() int {
 		if strategy != legacystaker.WatchtowerStrategy && !nodeConfig.Node.Staker.Dangerous.WithoutBlockValidator {
 			nodeConfig.Node.BlockValidator.Enable = true
 		}
+	}
+
+	if nodeConfig.Node.BlockValidator.Enable && nodeConfig.Execution.RecordingDatabase.Mode == gethexec.BlockRecorderModeOff {
+		log.Error("validation requires a block recorder, set --execution.recording-database.mode to legacy or chain-tip")
+		return 1
 	}
 
 	if nodeConfig.Execution.RPC.MaxRecreateStateDepth == arbitrum.UninitializedMaxRecreateStateDepth {
@@ -406,9 +424,10 @@ func mainImpl() int {
 		go iostat.RegisterAndPopulateMetrics(ctx, 1, 5)
 	}
 
+	// Run last to first, like defer, so anything is stopped before what it uses.
 	var deferFuncs []func()
 	defer func() {
-		for i := range deferFuncs {
+		for i := len(deferFuncs) - 1; i >= 0; i-- {
 			deferFuncs[i]()
 		}
 	}()
@@ -437,15 +456,27 @@ func mainImpl() int {
 		return 1
 	}
 
-	executionDB, initDataReader, l2BlockChain, dbFreshlyCreated, err := nitroinit.OpenInitializeExecutionDB(ctx, stack, nodeConfig, new(big.Int).SetUint64(nodeConfig.Chain.ID), gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching), tracer, &nodeConfig.Persistent, l1Client, rollupAddrs)
+	persistentConfig, err := nitroinit.ResolvePersistentConfig(stack, nodeConfig)
+	if err != nil {
+		log.Error("error resolving persistent config", "err", err)
+		return 1
+	}
+	cacheConfig := gethexec.DefaultCacheConfigFor(&nodeConfig.Execution.Caching)
+	cacheConfig.TrieJournalDirectory = stack.ResolvePath("triedb")
+	executionDB, initDataReader, l2BlockChain, dbFreshlyCreated, err := nitroinit.OpenInitializeExecutionDB(ctx, stack, nodeConfig, new(big.Int).SetUint64(nodeConfig.Chain.ID), cacheConfig, tracer, persistentConfig, l1Client, rollupAddrs)
+	deferFuncs = append(deferFuncs, func() { closeDb(executionDB, "executionDB") })
 	if l2BlockChain != nil {
 		deferFuncs = append(deferFuncs, func() { l2BlockChain.Stop() })
 	}
-	deferFuncs = append(deferFuncs, func() { closeDb(executionDB, "executionDB") })
 	if err != nil {
 		pflag.Usage()
 		log.Error("error initializing database", "err", err)
 		return 1
+	}
+	if cacheConfig.TrieJournalDirectory != "" {
+		if err := nitroinit.DeleteDatabaseTrieJournal(executionDB); err != nil {
+			log.Warn("failed to delete trie journal from database", "err", err)
+		}
 	}
 
 	shouldValidate, err := nitroinit.ShouldValidateGenesisAssertion(l2BlockChain.CurrentBlock(), l2BlockChain.Genesis().Hash(), &nodeConfig.Init)
@@ -462,7 +493,7 @@ func mainImpl() int {
 		}
 	}
 
-	consensusDB, err := nitroinit.OpenConsensusDB(stack, nodeConfig)
+	consensusDB, err := nitroinit.OpenConsensusDB(stack, persistentConfig)
 	if consensusDB != nil {
 		deferFuncs = append(deferFuncs, func() { closeDb(consensusDB, "consensusDB") })
 	}
@@ -547,15 +578,22 @@ func mainImpl() int {
 			stack,
 			executionDB,
 			l2BlockChain,
-			l1ClientOpt,
 			&config.ExecutionNodeConfigFetcher{LiveConfig: liveNodeConfig},
-			liveNodeConfig.Get().Node.TransactionStreamer.SyncTillBlock,
-			parentChain,
+			gethexec.WithL1Client(l1ClientOpt),
+			gethexec.WithSyncTillBlock(liveNodeConfig.Get().Node.TransactionStreamer.SyncTillBlock),
+			gethexec.WithParentChain(parentChain),
+			gethexec.WithFatalErrChan(fatalErrChan),
 		)
 		if err != nil {
 			log.Error("failed to create execution node", "err", err)
 			return 1
 		}
+	} else {
+		// The stack owns the chain database and closes it in stack.Close, after
+		// stopping its lifecycles. With execution in another process, no
+		// execution node stops this blockchain's background workers, so a
+		// lifecycle does it before the database goes away.
+		stack.RegisterLifecycle(blockchainStopper{l2BlockChain})
 	}
 	consensusNode, err = arbnode.CreateConsensusNode(
 		ctx,
@@ -634,7 +672,7 @@ func mainImpl() int {
 			count = 0
 		}
 		if count == 0 {
-			err = consensusNode.TxStreamer.AddFakeInitMessage()
+			err = consensusNode.TxStreamer.AddFakeInitMessage(ctx)
 			if err != nil {
 				panic(err)
 			}
@@ -704,7 +742,15 @@ func mainImpl() int {
 	if err == nil {
 		cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, stack, execNode, consensusNode)
 		if err != nil {
-			log.Error("Error initializing and starting execution and consensus", "err", err)
+			// The failure unwind inside InitAndStartExecutionAndConsensusNodes
+			// stopped the blockchain (through the execution node, or through
+			// the blockchainStopper lifecycle with remote execution) and closed
+			// the stack, which closes the databases. If stack.Start itself
+			// failed, geth already closed the databases, so stopping the
+			// blockchain here would log.Crit on the snapshot journal write.
+			// Either way the deferred blockchain stop and database closes must
+			// not run.
+			deferFuncs = []func(){}
 			return 1
 		}
 		// remove previous deferFuncs, StopAndWait closes database and blockchain.

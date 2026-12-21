@@ -209,14 +209,15 @@ func (ms *messageStore) registerNewMessage(nChunks, timeout, chunkSize, totalSiz
 		message.mutex.Lock()
 		lastUpdate := message.lastUpdateTime
 		message.mutex.Unlock()
-		if time.Since(lastUpdate) > ms.messageCollectionExpiry {
+		remaining := time.Until(lastUpdate.Add(ms.messageCollectionExpiry))
+		if remaining <= 0 {
 			if ms.expirationCallback != nil {
 				ms.expirationCallback(id)
 			}
 			delete(ms.messages, id)
 			return
 		}
-		time.AfterFunc(ms.messageCollectionExpiry, gcRoutine)
+		time.AfterFunc(remaining, gcRoutine)
 	}
 	go gcRoutine()
 
@@ -225,8 +226,8 @@ func (ms *messageStore) registerNewMessage(nChunks, timeout, chunkSize, totalSiz
 
 func (ms *messageStore) addNewChunk(id MessageId, chunkId uint64, chunk []byte) error {
 	ms.mutex.Lock()
+	defer ms.mutex.Unlock()
 	message, ok := ms.messages[id]
-	ms.mutex.Unlock()
 
 	if !ok {
 		return fmt.Errorf("unknown message(%d)", id)

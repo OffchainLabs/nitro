@@ -23,12 +23,11 @@ import (
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbutil"
-	"github.com/offchainlabs/nitro/solgen/go/localgen"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
-	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/client/redis"
 )
 
@@ -42,23 +41,33 @@ const (
 )
 
 type Options struct {
-	daModeString    string
 	workloadLoops   int
 	workload        workloadType
 	arbitrator      bool
 	useRedisStreams bool
 	wasmRootDir     string
 	arbosVersion    uint64 // sets InitialArbOSVersion, overwrites any other operation setting it like upgradeArbOs worload
+	recorderMode    string
+	stateScheme     string
 }
 
 func testBlockValidatorSimple(t *testing.T, opts Options) {
+	if opts.recorderMode == "" {
+		for _, tc := range blockRecorderTestCases() {
+			opts := opts
+			opts.recorderMode = tc.recorderMode
+			opts.stateScheme = tc.stateScheme
+			t.Run(tc.name, func(t *testing.T) {
+				testBlockValidatorSimple(t, opts)
+			})
+		}
+		return
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	chainConfig, l1NodeConfigA, lifecycleManager, _, anyTrustSignerKey := setupConfigWithAnyTrust(t, ctx, opts.daModeString)
-	if lifecycleManager != nil {
-		defer lifecycleManager.StopAndWaitUntil(time.Second)
-	}
+	chainConfig, l1NodeConfigA, _, _, _ := setupConfigWithAnyTrust(t, ctx, "onchain")
 	if opts.workload == upgradeArbOs {
 		chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.ArbosVersion_10
 	}
@@ -70,8 +79,8 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 
 	builder := NewNodeBuilder(ctx).DefaultConfig(t, true)
 	builder = builder.WithWasmRootDir(opts.wasmRootDir)
-	// For now PathDB is not supported when using block validation
-	builder.RequireScheme(t, rawdb.HashScheme)
+	builder.execConfig.RecordingDatabase.Mode = opts.recorderMode
+	builder.RequireScheme(t, opts.stateScheme)
 
 	builder.nodeConfig = l1NodeConfigA
 	builder.chainConfig = chainConfig
@@ -80,33 +89,11 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	}
 	builder.L2Info = nil
 
-	// Configure for referenceda mode - deploy validator contract and create provider server
-	if opts.daModeString == "referenceda" {
-		builder.WithReferenceDA()
-	}
-
 	cleanup := builder.Build(t)
 	defer cleanup()
 
-	// Only authorize AnyTrust keyset if we're using AnyTrust
-	if opts.daModeString != "onchain" && opts.daModeString != "referenceda" && anyTrustSignerKey != nil {
-		authorizeAnyTrustKeyset(t, ctx, anyTrustSignerKey, builder.L1Info, builder.L1.Client)
-	}
-
 	validatorConfig := arbnode.ConfigDefaultL1NonSequencerTest()
 	validatorConfig.BlockValidator.Enable = true
-
-	// Configure validator based on DA mode
-	if opts.daModeString == "referenceda" {
-		// For external referenceda, configure the validator to use external provider
-		validatorConfig.DA.ExternalProvider.Enable = true
-		validatorConfig.DA.ExternalProvider.RPC.URL = builder.referenceDAURL
-		validatorConfig.DA.AnyTrust.Enable = false
-	} else {
-		// For AnyTrust, copy DataAvailability configuration
-		validatorConfig.DA.AnyTrust = l1NodeConfigA.DA.AnyTrust
-		validatorConfig.DA.AnyTrust.RPCAggregator.Enable = false
-	}
 	redisURL := ""
 	if opts.useRedisStreams {
 		redisURL = redisutil.CreateTestRedis(ctx, t)
@@ -118,13 +105,16 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 
 	AddValNode(t, ctx, validatorConfig, !opts.arbitrator, redisURL, opts.wasmRootDir)
 
-	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{nodeConfig: validatorConfig})
+	validatorExecConfig := *builder.execConfig
+	testClientB, cleanupB := builder.Build2ndNode(t, &SecondNodeParams{
+		nodeConfig: validatorConfig,
+		execConfig: &validatorExecConfig,
+	})
 	defer cleanupB()
 	builder.L2Info.GenerateAccount("User2")
 
 	perTransfer := big.NewInt(1e12)
 
-	var simple *localgen.Simple
 	if opts.workload != upgradeArbOs {
 		for i := 0; i < opts.workloadLoops; i++ {
 			var tx *types.Transaction
@@ -178,9 +168,7 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	} else {
 		auth := builder.L2Info.GetDefaultTransactOpts("Owner", ctx)
 		// deploy a test contract
-		var err error
-		_, _, simple, err = localgen.DeploySimple(&auth, builder.L2.Client)
-		Require(t, err, "could not deploy contract")
+		_, simple := builder.L2.DeploySimple(t, auth)
 
 		tx, err := simple.StoreDifficulty(&auth)
 		Require(t, err)
@@ -268,19 +256,35 @@ func testBlockValidatorSimple(t *testing.T, opts Options) {
 	t.Log("waiting for block: ", lastBlock.NumberU64())
 	timeout := getDeadlineTimeout(t, time.Minute*10)
 	// messageindex is same as block number here
-	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlock.NumberU64()), timeout) {
+	if !testClientB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlock.NumberU64()), timeout) {
 		Fatal(t, "did not validate all blocks")
 	}
-	gethExec := testClientB.ExecNode
-	gethExec.Recorder.TrimAllPrepared(t)
-	finalRefCount := gethExec.Recorder.RecordingDBReferenceCount()
-	lastBlockNow, err := testClientB.Client.BlockByNumber(ctx, nil)
-	Require(t, err)
-	// up to 3 extra references: awaiting validation, recently valid, lastValidatedHeader
-	largestRefCount := lastBlockNow.NumberU64() - lastBlock.NumberU64() + 3
-	// #nosec G115
-	if finalRefCount < 0 || finalRefCount > int64(largestRefCount) {
-		Fatal(t, "unexpected refcount:", finalRefCount)
+	switch opts.recorderMode {
+	case gethexec.BlockRecorderModeLegacy:
+		legacyRecorder, ok := testClientB.ExecNode.Recorder.(*gethexec.BlockRecorder)
+		if !ok {
+			Fatal(t, "expected legacy block recorder")
+		}
+		legacyRecorder.TrimAllPrepared()
+		finalRefCount := legacyRecorder.RecordingDBReferenceCount()
+		lastBlockNow, err := testClientB.Client.BlockByNumber(ctx, nil)
+		Require(t, err)
+		// up to 3 extra references: awaiting validation, recently valid, lastValidatedHeader
+		largestRefCount := lastBlockNow.NumberU64() - lastBlock.NumberU64() + 3
+		// #nosec G115
+		if finalRefCount < 0 || finalRefCount > int64(largestRefCount) {
+			Fatal(t, "unexpected refcount:", finalRefCount)
+		}
+	case gethexec.BlockRecorderModeChainTip:
+		tipRecorder, ok := testClientB.ExecNode.Recorder.(*gethexec.ChainTipBlockRecorder)
+		if !ok {
+			Fatal(t, "expected chain-tip block recorder")
+		}
+		if tipRecorder.ServedTipRecordings() == 0 {
+			Fatal(t, "expected chain-tip block recorder to serve validation recordings")
+		}
+	default:
+		Fatal(t, "unknown recorder mode:", opts.recorderMode)
 	}
 }
 
@@ -313,7 +317,6 @@ func TestBlockRecordSimple(t *testing.T) {
 
 func TestBlockValidatorSimpleOnchainUpgradeArbOs(t *testing.T) {
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      upgradeArbOs,
 		arbitrator:    true,
@@ -323,94 +326,19 @@ func TestBlockValidatorSimpleOnchainUpgradeArbOs(t *testing.T) {
 
 func TestBlockValidatorSimpleOnchain(t *testing.T) {
 	opts := Options{
-		daModeString:  "onchain",
 		workloadLoops: 1,
 		workload:      ethSend,
 		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleJITOnchainWithPublishedMachine(t *testing.T) {
-	cr, err := github.LatestConsensusRelease(context.Background())
-	Require(t, err)
-	machPath := populateMachineDir(t, cr)
-	opts := Options{
-		daModeString:  "onchain",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    false,
-		wasmRootDir:   machPath,
-		arbosVersion:  cr.ArbosVersion,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleOnchainWithPublishedMachine(t *testing.T) {
-	cr, err := github.LatestConsensusRelease(context.Background())
-	Require(t, err)
-	machPath := populateMachineDir(t, cr)
-	opts := Options{
-		daModeString:  "onchain",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-		wasmRootDir:   machPath,
-		arbosVersion:  cr.ArbosVersion,
 	}
 	testBlockValidatorSimple(t, opts)
 }
 
 func TestBlockValidatorSimpleOnchainWithRedisStreams(t *testing.T) {
 	opts := Options{
-		daModeString:    "onchain",
 		workloadLoops:   1,
 		workload:        ethSend,
 		arbitrator:      true,
 		useRedisStreams: true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleLocalAnyTrust(t *testing.T) {
-	opts := Options{
-		daModeString:  "files",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-func TestBlockValidatorSimpleJITOnchain(t *testing.T) {
-	opts := Options{
-		daModeString:  "files",
-		workloadLoops: 8,
-		workload:      smallContract,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-// TestBlockValidatorReferenceDAWithProver tests the block validator with prover
-// with the embedded reference DA
-func TestBlockValidatorReferenceDAWithProver(t *testing.T) {
-	opts := Options{
-		daModeString:  "referenceda",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    true,
-	}
-	testBlockValidatorSimple(t, opts)
-}
-
-// TestBlockValidatorReferenceDAWithJIT tests the block validator with JIT
-// with the embedded reference DA
-func TestBlockValidatorReferenceDAWithJIT(t *testing.T) {
-	opts := Options{
-		daModeString:  "referenceda",
-		workloadLoops: 1,
-		workload:      ethSend,
-		arbitrator:    false,
 	}
 	testBlockValidatorSimple(t, opts)
 }

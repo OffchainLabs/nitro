@@ -14,13 +14,18 @@ import (
 	"github.com/knadh/koanf/parsers/json"
 	"github.com/spf13/pflag"
 
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/offchainlabs/nitro/cmd/conf"
 	"github.com/offchainlabs/nitro/cmd/genericconf"
 	"github.com/offchainlabs/nitro/cmd/transaction-filterer/api"
+	"github.com/offchainlabs/nitro/cmd/transaction-filterer/pruner"
+	"github.com/offchainlabs/nitro/cmd/transaction-filterer/submitter"
 	"github.com/offchainlabs/nitro/cmd/util"
 	"github.com/offchainlabs/nitro/cmd/util/confighelpers"
+	"github.com/offchainlabs/nitro/nitroversion"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 	"github.com/offchainlabs/nitro/util/rpcclient"
 )
 
@@ -46,6 +51,7 @@ type TransactionFiltererConfig struct {
 	ChainId   int64                    `koanf:"chain-id"`
 	Wallet    genericconf.WalletConfig `koanf:"wallet"`
 	Sequencer rpcclient.ClientConfig   `koanf:"sequencer"`
+	Pruning   pruner.Config            `koanf:"pruning"`
 }
 
 var HTTPConfigDefault = genericconf.HTTPConfig{
@@ -73,6 +79,7 @@ var IPCConfigDefault = genericconf.IPCConfig{
 
 var DefaultTransactionFiltererConfig = TransactionFiltererConfig{
 	Conf:          genericconf.ConfConfigDefault,
+	Persistent:    conf.PersistentConfigDefaultNoReadCompact,
 	LogLevel:      "INFO",
 	LogType:       "plaintext",
 	Metrics:       false,
@@ -85,11 +92,12 @@ var DefaultTransactionFiltererConfig = TransactionFiltererConfig{
 	Auth:          genericconf.AuthRPCConfigDefault,
 	ChainId:       412346, // nitro-testnode chainid
 	Sequencer:     rpcclient.DefaultClientConfig,
+	Pruning:       pruner.DefaultConfig,
 }
 
 func addFlags(f *pflag.FlagSet) {
 	genericconf.ConfConfigAddOptions("conf", f)
-	conf.PersistentConfigAddOptions("persistent", f)
+	conf.PersistentConfigAddOptions("persistent", f, DefaultTransactionFiltererConfig.Persistent)
 
 	genericconf.FileLoggingConfigAddOptions("file-logging", f)
 	f.String("log-level", DefaultTransactionFiltererConfig.LogLevel, "log level, valid values are CRIT, ERROR, WARN, INFO, DEBUG, TRACE")
@@ -108,14 +116,16 @@ func addFlags(f *pflag.FlagSet) {
 	f.Int64("chain-id", DefaultTransactionFiltererConfig.ChainId, "chain ID of the chain being filtered")
 	genericconf.WalletConfigAddOptions("wallet", f, "")
 	rpcclient.RPCClientAddOptions("sequencer", f, &DefaultTransactionFiltererConfig.Sequencer)
+
+	pruner.ConfigAddOptions("pruning", f)
 }
 
-func parseConfig(args []string) (*TransactionFiltererConfig, error) {
+func parseConfig(ctx context.Context, args []string) (*TransactionFiltererConfig, error) {
 	f := pflag.NewFlagSet("", pflag.ContinueOnError)
 
 	addFlags(f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(ctx, f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +164,8 @@ func mainImpl() int {
 	ctx, cancelFunc := context.WithCancel(context.Background())
 	defer cancelFunc()
 
-	config, err := parseConfig(os.Args[1:])
+	nitroVersion := nitroversion.Current()
+	config, err := parseConfig(ctx, os.Args[1:])
 	if err != nil {
 		confighelpers.PrintErrorAndExit(err, printSampleUsage)
 	}
@@ -164,8 +175,7 @@ func mainImpl() int {
 	config.WS.Apply(&stackConf)
 	config.IPC.Apply(&stackConf)
 	config.Auth.Apply(&stackConf)
-	_, strippedRevision, _ := confighelpers.GetVersion()
-	stackConf.Version = strippedRevision
+	stackConf.Version = nitroVersion.GethVersion()
 
 	if stackConf.JWTSecret == "" && stackConf.AuthAddr != "" {
 		filename := genericconf.DefaultPathResolver(config.Persistent.GlobalConfig)("jwtsecret")
@@ -187,6 +197,10 @@ func mainImpl() int {
 		return 1
 	}
 
+	if err := config.Sequencer.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "invalid sequencer config: %v\n", err)
+		return 1
+	}
 	sequencerRPCConfigFetcher := func() *rpcclient.ClientConfig { return &config.Sequencer }
 	sequencerRPCClient := rpcclient.NewRpcClient(sequencerRPCConfigFetcher, nil)
 	err = sequencerRPCClient.Start(ctx)
@@ -204,17 +218,28 @@ func mainImpl() int {
 		return 1
 	}
 
-	stack, api, err := api.NewStack(&stackConf, txOpts, sequencerClient)
+	arbFilteredTransactionsManager, err := precompilesgen.NewArbFilteredTransactionsManager(types.ArbFilteredTransactionsManagerAddress, sequencerClient)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error creating filtered transactions manager: %v\n", err)
+		return 1
+	}
+	txSubmitter := submitter.New(txOpts, arbFilteredTransactionsManager)
+
+	filterPruner, err := pruner.New(ctx, config.Pruning, config.ChainId, txSubmitter.UnfilterQueue)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error creating pruner: %v\n", err)
+		return 1
+	}
+
+	stack, err := api.NewStack(&stackConf, txSubmitter.FilterQueue)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error creating stack: %v\n", err)
 		return 1
 	}
-	err = api.Start(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error starting API: %v\n", err)
-		return 1
-	}
-	defer api.StopAndWait()
+	txSubmitter.Start(ctx)
+	defer txSubmitter.StopAndWait()
+	filterPruner.Start(ctx)
+	defer filterPruner.StopAndWait()
 
 	err = stack.Start()
 	if err != nil {

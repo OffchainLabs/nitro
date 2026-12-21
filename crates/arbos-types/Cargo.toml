@@ -1,0 +1,19 @@
+[package]
+name = "arb-os-types"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+name = "arbos_types"
+
+[dependencies]
+alloy-primitives = { workspace = true, features = ["std", "rlp"] }
+alloy-rlp.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

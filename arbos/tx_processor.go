@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/holiman/uint256"
-
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
+	"github.com/ethereum/go-ethereum/arbitrum/filter"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/tracing"
@@ -21,7 +19,6 @@ import (
 
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/l1pricing"
-	"github.com/offchainlabs/nitro/arbos/l2pricing"
 	"github.com/offchainlabs/nitro/arbos/programs"
 	"github.com/offchainlabs/nitro/arbos/retryables"
 	"github.com/offchainlabs/nitro/arbos/util"
@@ -29,6 +26,8 @@ import (
 )
 
 var arbosAddress = types.ArbosAddress
+
+var _ programs.MultiGasUnattributedGasRecorder = (*TxProcessor)(nil)
 
 const GasEstimationL1PricePadding arbmath.Bips = 11000 // pad estimates by 10%
 
@@ -43,13 +42,17 @@ type TxProcessor struct {
 	computeHoldGas   uint64 // amount of gas temporarily held to prevent compute from exceeding the gas limit
 	delayedInbox     bool   // whether this tx was submitted through the delayed inbox
 	Contracts        []*vm.Contract
-	Programs         map[common.Address]uint // # of distinct context spans for each program
-	stylusCallDepth  uint16                  // # of Stylus frames currently on the call stack
-	arbNodeConfig    *programs.ArbNodeConfig // resolved once at construction; nil if unset
-	TopTxType        *byte                   // set once in StartTxHook
+	Programs         map[common.Address]uint      // # of distinct context spans for each program
+	stylusCallDepth  uint16                       // # of Stylus frames currently on the call stack
+	arbNodeConfig    *programs.StylusTargetConfig // resolved once at construction; nil if unset
+	TopTxType        *byte                        // set once in StartTxHook
 	evm              *vm.EVM
 	CurrentRetryable *common.Hash
 	CurrentRefundTo  *common.Address
+
+	// Gas consumed by Stylus frames that the ArbOS 60 multi-gas refund leaves
+	// out of the multi-dimensional gas total. See RecordMultiGasUnattributedGas.
+	multiGasUnattributedGas uint64
 
 	// Caches for the latest L1 block number and hash,
 	// for the NUMBER and BLOCKHASH opcodes.
@@ -68,7 +71,7 @@ func NewTxProcessor(evm *vm.EVM, msg *core.Message) *TxProcessor {
 		delayedInbox:        evm.Context.Coinbase != l1pricing.BatchPosterAddress,
 		Contracts:           []*vm.Contract{},
 		Programs:            make(map[common.Address]uint),
-		arbNodeConfig:       programs.GetArbNodeConfig(evm.StateDB),
+		arbNodeConfig:       programs.GetStylusConfig(evm.StateDB),
 		TopTxType:           nil,
 		evm:                 evm,
 		CurrentRetryable:    nil,
@@ -150,14 +153,58 @@ func (p *TxProcessor) ExecuteWASM(scope *vm.ScopeContext, input []byte, evm *vm.
 	)
 }
 
+// emitSkippedCallFrame fakes a balanced top-level call frame for txs whose real
+// evm.Call/evm.Create is skipped: the deposit/retryable error short-circuits in
+// StartTxHook (endTxNow=true) and the pre-recorded-revert / onchain-filtered paths in
+// RevertedTxHook (vmerr != nil). Without it the tracer's callstack never gets its single
+// top-level frame, so callTracer/erc7562Tracer fail in GetResult with "incorrect number of
+// top-level calls" and flatCallTracer with "invalid number of calls".
+//
+// It emits OnEnter immediately followed by OnExit (no body in between) — the EVM-skipped
+// analogue of the pair a real evm.Call produces, including the vm.VMErrorFromErr wrapping
+// on the error. Because the pair is back-to-back with no statedb ops between, the tracing
+// journal's revert (on reverted=true) iterates zero entries and is a no-op; callers must
+// therefore invoke this as the LAST statement before the skip-return, after any nonce/gas
+// mutation. depth is evm.Depth()==0 at every such site.
+//
+// reverted is true whenever err != nil: these paths do no EVM work and surface as failed
+// txs, so the frame mirrors a reverted top-level call. (The deposit/internal/submit-retryable
+// success paths use startTracer instead, which reports reverted=false because they do apply
+// ArbOS state changes.) A nil tracer makes this a no-op. A nil `to` is a contract creation:
+// it is traced as CREATE (matching a real evm.Create) with a zero address, since the
+// would-be contract address is unknown for a skipped creation.
+func (p *TxProcessor) emitSkippedCallFrame(to *common.Address, gasUsed uint64, err error) {
+	tracer := p.evm.Config.Tracer
+	if tracer == nil {
+		return
+	}
+	typ := vm.CALL
+	dest := common.Address{}
+	if to != nil {
+		dest = *to
+	} else {
+		typ = vm.CREATE
+	}
+	depth := p.evm.Depth()
+	if tracer.OnEnter != nil {
+		tracer.OnEnter(depth, byte(typ), p.msg.From, dest, p.msg.Data, p.msg.GasLimit, p.msg.Value.ToBig())
+	}
+	if tracer.OnExit != nil {
+		// Wrap with VMErrorFromErr to match the real evm.Call (core/vm/evm.go), so tracers
+		// that read ErrorCode()/type-assert *vm.VMError treat this skipped frame like a real
+		// reverted call rather than diverging on the raw *core.ErrFilteredTx.
+		tracer.OnExit(depth, nil, gasUsed, vm.VMErrorFromErr(err), err != nil)
+	}
+}
+
 //nolint:staticcheck
-func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiGas, err error, returnData []byte) {
+func (p *TxProcessor) StartTxHook() (endTxNow bool, gasUsed uint64, err error, returnData []byte) {
 	// This hook is called before gas charging and will end the state transition if endTxNow is set to true
 	// Hence, we must charge for any l2 resources if endTxNow is returned true
 
 	underlyingTx := p.msg.Tx
 	if underlyingTx == nil {
-		return false, multigas.ZeroGas(), nil, nil
+		return false, 0, nil, nil
 	}
 
 	evm := p.evm
@@ -172,7 +219,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 		}
 		from := p.msg.From
 		if tracer.OnEnter != nil {
-			tracer.OnEnter(evm.Depth(), byte(vm.CALL), from, *p.msg.To, p.msg.Data, p.msg.GasLimit, p.msg.Value)
+			tracer.OnEnter(evm.Depth(), byte(vm.CALL), from, *p.msg.To, p.msg.Data, p.msg.GasLimit, p.msg.Value.ToBig())
 		}
 		evm.IncrementDepth() // fake a call
 
@@ -196,7 +243,9 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 		to := p.msg.To
 		value := p.msg.Value
 		if to == nil {
-			return true, multigas.ZeroGas(), errors.New("eth deposit has no To address"), nil
+			depErr := errors.New("eth deposit has no To address")
+			p.emitSkippedCallFrame(nil, 0, depErr)
+			return true, 0, depErr, nil
 		}
 		// Check if this deposit tx is in the onchain filter.
 		// Deposits return endTxNow=true so RevertedTxHook (which normally
@@ -206,27 +255,30 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 		if p.state.FilteredTransactions().IsFilteredFree(txHash) {
 			recipient, err := p.state.FilteredFundsRecipientOrDefault()
 			if err != nil {
-				return true, multigas.ZeroGas(), err, nil
+				p.emitSkippedCallFrame(to, 0, err)
+				return true, 0, err, nil
 			}
 			to = &recipient
-			txnErr = &core.ErrFilteredTx{TxHash: txHash}
+			txnErr = &core.ErrFilteredOnChain{TxHash: txHash}
 		}
-		util.MintBalance(&from, value, evm, util.TracingBeforeEVM, tracing.BalanceIncreaseDeposit)
+		util.MintBalance(&from, value.ToBig(), evm, util.TracingBeforeEVM, tracing.BalanceIncreaseDeposit)
 		defer (startTracer())()
-		// We intentionally use the variant here that doesn't do tracing,
-		// because this transfer is represented as the outer eth transaction.
 		// This transfer is necessary because we don't actually invoke the EVM.
+		// It is not traced through the Arbitrum tracer because it is
+		// represented as the outer eth transaction, and it emits no EIP-7708
+		// log because the mint above is not logged either.
 		// Since MintBalance already called AddBalance on `from`,
 		// we don't have EIP-161 concerns around not touching `from`.
-		core.Transfer(evm.StateDB, from, *to, uint256.MustFromBig(value))
-		return true, multigas.ZeroGas(), txnErr, nil
+		evm.StateDB.SubBalance(from, value, tracing.BalanceChangeTransfer)
+		evm.StateDB.AddBalance(*to, value, tracing.BalanceChangeTransfer)
+		return true, 0, txnErr, nil
 	case *types.ArbitrumInternalTx:
 		defer (startTracer())()
 		if p.msg.From != arbosAddress {
-			return true, multigas.ZeroGas(), errors.New("internal tx not from arbAddress"), nil
+			return true, 0, errors.New("internal tx not from arbAddress"), nil
 		}
 		err = ApplyInternalTxUpdate(tx, p.state, evm)
-		return true, multigas.ZeroGas(), err, nil
+		return true, 0, err, nil
 	case *types.ArbitrumSubmitRetryableTx:
 		defer (startTracer())()
 		statedb := evm.StateDB
@@ -246,18 +298,28 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 		if p.state.FilteredTransactions().IsFilteredFree(ticketId) {
 			recipient, err := p.state.FilteredFundsRecipientOrDefault()
 			if err != nil {
-				return true, multigas.ZeroGas(), err, nil
+				return true, 0, err, nil
 			}
 			// For symmetry with other filtered tx paths, deletion from the onchain filter
 			// is handled by the external tx authority service rather than here.
-			// Note: deletion here *would* be committed despite the ErrFilteredTx in
+			// Note: deletion here *would* be committed despite the ErrFilteredOnChain in
 			// result.Err, because endTxNow=true means the outer error is nil and state
 			// is not reverted. May move to direct deletion here in future.
 			// p.state.FilteredTransactions().DeleteFree(ticketId)
 			tx.FeeRefundAddr = recipient
 			tx.Beneficiary = recipient
 			isFiltered = true
-			filteredErr = &core.ErrFilteredTx{TxHash: ticketId}
+			filteredErr = &core.ErrFilteredOnChain{TxHash: ticketId}
+		}
+
+		// For onchain-filtered txs, result.Err must be ErrFilteredOnChain even when
+		// submission fails, so PostTxFilter treats the tx as already handled and the
+		// delayed sequencer can advance past it.
+		filteredErrOr := func(err error) error {
+			if isFiltered {
+				return filteredErr
+			}
+			return err
 		}
 
 		// mint funds with the deposit, then charge fees later
@@ -269,6 +331,23 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 			return util.TransferBalance(from, to, amount, evm, scenario, reason)
 		}
 
+		// Report addresses to the address filter as they receive funds or become
+		// able to receive funds from this retryable. Also touch the de-aliased
+		// address to catch L1 contract addresses aliased by the Inbox contract.
+		// TouchAddress is a no-op unless an address checker is installed.
+		touch := func(addr common.Address, reason filter.FilterReasonType, dealiasedReason filter.FilterReasonType) {
+			statedb.TouchAddress(&filter.FilteredAddressWithReason{Address: addr, FilterReason: filter.FilterReason{Reason: reason, EventRuleMatch: nil}})
+			statedb.TouchAddress(&filter.FilteredAddressWithReason{Address: util.InverseRemapL1Address(addr), FilterReason: filter.FilterReason{Reason: dealiasedReason, EventRuleMatch: nil}})
+		}
+		touchedFeeRefundAddr := false
+		touchFeeRefundAddr := func() {
+			if touchedFeeRefundAddr {
+				return
+			}
+			touch(tx.FeeRefundAddr, filter.ReasonRetryableFeeRefund, filter.ReasonDealiasedRetryableFeeRefund)
+			touchedFeeRefundAddr = true
+		}
+
 		// check that the user has enough balance to pay for the max submission fee
 		balanceAfterMint := evm.StateDB.GetBalance(tx.From)
 		if balanceAfterMint.ToBig().Cmp(tx.MaxSubmissionFee) < 0 {
@@ -276,7 +355,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 				"insufficient funds for max submission fee: address %v have %v want %v",
 				tx.From, balanceAfterMint, tx.MaxSubmissionFee,
 			)
-			return true, multigas.ZeroGas(), err, nil
+			return true, 0, filteredErrOr(err), nil
 		}
 
 		submissionFee := retryables.RetryableSubmissionFee(len(tx.RetryData), tx.L1BaseFee)
@@ -286,7 +365,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 				"max submission fee %v is less than the actual submission fee %v",
 				tx.MaxSubmissionFee, submissionFee,
 			)
-			return true, multigas.ZeroGas(), err, nil
+			return true, 0, filteredErrOr(err), nil
 		}
 
 		// collect the submission fee
@@ -294,7 +373,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 			// should be impossible as we just checked that they have enough balance for the max submission fee,
 			// and we also checked that the max submission fee is at least the actual submission fee
 			log.Error("failed to transfer submissionFee", "err", err)
-			return true, multigas.ZeroGas(), err, nil
+			return true, 0, filteredErrOr(err), nil
 		}
 		withheldSubmissionFee := takeFunds(availableRefund, submissionFee)
 
@@ -303,6 +382,8 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 		if err := transfer(&tx.From, &tx.FeeRefundAddr, submissionFeeRefund, tracing.BalanceChangeTransferRetryableExcessRefund); err != nil {
 			// should never happen as from's balance should be at least availableRefund at this point
 			log.Error("failed to transfer submissionFeeRefund", "err", err)
+		} else if submissionFeeRefund.Sign() > 0 {
+			touchFeeRefundAddr()
 		}
 
 		// move the callvalue into escrow
@@ -319,8 +400,10 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 			// with the rest remaining in the transaction sender's address (as that's where the funds were pulled from).
 			if err := transfer(&tx.From, &tx.FeeRefundAddr, withheldSubmissionFee, tracing.BalanceChangeTransferRetryableExcessRefund); err != nil {
 				log.Error("failed to refund withheldSubmissionFee", "err", err)
+			} else if withheldSubmissionFee.Sign() > 0 {
+				touchFeeRefundAddr()
 			}
-			return true, multigas.ZeroGas(), callValueErr, nil
+			return true, 0, filteredErrOr(callValueErr), nil
 		}
 
 		time := evm.Context.Time
@@ -337,6 +420,15 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 			tx.RetryData,
 		)
 		p.state.Restrict(err)
+
+		// The retryable now exists: the beneficiary can receive the escrowed
+		// callvalue on cancel, RetryTo is called on redeem, and FeeRefundAddr
+		// receives gas refunds.
+		touch(tx.Beneficiary, filter.ReasonRetryableBeneficiary, filter.ReasonDealiasedRetryableBeneficiary)
+		touchFeeRefundAddr()
+		if tx.RetryTo != nil {
+			statedb.TouchAddress(&filter.FilteredAddressWithReason{Address: *tx.RetryTo, FilterReason: filter.FilterReason{Reason: filter.ReasonRetryableTo, EventRuleMatch: nil}})
+		}
 
 		err = EmitTicketCreatedEvent(evm, ticketId)
 		if err != nil {
@@ -359,7 +451,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 				// should never happen as from's balance should be at least availableRefund at this point
 				log.Error("failed to transfer gasCostRefund", "err", err)
 			}
-			return true, multigas.ZeroGas(), filteredErr, ticketId.Bytes()
+			return true, 0, filteredErr, ticketId.Bytes()
 		}
 
 		// pay for the retryable's gas and update the pools
@@ -376,7 +468,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 				infraCost = takeFunds(networkCost, infraCost)
 				if err := transfer(&tx.From, &infraFeeAccount, infraCost, tracing.BalanceIncreaseInfraFee); err != nil {
 					log.Error("failed to transfer gas cost to infrastructure fee account", "err", err)
-					return true, multigas.ZeroGas(), filteredErr, ticketId.Bytes()
+					return true, 0, filteredErr, ticketId.Bytes()
 				}
 			}
 		}
@@ -384,7 +476,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 			if err := transfer(&tx.From, &networkFeeAccount, networkCost, tracing.BalanceIncreaseNetworkFee); err != nil {
 				// should be impossible because we just checked the tx.From balance
 				log.Error("failed to transfer gas cost to network fee account", "err", err)
-				return true, multigas.ZeroGas(), filteredErr, ticketId.Bytes()
+				return true, 0, filteredErr, ticketId.Bytes()
 			}
 		}
 
@@ -406,7 +498,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 		// This prevents the auto-redeem from executing calls against
 		// potentially filtered addresses.
 		if isFiltered {
-			return true, multigas.SingleDimGas(usergas), filteredErr, ticketId.Bytes()
+			return true, usergas, filteredErr, ticketId.Bytes()
 		}
 
 		// emit RedeemScheduled event
@@ -448,21 +540,29 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 			}
 		}
 
-		return true, multigas.SingleDimGas(usergas), nil, ticketId.Bytes()
+		return true, usergas, nil, ticketId.Bytes()
 	case *types.ArbitrumRetryTx:
+		// Unlike the deposit/internal/submit-retryable cases above, this case does not
+		// run startTracer: a successful redeem returns endTxNow=false and the real EVM
+		// call supplies the top-level frame. The endTxNow=true error returns below skip
+		// the EVM, so they must fake a balanced frame to keep the tracer callstack valid.
 		retryable, err := p.state.RetryableState().OpenRetryable(tx.TicketId, p.evm.Context.Time)
 		if err != nil {
-			return true, multigas.ZeroGas(), err, nil
+			p.emitSkippedCallFrame(p.msg.To, 0, err)
+			return true, 0, err, nil
 		}
 		if retryable == nil {
-			return true, multigas.ZeroGas(), fmt.Errorf("retryable with ticketId: %v not found", tx.TicketId), nil
+			retryErr := fmt.Errorf("retryable with ticketId: %v not found", tx.TicketId)
+			p.emitSkippedCallFrame(p.msg.To, 0, retryErr)
+			return true, 0, retryErr, nil
 		}
 
 		// Transfer callvalue from escrow
 		escrow := retryables.RetryableEscrowAddress(tx.TicketId)
 		scenario := util.TracingBeforeEVM
 		if err := util.TransferBalance(&escrow, &tx.From, tx.Value, evm, scenario, tracing.BalanceChangeEscrowTransfer); err != nil {
-			return true, multigas.ZeroGas(), err, nil
+			p.emitSkippedCallFrame(p.msg.To, 0, err)
+			return true, 0, err, nil
 		}
 
 		// The redeemer has pre-paid for this tx's gas
@@ -473,7 +573,7 @@ func (p *TxProcessor) StartTxHook() (endTxNow bool, multiGasUsed multigas.MultiG
 		p.CurrentRetryable = &ticketId
 		p.CurrentRefundTo = &refundTo
 	}
-	return false, multigas.ZeroGas(), nil, nil
+	return false, 0, nil, nil
 }
 
 // GetPosterGas converts a poster's L1 calldata cost (in wei) into an equivalent
@@ -506,7 +606,7 @@ func GetPosterGas(state *arbosState.ArbosState, gasPrice *big.Int, runCtx *core.
 	return arbmath.BigToUintSaturating(arbmath.BigDiv(posterCost, gasPrice))
 }
 
-func (p *TxProcessor) GasChargingHook(gasRemaining *uint64, intrinsicGas uint64) (common.Address, multigas.MultiGas, error) {
+func (p *TxProcessor) GasChargingHook(gasRemaining *uint64, intrinsicGas uint64) (common.Address, error) {
 	// Because a user pays a 1-dimensional gas price, we must re-express poster L1 calldata costs
 	// as if the user was buying an equivalent amount of L2 compute gas. This hook determines what
 	// that cost looks like, ensuring the user can pay and saving the result for later reference.
@@ -541,7 +641,7 @@ func (p *TxProcessor) GasChargingHook(gasRemaining *uint64, intrinsicGas uint64)
 
 		brotliCompressionLevel, err := p.state.BrotliCompressionLevel()
 		if err != nil {
-			return common.Address{}, multigas.ZeroGas(), fmt.Errorf("failed to get brotli compression level: %w", err)
+			return common.Address{}, fmt.Errorf("failed to get brotli compression level: %w", err)
 		}
 		posterCost, calldataUnits := p.state.L1PricingState().PosterDataCost(p.msg, poster, brotliCompressionLevel)
 		if calldataUnits > 0 {
@@ -554,10 +654,9 @@ func (p *TxProcessor) GasChargingHook(gasRemaining *uint64, intrinsicGas uint64)
 
 	if *gasRemaining < gasNeededToStartEVM {
 		// the user couldn't pay for call data, so give up
-		return tipReceipient, multigas.ZeroGas(), core.ErrIntrinsicGas
+		return tipReceipient, core.ErrIntrinsicGas
 	}
 	*gasRemaining -= gasNeededToStartEVM
-	multiGas := multigas.SingleDimGas(gasNeededToStartEVM)
 
 	if !p.msg.TxRunContext.IsEthcall() {
 		var max uint64
@@ -566,13 +665,13 @@ func (p *TxProcessor) GasChargingHook(gasRemaining *uint64, intrinsicGas uint64)
 			// Before ArbOS 50, cap transaction gas to the block gas limit.
 			max, err = p.state.L2PricingState().PerBlockGasLimit()
 			if err != nil {
-				return tipReceipient, multigas.ZeroGas(), err
+				return tipReceipient, err
 			}
 		} else {
 			// ArbOS 50 implements a EIP-7825-like per-transaction limit.
 			max, err = p.state.L2PricingState().PerTxGasLimit()
 			if err != nil {
-				return tipReceipient, multigas.ZeroGas(), err
+				return tipReceipient, err
 			}
 			// Reduce the max by intrinsicGas because it was already charged
 			max = arbmath.SaturatingUSub(max, intrinsicGas)
@@ -583,7 +682,7 @@ func (p *TxProcessor) GasChargingHook(gasRemaining *uint64, intrinsicGas uint64)
 		}
 	}
 
-	return tipReceipient, multiGas, nil
+	return tipReceipient, nil
 }
 
 func (p *TxProcessor) RunContext() *core.MessageRunContext {
@@ -602,7 +701,7 @@ func (p *TxProcessor) HeldGas() uint64 {
 	return p.computeHoldGas
 }
 
-func (p *TxProcessor) EndTxHook(gasLeft uint64, usedMultiGas multigas.MultiGas, success bool) {
+func (p *TxProcessor) EndTxHook(gasLeft uint64, gasUsedBeforeRefund uint64, gasRefund uint64, success bool) {
 	underlyingTx := p.msg.Tx
 	networkFeeAccount, _ := p.state.NetworkFeeAccount()
 	scenario := util.TracingAfterEVM
@@ -619,19 +718,20 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, usedMultiGas multigas.MultiGas, 
 		basefee = p.evm.Context.BaseFee
 	}
 
-	var multiDimensionalCost *big.Int
-	if p.state.L2PricingState().ArbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion {
-		shouldRefund := true
-		if p.state.L2PricingState().ArbosVersion >= params.ArbosVersion_MultiGasRefundFix {
-			gasModel, err := p.state.L2PricingState().GasModelToUse()
-			p.state.Restrict(err)
-			shouldRefund = gasModel == l2pricing.GasModelMultiGasConstraints
-		}
-		if shouldRefund {
-			var err error
-			multiDimensionalCost, err = p.state.L2PricingState().MultiDimensionalPriceForRefund(usedMultiGas, basefee)
-			p.state.Restrict(err)
-		}
+	// ArbOS 60 pays a multi-gas refund: the gas priced at the block base fee
+	// minus the same gas priced per resource. No chain ever configured
+	// multi-gas constraints, so every resource falls back to the state base
+	// fee, which the start-of-block internal tx has already advanced to the
+	// next block's value. Only that case is kept, so the refund reduces to
+	// single-gas quantities.
+	var multiGasRefundCost *big.Int
+	arbosVersion := p.state.L2PricingState().ArbosVersion
+	if arbosVersion >= params.ArbosVersion_MultiGasConstraintsVersion && arbosVersion < params.ArbosVersion_MultiGasRefundFix {
+		multiGasRefundCost = p.multiGasRefundCost(gasUsed, gasUsedBeforeRefund, gasRefund)
+	} else if arbosVersion >= params.ArbosVersion_MultiGasRefundFix && arbosVersion < params.ArbosVersion_70 {
+		// From ArbOS 61, multi-gas replays read the gas model to decide on the refund.
+		_, err := p.state.L2PricingState().GasModelToUse()
+		p.state.Restrict(err)
 	}
 
 	if underlyingTx != nil && underlyingTx.Type() == types.ArbitrumRetryTxType {
@@ -656,11 +756,12 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, usedMultiGas multigas.MultiGas, 
 		}
 
 		singleGasCost := arbmath.BigMulByUint(effectiveBaseFee, gasUsed)
-		shouldRefundMultiGas := multiDimensionalCost != nil &&
-			arbmath.BigGreaterThan(singleGasCost, multiDimensionalCost) &&
+		shouldRefundMultiGas := multiGasRefundCost != nil &&
+			arbmath.BigGreaterThan(singleGasCost, multiGasRefundCost) &&
 			effectiveBaseFee.Cmp(p.evm.Context.BaseFee) == 0 // don't refund retryable estimation
 
 		maxRefund := new(big.Int).Set(inner.MaxRefund)
+		touchedRefundTo := false
 		refund := func(refundFrom common.Address, amount *big.Int, reason tracing.BalanceChangeReason) {
 			const errLog = "fee address doesn't have enough funds to give user refund"
 
@@ -686,6 +787,11 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, usedMultiGas multigas.MultiGas, 
 				// However, in theory, they could've been transferred out during the redeem attempt.
 				// If the network fee address doesn't have the necessary balance, log an error and don't give a refund.
 				logMissingRefund(err)
+			} else if toRefundAddr.Sign() > 0 && !touchedRefundTo {
+				// Report the refund recipient to the address filter once funds actually
+				// flow to it; the guard keeps duplicate records out of filter reports.
+				p.evm.StateDB.TouchAddress(&filter.FilteredAddressWithReason{Address: inner.RefundTo, FilterReason: filter.FilterReason{Reason: filter.ReasonRetryableRefundTo, EventRuleMatch: nil}})
+				touchedRefundTo = true
 			}
 			// Any extra refund can't be given to the fee refund address if it didn't come from the L1 deposit.
 			// Instead, give the refund to the retryable from address.
@@ -727,7 +833,7 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, usedMultiGas multigas.MultiGas, 
 
 		// Multi-dimensional refund (retryable tx path)
 		if shouldRefundMultiGas {
-			amount := arbmath.BigSub(singleGasCost, multiDimensionalCost)
+			amount := arbmath.BigSub(singleGasCost, multiGasRefundCost)
 			refund(networkFeeAccount, amount, tracing.BalanceChangeMultiGasRefund)
 		}
 
@@ -747,7 +853,7 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, usedMultiGas multigas.MultiGas, 
 			}
 		}
 		// we've already credited the network fee account, but we didn't charge the gas pool yet
-		p.state.Restrict(p.state.L2PricingState().GrowBacklog(gasUsed, usedMultiGas))
+		p.state.Restrict(p.state.L2PricingState().GrowBacklog(gasUsed))
 		return
 	}
 
@@ -784,9 +890,9 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, usedMultiGas multigas.MultiGas, 
 	}
 
 	// Multi-dimensional refund (normal tx path)
-	if multiDimensionalCost != nil {
+	if multiGasRefundCost != nil {
 		totalCost := arbmath.BigMulByUint(basefee, gasUsed) // baseFee * gasUsed for multi-gas refund calc
-		amount := new(big.Int).Sub(totalCost, multiDimensionalCost)
+		amount := new(big.Int).Sub(totalCost, multiGasRefundCost)
 		if amount.Sign() > 0 {
 			err := util.TransferBalance(
 				&networkFeeAccount,
@@ -815,9 +921,33 @@ func (p *TxProcessor) EndTxHook(gasLeft uint64, usedMultiGas multigas.MultiGas, 
 			log.Error("total gas used < poster gas component", "gasUsed", gasUsed, "posterGas", p.posterGas)
 			computeGas = gasUsed
 		}
-		// Poster gas added to multiGas in GasChargingHook as SingleDimGas
-		usedMultiGas = usedMultiGas.SaturatingDecrement(multigas.ResourceKindSingleDim, p.posterGas)
-		p.state.Restrict(p.state.L2PricingState().GrowBacklog(computeGas, usedMultiGas))
+		p.state.Restrict(p.state.L2PricingState().GrowBacklog(computeGas))
+	}
+}
+
+// multiGasRefundCost prices the transaction's gas at the state base fee the way
+// the ArbOS 60 multi-gas refund does. The multi-dimensional gas total is the gas
+// charged before the EIP-3529 refund, minus gas that Stylus frames consumed
+// without attribution, except when the EIP-7623 calldata floor applies, where
+// the total is the floor plus the refund.
+func (p *TxProcessor) multiGasRefundCost(gasUsed uint64, gasUsedBeforeRefund uint64, gasRefund uint64) *big.Int {
+	total := arbmath.SaturatingUSub(gasUsedBeforeRefund, p.multiGasUnattributedGas)
+	if gasUsed != gasUsedBeforeRefund-gasRefund {
+		total = arbmath.SaturatingUAdd(gasUsed, gasRefund)
+	}
+	stateBaseFee, err := p.state.L2PricingState().BaseFeeWei()
+	p.state.Restrict(err)
+	p.state.Restrict(p.state.L2PricingState().ReadMultiGasCurrentFees())
+	return arbmath.BigMulByUint(stateBaseFee, total)
+}
+
+// RecordMultiGasUnattributedGas accumulates the gas a Stylus frame consumed at
+// ArbOS 60 without it being attributed to the multi-dimensional gas total. A
+// Stylus frame higher on the call stack attributes its whole residual on
+// return, so only frames without one count.
+func (p *TxProcessor) RecordMultiGasUnattributedGas(amount uint64) {
+	if p.stylusCallDepth == 1 {
+		p.multiGasUnattributedGas = arbmath.SaturatingUAdd(p.multiGasUnattributedGas, amount)
 	}
 }
 
@@ -921,7 +1051,7 @@ func (p *TxProcessor) PosterGas() uint64 {
 
 func (p *TxProcessor) GetPaidGasPrice() *big.Int {
 	if p.CollectTips() {
-		return p.evm.GasPrice
+		return p.evm.GasPrice.ToBig()
 	}
 	// p.evm.Context.BaseFee is already lowered to 0 when vm runs with NoBaseFee flag and 0 gas price
 	return p.evm.Context.BaseFee
@@ -931,11 +1061,17 @@ func (p *TxProcessor) GasPriceOp(evm *vm.EVM) *big.Int {
 	if p.state.ArbOSVersion() >= params.ArbosVersion_3 {
 		return p.GetPaidGasPrice()
 	}
-	return evm.GasPrice
+	return evm.GasPrice.ToBig()
 }
 
 func (p *TxProcessor) FillReceiptInfo(receipt *types.Receipt) {
 	receipt.GasUsedForL1 = p.posterGas
+
+	receipt.EffectiveGasPrice = p.evm.Context.BaseFee
+	// Keep in sync with Receipt.DeriveFields. Messages built from RPC call arguments have no Tx.
+	if p.CollectTips() && p.msg.Tx != nil {
+		receipt.EffectiveGasPrice = p.msg.Tx.EffectiveGasPrice(p.evm.Context.BaseFee)
+	}
 }
 
 func (p *TxProcessor) MsgIsNonMutating() bool {
@@ -957,23 +1093,38 @@ func (p *TxProcessor) IsCalldataPricingIncreaseEnabled() bool {
 	return enabled
 }
 
-func (p *TxProcessor) RevertedTxHook(gasRemaining *uint64, usedMultiGas multigas.MultiGas) (multigas.MultiGas, error) {
+func (p *TxProcessor) IsCalldataPricingIncrease7976And7981Enabled() bool {
+	if p.state.ArbOSVersion() < params.ArbosVersion_70 {
+		return false
+	}
+	enabled, err := p.state.Features().IsCalldataPriceIncrease7976And7981Enabled()
+	if err != nil {
+		log.Error("failed to check if EIP-7976 calldata pricing is enabled", "err", err)
+		return false
+	}
+	return enabled
+}
+
+func (p *TxProcessor) RevertedTxHook(gasRemaining *uint64) error {
 	if p.msg.Tx == nil {
-		return usedMultiGas, nil
+		return nil
 	}
 
 	txHash := p.msg.Tx.Hash()
 
 	// Check for pre-recorded reverted transactions
 	if l2GasUsed, ok := core.RevertedTxGasUsed[txHash]; ok {
+		log.Debug("reached a reverted transaction", "hash", txHash, "gasUsed", l2GasUsed)
 		p.evm.StateDB.SetNonce(p.msg.From, p.evm.StateDB.GetNonce(p.msg.From)+1, tracing.NonceChangeEoACall)
 
 		// Calculate adjusted gas since l2GasUsed contains params.TxGas
 		adjustedGas := l2GasUsed - params.TxGas
 		*gasRemaining -= adjustedGas
 
-		usedMultiGas = usedMultiGas.SaturatingAdd(multigas.ComputationGas(adjustedGas))
-		return usedMultiGas, vm.ErrExecutionReverted
+		// The EVM call is skipped (vmerr != nil below), so fake a balanced top-level
+		// frame after the nonce/gas mutations to keep the tracer callstack valid.
+		p.emitSkippedCallFrame(p.msg.To, adjustedGas, vm.ErrExecutionReverted)
+		return vm.ErrExecutionReverted
 	}
 
 	// Check if tx is in the onchain filter (gas-free read).
@@ -985,12 +1136,15 @@ func (p *TxProcessor) RevertedTxHook(gasRemaining *uint64, usedMultiGas multigas
 		// Consume all remaining gas as punishment
 		usedGas := *gasRemaining
 		*gasRemaining = 0
-		usedMultiGas = usedMultiGas.SaturatingAdd(multigas.ComputationGas(usedGas))
 
-		return usedMultiGas, &core.ErrFilteredTx{TxHash: txHash}
+		// The EVM call is skipped (vmerr != nil below), so fake a balanced top-level
+		// frame after the nonce/gas mutations to keep the tracer callstack valid.
+		filteredErr := &core.ErrFilteredOnChain{TxHash: txHash}
+		p.emitSkippedCallFrame(p.msg.To, usedGas, filteredErr)
+		return filteredErr
 	}
 
-	return usedMultiGas, nil
+	return nil
 }
 
 func (p *TxProcessor) EVM() *vm.EVM {

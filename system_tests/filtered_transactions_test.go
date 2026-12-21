@@ -11,11 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/ethereum/go-ethereum/arbitrum/multigas"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rpc"
 
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
+	"github.com/offchainlabs/nitro/arbos/l1pricing"
+	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/precompiles"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
 )
@@ -268,13 +271,29 @@ func TestFilteredTransactionsManagerFreeOps(t *testing.T) {
 	// Filterer acts (should be free for StorageAccess)
 	tx, err = arbFilteredTxs.AddFilteredTransaction(&filtererTxOpts, txHash)
 	require.NoError(t, err)
-	receipt, err := builder.L2.EnsureTxSucceeded(tx)
+	_, err = builder.L2.EnsureTxSucceeded(tx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(0), receipt.MultiGasUsed.Get(multigas.ResourceKindStorageAccessWrite))
 
 	tx, err = arbFilteredTxs.DeleteFilteredTransaction(&filtererTxOpts, txHash)
 	require.NoError(t, err)
-	receipt, err = builder.L2.EnsureTxSucceeded(tx)
+	_, err = builder.L2.EnsureTxSucceeded(tx)
 	require.NoError(t, err)
-	require.Equal(t, uint64(0), receipt.MultiGasUsed.Get(multigas.ResourceKindStorageAccessWrite))
+}
+
+func warpL1Time(t *testing.T, builder *NodeBuilder, ctx context.Context, currentL1time, advanceTime uint64) {
+	t.Log("Warping L1 time...")
+	l1LatestHeader, err := builder.L1.Client.HeaderByNumber(ctx, big.NewInt(int64(rpc.LatestBlockNumber)))
+	Require(t, err)
+	newL1Timestamp := currentL1time + advanceTime
+	timeWarpHeader := &arbostypes.L1IncomingMessageHeader{
+		Kind:        arbostypes.L1MessageType_L2Message,
+		Poster:      l1pricing.BatchPosterAddress,
+		BlockNumber: l1LatestHeader.Number.Uint64(),
+		Timestamp:   newL1Timestamp,
+		RequestId:   nil,
+		L1BaseFee:   nil,
+	}
+	tx := builder.L2Info.PrepareTx("Faucet", "User2", 300000, big.NewInt(1), nil)
+	hooks := gethexec.MakeZeroTxSizeSequencingHooksForTesting(types.Transactions{tx}, nil, nil)
+	sequenceTransactions(t, builder, timeWarpHeader, hooks)
 }

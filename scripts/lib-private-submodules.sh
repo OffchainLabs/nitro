@@ -12,6 +12,54 @@
 #
 # POSIX-compatible so it runs under bash, dash, and make's default shell.
 
+# Shared so the installer and the checker cannot drift on it.
+HOOK_SENTINEL='# nitro-private: pre-push-private-check'
+
+# hook_sentinel_state <hook-path>
+# 0 = ours, 1 = someone else's, 2 = absent, 3 = unreadable, 4 = ours but not
+# executable (git silently skips it), 5 = present but not a regular file.
+# 3, 4 and 5 are distinct from 1 because a broken hook is not a hook to
+# respect, and from 2 because reinstalling repairs only an absent one.
+# Prints nothing: callers place their own text, which the table constrains.
+hook_sentinel_state() {
+  [ -e "$1" ] || return 2
+  [ -f "$1" ] || return 5
+  _rc=0
+  grep -qF "$HOOK_SENTINEL" "$1" 2>/dev/null || _rc=$?
+  case "$_rc" in
+    0) [ -x "$1" ] || return 4
+       return 0 ;;
+    1) return 1 ;;
+    *) return 3 ;;
+  esac
+}
+
+# hook_broken_exec_target <hook-path> <this-checkout-guard-script>
+# Prints a hardcoded exec target that doesn't match
+# <this-checkout-guard-script> — the leading / is what keeps a templated
+# "$_top/scripts/..." line from matching. Identity, not executability,
+# decides staleness: a foreign target can still be executable.
+hook_broken_exec_target() {
+  _target=$(sed -n 's/^exec "\(\/[^"]*\)".*/\1/p' "$1" 2>/dev/null | head -1)
+  [ -n "$_target" ] || return 1
+  [ "$_target" = "$2" ] && return 1
+  printf '%s\n' "$_target"
+}
+
+# parent_pre_push_hook_path
+# Absolute path git will look up, resolved against the cwd — call it from the
+# parent repo. `--git-path` not `--git-dir`/hooks: it follows core.hooksPath,
+# and in a linked worktree it names the shared hooks dir rather than
+# .git/worktrees/<name>/hooks, which git never reads.
+parent_pre_push_hook_path() {
+  _hook=$(git rev-parse --git-path hooks/pre-push) || return 1
+  case "$_hook" in
+    /*) ;;
+    *) _hook="$(pwd -P)/${_hook}" ;;
+  esac
+  printf '%s\n' "$_hook"
+}
+
 # normalize_github_url <url>
 # Prints <owner>/<repo> (lowercased) for any GitHub-shaped URL we see in
 # our submodules or origin remotes. Handles HTTPS, SSH, and the

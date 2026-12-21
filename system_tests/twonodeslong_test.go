@@ -33,6 +33,7 @@ func testTwoNodesLong(t *testing.T, daModeStr string) {
 	delayedTransfers := int64(0)
 
 	delayedTxs := make([]*types.Transaction, 0, largeLoops*avgDelayedMessagesPerLoop*2)
+	var lastDirectTx *types.Transaction
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -44,8 +45,8 @@ func testTwoNodesLong(t *testing.T, daModeStr string) {
 	builder.nodeConfig = l1NodeConfigA
 	builder.chainConfig = chainConfig
 	builder.L2Info = nil
-	builder.Build(t)
-	defer requireClose(t, builder.L1.Stack)
+	cleanup := builder.Build(t)
+	defer cleanup()
 
 	authorizeAnyTrustKeyset(t, ctx, anyTrustSignerKey, builder.L1Info, builder.L1.Client)
 
@@ -99,12 +100,7 @@ func testTwoNodesLong(t *testing.T, daModeStr string) {
 		}
 
 		// adding multiple messages in the same Add with local=true to get them in the same L1 block
-		errs := builder.L1.L1Backend.TxPool().Add(l1Txs, false)
-		for _, err := range errs {
-			if err != nil {
-				Fatal(t, err)
-			}
-		}
+		builder.L1.AddTransactionsToSingleBlock(t, l1Txs)
 		l2TxsThisTime := rand.Int() % (avgL2MsgsPerLoop * 2)
 		l2Txs := make([]*types.Transaction, 0, l2TxsThisTime)
 		for len(l2Txs) < l2TxsThisTime {
@@ -112,6 +108,9 @@ func testTwoNodesLong(t *testing.T, daModeStr string) {
 		}
 		builder.L2.SendWaitTestTransactions(t, l2Txs)
 		directTransfers += int64(l2TxsThisTime)
+		if l2TxsThisTime > 0 {
+			lastDirectTx = l2Txs[len(l2Txs)-1]
+		}
 		if len(l1Txs) > 0 {
 			_, err := builder.L1.EnsureTxSucceeded(l1Txs[len(l1Txs)-1])
 			if err != nil {
@@ -153,13 +152,21 @@ func testTwoNodesLong(t *testing.T, daModeStr string) {
 		}
 	}
 
-	// Under -race both pipelines are significantly slower; use a generous
-	// 60s timeout for each to avoid flakes.
+	// The delayed sequencer holds this tx until its L1 block is FinalizeDistance blocks
+	// old, and B then has to read and execute it, so allow 60s for each leg.
 	_, err = builder.L2.EnsureTxSucceededWithTimeout(delayedTxs[len(delayedTxs)-1], time.Second*60)
 	Require(t, err, "Failed waiting for Tx on main node")
 
 	_, err = testClientB.EnsureTxSucceededWithTimeout(delayedTxs[len(delayedTxs)-1], time.Second*60)
 	Require(t, err, "Failed waiting for Tx on secondary node")
+	// The last delayed tx is not necessarily the last message: the delayed
+	// sequencer includes it as soon as its L1 block is old enough, which can be
+	// before the final loop's direct transfers. Wait for those too before
+	// comparing balances.
+	if lastDirectTx != nil {
+		_, err = testClientB.EnsureTxSucceededWithTimeout(lastDirectTx, time.Second*60)
+		Require(t, err, "Failed waiting for direct Tx on secondary node")
+	}
 	delayedBalance, err := testClientB.Client.BalanceAt(ctx, builder.L2Info.GetAddress("DelayedReceiver"), nil)
 	Require(t, err)
 	directBalance, err := testClientB.Client.BalanceAt(ctx, builder.L2Info.GetAddress("DirectReceiver"), nil)
@@ -182,7 +189,7 @@ func testTwoNodesLong(t *testing.T, daModeStr string) {
 		Require(t, err)
 		timeout := getDeadlineTimeout(t, time.Minute*30)
 		// messageindex is same as block number here
-		if !testClientB.ConsensusNode.BlockValidator.WaitForPos(t, ctx, arbutil.MessageIndex(lastBlockHeader.Number.Uint64()), timeout) {
+		if !testClientB.ConsensusNode.BlockValidator.WaitForPos(ctx, arbutil.MessageIndex(lastBlockHeader.Number.Uint64()), timeout) {
 			Fatal(t, "did not validate all blocks")
 		}
 	}

@@ -3,11 +3,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use std::{
-    borrow::Cow,
-    fmt::Display,
-    mem::{self, MaybeUninit},
-};
+use std::{borrow::Cow, fmt::Display};
 
 use arbutil::{
     Color,
@@ -17,11 +13,11 @@ use arbutil::{
         api::{DataReader, EvmApi, Gas, Ink},
     },
 };
-use caller_env::GuestPtr;
+use caller_env::{GuestPtr, wasmer_traits::GuestMemory};
 use eyre::Result;
 use prover::value::Value;
 use user_host_trait::UserHost;
-use wasmer::{MemoryAccessError, WasmPtr};
+use wasmer::MemoryAccessError;
 
 use crate::env::{Escape, HostioInfo, MaybeEscape, WasmEnv, WasmEnvMut};
 
@@ -66,28 +62,19 @@ where
         &self,
         ptr: GuestPtr,
     ) -> std::result::Result<[u8; N], Self::MemoryErr> {
-        HostioInfo::read_fixed(self, ptr)
+        self.view().read_fixed(ptr)
     }
 
     fn read_slice(&self, ptr: GuestPtr, len: u32) -> Result<Vec<u8>, Self::MemoryErr> {
-        let len = len as usize;
-        let mut data: Vec<MaybeUninit<u8>> = Vec::with_capacity(len);
-        // SAFETY: read_uninit fills all available space
-        unsafe {
-            data.set_len(len);
-            self.view().read_uninit(ptr.into(), &mut data)?;
-            Ok(mem::transmute::<Vec<MaybeUninit<u8>>, Vec<u8>>(data))
-        }
+        self.view().read_slice(ptr, len)
     }
 
     fn write_u32(&mut self, ptr: GuestPtr, x: u32) -> Result<(), Self::MemoryErr> {
-        let ptr: WasmPtr<u32> = WasmPtr::new(ptr.into());
-        ptr.deref(&self.view()).write(x)?;
-        Ok(())
+        self.write_slice(ptr, &x.to_le_bytes())
     }
 
     fn write_slice(&self, ptr: GuestPtr, src: &[u8]) -> Result<(), Self::MemoryErr> {
-        self.view().write(ptr.into(), src)
+        self.view().write_slice(ptr, src)
     }
 
     fn say<D: Display>(&self, text: D) {

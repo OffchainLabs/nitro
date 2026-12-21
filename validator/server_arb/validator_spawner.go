@@ -128,6 +128,12 @@ func (v *ArbitratorSpawner) loadEntryToMachine(_ context.Context, entry *validat
 		log.Error("error while setting global state for proving", "err", err, "gsStart", entry.StartState)
 		return fmt.Errorf("error while setting global state for proving: %w", err)
 	}
+	if err := mach.SetTargetParentChainBlockHash(entry.TargetParentChainBlockHash); err != nil {
+		return fmt.Errorf("error while setting the target parent-chain block hash for proving: %w", err)
+	}
+	if err := mach.SetMelConfigAddress(entry.MelConfigAddress); err != nil {
+		return fmt.Errorf("error while setting the MEL config address for proving: %w", err)
+	}
 	for _, batch := range entry.BatchInfo {
 		err = mach.AddSequencerInboxMessage(batch.Number, batch.Data)
 		if err != nil {
@@ -205,6 +211,11 @@ func (v *ArbitratorSpawner) execute(
 	if mach.IsErrored() {
 		log.Error("machine entered errored state during attempted validation", "block", entry.Id)
 		return validator.GoGlobalState{}, errors.New("machine entered errored state during attempted validation")
+	}
+	// TEMPORARY (NIT-6403): validation results carry only a global state, which Go treats as
+	// FINISHED, so the arbitrator refuses YIELDED until the machine status is reported.
+	if validator.MachineStatus(mach.Status()) == validator.MachineStatusYielded {
+		return validator.GoGlobalState{}, errors.New("the arbitrator cannot report a YIELDED machine yet (NIT-6403)")
 	}
 	return mach.GetGlobalState(), nil
 }

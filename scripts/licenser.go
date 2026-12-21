@@ -189,7 +189,7 @@ func applyFix(path, content, birthYear string) error {
 	}
 
 	newContent := header + strings.Join(lines[startIdx:], "\n")
-	return os.WriteFile(path, []byte(newContent), 0644) // #nosec G306
+	return os.WriteFile(path, []byte(newContent), 0644) // #nosec G306 G703
 }
 
 func getCommentStyle(path string) string {

@@ -108,7 +108,7 @@ func parseClientStoreConfig(args []string) (*ClientStoreConfig, error) {
 	f.Duration("anytrust-retention-period", 24*time.Hour, "The period which AnyTrust nodes are requested to retain the stored batches.")
 	anytrust.RPCClientConfigAddOptions("rpc-client", f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(context.Background(), f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +201,7 @@ func parseRESTClientGetByHashConfig(args []string) (*RESTClientGetByHashConfig, 
 	f.String("url", "http://localhost:9877", "URL of AnyTrust server to connect to.")
 	f.String("data-hash", "", "hash of the message to retrieve, if starts with '0x' it's treated as hex encoded, otherwise base64 encoded")
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(context.Background(), f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +263,7 @@ func parseKeyGenConfig(args []string) (*KeyGenConfig, error) {
 	f.Bool("ecdsa", false, "generate an ECDSA keypair instead of BLS")
 	f.Bool("wallet", false, "generate the ECDSA keypair in a wallet file")
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(context.Background(), f, args)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +316,7 @@ func parseDumpKeyset(args []string) (*DumpKeysetConfig, error) {
 	anytrust.AggregatorConfigAddOptions("keyset", f)
 	genericconf.ConfConfigAddOptions("conf", f)
 
-	k, err := confighelpers.BeginCommonParse(f, args)
+	k, err := confighelpers.BeginCommonParse(context.Background(), f, args)
 	if err != nil {
 		return nil, err
 	}

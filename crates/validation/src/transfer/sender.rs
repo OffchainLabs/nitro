@@ -12,6 +12,8 @@ use crate::{
 
 pub fn send_validation_input(writer: &mut impl Write, input: &ValidationInput) -> IOResult<()> {
     send_globals(writer, &input.small_globals, &input.large_globals)?;
+    writer.write_all(&input.target_parent_chain_block_hash)?;
+    writer.write_all(&input.mel_config_address)?;
     send_inbox(writer, &input.sequencer_messages)?;
     send_inbox(writer, &input.delayed_messages)?;
     send_preimages(writer, &input.preimages)?;

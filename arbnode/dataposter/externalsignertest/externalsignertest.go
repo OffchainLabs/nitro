@@ -80,13 +80,12 @@ func CertPaths() (*CertAbsPaths, error) {
 	}, nil
 }
 
-func NewServer(t *testing.T) *SignerServer {
+func NewServer(t testing.TB) *SignerServer {
 	rpcServer := rpc.NewServer()
-	signer, address, err := setupAccount("/tmp/keystore")
+	signer, address, err := setupAccount(t.TempDir())
 	if err != nil {
 		t.Fatalf("Error setting up account: %v", err)
 	}
-	t.Cleanup(func() { os.RemoveAll("/tmp/keystore") })
 
 	s := &SignerAPI{SignerFn: signer, Address: address}
 	if err := rpcServer.RegisterName("test", s); err != nil {
@@ -124,11 +123,11 @@ func NewServer(t *testing.T) *SignerServer {
 
 	t.Cleanup(func() {
 		if err := httpServer.Close(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			t.Fatalf("Error shutting down http server: %v", err)
+			t.Errorf("Error shutting down http server: %v", err)
 		}
 		// Explicitly close the listener in case the server was never started.
 		if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("Error closing listener: %v", err)
+			t.Errorf("Error closing listener: %v", err)
 		}
 	})
 

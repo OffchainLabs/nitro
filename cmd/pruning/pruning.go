@@ -27,7 +27,7 @@ import (
 	"github.com/offchainlabs/nitro/cmd/conf"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker/bold"
 	legacystaker "github.com/offchainlabs/nitro/staker/legacy"
 	multiprotocolstaker "github.com/offchainlabs/nitro/staker/multi_protocol"
@@ -216,7 +216,7 @@ func getLatestConfirmedHash(ctx context.Context, rollupAddrs chaininfo.RollupAdd
 			latestConfirmed,
 		)
 		if err != nil {
-			return common.Hash{}, err
+			return common.Hash{}, fmt.Errorf("reading assertion creation info for rollup %v latestConfirmed=%v: %w", rollupAddress, common.Hash(latestConfirmed), err)
 		}
 		return protocol.GoGlobalStateFromSolidity(assertion.AfterState.GlobalState).BlockHash, nil
 	} else {
@@ -235,14 +235,14 @@ func getLatestConfirmedHash(ctx context.Context, rollupAddrs chaininfo.RollupAdd
 		return latestConfirmedNode.Assertion.AfterState.GlobalState.BlockHash, nil
 	}
 }
-func PruneExecutionDB(ctx context.Context, executionDB ethdb.Database, stack *node.Node, initConfig *conf.InitConfig, cacheConfig *core.BlockChainConfig, persistentConfig *conf.PersistentConfig, l1Client *ethclient.Client, rollupAddrs chaininfo.RollupAddresses, validatorRequired, melEnabled bool) error {
+func PruneExecutionDB(ctx context.Context, executionDB ethdb.Database, stack *node.Node, initConfig *conf.InitConfig, cacheConfig *core.BlockChainConfig, persistentConfig *conf.PersistentConfig, l1Client *ethclient.Client, rollupAddrs chaininfo.RollupAddresses, validatorRequired bool) error {
 	// The minimum block distance between two important roots
 	const minRootDistance = 2000
 
-	return PruneExecutionDBWithDistance(ctx, executionDB, stack, initConfig, cacheConfig, persistentConfig, l1Client, rollupAddrs, validatorRequired, melEnabled, minRootDistance)
+	return PruneExecutionDBWithDistance(ctx, executionDB, stack, initConfig, cacheConfig, persistentConfig, l1Client, rollupAddrs, validatorRequired, minRootDistance)
 }
 
-func PruneExecutionDBWithDistance(ctx context.Context, executionDB ethdb.Database, stack *node.Node, initConfig *conf.InitConfig, cacheConfig *core.BlockChainConfig, persistentConfig *conf.PersistentConfig, l1Client *ethclient.Client, rollupAddrs chaininfo.RollupAddresses, validatorRequired, melEnabled bool, minRootDistance uint64) error {
+func PruneExecutionDBWithDistance(ctx context.Context, executionDB ethdb.Database, stack *node.Node, initConfig *conf.InitConfig, cacheConfig *core.BlockChainConfig, persistentConfig *conf.PersistentConfig, l1Client *ethclient.Client, rollupAddrs chaininfo.RollupAddresses, validatorRequired bool, minRootDistance uint64) error {
 	if cacheConfig.StateScheme == rawdb.PathScheme {
 		return nil
 	}

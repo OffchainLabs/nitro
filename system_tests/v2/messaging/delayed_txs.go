@@ -1,0 +1,83 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+package messaging
+
+import (
+	"math/big"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+
+	"github.com/offchainlabs/nitro/arbos/util"
+	"github.com/offchainlabs/nitro/solgen/go/localgen"
+	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+	"github.com/offchainlabs/nitro/util/arbmath"
+)
+
+func init() {
+	systest.Test(testRunArbitrumContractTx, systest.WithL1(), systest.WithCheck(checkBlocksByNumber))
+	systest.Test(testRunL1FundedUnsignedTransaction, systest.WithL1())
+}
+
+// fundAliasedFaucet deploys Simple and funds the L1 Faucet's aliased L2
+// address, which pays for an L2 call the L1 Faucet sends through the inbox.
+func fundAliasedFaucet(env *systest.Env) (aliased, simpleAddr common.Address, checkCalls []byte) {
+	aliased = util.RemapL1Address(env.L1.Info.GetAddress("Faucet"))
+	tx := env.L2.Info.PrepareTxTo("Faucet", &aliased, env.L2.Info.TransferGas, big.NewInt(1e18), nil)
+	env.L2.Send(tx)
+
+	simpleAddr, _ = deploySimple(env, env.L2.TransactOpts("Faucet"))
+	simpleABI, err := localgen.SimpleMetaData.GetAbi()
+	env.Require(err)
+	checkCalls, err = simpleABI.Pack("checkCalls", true, true, false, false, false, false)
+	env.Require(err)
+	return aliased, simpleAddr, checkCalls
+}
+
+func testRunArbitrumContractTx(env *systest.Env) {
+	_, simpleAddr, data := fundAliasedFaucet(env)
+
+	opts := env.L1.TransactOpts("Faucet")
+	l1Receipt := env.L1.Succeeds(env.L1.DelayedInbox().SendContractTransaction(
+		&opts,
+		arbmath.UintToBig(1e6),
+		arbmath.BigMulByUint(env.L2.Info.GasPrice, 2),
+		simpleAddr,
+		common.Big0,
+		data,
+	))
+	env.L1.WaitForDelayBlocks()
+	env.L2.Succeeds(env.LookupL2Tx(l1Receipt), nil)
+	traceEveryBlock(env)
+}
+
+func testRunL1FundedUnsignedTransaction(env *systest.Env) {
+	aliased, simpleAddr, data := fundAliasedFaucet(env)
+	nonce, err := env.L2.Client.NonceAt(env.Ctx, aliased, nil)
+	env.Require(err, "NonceAt")
+	unsignedTx := types.NewTx(&types.ArbitrumUnsignedTx{
+		ChainId:   env.L2.Info.Signer.ChainID(),
+		From:      aliased,
+		Nonce:     nonce,
+		GasFeeCap: env.L2.Info.GasPrice,
+		Gas:       1e6,
+		To:        &simpleAddr,
+		Value:     common.Big0,
+		Data:      data,
+	})
+
+	opts := env.L1.TransactOpts("Faucet")
+	env.L1.Succeeds(env.L1.DelayedInbox().SendUnsignedTransaction(
+		&opts,
+		arbmath.UintToBig(unsignedTx.Gas()),
+		unsignedTx.GasFeeCap(),
+		arbmath.UintToBig(unsignedTx.Nonce()),
+		*unsignedTx.To(),
+		unsignedTx.Value(),
+		unsignedTx.Data(),
+	))
+	env.L1.WaitForDelayBlocks()
+	env.L2.Succeeds(unsignedTx, nil)
+	traceEveryBlock(env)
+}

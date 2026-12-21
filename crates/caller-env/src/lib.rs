@@ -58,6 +58,10 @@ macro_rules! host_fn_exec {
 pub mod brotli;
 
 pub mod arbcrypto;
+
+#[cfg(feature = "activation")]
+pub mod stylus_activation;
+
 pub mod wasip1_stub;
 
 /// Access Guest memory.

@@ -193,7 +193,7 @@ mod tests {
             .join("target/machines")
     }
 
-    fn get_or_create_root_path(machines_dir: &PathBuf, root: &str) -> ModuleRootMeta {
+    fn get_or_create_root_path(machines_dir: &Path, root: &str) -> ModuleRootMeta {
         let complete_root_path = machines_dir.join(root);
         let module_root = if !complete_root_path.exists() {
             std::fs::create_dir_all(&complete_root_path)
@@ -210,7 +210,7 @@ mod tests {
             let existing_content =
                 std::fs::read_to_string(complete_root_path.join("module-root.txt"))
                     .expect("Failed to read existing module-root.txt");
-            ModuleRoot::from_str(&existing_content.trim()).unwrap()
+            ModuleRoot::from_str(existing_content.trim()).unwrap()
         };
 
         ModuleRootMeta {
@@ -240,10 +240,7 @@ mod tests {
                 machines_dir.is_some() || root_count == 0,
                 "Forbidden to create new module root folders in a shared workspace"
             );
-            let machines_dir = machines_dir
-                .as_ref()
-                .map(Clone::clone)
-                .unwrap_or_else(get_real_machines_dir);
+            let machines_dir = machines_dir.clone().unwrap_or_else(get_real_machines_dir);
 
             let mut root_metas = vec![];
 
@@ -279,7 +276,7 @@ mod tests {
         );
 
         for root_meta_wrapper in file_manager.root_metas.iter() {
-            assert!(machine_locator.module_roots().contains(&root_meta_wrapper));
+            assert!(machine_locator.module_roots().contains(root_meta_wrapper));
         }
 
         // Check if get_machine_path returns the correct module root path for

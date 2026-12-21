@@ -21,6 +21,7 @@ primitive-types = "0.11.1"
 rayon = "1.5.1"
 
 [dependencies.prover]
+package = "arb-prover"
 path = ".."
 
 # Prevent this from interfering with workspaces

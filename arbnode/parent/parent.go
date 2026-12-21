@@ -30,7 +30,6 @@ import (
 var (
 	knownConfigs = map[uint64]*params.ChainConfig{
 		params.MainnetChainConfig.ChainID.Uint64():         params.MainnetChainConfig,
-		params.HoleskyChainConfig.ChainID.Uint64():         params.HoleskyChainConfig,
 		params.SepoliaChainConfig.ChainID.Uint64():         params.SepoliaChainConfig,
 		params.AllDevChainProtocolChanges.ChainID.Uint64(): params.AllDevChainProtocolChanges,
 	}
@@ -68,7 +67,8 @@ type ConfigFetcher func() *Config
 // returning nil BlobSchedule before the log level escalates from Debug to Error.
 // With the default 1-hour poll interval, a threshold of 6 means operators will
 // see an error after ~6 hours of a defective endpoint, while still tolerating
-// occasional transient nil responses.
+// occasional transient nil responses. Parent chains that legitimately have no
+// blob schedule (Arbitrum chains) are never polled, see pollsEthConfig.
 const nilBlobScheduleErrorThreshold = 6
 
 type ParentChain struct {
@@ -102,20 +102,30 @@ func NewParentChainWithConfig(ctx context.Context, chainID *big.Int, l1Reader *h
 		config:   config,
 	}
 
+	if !parentChain.pollsEthConfig() {
+		if l1Reader != nil {
+			log.Debug("Parent chain is an Arbitrum chain without blob support, not polling eth_config", "chainID", chainID)
+		}
+		return &parentChain
+	}
+
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if l1Reader != nil {
-		if err := parentChain.pollEthConfig(fetchCtx); err != nil {
-			if fetchCtx.Err() != nil {
-				log.Warn("Eager eth_config fetch timed out, will use static config until next successful poll", "timeout", "10s")
-			} else {
-				log.Warn("Failed to poll parent chain eth_config, will use static config until next successful poll", "err", err)
-			}
+	if err := parentChain.pollEthConfig(fetchCtx); err != nil {
+		if fetchCtx.Err() != nil {
+			log.Warn("Eager eth_config fetch timed out, will use static config until next successful poll", "timeout", "10s")
+		} else {
+			log.Warn("Failed to poll parent chain eth_config, will use static config until next successful poll", "err", err)
 		}
 	}
 
 	return &parentChain
+}
+
+// pollsEthConfig is false for Arbitrum parent chains which don't support blobs.
+func (p *ParentChain) pollsEthConfig() bool {
+	return p.L1Reader != nil && !p.L1Reader.IsParentChainArbitrum()
 }
 
 // ethConfigResponse mirrors the eth_config RPC response (EIP-7910).
@@ -131,7 +141,8 @@ type ethConfigEntry struct {
 	ActivationTime uint64             `json:"activationTime"`
 }
 
-// Start begins polling the parent chain's eth_config RPC.
+// Start begins polling the parent chain's eth_config RPC, unless the parent
+// chain cannot have a blob schedule (see pollsEthConfig).
 // ParentChain is shared between execution and consensus nodes when co-located,
 // so it may be Start()'d twice. We call StopWaiterSafe.Start() directly
 // (bypassing the panicking StopWaiter.Start()) and check for
@@ -144,7 +155,7 @@ func (p *ParentChain) Start(ctxIn context.Context) {
 		}
 		panic(fmt.Sprintf("Failed to start ParentChain poller: %v", err))
 	}
-	if p.L1Reader == nil {
+	if !p.pollsEthConfig() {
 		return
 	}
 

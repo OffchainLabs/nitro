@@ -89,20 +89,24 @@ func (c *ConsensusExecutionSyncer) Start(ctx_in context.Context) {
 	c.CallIteratively(c.pushConsensusSyncDataToExecution)
 }
 
-func (c *ConsensusExecutionSyncer) getFinalityData(
-	msgCount arbutil.MessageIndex,
-	errMsgCount error,
+func (c *ConsensusExecutionSyncer) fetchFinalityMsgCount(
+	ctx context.Context,
+	fetch func(context.Context) (arbutil.MessageIndex, error),
 	scenario string,
-) (*arbutil.FinalityData, error) {
-	if errors.Is(errMsgCount, headerreader.ErrBlockNumberNotSupported) {
+) (arbutil.MessageIndex, error) {
+	msgCount, err := fetch(ctx)
+	if errors.Is(err, headerreader.ErrBlockNumberNotSupported) {
 		log.Debug("Finality not supported, not pushing finality data to execution")
-		return nil, errMsgCount
-	} else if errMsgCount != nil {
-		c.msgCountErrorHandler.LogLevel(errMsgCount, log.Error)("Error getting finality msg count", "scenario", scenario, "err", errMsgCount)
-		return nil, errMsgCount
+		return 0, err
+	} else if err != nil {
+		c.msgCountErrorHandler.LogLevel(err, log.Error)("Error getting finality msg count", "scenario", scenario, "err", err)
+		return 0, err
 	}
 	c.msgCountErrorHandler.Reset()
+	return msgCount, nil
+}
 
+func (c *ConsensusExecutionSyncer) getFinalityData(msgCount arbutil.MessageIndex) (*arbutil.FinalityData, error) {
 	if msgCount == 0 {
 		return nil, nil
 	}
@@ -124,20 +128,20 @@ func (c *ConsensusExecutionSyncer) getFinalityData(
 }
 
 func (c *ConsensusExecutionSyncer) pushFinalityDataFromConsensusToExecution(ctx context.Context) time.Duration {
-	safeMsgCount, err := c.msgCountFetcher.GetSafeMsgCount(ctx)
+	safeMsgCount, err := c.fetchFinalityMsgCount(ctx, c.msgCountFetcher.GetSafeMsgCount, "safe")
 	if err != nil {
 		return c.config().SyncInterval
 	}
-	safeFinalityData, err := c.getFinalityData(safeMsgCount, err, "safe")
+	safeFinalityData, err := c.getFinalityData(safeMsgCount)
 	if err != nil {
 		return c.config().SyncInterval
 	}
 
-	finalizedMsgCount, err := c.msgCountFetcher.GetFinalizedMsgCount(ctx)
+	finalizedMsgCount, err := c.fetchFinalityMsgCount(ctx, c.msgCountFetcher.GetFinalizedMsgCount, "finalized")
 	if err != nil {
 		return c.config().SyncInterval
 	}
-	finalizedFinalityData, err := c.getFinalityData(finalizedMsgCount, err, "finalized")
+	finalizedFinalityData, err := c.getFinalityData(finalizedMsgCount)
 	if err != nil {
 		return c.config().SyncInterval
 	}
@@ -146,7 +150,7 @@ func (c *ConsensusExecutionSyncer) pushFinalityDataFromConsensusToExecution(ctx 
 	var validatedMsgCount arbutil.MessageIndex
 	if c.blockValidator != nil {
 		validatedMsgCount = c.blockValidator.GetValidated()
-		validatedFinalityData, err = c.getFinalityData(validatedMsgCount, nil, "validated")
+		validatedFinalityData, err = c.getFinalityData(validatedMsgCount)
 		if err != nil {
 			return c.config().SyncInterval
 		}

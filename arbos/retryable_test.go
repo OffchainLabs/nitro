@@ -65,7 +65,7 @@ func TestRetryableLifecycle(t *testing.T) {
 		}
 	}
 
-	stateBeforeEverything := statedb.IntermediateRoot(true)
+	stateBeforeEverything := statedb.IntermediateRoot(params.Rules{IsEIP158: true})
 	setTime(timestampAtCreation)
 
 	ids := []common.Hash{}
@@ -151,7 +151,7 @@ func TestRetryableLifecycle(t *testing.T) {
 
 	cleared, err := retryableState.TimeoutQueue.Shift()
 	Require(t, err)
-	if !cleared || stateBeforeEverything != statedb.IntermediateRoot(true) {
+	if !cleared || stateBeforeEverything != statedb.IntermediateRoot(params.Rules{IsEIP158: true}) {
 		Fail(t, "reaping didn't reset the state", cleared)
 	}
 }
@@ -317,10 +317,10 @@ func TestRetryableKeepaliveBeforeReapPreV60(t *testing.T) {
 }
 
 func stateCheck(t *testing.T, statedb *state.StateDB, change bool, message string, scope func()) {
-	stateBefore := statedb.IntermediateRoot(true)
+	stateBefore := statedb.IntermediateRoot(params.Rules{IsEIP158: true})
 	dumpBefore := string(statedb.Dump(&state.DumpConfig{}))
 	scope()
-	if (stateBefore != statedb.IntermediateRoot(true)) != change {
+	if (stateBefore != statedb.IntermediateRoot(params.Rules{IsEIP158: true})) != change {
 		dumpAfter := string(statedb.Dump(&state.DumpConfig{}))
 		colors.PrintRed(dumpBefore)
 		colors.PrintRed(dumpAfter)

@@ -11,17 +11,23 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/offchainlabs/nitro/bold/containers/threadsafe"
 	"github.com/offchainlabs/nitro/bold/protocol"
+	"github.com/offchainlabs/nitro/bold/protocol/sol"
 	"github.com/offchainlabs/nitro/bold/testing"
 	"github.com/offchainlabs/nitro/bold/testing/casttest"
+	"github.com/offchainlabs/nitro/bold/testing/mocks"
 	"github.com/offchainlabs/nitro/bold/testing/mocks/state-provider"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/mel0/rollup_transitiongen"
+	mel0rollupgen "github.com/offchainlabs/nitro/solgen/go/mel0/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/mocksgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 )
 
 func Test_extractAssertionFromEvent(t *testing.T) {
@@ -29,9 +35,7 @@ func Test_extractAssertionFromEvent(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("ignores empty hash", func(t *testing.T) {
-		opt, err := m.extractAssertionFromEvent(ctx, &rollupgen.RollupUserLogicAssertionCreated{
-			AssertionHash: common.Hash{},
-		})
+		opt, err := m.extractAssertionFromEvent(ctx, &protocol.AssertionCreatedInfo{})
 		require.NoError(t, err)
 		require.Equal(t, true, opt.IsNone())
 	})
@@ -79,16 +83,16 @@ func Test_extractAssertionFromEvent(t *testing.T) {
 
 	t.Run("ignores genesis assertion", func(t *testing.T) {
 		m.chain = aliceChain
-		opt, err := m.extractAssertionFromEvent(ctx, &rollupgen.RollupUserLogicAssertionCreated{
-			AssertionHash: genesisHash,
+		opt, err := m.extractAssertionFromEvent(ctx, &protocol.AssertionCreatedInfo{
+			AssertionHash: protocol.AssertionHash{Hash: genesisHash},
 		})
 		require.NoError(t, err)
 		require.Equal(t, true, opt.IsNone())
 	})
 	t.Run("extracts assertion", func(t *testing.T) {
 		m.chain = aliceChain
-		opt, err := m.extractAssertionFromEvent(ctx, &rollupgen.RollupUserLogicAssertionCreated{
-			AssertionHash: assertion.Id().Hash,
+		opt, err := m.extractAssertionFromEvent(ctx, &protocol.AssertionCreatedInfo{
+			AssertionHash: assertion.Id(),
 		})
 		require.NoError(t, err)
 		require.Equal(t, true, opt.IsSome())
@@ -375,6 +379,66 @@ func Test_respondToAnyInvalidAssertions(t *testing.T) {
 	})
 }
 
+func Test_assertionsCreatedInRange_ReadsEveryGeneration(t *testing.T) {
+	ctx := context.Background()
+	rollupAddr := common.HexToAddress("0x1234")
+	// Genesis is a pre-MEL assertion. The chain upgraded to MEL0 between
+	// assertions 2 and 3, so assertion 3 has the transitional event and
+	// assertion 4 the first MEL0 event.
+	infos := make(map[protocol.AssertionHash]*protocol.AssertionCreatedInfo)
+	for i := 1; i <= 4; i++ {
+		info := &protocol.AssertionCreatedInfo{AssertionHash: numToHash(i)}
+		if i > 1 {
+			info.ParentAssertionHash = numToHash(i - 1)
+		}
+		infos[info.AssertionHash] = info
+	}
+	chain := &mocks.MockProtocol{}
+	for _, info := range infos {
+		chain.On("ReadAssertionCreationInfo", ctx, info.AssertionHash).Return(info, nil)
+	}
+	backend := &recordingLogBackend{logs: []types.Log{
+		assertionCreatedLog(t, rollupgen.RollupCoreMetaData, numToHash(2), numToHash(1),
+			rollupgen.AssertionInputs{BeforeStateData: rollupgen.BeforeStateData{ConfigData: rollupgen.ConfigData{RequiredStake: big.NewInt(1)}}},
+			common.Hash{}, big.NewInt(1), common.Hash{}, big.NewInt(1), common.Address{}, uint64(1)),
+		assertionCreatedLog(t, rollup_transitiongen.IRollupCoreTransitionMetaData, numToHash(3), numToHash(2),
+			rollup_transitiongen.LegacyAssertionInputs{BeforeStateData: rollup_transitiongen.LegacyBeforeStateData{ConfigData: rollup_transitiongen.LegacyConfigData{RequiredStake: big.NewInt(1)}}},
+			common.Hash{}, common.Hash{}, common.Hash{}, big.NewInt(1), common.Address{}, uint64(1)),
+		assertionCreatedLog(t, mel0rollupgen.RollupCoreMetaData, numToHash(4), numToHash(3),
+			mel0rollupgen.AssertionInputs{BeforeStateData: mel0rollupgen.BeforeStateData{ConfigData: mel0rollupgen.ConfigData{RequiredStake: big.NewInt(1)}}},
+			common.Hash{}, common.Hash{}, common.Hash{}, big.NewInt(1), common.Address{}, uint64(1)),
+	}}
+	m := &Manager{chain: chain, backend: backend, rollupAddr: rollupAddr}
+
+	got, err := m.assertionsCreatedInRange(ctx, 10, 20)
+	require.NoError(t, err)
+	require.Equal(t, []assertionAndParentCreationInfo{
+		{assertion: infos[numToHash(2)], parent: infos[numToHash(1)]},
+		{assertion: infos[numToHash(3)], parent: infos[numToHash(2)]},
+		{assertion: infos[numToHash(4)], parent: infos[numToHash(3)]},
+	}, got)
+	require.Equal(t, ethereum.FilterQuery{
+		FromBlock: big.NewInt(10),
+		ToBlock:   big.NewInt(20),
+		Addresses: []common.Address{rollupAddr},
+		Topics:    [][]common.Hash{sol.AssertionCreatedTopics(), {}, {}},
+	}, backend.query)
+}
+
+func Test_assertionsCreatedInRange_FailsTheRangeOnAnUndecodableLog(t *testing.T) {
+	ctx := context.Background()
+	bad := assertionCreatedLog(t, rollupgen.RollupCoreMetaData, numToHash(2), numToHash(1),
+		rollupgen.AssertionInputs{BeforeStateData: rollupgen.BeforeStateData{ConfigData: rollupgen.ConfigData{RequiredStake: big.NewInt(1)}}},
+		common.Hash{}, big.NewInt(1), common.Hash{}, big.NewInt(1), common.Address{}, uint64(1))
+	bad.Data = bad.Data[:len(bad.Data)/2]
+	m := &Manager{chain: &mocks.MockProtocol{}, backend: &recordingLogBackend{logs: []types.Log{bad}}, rollupAddr: common.HexToAddress("0x1234")}
+
+	// A log that does not decode fails the whole range instead of being skipped.
+	got, err := m.assertionsCreatedInRange(ctx, 10, 20)
+	require.ErrorContains(t, err, "could not decode assertion creation log in block")
+	require.Nil(t, got)
+}
+
 type mockRivalPoster struct {
 }
 
@@ -393,4 +457,33 @@ func (m *mockRivalPoster) maybePostRivalAssertionAndChallenge(
 		}, nil
 	}
 	panic("must have been able to post")
+}
+
+// assertionCreatedLog builds an AssertionCreated log in meta's ABI, with
+// assertionHash and parentHash as the indexed topics and data as the other
+// arguments.
+func assertionCreatedLog(t *testing.T, meta *bind.MetaData, assertionHash, parentHash protocol.AssertionHash, data ...any) types.Log {
+	t.Helper()
+	parsed, err := meta.GetAbi()
+	require.NoError(t, err)
+	event := parsed.Events["AssertionCreated"]
+	packed, err := event.Inputs.NonIndexed().Pack(data...)
+	require.NoError(t, err)
+	return types.Log{
+		Topics: []common.Hash{event.ID, assertionHash.Hash, parentHash.Hash},
+		Data:   packed,
+	}
+}
+
+// recordingLogBackend returns its logs for any filter query and records the
+// query. Every other backend method panics.
+type recordingLogBackend struct {
+	protocol.ChainBackend
+	logs  []types.Log
+	query ethereum.FilterQuery
+}
+
+func (b *recordingLogBackend) FilterLogs(_ context.Context, query ethereum.FilterQuery) ([]types.Log, error) {
+	b.query = query
+	return b.logs, nil
 }

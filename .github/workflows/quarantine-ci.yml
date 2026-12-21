@@ -1,0 +1,79 @@
+---
+name: Quarantine CI
+run-name: Quarantine CI tests triggered from @${{ github.actor }} of ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+  schedule:
+    # The hours stay clear of Nightly CI's 00:00 UTC start.
+    - cron: '0 3,9,15,21 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  # The public mirror runs the same tests. Its alerts would duplicate these.
+  flaky:
+    if: github.repository == 'OffchainLabs/nitro-private'
+    uses: ./.github/workflows/_go-tests.yml
+    secrets: inherit
+    with:
+      run-name: flaky-amsterdam
+      display-name: flaky
+      l1-fork: amsterdam
+      run-flaky: true
+
+  # The flaky leg's steps can't fail the leg. This job fails the run on a broken test instead.
+  report:
+    name: Check for broken quarantined tests
+    needs: flaky
+    if: ${{ !cancelled() && github.repository == 'OffchainLabs/nitro-private' }}
+    runs-on: ubuntu-4
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/workflows
+
+      # A leg that died before writing a report still has to fail the run.
+      - name: Download JUnit reports
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: junit-reports-go-flaky-*
+          path: reports/
+          merge-multiple: true
+
+      - name: Upload test results to Codecov
+        continue-on-error: true
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v7.0.0
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          directory: reports/
+          name: Quarantine CI Test Results
+          report_type: test_results
+
+      - name: Fail on a test that failed its first try and its rerun
+        run: python3 .github/workflows/quarantine_report.py reports/
+
+  notify-on-failure:
+    name: Notify Slack on failure
+    needs: [flaky, report]
+    runs-on: ubuntu-4
+    timeout-minutes: 10
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    env:
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Send Slack notification
+        uses: slackapi/slack-github-action@45a88b9581bfab2566dc881e2cd66d334e621e2c  # v3.0.3
+        with:
+          errors: true
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            {
+              "channel": "${{ secrets.SLACK_CHANNEL_ID }}",
+              "text": "⚠️ Quarantine CI found a broken quarantined test! ${{ env.RUN_URL }}"
+            }

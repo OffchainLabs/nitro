@@ -1,5 +1,5 @@
 [package]
-name = "wasi-stub"
+name = "arb-wasi-stub"
 version = "0.1.0"
 authors.workspace = true
 edition.workspace = true
@@ -10,6 +10,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [lib]
+name = "wasi_stub"
 path = "lib.rs"
 crate-type = ["cdylib"]
 

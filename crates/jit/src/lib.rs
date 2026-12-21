@@ -1,6 +1,36 @@
 // Copyright 2021-2026, Offchain Labs, Inc.
 // For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
 
+//! A just-in-time runner for the same machine the prover proves.
+//!
+//! # The two stores
+//!
+//! A validation runs on **two wasmer stores**, and almost every type and module
+//! in this crate belongs to one of them. Naming which is the first thing each
+//! module doc does.
+//!
+//! - The **replay store** lives on the main thread and holds `replay.wasm` and `program_exec.wasm`.
+//!   Its host state is [`machine::WasmEnv`], and [`machine::instantiate`] builds it.
+//! - The **Stylus host store** lives on a cothread and holds the machine's `user_host.wasm`,
+//!   `forward.wasm` and every Stylus program linked into them. Its host state is
+//!   `stylus_host::StylusHostEnv`, and `stylus_host::build_store` builds it.
+//!
+//! The split is forced: a Stylus program calls back into Go part-way through
+//! executing, and wasmer cannot suspend a call, so the program has to be parked
+//! on a second real thread while the host services it.
+//! `bridge::StylusHostBridge` is the main thread's handle on that thread; see
+//! `bridge` for why a store cannot simply be shared.
+//!
+//! # Where each module sits
+//!
+//! | module | store |
+//! |---|---|
+//! | [`machine`] | the replay store: its env, lifecycle and import table |
+//! | `programs` | the replay store's `programs` namespace — the main-thread side of the bridge |
+//! | `bridge` | the boundary between the two |
+//! | `stylus_host` | the Stylus host store: its env, hostios and construction |
+//! | `link` | neither — the prover's linking rule, applied when building either |
+
 use std::{io::BufWriter, net::TcpStream, path::PathBuf, time::Duration};
 
 use arbutil::Bytes32;
@@ -9,10 +39,11 @@ use wasmer::{FrameInfo, FunctionEnv, Instance, Pages, Store};
 
 use crate::machine::Escape;
 
-mod caller_env;
+pub(crate) mod bridge;
+pub(crate) mod link;
 pub mod machine;
-pub mod program;
-pub mod stylus_backend;
+pub(crate) mod programs;
+pub(crate) mod stylus_host;
 mod test;
 
 pub use machine::CompiledModule;
@@ -29,9 +60,9 @@ pub struct Opts {
 
 #[derive(Clone, Debug, Args)]
 pub struct ValidatorOpts {
-    /// Path to the `replay.wasm` binary
+    /// The directory that contains `replay.wasm` and library modules
     #[clap(short, long)]
-    pub binary: PathBuf,
+    pub machine_dir: PathBuf,
     /// Use Cranelift backend
     #[clap(long, default_value_t = true)]
     pub cranelift: bool,

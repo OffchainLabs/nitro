@@ -6,21 +6,16 @@ package arbtest
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/gob"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
-	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,7 +27,6 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	"github.com/ethereum/go-ethereum/accounts/keystore"
 	"github.com/ethereum/go-ethereum/arbitrum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/math"
@@ -42,19 +36,17 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/eth"
-	"github.com/ethereum/go-ethereum/eth/catalyst"
-	"github.com/ethereum/go-ethereum/eth/ethconfig"
-	"github.com/ethereum/go-ethereum/eth/filters"
 	"github.com/ethereum/go-ethereum/eth/tracers"
 	_ "github.com/ethereum/go-ethereum/eth/tracers/js"
 	_ "github.com/ethereum/go-ethereum/eth/tracers/native"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/ethclient/gethclient"
 	"github.com/ethereum/go-ethereum/ethdb"
+	"github.com/ethereum/go-ethereum/ethdb/pebble"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/params"
-	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/ethereum/go-ethereum/params/forks"
 
 	"github.com/offchainlabs/nitro/arbnode"
 	"github.com/offchainlabs/nitro/arbnode/parent"
@@ -76,7 +68,6 @@ import (
 	"github.com/offchainlabs/nitro/daprovider/data_streaming"
 	"github.com/offchainlabs/nitro/daprovider/referenceda"
 	dapserver "github.com/offchainlabs/nitro/daprovider/server"
-	"github.com/offchainlabs/nitro/deploy"
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
@@ -84,21 +75,22 @@ import (
 	"github.com/offchainlabs/nitro/execution_consensus"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
 	"github.com/offchainlabs/nitro/solgen/go/localgen"
-	"github.com/offchainlabs/nitro/solgen/go/ospgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
 	"github.com/offchainlabs/nitro/solgen/go/upgrade_executorgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/ospgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/statetransfer"
 	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/containers"
+	"github.com/offchainlabs/nitro/util/dbutil"
 	"github.com/offchainlabs/nitro/util/headerreader"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 	"github.com/offchainlabs/nitro/util/testhelpers/env"
+	"github.com/offchainlabs/nitro/util/testhelpers/externall1"
 	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
-	"github.com/offchainlabs/nitro/util/testhelpers/github"
 	"github.com/offchainlabs/nitro/validator/inputs"
 	"github.com/offchainlabs/nitro/validator/server_api"
 	"github.com/offchainlabs/nitro/validator/server_arb"
@@ -108,8 +100,6 @@ import (
 	valnoderedis "github.com/offchainlabs/nitro/validator/valnode/redis"
 )
 
-type info = *BlockchainTestInfo
-
 type SecondNodeParams struct {
 	nodeConfig             *arbnode.Config
 	execConfig             *gethexec.Config
@@ -118,30 +108,26 @@ type SecondNodeParams struct {
 	initData               *statetransfer.ArbosInitializationInfo
 	addresses              *chaininfo.RollupAddresses
 	useExecutionClientOnly bool
+	// fatalErrChan, when non-nil, replaces the default fatalErrChan and also
+	// suppresses StartWatchChanErr, so the caller owns the channel and must drain it.
+	fatalErrChan chan error
 }
 
 type TestClient struct {
 	ctx                    context.Context
 	Client                 *ethclient.Client
-	L1Backend              *eth.Ethereum
+	GethClient             *gethclient.Client
 	L1BlobReader           containers.Option[daprovider.BlobReader]
 	Stack                  *node.Node
 	ConsensusNode          *arbnode.Node
 	ExecNode               *gethexec.ExecutionNode
-	ClientWrapper          *ClientWrapper
 	ConsensusConfigFetcher ConfigFetcher[arbnode.Config]
 	ExecutionConfigFetcher ConfigFetcher[gethexec.Config]
+	ExternalL1Mining       *externall1.MiningClient
 
 	// having cleanup() field makes cleanup customizable from default cleanup methods after calling build
 	cleanup func()
 }
-
-var RollupOwner = "RollupOwner"
-var Sequencer = "Sequencer"
-var Validator = "Validator"
-var User = "User"
-
-var DefaultChainAccounts = []string{RollupOwner, Sequencer, Validator, User}
 
 func NewTestClient(ctx context.Context) *TestClient {
 	return &TestClient{ctx: ctx}
@@ -167,6 +153,15 @@ func (tc *TestClient) TransferBalanceTo(t *testing.T, from string, to common.Add
 	return TransferBalanceTo(t, from, to, amount, lInfo, tc.Client, tc.ctx)
 }
 
+// FundNewAccount sends a value transfer that must create its recipient, with
+// the selected fork's account-creation cost as the gas limit.
+func (tc *TestClient) FundNewAccount(t *testing.T, lInfo info, from string, to common.Address, amount *big.Int) *types.Receipt {
+	t.Helper()
+	tx := lInfo.PrepareTxTo(from, &to, lInfo.NewAccountTransferGas, amount, nil)
+	receipts := SendWaitTestTransactions(t, tc.ctx, tc.Client, []*types.Transaction{tx})
+	return receipts[0]
+}
+
 func (tc *TestClient) GetBalance(t *testing.T, account common.Address) *big.Int {
 	t.Helper()
 	return GetBalance(t, tc.ctx, tc.Client, account)
@@ -185,6 +180,23 @@ func (tc *TestClient) GetBaseFeeAt(t *testing.T, blockNum *big.Int) *big.Int {
 func (tc *TestClient) SendWaitTestTransactions(t *testing.T, txs []*types.Transaction) []*types.Receipt {
 	t.Helper()
 	return SendWaitTestTransactions(t, tc.ctx, tc.Client, txs)
+}
+
+func (tc *TestClient) AddTransactionsToSingleBlock(t *testing.T, txs []*types.Transaction) {
+	t.Helper()
+	if tc.ExternalL1Mining == nil {
+		t.Fatal("test client has no external L1 mining client")
+	}
+	Require(t, tc.ExternalL1Mining.CommitTransactions(tc.ctx, txs))
+}
+
+// AdvanceL1Time advances the external parent chain and seals a block with the
+// resulting timestamp.
+func (tc *TestClient) AdvanceL1Time(ctx context.Context, d time.Duration) error {
+	if tc.ExternalL1Mining == nil {
+		return errors.New("test client has no external L1 mining client")
+	}
+	return tc.ExternalL1Mining.AdvanceTime(ctx, d)
 }
 
 func (tc *TestClient) DeployBigMap(t *testing.T, auth bind.TransactOpts) (common.Address, *localgen.BigMap) {
@@ -238,6 +250,39 @@ func (tc *TestClient) RecalibrateNonce(t *testing.T, lInfo info) {
 	}
 }
 
+func (tc *TestClient) ReorgToOldBlock(block *types.Block) error {
+	return externall1.ReorgTo(tc.ctx, tc.Client.Client(), block.Hash())
+}
+
+// InvalidateReorgedOutTx spends the nonce of a transaction a reorg rolled back,
+// so a copy of it that returns to the mempool can never execute again. Geth
+// reinjects the abandoned blocks' transactions for reorgs of 64 blocks or less.
+func (tc *TestClient) InvalidateReorgedOutTx(t *testing.T, lInfo info, from string, staleTx *types.Transaction) {
+	t.Helper()
+	sender, err := types.Sender(types.LatestSignerForChainID(staleTx.ChainId()), staleTx)
+	Require(t, err)
+	if sender != lInfo.GetAddress(from) {
+		Fatal(t, "InvalidateReorgedOutTx: stale transaction was sent by", sender, "not", from, lInfo.GetAddress(from))
+	}
+	// Both fee caps have to clear the pool's replacement bump, otherwise a copy
+	// that is already pooled is kept instead of this one.
+	bump := func(fee *big.Int) *big.Int {
+		return arbmath.BigMax(new(big.Int).Mul(fee, common.Big2), lInfo.GasPrice)
+	}
+	to := lInfo.GetAddress(from)
+	noop := lInfo.SignTxAs(from, &types.DynamicFeeTx{
+		To:        &to,
+		Gas:       lInfo.TransferGas,
+		GasTipCap: bump(staleTx.GasTipCap()),
+		GasFeeCap: bump(staleTx.GasFeeCap()),
+		Value:     common.Big0,
+		Nonce:     staleTx.Nonce(),
+	})
+	Require(t, tc.Client.SendTransaction(tc.ctx, noop))
+	_, err = tc.EnsureTxSucceeded(noop)
+	Require(t, err)
+}
+
 var DefaultTestForwarderConfig = gethexec.ForwarderConfig{
 	ConnectionTimeout:     2 * time.Second,
 	IdleConnectionTimeout: 2 * time.Second,
@@ -250,21 +295,26 @@ var DefaultTestForwarderConfig = gethexec.ForwarderConfig{
 var TestSequencerConfig = gethexec.SequencerConfig{
 	Enable:                       true,
 	MaxBlockSpeed:                time.Millisecond * 10,
-	ReadFromTxQueueTimeout:       time.Second, // Dont want this to affect tests
 	MaxRevertGasReject:           params.TxGas + 10000,
 	MaxAcceptableTimestampDelta:  time.Hour,
+	PollInterval:                 50 * time.Millisecond,
 	SenderWhitelist:              []string{},
 	Forwarder:                    DefaultTestForwarderConfig,
 	QueueSize:                    128,
 	QueueTimeout:                 time.Second * 5,
+	MaxBlockTxCandidates:         gethexec.DefaultSequencerConfig.MaxBlockTxCandidates,
 	NonceCacheSize:               4,
 	MaxTxDataSize:                95000,
 	NonceFailureCacheSize:        1024,
 	NonceFailureCacheExpiry:      time.Second,
+	RejectNoopReplacements:       true,
 	ExpectedSurplusGasPriceMode:  "CalldataPrice",
 	ExpectedSurplusSoftThreshold: "default",
 	ExpectedSurplusHardThreshold: "default",
 	EnableProfiling:              false,
+	FilterSetReportingInterval:   time.Minute,
+	// PGA only activates on collect-tips chains (ArbOS >= 60); tests below that run FIFO regardless.
+	PGA: gethexec.DefaultPGAConfig,
 }
 
 func ExecConfigDefaultNonSequencerTest(t *testing.T, stateScheme string) *gethexec.Config {
@@ -275,6 +325,7 @@ func ExecConfigDefaultNonSequencerTest(t *testing.T, stateScheme string) *gethex
 	config.Forwarder = DefaultTestForwarderConfig
 	config.ForwardingTarget = "null"
 	config.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
+	config.StylusTarget.AllowOffchainActivation = true
 
 	Require(t, config.Validate())
 
@@ -288,8 +339,8 @@ func ExecConfigDefaultTest(t *testing.T, stateScheme string) *gethexec.Config {
 	config.ParentChainReader = headerreader.TestConfig
 	config.ForwardingTarget = "null"
 	config.TxPreChecker.Strictness = gethexec.TxPreCheckerStrictnessNone
-	config.ExposeMultiGas = true
-	config.TransactionFiltering.EnableETHCallFilter = false
+	config.TransactionFiltering = gethexec.TestTransactionFilteringConfig
+	config.StylusTarget.AllowOffchainActivation = true
 
 	Require(t, config.Validate())
 
@@ -298,7 +349,6 @@ func ExecConfigDefaultTest(t *testing.T, stateScheme string) *gethexec.Config {
 
 // DeployConfig contains options for deployOnParentChain
 type DeployConfig struct {
-	DeployBold                 bool
 	DeployReferenceDAContracts bool
 	DelayBufferThreshold       uint64
 }
@@ -311,39 +361,30 @@ type NodeBuilder struct {
 	arbOSInit     *params.ArbOSInit
 	nodeConfig    *arbnode.Config
 	execConfig    *gethexec.Config
-	l1ChainConfig *params.ChainConfig
-	l1StackConfig *node.Config
 	l2StackConfig *node.Config
 	valnodeConfig *valnode.Config
 	l3Config      *NitroConfig
-	deployBold    bool
 	parallelise   bool
 	L1Info        info
 	L2Info        info
 	L3Info        info
 
 	// L1, L2, L3 Node parameters
-	dataDir                     string
-	isSequencer                 bool
-	takeOwnership               bool
-	withL1                      bool
-	defaultStateScheme          string
-	addresses                   *chaininfo.RollupAddresses
-	l3Addresses                 *chaininfo.RollupAddresses
-	initMessage                 *arbostypes.ParsedInitMessage
-	l3InitMessage               *arbostypes.ParsedInitMessage
-	withProdConfirmPeriodBlocks bool
-	delayBufferThreshold        uint64
-	withL1ClientWrapper         bool
-	deployReferenceDAContracts  bool
-	withReferenceDAProvider     bool
-	TrieNoAsyncFlush            bool
-	// If true, calls prestate tracer check AutomatedPrestateTracerTest on L2 cleanup
-	WithPrestateTracerChecks bool
-
-	// ReferenceDA server (created if withReferenceDAProvider is true)
-	referenceDAServer *http.Server
-	referenceDAURL    string
+	dataDir                    string
+	isSequencer                bool
+	takeOwnership              bool
+	withL1                     bool
+	defaultStateScheme         string
+	addresses                  *chaininfo.RollupAddresses
+	l3Addresses                *chaininfo.RollupAddresses
+	initMessage                *arbostypes.ParsedInitMessage
+	l3InitMessage              *arbostypes.ParsedInitMessage
+	delayBufferThreshold       uint64
+	deployReferenceDAContracts bool
+	externalL1GenesisOverrides map[string]interface{}
+	TrieNoAsyncFlush           bool
+	NoHistoryIndexDelay        bool
+	WithPrestateTracerChecks   bool
 
 	// Created nodes
 	L1 *TestClient
@@ -359,8 +400,7 @@ type NitroConfig struct {
 	stackConfig   *node.Config
 	valnodeConfig *valnode.Config
 
-	withProdConfirmPeriodBlocks bool
-	isSequencer                 bool
+	isSequencer bool
 }
 
 func L3NitroConfigDefaultTest(t *testing.T) *NitroConfig {
@@ -379,7 +419,7 @@ func L3NitroConfigDefaultTest(t *testing.T) *NitroConfig {
 		MuirGlacierBlock:    big.NewInt(0),
 		BerlinBlock:         big.NewInt(0),
 		LondonBlock:         big.NewInt(0),
-		ArbitrumChainParams: chaininfo.ArbitrumDevTestParams(),
+		ArbitrumChainParams: devTestChainConfig().ArbitrumChainParams,
 		Clique: &params.CliqueConfig{
 			Period: 0,
 			Epoch:  0,
@@ -394,8 +434,7 @@ func L3NitroConfigDefaultTest(t *testing.T) *NitroConfig {
 		stackConfig:   testhelpers.CreateStackConfigForTest(t.TempDir()),
 		valnodeConfig: &valnodeConfig,
 
-		withProdConfirmPeriodBlocks: false,
-		isSequencer:                 true,
+		isSequencer: true,
 	}
 }
 
@@ -408,20 +447,17 @@ func (b *NodeBuilder) DefaultConfig(t *testing.T, withL1 bool) *NodeBuilder {
 	// most used values across current tests are set here as default
 	b.withL1 = withL1
 	b.parallelise = true
-	b.deployBold = true
 	b.takeOwnership = true
 	if withL1 {
 		b.isSequencer = true
 		b.nodeConfig = arbnode.ConfigDefaultL1Test()
-		b.nodeConfig.MessageExtraction.Enable = *testflag.MelFlag
 	} else {
 		b.nodeConfig = arbnode.ConfigDefaultL2Test()
 	}
-	b.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+	b.chainConfig = devTestChainConfig()
 	b.L1Info = NewL1TestInfo(t)
 	b.L2Info = NewArbTestInfo(t, b.chainConfig.ChainID)
 	b.dataDir = t.TempDir()
-	b.l1StackConfig = testhelpers.CreateStackConfigForTest(b.dataDir)
 	b.l2StackConfig = testhelpers.CreateStackConfigForTest(b.dataDir)
 	cp := valnode.TestValidationConfig
 	b.valnodeConfig = &cp
@@ -439,11 +475,10 @@ func (b *NodeBuilder) DefaultConfig(t *testing.T, withL1 bool) *NodeBuilder {
 //
 // Useful if the test needs a specific database engine to be used
 func (b *NodeBuilder) WithDatabase(database string) *NodeBuilder {
-	if database != env.MemoryDB && database != rawdb.DBPebble && database != rawdb.DBLeveldb {
+	if database != dbutil.MemoryDB && database != rawdb.DBPebble && database != rawdb.DBLeveldb {
 		panic("unknown database engine: " + database)
 	}
 
-	b.l1StackConfig.DBEngine = database
 	b.l2StackConfig.DBEngine = database
 	b.l3Config.stackConfig.DBEngine = database
 	return b
@@ -469,6 +504,18 @@ func configureConsensusExecutionOverRPC(execConfig *gethexec.Config, nodeConfig 
 	execConfig.ConsensusRPCClient.URL = "self"
 }
 
+func devTestChainConfig() *params.ChainConfig {
+	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.MaxDebugArbosVersionSupported
+	return chainConfig
+}
+
+func devTestAnyTrustChainConfig() *params.ChainConfig {
+	chainConfig := chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+	chainConfig.ArbitrumChainParams.InitialArbOSVersion = params.MaxDebugArbosVersionSupported
+	return chainConfig
+}
+
 func (b *NodeBuilder) WithArbOSVersion(arbosVersion uint64) *NodeBuilder {
 	newChainConfig := *b.chainConfig
 	newChainConfig.ArbitrumChainParams.InitialArbOSVersion = arbosVersion
@@ -481,13 +528,8 @@ func (b *NodeBuilder) WithArbOSInit(arbOSInit *params.ArbOSInit) *NodeBuilder {
 	return b
 }
 
-func (b *NodeBuilder) WithProdConfirmPeriodBlocks() *NodeBuilder {
-	b.withProdConfirmPeriodBlocks = true
-	return b
-}
-
-func (b *NodeBuilder) WithPreBoldDeployment() *NodeBuilder {
-	b.deployBold = false
+func (b *NodeBuilder) WithNoHistoryIndexDelay() *NodeBuilder {
+	b.NoHistoryIndexDelay = true
 	return b
 }
 
@@ -499,6 +541,40 @@ func (b *NodeBuilder) WithWasmRootDir(wasmRootDir string) *NodeBuilder {
 func (b *NodeBuilder) WithExtraArchs(targets []string) *NodeBuilder {
 	b.execConfig.StylusTarget.ExtraArchs = targets
 	return b
+}
+
+func (b *NodeBuilder) WithChainTipBlockRecorder() *NodeBuilder {
+	b.execConfig.RecordingDatabase.Mode = gethexec.BlockRecorderModeChainTip
+	return b
+}
+
+func (b *NodeBuilder) WithLegacyBlockRecorder() *NodeBuilder {
+	b.execConfig.RecordingDatabase.Mode = gethexec.BlockRecorderModeLegacy
+	return b
+}
+
+type blockRecorderTestCase struct {
+	name         string
+	recorderMode string
+	stateScheme  string
+}
+
+func blockRecorderTestCases() []blockRecorderTestCase {
+	cases := []blockRecorderTestCase{
+		{name: gethexec.BlockRecorderModeLegacy, recorderMode: gethexec.BlockRecorderModeLegacy, stateScheme: rawdb.HashScheme},
+		{name: gethexec.BlockRecorderModeChainTip + "/" + rawdb.HashScheme, recorderMode: gethexec.BlockRecorderModeChainTip, stateScheme: rawdb.HashScheme},
+		{name: gethexec.BlockRecorderModeChainTip + "/" + rawdb.PathScheme, recorderMode: gethexec.BlockRecorderModeChainTip, stateScheme: rawdb.PathScheme},
+	}
+	if testflag.StateSchemeFlag == nil || *testflag.StateSchemeFlag == "" {
+		return cases
+	}
+	filtered := make([]blockRecorderTestCase, 0, len(cases))
+	for _, tc := range cases {
+		if tc.stateScheme == *testflag.StateSchemeFlag {
+			filtered = append(filtered, tc)
+		}
+	}
+	return filtered
 }
 
 // WithDelayBuffer sets the delay-buffer threshold, which is the number of blocks the batch-poster
@@ -515,29 +591,6 @@ func (b *NodeBuilder) WithDelayBuffer(threshold uint64) *NodeBuilder {
 func (b *NodeBuilder) WithReferenceDAContractsOnly() *NodeBuilder {
 	b.deployReferenceDAContracts = true
 	return b
-}
-
-// WithReferenceDA enables ReferenceDA with an external provider server.
-// The server is created after L1 is built and configured automatically.
-func (b *NodeBuilder) WithReferenceDA() *NodeBuilder {
-	b.deployReferenceDAContracts = true
-	b.withReferenceDAProvider = true
-	return b
-}
-
-// setupReferenceDAServer creates the ReferenceDA provider server and configures the node.
-// Must be called after BuildL1 completes (needs L1 client and deployed contracts).
-func (b *NodeBuilder) setupReferenceDAServer(t *testing.T) {
-	validatorAddr := b.L1Info.GetAddress("ReferenceDAProofValidator")
-	dataSigner := signature.DataSignerFromPrivateKey(b.L1Info.GetInfoWithPrivKey("Sequencer").PrivateKey)
-
-	b.referenceDAServer, b.referenceDAURL =
-		createReferenceDAProviderServer(t, b.ctx, b.L1.Client, validatorAddr, dataSigner, 0)
-
-	// Configure the node to use the ReferenceDA provider
-	b.nodeConfig.DA.ExternalProvider.Enable = true
-	b.nodeConfig.DA.ExternalProvider.RPC.URL = b.referenceDAURL
-	b.nodeConfig.DA.ExternalProvider.WithWriter = true
 }
 
 func (b *NodeBuilder) RequireScheme(t *testing.T, scheme string) *NodeBuilder {
@@ -559,19 +612,12 @@ func (b *NodeBuilder) ExecConfigDefaultTest(t *testing.T, sequencer bool) *gethe
 	return ExecConfigDefaultNonSequencerTest(t, b.defaultStateScheme)
 }
 
-// WithL1ClientWrapper creates a ClientWrapper for the L1 RPC client before passing it to the L2 node.
-func (b *NodeBuilder) WithL1ClientWrapper(t *testing.T) *NodeBuilder {
-	if !b.withL1 {
-		Fatal(t, "WithL1ClientWrapper only works when L1 is enabled")
-	}
-	b.withL1ClientWrapper = true
-	return b
-}
-
-// WithL1ChainConfig sets a custom chain config for the L1 node.
-// This overrides the default AllDevChainProtocolChanges-based config.
-func (b *NodeBuilder) WithL1ChainConfig(cfg *params.ChainConfig) *NodeBuilder {
-	b.l1ChainConfig = cfg
+// WithExternalL1GenesisOverrides changes the external geth genesis chain
+// config. The overrides are layered on top of the fork preset's
+// forkScheduleOverrides from l1-forks.json: the caller wins per key and a nil
+// value deletes the key.
+func (b *NodeBuilder) WithExternalL1GenesisOverrides(overrides map[string]interface{}) *NodeBuilder {
+	b.externalL1GenesisOverrides = overrides
 	return b
 }
 
@@ -585,23 +631,48 @@ func (b *NodeBuilder) WithTakeOwnership(takeOwnership bool) *NodeBuilder {
 	return b
 }
 
-func (b *NodeBuilder) waitForMelToReadInitMsg(t *testing.T, tc *TestClient) {
+// waitForNodeToCatchUpWithParentChain blocks until the node has executed every
+// message from the batches already posted to the parent chain. A node built on
+// a parent chain that already holds batches starts behind and catches up in the
+// background, so reading chain state before it settles samples a value that is
+// still moving.
+func (b *NodeBuilder) waitForNodeToCatchUpWithParentChain(t *testing.T) {
 	t.Helper()
-	timeout := time.NewTimer(time.Minute)
-	defer timeout.Stop()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
+	node := b.L2.ConsensusNode
+	if node == nil || node.InboxTracker == nil || b.L1 == nil || b.addresses == nil {
+		return
+	}
+	// The target has to come from the parent chain; the node's own batch count
+	// only covers what it has read, so it is already reached mid-catch-up.
+	seqInbox, err := bridgegen.NewSequencerInboxCaller(b.addresses.SequencerInbox, b.L1.Client)
+	Require(t, err)
+	posted, err := seqInbox.BatchCount(&bind.CallOpts{Context: b.ctx})
+	Require(t, err)
+	if !posted.IsUint64() || posted.Uint64() == 0 {
+		return
+	}
+	targetBatch := posted.Uint64()
+
+	deadline := time.Now().Add(time.Minute)
 	for {
-		count, err := tc.ConsensusNode.TxStreamer.GetMessageCount()
+		trackedBatches, err := node.InboxTracker.GetBatchCount()
 		Require(t, err)
-		if count > 0 {
-			return
+		var targetMessage, executedMessage arbutil.MessageIndex
+		if trackedBatches >= targetBatch {
+			targetMessage, err = node.InboxTracker.GetBatchMessageCount(targetBatch - 1)
+			Require(t, err)
+			head, err := b.L2.ExecNode.ExecEngine.HeadMessageIndex()
+			Require(t, err)
+			executedMessage = head + 1
+			if executedMessage >= targetMessage {
+				return
+			}
 		}
-		select {
-		case <-tick.C:
-		case <-timeout.C:
-			t.Fatal("timed out waiting for MEL to read init message")
+		if time.Now().After(deadline) {
+			t.Fatalf("node did not catch up with the parent chain: read %d/%d batches, executed %d/%d messages",
+				trackedBatches, targetBatch, executedMessage, targetMessage)
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -623,14 +694,9 @@ func (b *NodeBuilder) Build(t *testing.T) func() {
 	b.CheckConfig(t)
 	if b.withL1 {
 		b.BuildL1(t)
-		if b.withReferenceDAProvider {
-			b.setupReferenceDAServer(t)
-		}
-		cleanup := b.BuildL2OnL1(t)
-		return cleanup
+		return b.BuildL2OnL1(t)
 	}
-	cleanup := b.BuildL2(t)
-	return cleanup
+	return b.BuildL2(t)
 }
 
 type testCollection struct {
@@ -657,27 +723,48 @@ func initTestCollection() {
 	globalCollection.room.Store(room)
 }
 
-func runningWithContext(ctx context.Context, weight int64, name string) {
+// dropWeight decrements name's booked weight in m, deleting the entry once it
+// reaches zero so finished tests don't leave stale zero-value keys behind.
+func dropWeight(m map[string]int64, name string, weight int64) {
+	current := m[name]
+	if current-weight <= 0 {
+		delete(m, name)
+	} else {
+		m[name] = current - weight
+	}
+}
+
+func releaseRoom(name string, weight int64) {
+	globalCollection.cond.L.Lock()
+	defer globalCollection.cond.L.Unlock()
+	dropWeight(globalCollection.running, name, weight)
+	if globalCollection.room.Add(weight) > 0 {
+		globalCollection.cond.Broadcast()
+	}
+}
+
+// runningLocked records an admitted slot and schedules its return, unlocking
+// cond.L. Both triggers are load-bearing. Cancellation returns each node's
+// weight as a multi-node test tears them down. Cleanup covers a t.Fatal inside
+// Build, which aborts the test before the caller builds its cancel closure.
+func runningLocked(t testing.TB, ctx context.Context, weight int64) {
+	name := t.Name()
 	current := globalCollection.running[name]
 	globalCollection.running[name] = current + weight
 	globalCollection.cond.L.Unlock()
-	go func() {
-		<-ctx.Done()
-		globalCollection.cond.L.Lock()
-		current := globalCollection.running[name]
-		if current-weight <= 0 {
-			delete(globalCollection.running, name)
-		} else {
-			globalCollection.running[name] = current - weight
+
+	stop := context.AfterFunc(ctx, func() {
+		releaseRoom(name, weight)
+	})
+	t.Cleanup(func() {
+		if stop() {
+			releaseRoom(name, weight)
 		}
-		if globalCollection.room.Add(weight) > 0 {
-			globalCollection.cond.Broadcast()
-		}
-		globalCollection.cond.L.Unlock()
-	}()
+	})
 }
 
-func WaitAndRun(ctx context.Context, weight int64, name string) error {
+func WaitAndRun(t testing.TB, ctx context.Context, weight int64) error {
+	name := t.Name()
 	globalCollection.cond.L.Lock()
 	current := globalCollection.waiting[name]
 	globalCollection.waiting[name] = current + weight
@@ -686,24 +773,26 @@ func WaitAndRun(ctx context.Context, weight int64, name string) error {
 			globalCollection.cond.Broadcast()
 		}
 		if ctx.Err() != nil {
+			stopWaiting(name, weight)
+			globalCollection.cond.L.Unlock()
 			return fmt.Errorf("Context cancelled while waiting to launch test: %s", name)
 		}
 		globalCollection.cond.Wait()
 	}
-	current = globalCollection.waiting[name]
-	if current-weight <= 0 {
-		delete(globalCollection.waiting, name)
-	} else {
-		globalCollection.waiting[name] = current - weight
-	}
-	runningWithContext(ctx, weight, name)
+	stopWaiting(name, weight)
+	runningLocked(t, ctx, weight)
 	return nil
 }
 
-func DontWaitAndRun(ctx context.Context, weight int64, name string) {
+// stopWaiting drops name's queued weight. Callers must hold cond.L.
+func stopWaiting(name string, weight int64) {
+	dropWeight(globalCollection.waiting, name, weight)
+}
+
+func DontWaitAndRun(t testing.TB, ctx context.Context, weight int64) {
 	globalCollection.room.Add(0 - weight)
 	globalCollection.cond.L.Lock()
-	runningWithContext(ctx, weight, name)
+	runningLocked(t, ctx, weight)
 }
 
 func CurrentlyRunning() (map[string]int64, map[string]int64) {
@@ -726,13 +815,13 @@ func CurrentlyRunning() (map[string]int64, map[string]int64) {
 
 func (b *NodeBuilder) CheckConfig(t *testing.T) {
 	if b.chainConfig == nil {
-		b.chainConfig = chaininfo.ArbitrumDevTestChainConfig()
+		b.chainConfig = devTestChainConfig()
 	}
 	if b.nodeConfig == nil {
 		b.nodeConfig = arbnode.ConfigDefaultL1Test()
 	}
-	if b.nodeConfig.ValidatorRequired() {
-		// validation currently requires hash
+	if b.nodeConfig.ValidatorRequired() && (b.execConfig == nil || b.execConfig.RecordingDatabase.Mode != gethexec.BlockRecorderModeChainTip) {
+		// Legacy validation recording currently requires hashdb.
 		b.RequireScheme(t, rawdb.HashScheme)
 	}
 	if b.defaultStateScheme == "" {
@@ -764,37 +853,49 @@ func (b *NodeBuilder) CheckConfig(t *testing.T) {
 }
 
 func (b *NodeBuilder) BuildL1(t *testing.T) {
+	fork := externall1.ResolveFork(t)
+	if fork >= forks.Amsterdam && b.nodeConfig.BatchPoster.ParentChainEip7623 == "auto" {
+		// The gas-delta probe is unreliable on Amsterdam. Test configuration
+		// declares the active rule without changing the selected preset.
+		b.nodeConfig.BatchPoster.ParentChainEip7623 = "yes"
+	}
 	if b.parallelise {
 		b.parallelise = false
 		t.Parallel()
 	}
-	err := WaitAndRun(b.ctx, 2, t.Name())
+	err := WaitAndRun(t, b.ctx, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b.L1 = NewTestClient(b.ctx)
-	b.L1Info, b.L1.Client, b.L1.L1Backend, b.L1.Stack, b.L1.ClientWrapper, b.L1.L1BlobReader = createTestL1BlockChain(t, b.L1Info, b.withL1ClientWrapper, b.l1StackConfig, b.l1ChainConfig)
+	extL1 := CreateExternalL1(t, b.ctx, ExternalL1Params{
+		Info:             b.L1Info,
+		Fork:             fork,
+		GenesisOverrides: b.externalL1GenesisOverrides,
+	})
+	b.L1Info = extL1.Info
+	b.L1.Client = extL1.Client
+	b.L1.GethClient = extL1.GethClient
+	b.L1.ExternalL1Mining = extL1.MiningClient
+	b.L1.L1BlobReader = extL1.BlobReader
+	b.L1.cleanup = extL1.Close
 	locator, err := server_common.NewMachineLocator(b.valnodeConfig.Wasm.RootPath)
 	Require(t, err)
 	deployConfig := DeployConfig{
-		DeployBold:                 b.deployBold,
 		DeployReferenceDAContracts: b.deployReferenceDAContracts,
 		DelayBufferThreshold:       b.delayBufferThreshold,
 	}
-	t.Logf("BuildL1 deployConfig: DeployBold=%v, DeployReferenceDAContracts=%v", deployConfig.DeployBold, deployConfig.DeployReferenceDAContracts)
+	t.Logf("BuildL1 deployConfig: DeployReferenceDAContracts=%v", deployConfig.DeployReferenceDAContracts)
 	b.addresses, b.initMessage = deployOnParentChain(
 		t,
 		b.ctx,
 		b.L1Info,
 		b.L1.Client,
-		&headerreader.TestConfig,
 		b.chainConfig,
 		locator.LatestWasmModuleRoot(),
-		b.withProdConfirmPeriodBlocks,
 		true,
 		deployConfig,
 	)
-	b.L1.cleanup = func() { requireClose(t, b.L1.Stack) }
 }
 
 func clientForStackUseHTTP(stackConfig *node.Config) bool {
@@ -823,6 +924,7 @@ func buildOnParentChain(
 	initMessage *arbostypes.ParsedInitMessage,
 	addresses *chaininfo.RollupAddresses,
 	trieNoAsyncFlush bool,
+	noHistoryIndexDelay bool,
 ) *TestClient {
 	if parentChainTestClient == nil {
 		t.Fatal("must build parent chain before building chain")
@@ -841,7 +943,7 @@ func buildOnParentChain(
 	var consensusDB ethdb.Database
 	var blockchain *core.BlockChain
 	_, chainTestClient.Stack, executionDB, consensusDB, blockchain = createNonL1BlockChainWithStackConfig(
-		t, chainInfo, dataDir, chainConfig, arbOSInit, initMessage, stackConfig, execConfig, trieNoAsyncFlush)
+		t, chainInfo, dataDir, chainConfig, arbOSInit, initMessage, stackConfig, execConfig, trieNoAsyncFlush, noHistoryIndexDelay)
 
 	var sequencerTxOptsPtr *bind.TransactOpts
 	var dataSigner signature.DataSignerFunc
@@ -865,11 +967,11 @@ func buildOnParentChain(
 	AddValNodeIfNeeded(t, ctx, nodeConfig, true, "", valnodeConfig.Wasm.RootPath)
 
 	execConfigFetcher := NewCommonConfigFetcher(execConfig)
-	execNode, err := gethexec.CreateExecutionNode(ctx, chainTestClient.Stack, executionDB, blockchain, containers.Some(parentChainTestClient.Client), execConfigFetcher, 0, parentChain)
+	fatalErrChan := make(chan error, 10)
+	execNode, err := gethexec.CreateExecutionNode(ctx, chainTestClient.Stack, executionDB, blockchain, execConfigFetcher, gethexec.WithL1Client(containers.Some(parentChainTestClient.Client)), gethexec.WithParentChain(parentChain), gethexec.WithFatalErrChan(fatalErrChan))
 	Require(t, err)
 	chainTestClient.ExecutionConfigFetcher = execConfigFetcher
 
-	fatalErrChan := make(chan error, 10)
 	locator, err := server_common.NewMachineLocator(valnodeConfig.Wasm.RootPath)
 	Require(t, err)
 	consensusConfigFetcher := NewCommonConfigFetcher(nodeConfig)
@@ -895,16 +997,13 @@ func buildOnParentChain(
 }
 
 func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
-	DontWaitAndRun(b.ctx, 1, t.Name())
+	DontWaitAndRun(t, b.ctx, 1)
 	b.L3Info = NewArbTestInfo(t, b.l3Config.chainConfig.ChainID)
 
 	locator, err := server_common.NewMachineLocator(b.l3Config.valnodeConfig.Wasm.RootPath)
 	Require(t, err)
 
-	parentChainReaderConfig := headerreader.TestConfig
-	parentChainReaderConfig.Dangerous.WaitForTxApprovalSafePoll = 0
 	deployConfig := DeployConfig{
-		DeployBold:                 b.deployBold,
 		DeployReferenceDAContracts: false, // L3 doesn't need ReferenceDA
 		DelayBufferThreshold:       0,
 	}
@@ -913,10 +1012,8 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		b.ctx,
 		b.L2Info,
 		b.L2.Client,
-		&parentChainReaderConfig,
 		b.l3Config.chainConfig,
 		locator.LatestWasmModuleRoot(),
-		b.l3Config.withProdConfirmPeriodBlocks,
 		false,
 		deployConfig,
 	)
@@ -947,6 +1044,7 @@ func (b *NodeBuilder) BuildL3OnL2(t *testing.T) func() {
 		b.l3InitMessage,
 		b.l3Addresses,
 		b.TrieNoAsyncFlush,
+		b.NoHistoryIndexDelay,
 	)
 
 	return func() {
@@ -981,17 +1079,13 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 		b.initMessage,
 		b.addresses,
 		b.TrieNoAsyncFlush,
+		b.NoHistoryIndexDelay,
 	)
 
-	if b.nodeConfig.MessageExtraction.Enable {
-		b.waitForMelToReadInitMsg(t, b.L2)
-	}
+	b.waitForNodeToCatchUpWithParentChain(t)
 
 	_, hasOwnerAccount := b.L2Info.Accounts["Owner"]
 	if b.takeOwnership && hasOwnerAccount {
-		// Sync the Owner nonce tracker with the actual on-chain state.
-		// This avoids nonce races when BuildL2OnL1 is called multiple times
-		// (e.g., in TestAnyTrustRekey where the L2 is rebuilt on the same L1).
 		ownerAddr := b.L2Info.GetAddress("Owner")
 		onChainNonce, err := b.L2.Client.PendingNonceAt(b.ctx, ownerAddr)
 		Require(t, err)
@@ -1002,10 +1096,10 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 
 		// make auth a chain owner
 		arbdebug, err := precompilesgen.NewArbDebug(common.HexToAddress("0xff"), b.L2.Client)
-		Require(t, err, "failed to deploy ArbDebug")
+		Require(t, err, "failed to bind ArbDebug precompile")
 
 		tx, err := arbdebug.BecomeChainOwner(&debugAuth)
-		Require(t, err, "failed to deploy ArbDebug")
+		Require(t, err, "failed to send BecomeChainOwner tx")
 
 		_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
 		Require(t, err)
@@ -1028,11 +1122,20 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
 			Require(t, err)
 		}
+
+		if b.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_70 {
+			arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), b.L2.Client)
+			Require(t, err)
+			tx, err = arbowner.AddWasmActivator(&debugAuth, debugAuth.From)
+			Require(t, err)
+			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
+			Require(t, err)
+		}
 	}
 
 	return func() {
 		if b.WithPrestateTracerChecks {
-			AutomatedPrestateTracerTest(t, b.L2)
+			Require(t, CheckPrestateTracer(b.L2.ctx, b.L2.ExecNode.Backend.BlockChain(), b.L2.Client.Client()))
 		}
 		// Cancel context before stopping nodes so the StartWatchChanErr
 		// goroutine exits cleanly via ctx.Done rather than blocking on
@@ -1041,11 +1144,6 @@ func (b *NodeBuilder) BuildL2OnL1(t *testing.T) func() {
 		b.L2.cleanup()
 		if b.L1 != nil && b.L1.cleanup != nil {
 			b.L1.cleanup()
-		}
-		if b.referenceDAServer != nil {
-			if err := b.referenceDAServer.Shutdown(context.Background()); err != nil {
-				t.Logf("Error shutting down ReferenceDA server: %v", err)
-			}
 		}
 	}
 }
@@ -1060,7 +1158,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 		b.parallelise = false
 		t.Parallel()
 	}
-	err := WaitAndRun(b.ctx, 1, t.Name())
+	err := WaitAndRun(t, b.ctx, 1)
 	if err != nil {
 		Fatal(t, err)
 	}
@@ -1072,14 +1170,14 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 	var consensusDB ethdb.Database
 	var blockchain *core.BlockChain
 	b.L2Info, b.L2.Stack, executionDB, consensusDB, blockchain = createNonL1BlockChainWithStackConfig(
-		t, b.L2Info, b.dataDir, b.chainConfig, b.arbOSInit, nil, b.l2StackConfig, b.execConfig, b.TrieNoAsyncFlush)
+		t, b.L2Info, b.dataDir, b.chainConfig, b.arbOSInit, nil, b.l2StackConfig, b.execConfig, b.TrieNoAsyncFlush, b.NoHistoryIndexDelay)
 
 	execConfigFetcher := NewCommonConfigFetcher(b.execConfig)
-	execNode, err := gethexec.CreateExecutionNode(b.ctx, b.L2.Stack, executionDB, blockchain, containers.None[*ethclient.Client](), execConfigFetcher, 0, nil)
+	fatalErrChan := make(chan error, 10)
+	execNode, err := gethexec.CreateExecutionNode(b.ctx, b.L2.Stack, executionDB, blockchain, execConfigFetcher, gethexec.WithFatalErrChan(fatalErrChan))
 	Require(t, err)
 	b.L2.ExecutionConfigFetcher = execConfigFetcher
 
-	fatalErrChan := make(chan error, 10)
 	locator, err := server_common.NewMachineLocator(b.valnodeConfig.Wasm.RootPath)
 	Require(t, err)
 	consensusConfigFetcher := NewCommonConfigFetcher(b.nodeConfig)
@@ -1090,7 +1188,7 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 	b.L2.ConsensusConfigFetcher = consensusConfigFetcher
 
 	// Give the node an init message
-	err = b.L2.ConsensusNode.TxStreamer.AddFakeInitMessage()
+	err = b.L2.ConsensusNode.TxStreamer.AddFakeInitMessage(b.ctx)
 	Require(t, err)
 
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(b.ctx, b.L2.Stack, execNode, b.L2.ConsensusNode)
@@ -1103,10 +1201,10 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 
 		// make auth a chain owner
 		arbdebug, err := precompilesgen.NewArbDebug(common.HexToAddress("0xff"), b.L2.Client)
-		Require(t, err, "failed to deploy ArbDebug")
+		Require(t, err, "failed to bind ArbDebug precompile")
 
 		tx, err := arbdebug.BecomeChainOwner(&debugAuth)
-		Require(t, err, "failed to deploy ArbDebug")
+		Require(t, err, "failed to send BecomeChainOwner tx")
 
 		_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
 		Require(t, err)
@@ -1114,7 +1212,19 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 		if b.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_60 {
 			arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), b.L2.Client)
 			Require(t, err)
+			// A fixed limit skips gas estimation, which fails when a test enables
+			// DisableArbOwnerEthCall before Build.
+			debugAuth.GasLimit = 32_000_000
 			tx, err = arbowner.SetCollectTips(&debugAuth, true)
+			Require(t, err)
+			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
+			Require(t, err)
+		}
+
+		if b.chainConfig.ArbitrumChainParams.InitialArbOSVersion >= params.ArbosVersion_70 {
+			arbowner, err := precompilesgen.NewArbOwner(common.HexToAddress("70"), b.L2.Client)
+			Require(t, err)
+			tx, err = arbowner.AddWasmActivator(&debugAuth, debugAuth.From)
 			Require(t, err)
 			_, err = EnsureTxSucceeded(b.ctx, b.L2.Client, tx)
 			Require(t, err)
@@ -1125,12 +1235,9 @@ func (b *NodeBuilder) BuildL2(t *testing.T) func() {
 
 	b.L2.ExecNode = execNode
 	b.L2.cleanup = cleanup
-	if b.nodeConfig.MessageExtraction.Enable {
-		b.waitForMelToReadInitMsg(t, b.L2)
-	}
 	return func() {
 		if b.WithPrestateTracerChecks {
-			AutomatedPrestateTracerTest(t, b.L2)
+			Require(t, CheckPrestateTracer(b.L2.ctx, b.L2.ExecNode.Backend.BlockChain(), b.L2.Client.Client()))
 		}
 		// Cancel context before stopping nodes so the StartWatchChanErr
 		// goroutine exits cleanly via ctx.Done rather than blocking on
@@ -1156,13 +1263,13 @@ func (b *NodeBuilder) RestartL2Node(t *testing.T) {
 	}
 	b.L2.cleanup()
 
-	l2info, stack, executionDB, consensusDB, blockchain := createNonL1BlockChainWithStackConfig(t, b.L2Info, b.dataDir, b.chainConfig, b.arbOSInit, b.initMessage, b.l2StackConfig, b.execConfig, b.TrieNoAsyncFlush)
+	l2info, stack, executionDB, consensusDB, blockchain := createNonL1BlockChainWithStackConfig(t, b.L2Info, b.dataDir, b.chainConfig, b.arbOSInit, b.initMessage, b.l2StackConfig, b.execConfig, b.TrieNoAsyncFlush, b.NoHistoryIndexDelay)
 
 	execConfigFetcher := NewCommonConfigFetcher(b.execConfig)
-	execNode, err := gethexec.CreateExecutionNode(b.ctx, stack, executionDB, blockchain, containers.None[*ethclient.Client](), execConfigFetcher, 0, b.L2.ExecNode.ParentChain)
+	feedErrChan := make(chan error, 10)
+	execNode, err := gethexec.CreateExecutionNode(b.ctx, stack, executionDB, blockchain, execConfigFetcher, gethexec.WithParentChain(b.L2.ExecNode.ParentChain), gethexec.WithFatalErrChan(feedErrChan))
 	Require(t, err)
 
-	feedErrChan := make(chan error, 10)
 	locator, err := server_common.NewMachineLocator(b.valnodeConfig.Wasm.RootPath)
 	Require(t, err)
 	var sequencerTxOpts *bind.TransactOpts
@@ -1218,10 +1325,10 @@ func build2ndNode(
 
 	addresses *chaininfo.RollupAddresses,
 	initMessage *arbostypes.ParsedInitMessage,
+	noHistoryIndexDelay bool,
 ) (*TestClient, func()) {
 	if params.nodeConfig == nil {
 		params.nodeConfig = arbnode.ConfigDefaultL1NonSequencerTest()
-		params.nodeConfig.MessageExtraction.Enable = firstNodeNodeConfig.MessageExtraction.Enable
 	}
 	if params.anyTrustConfig != nil {
 		params.nodeConfig.DA.AnyTrust = *params.anyTrustConfig
@@ -1258,7 +1365,7 @@ func build2ndNode(
 	var cleanup func()
 	testClient := NewTestClient(ctx)
 	testClient.Client, testClient.ConsensusNode, testClient.ExecNode, cleanup, testClient.ConsensusConfigFetcher, testClient.ExecutionConfigFetcher =
-		Create2ndNodeWithConfig(t, ctx, firstNodeTestClient.ConsensusNode, firstNodeTestClient.ExecNode, parentChainTestClient.Stack, parentChainInfo, params.initData, params.nodeConfig, params.execConfig, params.stackConfig, valnodeConfig, params.addresses, initMessage, params.useExecutionClientOnly, parentChainTestClient.L1BlobReader, firstNodeTestClient.ConsensusNode.ParentChain)
+		Create2ndNodeWithConfig(t, ctx, firstNodeTestClient.ConsensusNode, firstNodeTestClient.ExecNode, parentChainTestClient.Client, parentChainInfo, params.initData, params.nodeConfig, params.execConfig, params.stackConfig, valnodeConfig, params.addresses, initMessage, params.useExecutionClientOnly, parentChainTestClient.L1BlobReader, firstNodeTestClient.ConsensusNode.ParentChain, noHistoryIndexDelay, params.fatalErrChan)
 	testClient.cleanup = cleanup
 
 	testClient.L1BlobReader = parentChainTestClient.L1BlobReader
@@ -1266,7 +1373,7 @@ func build2ndNode(
 }
 
 func (b *NodeBuilder) Build2ndNode(t *testing.T, params *SecondNodeParams) (*TestClient, func()) {
-	DontWaitAndRun(b.ctx, 1, t.Name())
+	DontWaitAndRun(t, b.ctx, 1)
 	if b.L2 == nil {
 		t.Fatal("builder did not previously build an L2 Node")
 	}
@@ -1291,57 +1398,12 @@ func (b *NodeBuilder) Build2ndNode(t *testing.T, params *SecondNodeParams) (*Tes
 
 		b.addresses,
 		b.initMessage,
-	)
-}
-
-func (b *NodeBuilder) Build2ndNodeOnL3(t *testing.T, params *SecondNodeParams) (*TestClient, func()) {
-	DontWaitAndRun(b.ctx, 1, t.Name())
-	if b.L3 == nil {
-		t.Fatal("builder did not previously built an L3 Node")
-	}
-	if b.L2 == nil {
-		t.Fatal("builder did not previously build an L2 Node")
-	}
-	if b.L1 == nil {
-		t.Fatal("builder did not previously build an L1 Node")
-	}
-	return build2ndNode(
-		t,
-		b.ctx,
-
-		b.l3Config.stackConfig,
-		b.l3Config.execConfig,
-		b.l3Config.nodeConfig,
-		b.L3Info,
-		b.L3,
-		b.l3Config.valnodeConfig,
-
-		b.L2,
-		b.L2Info,
-
-		params,
-
-		b.l3Addresses,
-		b.l3InitMessage,
+		b.NoHistoryIndexDelay,
 	)
 }
 
 func (b *NodeBuilder) BridgeBalance(t *testing.T, account string, amount *big.Int) (*types.Transaction, *types.Receipt) {
 	return BridgeBalance(t, account, amount, b.L1Info, b.L2Info, b.L1.Client, b.L2.Client, b.ctx)
-}
-
-func SendWaitTestTransactions(t *testing.T, ctx context.Context, client *ethclient.Client, txs []*types.Transaction) []*types.Receipt {
-	t.Helper()
-	receipts := make([]*types.Receipt, len(txs))
-	for _, tx := range txs {
-		Require(t, client.SendTransaction(ctx, tx))
-	}
-	for i, tx := range txs {
-		var err error
-		receipts[i], err = EnsureTxSucceeded(ctx, client, tx)
-		Require(t, err)
-	}
-	return receipts
 }
 
 // checkBatchPosting sends a transaction and verifies it gets posted to L1 and syncs to followers. Returns the L2 block
@@ -1493,52 +1555,6 @@ func AdvanceL1(
 	}
 }
 
-func SendSignedTxesInBatchViaL1(
-	t *testing.T,
-	ctx context.Context,
-	l1info *BlockchainTestInfo,
-	l1client *ethclient.Client,
-	l2client *ethclient.Client,
-	delayedTxes types.Transactions,
-) types.Receipts {
-	delayedInboxContract, err := bridgegen.NewInbox(l1info.GetAddress("Inbox"), l1client)
-	Require(t, err)
-	usertxopts := l1info.GetDefaultTransactOpts("User", ctx)
-
-	wraped, err := l2MessageBatchDataFromTxes(delayedTxes)
-	Require(t, err)
-	l1tx, err := delayedInboxContract.SendL2Message(&usertxopts, wraped)
-	Require(t, err)
-	_, err = EnsureTxSucceeded(ctx, l1client, l1tx)
-	Require(t, err)
-
-	AdvanceL1(t, ctx, l1client, l1info, 30)
-	var receipts types.Receipts
-	for _, tx := range delayedTxes {
-		receipt, err := EnsureTxSucceeded(ctx, l2client, tx)
-		Require(t, err)
-		receipts = append(receipts, receipt)
-	}
-	return receipts
-}
-
-func l2MessageBatchDataFromTxes(txes types.Transactions) ([]byte, error) {
-	var l2Message []byte
-	l2Message = append(l2Message, arbos.L2MessageKind_Batch)
-	sizeBuf := make([]byte, 8)
-	for _, tx := range txes {
-		txBytes, err := tx.MarshalBinary()
-		if err != nil {
-			return nil, err
-		}
-		binary.BigEndian.PutUint64(sizeBuf, uint64(len(txBytes))+1)
-		l2Message = append(l2Message, sizeBuf...)
-		l2Message = append(l2Message, arbos.L2MessageKind_SignedTx)
-		l2Message = append(l2Message, txBytes...)
-	}
-	return l2Message, nil
-}
-
 func SendSignedTxViaL1(
 	t *testing.T,
 	ctx context.Context,
@@ -1621,25 +1637,6 @@ func GetBaseFeeAt(t *testing.T, client *ethclient.Client, ctx context.Context, b
 	header, err := client.HeaderByNumber(ctx, blockNum)
 	Require(t, err)
 	return header.BaseFee
-}
-
-type lifecycle struct {
-	start func() error
-	stop  func() error
-}
-
-func (l *lifecycle) Start() error {
-	if l.start != nil {
-		return l.start()
-	}
-	return nil
-}
-
-func (l *lifecycle) Stop() error {
-	if l.start != nil {
-		return l.stop()
-	}
-	return nil
 }
 
 type ConfigFetcher[T any] interface {
@@ -1797,7 +1794,7 @@ func AddValNode(t *testing.T, ctx context.Context, nodeConfig *arbnode.Config, u
 	conf := valnode.TestValidationConfig
 	conf.UseJit = useJit
 	conf.Wasm.RootPath = wasmRootDir
-	DontWaitAndRun(ctx, 2, t.Name())
+	DontWaitAndRun(t, ctx, 2)
 	// Enable redis streams when URL is specified
 	if redisURL != "" {
 		conf.Arbitrator.RedisValidationServerConfig = rediscons.TestValidationServerConfig
@@ -1821,101 +1818,14 @@ func AddValNode(t *testing.T, ctx context.Context, nodeConfig *arbnode.Config, u
 	return valStack
 }
 
-func createTestL1BlockChain(t *testing.T, l1info info, withClientWrapper bool, stackConfig *node.Config, l1ChainConfig *params.ChainConfig) (info, *ethclient.Client, *eth.Ethereum, *node.Node, *ClientWrapper, containers.Option[daprovider.BlobReader]) {
-	if l1info == nil {
-		l1info = NewL1TestInfo(t)
-	}
-	l1info.GenerateAccount("Faucet")
-	for _, acct := range DefaultChainAccounts {
-		l1info.GenerateAccount(acct)
-	}
-
-	var chainConfig *params.ChainConfig
-	if l1ChainConfig != nil {
-		chainConfig = l1ChainConfig
-	} else {
-		chainConfig = chaininfo.ArbitrumDevTestChainConfig()
-		chainConfig.ArbitrumChainParams = params.ArbitrumChainParams{}
-	}
-
-	stackConfig.DataDir = ""
-	stack, err := node.New(stackConfig)
-	Require(t, err)
-
-	nodeConf := ethconfig.Defaults
-	nodeConf.NetworkId = chainConfig.ChainID.Uint64()
-	faucetAddr := l1info.GetAddress("Faucet")
-	l1Genesis := core.DeveloperGenesisBlock(15_000_000, &faucetAddr)
-	if l1ChainConfig != nil {
-		// Config is deprecated for Arbitrum L2 chains (use SerializedChainConfig),
-		// but for L1 chains it's required by geth's SetupGenesisBlock.
-		l1Genesis.Config = chainConfig
-	}
-
-	// Pre-fund with large values some common accounts
-	infoGenesis := l1info.GetGenesisAlloc()
-	bigBalance := big.NewInt(0).SetUint64(9223372036854775807)
-	for _, acct := range DefaultChainAccounts {
-		addr := l1info.GetAddress(acct)
-		if l1Genesis.Alloc[addr].Balance == nil {
-			l1Genesis.Alloc[addr] = types.Account{Balance: bigBalance}
-		} else {
-			l1Genesis.Alloc[addr].Balance.Add(l1Genesis.Alloc[addr].Balance, bigBalance)
-		}
-	}
-	for acct, info := range infoGenesis {
-		l1Genesis.Alloc[acct] = info
-	}
-	l1Genesis.BaseFee = big.NewInt(50 * params.GWei)
-	nodeConf.Genesis = l1Genesis
-	nodeConf.Miner.Etherbase = l1info.GetAddress("Faucet")
-	nodeConf.Miner.PendingFeeRecipient = l1info.GetAddress("Faucet")
-	nodeConf.SyncMode = ethconfig.FullSync
-
-	l1backend, err := eth.New(stack, &nodeConf)
-	Require(t, err)
-
-	simBeacon, err := catalyst.NewSimulatedBeacon(0, common.Address{}, l1backend)
-	Require(t, err)
-	Require(t, simBeacon.Initialize(context.Background()))
-	catalyst.RegisterSimulatedBeaconAPIs(stack, simBeacon)
-	stack.RegisterLifecycle(simBeacon)
-
-	tempKeyStore := keystore.NewKeyStore(t.TempDir(), keystore.LightScryptN, keystore.LightScryptP)
-	faucetAccount, err := tempKeyStore.ImportECDSA(l1info.Accounts["Faucet"].PrivateKey, "passphrase")
-	Require(t, err)
-	Require(t, tempKeyStore.Unlock(faucetAccount, "passphrase"))
-	l1backend.AccountManager().AddBackend(tempKeyStore)
-
-	stack.RegisterLifecycle(&lifecycle{stop: func() error {
-		return l1backend.Stop()
-	}})
-
-	stack.RegisterAPIs([]rpc.API{{
-		Namespace: "eth",
-		Service:   filters.NewFilterAPI(filters.NewFilterSystem(l1backend.APIBackend, filters.Config{})),
-	}})
-	stack.RegisterAPIs(tracers.APIs(l1backend.APIBackend))
-
-	Require(t, stack.Start())
-
-	var rpcClient rpc.ClientInterface = stack.Attach()
-	var clientWrapper *ClientWrapper
-	if withClientWrapper {
-		clientWrapper = NewClientWrapper(rpcClient, l1info)
-		rpcClient = clientWrapper
-	}
-
-	l1Client := ethclient.NewClient(rpcClient)
-
-	return l1info, l1Client, l1backend, stack, clientWrapper, containers.Some[daprovider.BlobReader](simBeacon)
-}
-
 var (
 	blockChallengeLeafHeight     = uint64(1 << 5) // 32
 	bigStepChallengeLeafHeight   = uint64(1 << 10)
 	smallStepChallengeLeafHeight = uint64(1 << 10)
 )
+
+// deployOnParentChainTimeout has to exceed bold/retry's 30-second sleep between attempts.
+const deployOnParentChainTimeout = 2 * time.Minute
 
 // deployCustomDAOSP deploys the OneStepProver contracts configured for custom DA.
 // Returns the address of the custom OneStepProofEntry contract.
@@ -1962,13 +1872,16 @@ func deployOnParentChain(
 	ctx context.Context,
 	parentChainInfo info,
 	parentChainClient *ethclient.Client,
-	parentChainReaderConfig *headerreader.Config,
 	chainConfig *params.ChainConfig,
 	wasmModuleRoot common.Hash,
-	prodConfirmPeriodBlocks bool,
 	chainSupportsBlobs bool,
 	deployConfig DeployConfig,
 ) (*chaininfo.RollupAddresses, *arbostypes.ParsedInitMessage) {
+	// Must precede the transact opts below, which carry this ctx into bind's
+	// nonce, gas and send calls.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(float64(deployOnParentChainTimeout)*getTestTimeoutScale()))
+	defer cancel()
+
 	var fundingTxs []*types.Transaction
 	for _, acct := range DefaultChainAccounts {
 		if !parentChainInfo.HasAccount(acct) {
@@ -1985,25 +1898,15 @@ func deployOnParentChain(
 	serializedChainConfig, err := json.Marshal(chainConfig)
 	Require(t, err)
 
-	arbSys, _ := precompilesgen.NewArbSys(types.ArbSysAddress, parentChainClient)
-	parentChainReader, err := headerreader.New(ctx, parentChainClient, func() *headerreader.Config { return parentChainReaderConfig }, arbSys)
-	Require(t, err)
-	parentChainReader.Start(ctx)
-	defer parentChainReader.StopAndWait()
-
-	nativeToken := common.Address{}
-	maxDataSize := big.NewInt(117964)
-
-	// Deploy ReferenceDA contracts if enabled (needed for both BOLD and legacy)
 	if deployConfig.DeployReferenceDAContracts {
 		t.Logf("Deploying ReferenceDA contracts (deployConfig.DeployReferenceDAContracts = true)")
 		// Deploy ReferenceDAProofValidator with trusted signers
 		// Using Sequencer as the trusted signer since it's the one signing certificates
 		trustedSigners := []common.Address{parentChainInfo.GetAddress("Sequencer")}
 		refDAValidatorAddr, tx, _, err := localgen.DeployReferenceDAProofValidator(
-			&parentChainTransactionOpts, parentChainReader.Client(), trustedSigners)
+			&parentChainTransactionOpts, parentChainClient, trustedSigners)
 		Require(t, err)
-		_, err = EnsureTxSucceeded(ctx, parentChainReader.Client(), tx)
+		_, err = EnsureTxSucceeded(ctx, parentChainClient, tx)
 		Require(t, err)
 
 		// Store the validator address in parentChainInfo
@@ -2011,114 +1914,95 @@ func deployOnParentChain(
 		t.Logf("Set ReferenceDAProofValidator contract address: %s", refDAValidatorAddr.Hex())
 	}
 
-	var addresses *chaininfo.RollupAddresses
-	if deployConfig.DeployBold {
-		stakeToken, tx, _, err := localgen.DeployTestWETH9(
-			&parentChainTransactionOpts,
-			parentChainReader.Client(),
-			"Weth",
-			"WETH",
-		)
-		Require(t, err)
-		_, err = EnsureTxSucceeded(ctx, parentChainReader.Client(), tx)
-		Require(t, err)
-		miniStakeValues := []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(3), big.NewInt(2), big.NewInt(1)}
-		genesisExecutionState := rollupgen.AssertionState{
-			GlobalState:    rollupgen.GlobalState{},
-			MachineStatus:  1, // Finished
-			EndHistoryRoot: [32]byte{},
-		}
-		bufferConfig := rollupgen.BufferConfig{
-			Threshold:            deployConfig.DelayBufferThreshold, // number of blocks
-			Max:                  14400,                             // 2 days of blocks
-			ReplenishRateInBasis: 500,                               // 5%
-		}
-		cfg := rollupgen.Config{
-			MiniStakeValues:        miniStakeValues,
-			ConfirmPeriodBlocks:    120,
-			StakeToken:             stakeToken,
-			BaseStake:              big.NewInt(1),
-			WasmModuleRoot:         wasmModuleRoot,
-			Owner:                  parentChainTransactionOpts.From,
-			LoserStakeEscrow:       parentChainTransactionOpts.From,
-			MinimumAssertionPeriod: big.NewInt(75),
-			ValidatorAfkBlocks:     201600,
-			ChainId:                chainConfig.ChainID,
-			ChainConfig:            string(serializedChainConfig),
-			SequencerInboxMaxTimeVariation: rollupgen.ISequencerInboxMaxTimeVariation{
-				DelayBlocks:   big.NewInt(60 * 60 * 24 / 15),
-				FutureBlocks:  big.NewInt(12),
-				DelaySeconds:  big.NewInt(60 * 60 * 24),
-				FutureSeconds: big.NewInt(60 * 60),
-			},
-			LayerZeroBlockEdgeHeight:     new(big.Int).SetUint64(blockChallengeLeafHeight),
-			LayerZeroBigStepEdgeHeight:   new(big.Int).SetUint64(bigStepChallengeLeafHeight),
-			LayerZeroSmallStepEdgeHeight: new(big.Int).SetUint64(smallStepChallengeLeafHeight),
-			GenesisAssertionState:        genesisExecutionState,
-			GenesisInboxCount:            common.Big0,
-			AnyTrustFastConfirmer:        common.Address{},
-			NumBigStepLevel:              3,
-			ChallengeGracePeriodBlocks:   3,
-			BufferConfig:                 bufferConfig,
-			DataCostEstimate:             big.NewInt(0),
-		}
-
-		// Deploy custom OSP for ReferenceDA if enabled
-		var customOspAddr common.Address
-		if deployConfig.DeployReferenceDAContracts {
-			refDAValidatorAddr := parentChainInfo.GetAddress("ReferenceDAProofValidator")
-			customOspAddr = deployCustomDAOSP(t, ctx, parentChainReader.Client(), &parentChainTransactionOpts, refDAValidatorAddr)
-			t.Logf("Deployed custom OneStepProofEntry at %s", customOspAddr.Hex())
-		}
-
-		parentReader := parentChainReader.Client()
-		rollupStackConfig := setup.RollupStackConfig{
-			UseMockBridge:          false,
-			UseMockOneStepProver:   false,
-			UseBlobs:               chainSupportsBlobs,
-			MinimumAssertionPeriod: 0,
-		}
-
-		if deployConfig.DeployReferenceDAContracts {
-			rollupStackConfig.CustomDAOsp = customOspAddr
-		}
-
-		boldAddresses, err := setup.DeployFullRollupStack(
-			ctx,
-			parentReader,
-			&parentChainTransactionOpts,
-			parentChainInfo.GetAddress("Sequencer"),
-			cfg,
-			rollupStackConfig,
-		)
-		Require(t, err)
-		addresses = &chaininfo.RollupAddresses{
-			Bridge:                 boldAddresses.Bridge,
-			Inbox:                  boldAddresses.Inbox,
-			SequencerInbox:         boldAddresses.SequencerInbox,
-			Rollup:                 boldAddresses.Rollup,
-			NativeToken:            nativeToken,
-			UpgradeExecutor:        boldAddresses.UpgradeExecutor,
-			ValidatorUtils:         boldAddresses.ValidatorUtils,
-			ValidatorWalletCreator: boldAddresses.ValidatorWalletCreator,
-			StakeToken:             stakeToken,
-			DeployedAt:             boldAddresses.DeployedAt,
-		}
-	} else {
-		addresses, err = deploy.DeployLegacyOnParentChain(
-			ctx,
-			parentChainReader,
-			&parentChainTransactionOpts,
-			[]common.Address{parentChainInfo.GetAddress("Sequencer")},
-			parentChainInfo.GetAddress("RollupOwner"),
-			0,
-			deploy.GenerateLegacyRollupConfig(prodConfirmPeriodBlocks, wasmModuleRoot, parentChainInfo.GetAddress("RollupOwner"), chainConfig, serializedChainConfig, common.Address{}),
-			nativeToken,
-			maxDataSize,
-			chainSupportsBlobs,
-		)
-	}
+	stakeToken, tx, _, err := localgen.DeployTestWETH9(
+		&parentChainTransactionOpts,
+		parentChainClient,
+		"Weth",
+		"WETH",
+	)
 	Require(t, err)
+	_, err = EnsureTxSucceeded(ctx, parentChainClient, tx)
+	Require(t, err)
+	miniStakeValues := []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(3), big.NewInt(2), big.NewInt(1)}
+	genesisExecutionState := rollupgen.AssertionState{
+		GlobalState:    rollupgen.GlobalState{},
+		MachineStatus:  1, // Finished
+		EndHistoryRoot: [32]byte{},
+	}
+	bufferConfig := rollupgen.BufferConfig{
+		Threshold:            deployConfig.DelayBufferThreshold, // number of blocks
+		Max:                  14400,                             // 2 days of blocks
+		ReplenishRateInBasis: 500,                               // 5%
+	}
+	cfg := rollupgen.Config{
+		MiniStakeValues:        miniStakeValues,
+		ConfirmPeriodBlocks:    120,
+		StakeToken:             stakeToken,
+		BaseStake:              big.NewInt(1),
+		WasmModuleRoot:         wasmModuleRoot,
+		Owner:                  parentChainTransactionOpts.From,
+		LoserStakeEscrow:       parentChainTransactionOpts.From,
+		MinimumAssertionPeriod: big.NewInt(75),
+		ValidatorAfkBlocks:     201600,
+		ChainId:                chainConfig.ChainID,
+		ChainConfig:            string(serializedChainConfig),
+		SequencerInboxMaxTimeVariation: rollupgen.ISequencerInboxMaxTimeVariation{
+			DelayBlocks:   big.NewInt(60 * 60 * 24 / 15),
+			FutureBlocks:  big.NewInt(12),
+			DelaySeconds:  big.NewInt(60 * 60 * 24),
+			FutureSeconds: big.NewInt(60 * 60),
+		},
+		LayerZeroBlockEdgeHeight:     new(big.Int).SetUint64(blockChallengeLeafHeight),
+		LayerZeroBigStepEdgeHeight:   new(big.Int).SetUint64(bigStepChallengeLeafHeight),
+		LayerZeroSmallStepEdgeHeight: new(big.Int).SetUint64(smallStepChallengeLeafHeight),
+		GenesisAssertionState:        genesisExecutionState,
+		GenesisInboxCount:            common.Big0,
+		AnyTrustFastConfirmer:        common.Address{},
+		NumBigStepLevel:              3,
+		ChallengeGracePeriodBlocks:   3,
+		BufferConfig:                 bufferConfig,
+		DataCostEstimate:             big.NewInt(0),
+	}
+
+	// Deploy custom OSP for ReferenceDA if enabled
+	var customOspAddr common.Address
+	if deployConfig.DeployReferenceDAContracts {
+		refDAValidatorAddr := parentChainInfo.GetAddress("ReferenceDAProofValidator")
+		customOspAddr = deployCustomDAOSP(t, ctx, parentChainClient, &parentChainTransactionOpts, refDAValidatorAddr)
+		t.Logf("Deployed custom OneStepProofEntry at %s", customOspAddr.Hex())
+	}
+
+	rollupStackConfig := setup.RollupStackConfig{
+		UseMockBridge:          false,
+		UseMockOneStepProver:   false,
+		UseBlobs:               chainSupportsBlobs,
+		MinimumAssertionPeriod: 0,
+	}
+
+	if deployConfig.DeployReferenceDAContracts {
+		rollupStackConfig.CustomDAOsp = customOspAddr
+	}
+
+	boldAddresses, err := setup.DeployFullRollupStack(
+		ctx,
+		parentChainClient,
+		&parentChainTransactionOpts,
+		parentChainInfo.GetAddress("Sequencer"),
+		cfg,
+		rollupStackConfig,
+	)
+	Require(t, err)
+	addresses := &chaininfo.RollupAddresses{
+		Bridge:                 boldAddresses.Bridge,
+		Inbox:                  boldAddresses.Inbox,
+		SequencerInbox:         boldAddresses.SequencerInbox,
+		Rollup:                 boldAddresses.Rollup,
+		UpgradeExecutor:        boldAddresses.UpgradeExecutor,
+		ValidatorUtils:         boldAddresses.ValidatorUtils,
+		ValidatorWalletCreator: boldAddresses.ValidatorWalletCreator,
+		StakeToken:             stakeToken,
+		DeployedAt:             boldAddresses.DeployedAt,
+	}
 	parentChainInfo.SetContract("Bridge", addresses.Bridge)
 	parentChainInfo.SetContract("SequencerInbox", addresses.SequencerInbox)
 	parentChainInfo.SetContract("Inbox", addresses.Inbox)
@@ -2129,8 +2013,14 @@ func deployOnParentChain(
 	return addresses, initMessage
 }
 
+func PebbleExtraOptionsForTest(t *testing.T, execConfig *gethexec.Config, namespace string) *pebble.ExtraOptions {
+	persistentConfig := conf.PersistentConfigDefault
+	Require(t, persistentConfig.Pebble.ResolveWithStateScheme(execConfig.Caching.StateScheme))
+	return persistentConfig.Pebble.ExtraOptions(namespace)
+}
+
 func createNonL1BlockChainWithStackConfig(
-	t *testing.T, info *BlockchainTestInfo, dataDir string, chainConfig *params.ChainConfig, arbOSInit *params.ArbOSInit, initMessage *arbostypes.ParsedInitMessage, stackConfig *node.Config, execConfig *gethexec.Config, trieNoAsyncFlush bool,
+	t *testing.T, info *BlockchainTestInfo, dataDir string, chainConfig *params.ChainConfig, arbOSInit *params.ArbOSInit, initMessage *arbostypes.ParsedInitMessage, stackConfig *node.Config, execConfig *gethexec.Config, trieNoAsyncFlush bool, noHistoryIndexDelay bool,
 ) (*BlockchainTestInfo, *node.Node, ethdb.Database, ethdb.Database, *core.BlockChain) {
 	if info == nil {
 		info = NewArbTestInfo(t, chainConfig.ChainID)
@@ -2147,20 +2037,20 @@ func createNonL1BlockChainWithStackConfig(
 	Require(t, err)
 
 	chainData := rawdb.NewMemoryDatabase()
-	if stack.Config().DBEngine != env.MemoryDB {
-		chainData, err = stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", PebbleExtraOptions: conf.PersistentConfigDefault.Pebble.ExtraOptions("l2chaindata")})
+	if stack.Config().DBEngine != dbutil.MemoryDB {
+		chainData, err = stack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", PebbleExtraOptions: PebbleExtraOptionsForTest(t, execConfig, "l2chaindata")})
 		Require(t, err)
 	}
 	wasmData := rawdb.NewMemoryDatabase()
-	if stack.Config().DBEngine != env.MemoryDB {
-		wasmData, err = stack.OpenDatabaseWithOptions("wasm", node.DatabaseOptions{MetricsNamespace: "wasm/", PebbleExtraOptions: conf.PersistentConfigDefault.Pebble.ExtraOptions("wasm"), NoFreezer: true})
+	if stack.Config().DBEngine != dbutil.MemoryDB {
+		wasmData, err = stack.OpenDatabaseWithOptions("wasm", node.DatabaseOptions{MetricsNamespace: "wasm/", PebbleExtraOptions: PebbleExtraOptionsForTest(t, execConfig, "wasm"), NoFreezer: true})
 		Require(t, err)
 	}
 
 	executionDB := rawdb.WrapDatabaseWithWasm(chainData, wasmData)
 	consensusDB := rawdb.NewMemoryDatabase()
-	if stack.Config().DBEngine != env.MemoryDB {
-		consensusDB, err = stack.OpenDatabaseWithOptions("arbitrumdata", node.DatabaseOptions{MetricsNamespace: "arbitrumdata/", PebbleExtraOptions: conf.PersistentConfigDefault.Pebble.ExtraOptions("arbitrumdata"), NoFreezer: true})
+	if stack.Config().DBEngine != dbutil.MemoryDB {
+		consensusDB, err = stack.OpenDatabaseWithOptions("arbitrumdata", node.DatabaseOptions{MetricsNamespace: "arbitrumdata/", PebbleExtraOptions: PebbleExtraOptionsForTest(t, execConfig, "arbitrumdata"), NoFreezer: true})
 		Require(t, err)
 	}
 
@@ -2175,8 +2065,8 @@ func createNonL1BlockChainWithStackConfig(
 			SerializedChainConfig: serializedChainConfig,
 		}
 	}
-	coreCacheConfig := gethexec.DefaultCacheConfigTrieNoFlushFor(&execConfig.Caching, trieNoAsyncFlush)
-	blockchain, err := gethexec.WriteOrTestBlockChain(executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, nil, initMessage, &gethexec.ConfigDefault.TxIndexer, 0, execConfig.ExposeMultiGas)
+	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execConfig.Caching, trieNoAsyncFlush, noHistoryIndexDelay)
+	blockchain, err := gethexec.WriteOrTestBlockChain(executionDB, coreCacheConfig, initReader, chainConfig, arbOSInit, nil, initMessage, &gethexec.ConfigDefault.TxIndexer, 0)
 	Require(t, err)
 
 	return info, stack, executionDB, consensusDB, blockchain
@@ -2227,7 +2117,7 @@ func StartWatchChanErr(t *testing.T, ctx context.Context, feedErrChan chan error
 				}
 				return
 			}
-			t.Errorf("error occurred: %v", err)
+			t.Errorf("error occurred: %v", testhelpers.WithStaleMachineHint(err))
 			if node != nil {
 				node.StopAndWait()
 			}
@@ -2239,27 +2129,30 @@ func StartWatchChanErr(t *testing.T, ctx context.Context, feedErrChan chan error
 // The effective timeout is capped by the context's deadline if one is set.
 // On timeout or context cancellation it calls t.Fatalf, so it must be called from the test goroutine.
 // The check function should handle errors by logging and returning false, not by calling Fatal/Require.
-// testTimeoutScale reads NITRO_TEST_TIMEOUT_SCALE once and returns a multiplier
-// applied to pollUntil/retryUntilFound timeouts. CI sets this to >1.0 so tests
-// designed for a quiet machine can breathe on loaded shared runners. Defaults to 1.0.
-var (
-	testTimeoutScale     float64
-	testTimeoutScaleOnce sync.Once
-)
-
-func getTestTimeoutScale() float64 {
-	testTimeoutScaleOnce.Do(func() {
-		testTimeoutScale = 1.0
-		if v := os.Getenv("NITRO_TEST_TIMEOUT_SCALE"); v != "" {
-			if parsed, err := strconv.ParseFloat(v, 64); err == nil && parsed > 0 {
-				testTimeoutScale = parsed
-			}
+func pollUntil(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, check func() bool) {
+	t.Helper()
+	pollUntilNoError(t, ctx, timeout, interval, desc, func() error {
+		if check() {
+			return nil
 		}
+		return errPollAgain
 	})
-	return testTimeoutScale
 }
 
-func pollUntil(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, check func() bool) {
+// errPollAgain reports "not yet" from a bool check, which has no cause to name.
+var errPollAgain = errors.New("condition not met")
+
+// pollUntilNoError is pollUntil for checks that know why they failed: the last
+// error goes into the fatal message, so a persistent RPC failure names itself
+// instead of surfacing as a bare timeout.
+func pollUntilNoError(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, check func() error) {
+	t.Helper()
+	pollUntilNotified(t, ctx, timeout, interval, desc, nil, check)
+}
+
+// pollUntilNotified is pollUntilNoError woken early by signal, with the
+// interval left as a backstop. A nil signal never fires.
+func pollUntilNotified(t *testing.T, ctx context.Context, timeout time.Duration, interval time.Duration, desc string, signal <-chan struct{}, check func() error) {
 	t.Helper()
 	timeout = time.Duration(float64(timeout) * getTestTimeoutScale())
 	deadline := time.Now().Add(timeout)
@@ -2267,20 +2160,29 @@ func pollUntil(t *testing.T, ctx context.Context, timeout time.Duration, interva
 		deadline = ctxDeadline
 	}
 	iterations := 0
+	var lastErr error
 	for {
 		if ctx.Err() != nil {
 			t.Fatalf("context cancelled while waiting for %s after %d iterations: %v", desc, iterations, ctx.Err())
 		}
-		if check() {
+		lastErr = check()
+		if lastErr == nil {
 			return
 		}
 		iterations++
 		if time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(interval)
+		select {
+		case <-signal:
+		case <-time.After(interval):
+		case <-ctx.Done():
+		}
 	}
-	t.Fatalf("timed out waiting for %s after %d iterations", desc, iterations)
+	if errors.Is(lastErr, errPollAgain) {
+		t.Fatalf("timed out waiting for %s after %d iterations", desc, iterations)
+	}
+	t.Fatalf("timed out waiting for %s after %d iterations, last error: %v", desc, iterations, lastErr)
 }
 
 // retryUntilFound retries fn until it succeeds, retrying only errors whose message
@@ -2338,16 +2240,6 @@ func goroutineErrorf(t *testing.T, ctx context.Context, cancel context.CancelFun
 	return true
 }
 
-func Require(t *testing.T, err error, text ...interface{}) {
-	t.Helper()
-	testhelpers.RequireImpl(t, err, text...)
-}
-
-func Fatal(t *testing.T, printables ...interface{}) {
-	t.Helper()
-	testhelpers.FailImpl(t, printables...)
-}
-
 // waitForFindInboxBatch polls FindInboxBatchContainingMessage until the batch
 // containing msgIdx is found, returning the batch number. Any error is treated
 // as immediately fatal. Calls t.Fatalf on timeout. The caller-supplied timeout
@@ -2372,8 +2264,9 @@ func waitForFindInboxBatch(t *testing.T, node *arbnode.Node, msgIdx arbutil.Mess
 }
 
 // waitForBatchContainingMessage polls until the latest batch's message count
-// is at least msgPos. Zero batches is treated as not-yet-ready; errors from
-// batch queries are immediately fatal. Calls t.Fatalf on timeout.
+// exceeds msgPos, i.e. the message at index msgPos is included in a batch.
+// Zero batches is treated as not-yet-ready; errors from batch queries are
+// immediately fatal. Calls t.Fatalf on timeout.
 func waitForBatchContainingMessage(t *testing.T, node *arbnode.Node, msgPos arbutil.MessageIndex, timeout, interval time.Duration) {
 	t.Helper()
 	var lastBatchCount uint64
@@ -2391,7 +2284,7 @@ func waitForBatchContainingMessage(t *testing.T, node *arbnode.Node, msgPos arbu
 				t.Fatalf("GetBatchMessageCount(%d): %v", batches-1, err)
 			}
 			lastMsgCount = haveMessages
-			if haveMessages >= msgPos {
+			if haveMessages > msgPos {
 				return
 			}
 		}
@@ -2412,7 +2305,7 @@ func Create2ndNodeWithConfig(
 	ctx context.Context,
 	first *arbnode.Node,
 	firstExec *gethexec.ExecutionNode,
-	parentChainStack *node.Node,
+	parentChainClient *ethclient.Client,
 	parentChainInfo *BlockchainTestInfo,
 	chainInitData *statetransfer.ArbosInitializationInfo,
 	nodeConfig *arbnode.Config,
@@ -2424,6 +2317,8 @@ func Create2ndNodeWithConfig(
 	useExecutionClientOnly bool,
 	blobReader containers.Option[daprovider.BlobReader],
 	parentChain *parent.ParentChain,
+	noHistoryIndexDelay bool,
+	customFatalErrChan chan error,
 ) (*ethclient.Client, *arbnode.Node, *gethexec.ExecutionNode, func(), ConfigFetcher[arbnode.Config], ConfigFetcher[gethexec.Config]) {
 	if nodeConfig == nil {
 		nodeConfig = arbnode.ConfigDefaultL1NonSequencerTest()
@@ -2433,10 +2328,10 @@ func Create2ndNodeWithConfig(
 	}
 	Require(t, execConfig.Validate())
 
-	feedErrChan := make(chan error, 10)
-	parentChainRpcClient := parentChainStack.Attach()
-	parentChainClient := ethclient.NewClient(parentChainRpcClient)
-
+	feedErrChan := customFatalErrChan
+	if feedErrChan == nil {
+		feedErrChan = make(chan error, 10)
+	}
 	if stackConfig == nil {
 		stackConfig = testhelpers.CreateStackConfigForTest(t.TempDir())
 	}
@@ -2444,20 +2339,20 @@ func Create2ndNodeWithConfig(
 	Require(t, err)
 
 	chainData := rawdb.NewMemoryDatabase()
-	if chainStack.Config().DBEngine != env.MemoryDB {
-		chainData, err = chainStack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", PebbleExtraOptions: conf.PersistentConfigDefault.Pebble.ExtraOptions("l2chaindata")})
+	if chainStack.Config().DBEngine != dbutil.MemoryDB {
+		chainData, err = chainStack.OpenDatabaseWithOptions("l2chaindata", node.DatabaseOptions{MetricsNamespace: "l2chaindata/", PebbleExtraOptions: PebbleExtraOptionsForTest(t, execConfig, "l2chaindata")})
 		Require(t, err)
 	}
 	wasmData := rawdb.NewMemoryDatabase()
-	if chainStack.Config().DBEngine != env.MemoryDB {
-		wasmData, err = chainStack.OpenDatabaseWithOptions("wasm", node.DatabaseOptions{MetricsNamespace: "wasm/", PebbleExtraOptions: conf.PersistentConfigDefault.Pebble.ExtraOptions("wasm"), NoFreezer: true})
+	if chainStack.Config().DBEngine != dbutil.MemoryDB {
+		wasmData, err = chainStack.OpenDatabaseWithOptions("wasm", node.DatabaseOptions{MetricsNamespace: "wasm/", PebbleExtraOptions: PebbleExtraOptionsForTest(t, execConfig, "wasm"), NoFreezer: true})
 		Require(t, err)
 	}
 	executionDB := rawdb.WrapDatabaseWithWasm(chainData, wasmData)
 
 	consensusDB := rawdb.NewMemoryDatabase()
-	if chainStack.Config().DBEngine != env.MemoryDB {
-		consensusDB, err = chainStack.OpenDatabaseWithOptions("arbitrumdata", node.DatabaseOptions{MetricsNamespace: "arbitrumdata/", PebbleExtraOptions: conf.PersistentConfigDefault.Pebble.ExtraOptions("arbitrumdata"), NoFreezer: true})
+	if chainStack.Config().DBEngine != dbutil.MemoryDB {
+		consensusDB, err = chainStack.OpenDatabaseWithOptions("arbitrumdata", node.DatabaseOptions{MetricsNamespace: "arbitrumdata/", PebbleExtraOptions: PebbleExtraOptionsForTest(t, execConfig, "arbitrumdata"), NoFreezer: true})
 		Require(t, err)
 	}
 	initReader := statetransfer.NewMemoryInitDataReader(chainInitData)
@@ -2468,19 +2363,19 @@ func Create2ndNodeWithConfig(
 
 	chainConfig := firstExec.ArbInterface.BlockChain().Config()
 
-	coreCacheConfig := gethexec.DefaultCacheConfigFor(&execConfig.Caching)
+	coreCacheConfig := gethexec.DefaultCacheConfigWithExtraFor(&execConfig.Caching, false, noHistoryIndexDelay)
 	var tracer *tracing.Hooks
 	if execConfig.VmTrace.TracerName != "" {
 		tracer, err = tracers.LiveDirectory.New(execConfig.VmTrace.TracerName, json.RawMessage(execConfig.VmTrace.JSONConfig))
 		Require(t, err)
 	}
-	blockchain, err := gethexec.WriteOrTestBlockChain(executionDB, coreCacheConfig, initReader, chainConfig, nil, tracer, initMessage, &execConfig.TxIndexer, 0, execConfig.ExposeMultiGas)
+	blockchain, err := gethexec.WriteOrTestBlockChain(executionDB, coreCacheConfig, initReader, chainConfig, nil, tracer, initMessage, &execConfig.TxIndexer, 0)
 	Require(t, err)
 
 	AddValNodeIfNeeded(t, ctx, nodeConfig, true, "", valnodeConfig.Wasm.RootPath)
 
 	execConfigFetcher := NewCommonConfigFetcher(execConfig)
-	currentExec, err := gethexec.CreateExecutionNode(ctx, chainStack, executionDB, blockchain, containers.Some(parentChainClient), execConfigFetcher, 0, parentChain)
+	currentExec, err := gethexec.CreateExecutionNode(ctx, chainStack, executionDB, blockchain, execConfigFetcher, gethexec.WithL1Client(containers.Some(parentChainClient)), gethexec.WithParentChain(parentChain), gethexec.WithFatalErrChan(feedErrChan))
 	Require(t, err)
 
 	var currentNode *arbnode.Node
@@ -2496,10 +2391,33 @@ func Create2ndNodeWithConfig(
 	Require(t, err)
 
 	cleanup, err := execution_consensus.InitAndStartExecutionAndConsensusNodes(ctx, chainStack, currentExec, currentNode)
-	Require(t, err)
+	if err != nil {
+		// With a caller-owned fatalErrChan, surface init failure on the channel instead of failing here.
+		if customFatalErrChan != nil {
+			select {
+			case customFatalErrChan <- err:
+			default:
+				t.Fatalf("custom fatal channel full, dropping init error: %v", err)
+			}
+			return nil, currentNode, currentExec, func() {
+				if currentNode != nil {
+					currentNode.StopAndWait()
+				}
+				if currentExec != nil {
+					currentExec.StopAndWait()
+				}
+				if err := chainStack.Close(); err != nil {
+					t.Logf("failed-init cleanup: stack close error: %v", err)
+				}
+			}, consensusConfigFetcher, execConfigFetcher
+		}
+		Require(t, err)
+	}
 	chainClient := ClientForStack(t, chainStack, clientForStackUseHTTP(stackConfig))
 
-	StartWatchChanErr(t, ctx, feedErrChan, currentNode)
+	if customFatalErrChan == nil {
+		StartWatchChanErr(t, ctx, feedErrChan, currentNode)
+	}
 
 	return chainClient, currentNode, currentExec, cleanup, consensusConfigFetcher, execConfigFetcher
 }
@@ -2509,11 +2427,6 @@ func GetBalance(t *testing.T, ctx context.Context, client *ethclient.Client, acc
 	balance, err := client.BalanceAt(ctx, account, nil)
 	Require(t, err, "could not get balance")
 	return balance
-}
-
-func requireClose(t *testing.T, s *node.Node, text ...interface{}) {
-	t.Helper()
-	Require(t, s.Close(), text...)
 }
 
 func authorizeAnyTrustKeyset(
@@ -2581,7 +2494,7 @@ func setupConfigWithAnyTrust(
 	t *testing.T, ctx context.Context, daModeString string,
 ) (*params.ChainConfig, *arbnode.Config, *anytrust.LifecycleManager, string, *blsSignatures.PublicKey) {
 	l1NodeConfigA := arbnode.ConfigDefaultL1Test()
-	chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	chainConfig := devTestChainConfig()
 	var dbPath string
 	var err error
 
@@ -2589,13 +2502,9 @@ func setupConfigWithAnyTrust(
 	switch daModeString {
 	case "files":
 		enableFileStorage = true
-		chainConfig = chaininfo.ArbitrumDevTestAnyTrustChainConfig()
+		chainConfig = devTestAnyTrustChainConfig()
 	case "onchain":
 		enableAnyTrust = false
-	case "referenceda":
-		// For referenceda, we use the standard dev chain config (not AnyTrust)
-		// chainConfig already initialized to ArbitrumDevTestChainConfig() above
-		enableAnyTrust = false // We'll use external referenceda provider instead of AnyTrust
 	default:
 		Fatal(t, "unknown storage type")
 	}
@@ -2618,7 +2527,7 @@ func setupConfigWithAnyTrust(
 	var daWriter anytrustutil.Writer
 	var daHealthChecker anytrust.ServiceHealthChecker
 	var signatureVerifier *anytrust.SignatureVerifier
-	if daModeString != "onchain" && daModeString != "referenceda" {
+	if daModeString != "onchain" {
 		daReader, daWriter, signatureVerifier, daHealthChecker, lifecycleManager, err = anytrust.CreateDAComponentsForAnyTrustServer(ctx, &anyTrustConfig, nil, nil)
 
 		Require(t, err)
@@ -2640,11 +2549,6 @@ func setupConfigWithAnyTrust(
 		l1NodeConfigA.DA.AnyTrust.RestAggregator = anytrust.DefaultRestfulClientAggregatorConfig
 		l1NodeConfigA.DA.AnyTrust.RestAggregator.Enable = true
 		l1NodeConfigA.DA.AnyTrust.RestAggregator.Urls = []string{"http://" + restLis.Addr().String()}
-	} else if daModeString == "referenceda" {
-		// For referenceda mode, we'll use external provider
-		// The URL will be configured after the validator contract is deployed and server is created
-		l1NodeConfigA.DA.ExternalProvider.Enable = true
-		l1NodeConfigA.DA.AnyTrust.Enable = false
 	}
 
 	return chainConfig, l1NodeConfigA, lifecycleManager, dbPath, anyTrustSignerKey
@@ -2827,6 +2731,9 @@ func deployContract(
 	return address
 }
 
+// deployContractForwardError never reads auth.GasLimit; it always uses its own padded estimate.
+// Honoring a caller's value would cap the deploy at that constant -- the 32M most callers set is
+// under the ~41.5M an L2-only multicall deploy needs at the default 50 gwei parent chain price.
 func deployContractForwardError(
 	t *testing.T, ctx context.Context, auth bind.TransactOpts, client *ethclient.Client, code []byte,
 ) (common.Address, error) {
@@ -2846,6 +2753,9 @@ func deployContractForwardError(
 	if err != nil {
 		return common.Address{}, err
 	}
+	// Batch posting reports sequenced before the deploy executes raise the L1 calldata
+	// price by more than the estimate's own padding covers.
+	gas += gas / 5
 	tx := types.NewContractCreation(nonce, big.NewInt(0), gas, basefee, deploy)
 	tx, err = auth.Signer(auth.From, tx)
 	if err != nil {
@@ -2861,20 +2771,6 @@ func deployContractForwardError(
 	return crypto.CreateAddress(auth.From, nonce), nil
 }
 
-func sendContractCall(
-	t *testing.T, ctx context.Context, to common.Address, client *ethclient.Client, data []byte,
-) []byte {
-	t.Helper()
-	msg := ethereum.CallMsg{
-		To:    &to,
-		Value: big.NewInt(0),
-		Data:  data,
-	}
-	res, err := client.CallContract(ctx, msg, nil)
-	Require(t, err)
-	return res
-}
-
 func doUntil(t *testing.T, delay time.Duration, max int, lambda func() bool) {
 	t.Helper()
 	for i := 0; i < max; i++ {
@@ -2886,35 +2782,12 @@ func doUntil(t *testing.T, delay time.Duration, max int, lambda func() bool) {
 	Fatal(t, "failed to complete after ", delay*time.Duration(max))
 }
 
-func initDefaultTestLog() {
-	flag.Parse()
-	if *testflag.LogLevelFlag != "" {
-		logLevel, err := strconv.ParseInt(*testflag.LogLevelFlag, 10, 32)
-		if err != nil || logLevel > int64(log.LevelCrit) {
-			log.Warn("-test_loglevel exists but out of bound, ignoring", "logLevel", *testflag.LogLevelFlag, "max", log.LvlTrace)
-		}
-		glogger := log.NewGlogHandler(
-			log.NewTerminalHandler(io.Writer(os.Stderr), false))
-		glogger.Verbosity(slog.Level(logLevel))
-		log.SetDefault(log.NewLogger(glogger))
-	}
-}
-
 func TestMain(m *testing.M) {
-	initDefaultTestLog()
+	testhelpers.InitDefaultTestLog()
+	testhelpers.StartHangDump()
 	initTestCollection()
 	code := m.Run()
 	os.Exit(code)
-}
-
-func logParser[T any](t *testing.T, source string, name string) func(*types.Log) *T {
-	parser := arbosutil.NewLogParser[T](source, name)
-	return func(log *types.Log) *T {
-		t.Helper()
-		event, err := parser(log)
-		Require(t, err, "failed to parse log")
-		return event
-	}
 }
 
 // recordBlock writes a json file with all of the data needed to validate a block.
@@ -2950,32 +2823,26 @@ func recordBlock(t *testing.T, block uint64, builder *NodeBuilder, targets ...ra
 	}
 }
 
-func populateMachineDir(t *testing.T, cr *github.ConsensusRelease) string {
-	baseDir := t.TempDir()
-	machineDir := baseDir + "/machines"
-	err := os.Mkdir(machineDir, 0755)
-	Require(t, err)
-	err = os.Mkdir(machineDir+"/latest", 0755)
-	Require(t, err)
-	mrFile, err := os.Create(machineDir + "/latest/module-root.txt")
-	Require(t, err)
-	_, err = mrFile.WriteString(cr.WavmModuleRoot)
-	Require(t, err)
-	machResp, err := http.Get(cr.MachineWavmURL.String())
-	Require(t, err)
-	defer machResp.Body.Close()
-	machineFile, err := os.Create(machineDir + "/latest/machine.v2.wavm.br")
-	Require(t, err)
-	_, err = io.Copy(machineFile, machResp.Body)
-	Require(t, err)
-	replayResp, err := http.Get(cr.ReplayWasmURL.String())
-	Require(t, err)
-	defer replayResp.Body.Close()
-	replayFile, err := os.Create(machineDir + "/latest/replay.wasm")
-	Require(t, err)
-	_, err = io.Copy(replayFile, replayResp.Body)
-	Require(t, err)
-	return machineDir
+func sequenceTransactions(
+	t *testing.T,
+	builder *NodeBuilder,
+	header *arbostypes.L1IncomingMessageHeader,
+	hooks *gethexec.FullSequencingHooks,
+) (*types.Block, []gethexec.TxResult) {
+	var block *types.Block
+	builder.L2.ConsensusNode.TxStreamer.RunAsSequencingTurnForTest(t, func() {
+		sequencedMsg, sequencedBlock, err := builder.L2.ExecNode.ExecEngine.SequenceTransactions(header, hooks)
+		Require(t, err)
+		block = sequencedBlock
+		if sequencedMsg == nil {
+			Fatal(t, "sequencedMsg is nil")
+		}
+		err = builder.L2.ConsensusNode.TxStreamer.WriteSequencedMsg(sequencedMsg)
+		Require(t, err)
+		err = builder.L2.ExecNode.AppendLastSequencedBlock()
+		Require(t, err)
+	})
+	return block, hooks.SequencedTxes()
 }
 
 func waitForTCP(t *testing.T, addr string, timeout time.Duration) {
@@ -3025,5 +2892,17 @@ func keepChainMoving(t *testing.T, delay time.Duration, ctx context.Context, l1I
 				continue
 			}
 		}
+	}
+}
+
+func confirmLatestBlock(ctx context.Context, t *testing.T, l1Info *BlockchainTestInfo, backend *ethclient.Client) {
+	t.Helper()
+	// With the test L1's on-demand block production, the finalized block is
+	// considered to be the nearest multiple of 32 less than or equal to the
+	// block number.
+	for i := 0; i < 32; i++ {
+		SendWaitTestTransactions(t, ctx, backend, []*types.Transaction{
+			l1Info.PrepareTx("Faucet", "Faucet", 30000, big.NewInt(1e12), nil),
+		})
 	}
 }

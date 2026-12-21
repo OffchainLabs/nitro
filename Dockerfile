@@ -28,19 +28,47 @@ COPY --from=brotli-library-builder /workspace/install/ /
 FROM node:24.4.1-bookworm-slim AS contracts-builder
 RUN apt-get update && \
     apt-get install -y git python3 make g++ curl
-RUN curl -L https://foundry.paradigm.xyz | bash && . ~/.bashrc && ~/.foundry/bin/foundryup -i 1.2.3
+ENV PATH="/root/.foundry/bin:${PATH}"
+COPY versions.env /versions/
+COPY scripts/read-version.sh /versions/scripts/
+RUN FOUNDRY_VERSION=$(/versions/scripts/read-version.sh FOUNDRY_VERSION) && \
+    arch=$(dpkg --print-architecture) && \
+    foundry_sha256=$(/versions/scripts/read-version.sh "FOUNDRY_SHA256_$(echo "$arch" | tr a-z A-Z)") && \
+    tarball=foundry_v${FOUNDRY_VERSION}_linux_${arch}.tar.gz && \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "/tmp/$tarball" \
+      "https://github.com/foundry-rs/foundry/releases/download/v${FOUNDRY_VERSION}/$tarball" && \
+    echo "${foundry_sha256}  /tmp/$tarball" | sha256sum -c - && \
+    mkdir -p /root/.foundry/bin && \
+    tar -xzf "/tmp/$tarball" -C /root/.foundry/bin && \
+    rm "/tmp/$tarball"
 WORKDIR /workspace
 COPY contracts-legacy/package.json contracts-legacy/yarn.lock contracts-legacy/
 RUN cd contracts-legacy && yarn install
 COPY contracts/package.json contracts/yarn.lock contracts/
 RUN cd contracts && yarn install
+COPY contracts-mel0/package.json contracts-mel0/yarn.lock contracts-mel0/
+RUN cd contracts-mel0 && yarn install
 COPY contracts-legacy contracts-legacy/
 COPY contracts-local contracts-local/
 COPY contracts contracts/
+COPY contracts-mel0 contracts-mel0/
 COPY safe-smart-account safe-smart-account/
 RUN cd safe-smart-account && npm install
+COPY scripts/npm-ci-bounded.sh scripts/
+COPY solgen/generations.json solgen/
 COPY Makefile .
-RUN . ~/.bashrc && NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-solidity
+RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-solidity
+
+FROM debian:bookworm-slim AS go-version
+COPY go.mod ./
+RUN awk '/^go /{g="go"$2} /^toolchain /{t=$2} END{print (t ? t : g)}' go.mod > /go-version
+
+# Copying only the version file keeps the download cached until the toolchain changes,
+# rather than on every go.mod edit.
+FROM debian:bookworm-slim AS go-installer
+RUN apt-get update && apt-get install -y curl ca-certificates
+COPY --from=go-version /go-version /go-version
+RUN curl -fL --retry 3 https://golang.org/dl/$(cat /go-version).linux-$(dpkg --print-architecture).tar.gz | tar -C /usr/local -xzf -
 
 FROM debian:bookworm-20231218 AS wasm-base
 WORKDIR /workspace
@@ -50,11 +78,14 @@ FROM wasm-base AS wasm-libs-builder
 	# clang / lld used by soft-float wasm
 RUN apt-get update && \
     apt-get install -y clang=1:14.0-55.7~deb12u1 lld=1:14.0-55.7~deb12u1 wabt
-    # pinned rust 1.93.0
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.93.0 --target x86_64-unknown-linux-gnu,wasm32-unknown-unknown,wasm32-wasip1
+COPY rust-toolchain.toml ./
+RUN curl --proto '=https' --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain none && \
+    . ~/.cargo/env && rustup toolchain install && rustup target add x86_64-unknown-linux-gnu
 COPY ./Makefile ./
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY bin/ bin/
+COPY genesis/ genesis/
 COPY brotli brotli
 COPY scripts/build-brotli.sh scripts/
 COPY scripts/remove_reference_types.sh scripts/
@@ -67,8 +98,7 @@ COPY --from=wasm-libs-builder /workspace/ /
 
 FROM wasm-base AS wasm-bin-builder
 RUN apt update && apt install -y wabt
-# pinned go version
-RUN curl -L https://golang.org/dl/go1.25.9.linux-`dpkg --print-architecture`.tar.gz | tar -C /usr/local -xzf -
+COPY --from=go-installer /usr/local/go /usr/local/go
 COPY ./Makefile ./go.mod ./go.sum ./
 COPY ./arbcompress ./arbcompress
 COPY ./arbos ./arbos
@@ -90,28 +120,38 @@ COPY ./contracts-legacy/package.json ./contracts-legacy/yarn.lock ./contracts-le
 COPY ./contracts-legacy/src/precompiles/ ./contracts-legacy/src/precompiles/
 COPY ./contracts-local/src/precompiles/ ./contracts-local/src/precompiles/
 COPY ./contracts-local/lib/ ./contracts-local/lib/
-COPY ./contracts/src/precompiles/ ./contracts/src/precompiles/
 COPY ./contracts/package.json ./contracts/yarn.lock ./contracts/
 COPY ./safe-smart-account ./safe-smart-account
-COPY ./solgen/gen.go ./solgen/
+COPY ./solgen/gen.go ./solgen/generations.json ./solgen/
 COPY ./go-ethereum ./go-ethereum
 COPY scripts/remove_reference_types.sh scripts/
 COPY --from=brotli-wasm-export / target/
 COPY --from=contracts-builder workspace/contracts-local/out/precompiles/ contracts-local/out/precompiles/
+COPY --from=contracts-builder workspace/contracts/build/contracts/src/ contracts/build/contracts/src/
+COPY --from=contracts-builder workspace/contracts-mel0/build/contracts/src/ contracts-mel0/build/contracts/src/
 COPY --from=contracts-builder workspace/contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/UpgradeExecutor.json contracts/
 COPY --from=contracts-builder workspace/contracts-legacy/build/contracts/src/precompiles/ contracts-legacy/build/contracts/src/precompiles/
 COPY --from=contracts-builder workspace/.make/ .make/
 RUN PATH="$PATH:/usr/local/go/bin" NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-wasm-bin
 
-FROM rust:1.93.0-slim-bookworm AS prover-header-builder
+# rust-toolchain.toml picks the Rust toolchain. A rust: tag at any other version
+# makes rustup download a second toolchain.
+FROM rust:1.99.1-slim-bookworm AS prover-header-builder
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y make clang wabt && \
-    cargo install --force cbindgen --version 0.29.2
+    apt-get install -y make clang wabt
+COPY versions.env /versions/
+COPY scripts/read-version.sh /versions/scripts/
+RUN CBINDGEN_VERSION=$(/versions/scripts/read-version.sh CBINDGEN_VERSION) && \
+    cargo install --force cbindgen --version "$CBINDGEN_VERSION"
 COPY Cargo.* ./
 COPY ./Makefile ./
 COPY crates/ crates/
+COPY bin/ bin/
+COPY genesis/ genesis/
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
 COPY brotli brotli
@@ -119,10 +159,12 @@ RUN apt-get update && apt-get install -y cmake
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-prover-header
 
 FROM scratch AS prover-header-export
-COPY --from=prover-header-builder /workspace/target/ /
+COPY --from=prover-header-builder /workspace/target/include/ /include/
 
-FROM rust:1.93.0-slim-bookworm AS prover-builder
+FROM rust:1.99.1-slim-bookworm AS prover-builder
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make wget gpg software-properties-common zlib1g-dev libstdc++-12-dev wabt
@@ -133,6 +175,8 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
 COPY --from=brotli-library-export / target/
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY bin/ bin/
+COPY genesis/ genesis/
 COPY ./Makefile ./
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
@@ -144,7 +188,11 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-jit
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 make build-validation-server
 
 FROM scratch AS prover-export
-COPY --from=prover-builder /workspace/target/ /
+COPY --from=prover-builder /workspace/target/bin/ /bin/
+COPY --from=prover-builder /workspace/target/lib/ /lib/
+COPY --from=prover-builder /workspace/target/include/ /include/
+COPY --from=prover-builder /workspace/target/lib-wasm/ /lib-wasm/
+COPY --from=prover-builder /workspace/target/machines/ /machines/
 
 FROM debian:bookworm-slim AS module-root-calc
 WORKDIR /workspace
@@ -154,7 +202,7 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
 COPY --from=prover-export / target/
 COPY --from=wasm-bin-builder /workspace/target/ target/
 COPY --from=wasm-bin-builder /workspace/.make/ .make/
-COPY --from=wasm-libs-builder /workspace/target/ target/
+COPY --from=wasm-libs-builder /workspace/target/machines/ target/machines/
 COPY --from=wasm-libs-builder /workspace/crates/prover/ crates/prover/
 COPY --from=wasm-libs-builder /workspace/crates/tools/wasmer/ crates/tools/wasmer/
 COPY --from=wasm-libs-builder /workspace/crates/wasm-libraries/ crates/wasm-libraries/
@@ -164,7 +212,6 @@ COPY --from=wasm-libs-builder /workspace/crates/caller-env crates/caller-env
 COPY --from=wasm-libs-builder /workspace/.make/ .make/
 COPY ./Makefile ./
 COPY ./solgen ./solgen
-COPY ./contracts ./contracts
 COPY ./contracts-legacy ./contracts-legacy
 COPY ./contracts-local ./contracts-local
 COPY ./safe-smart-account ./safe-smart-account
@@ -196,42 +243,40 @@ COPY ./scripts/download-machine.sh .
 #RUN ./download-machine.sh consensus-v30 0xb0de9cb89e4d944ae6023a3b62276e54804c242fd8c4c2d8e6cc4450f5fa8b1b && true
 #RUN ./download-machine.sh consensus-v31 0x260f5fa5c3176a856893642e149cf128b5a8de9f828afec8d11184415dd8dc69
 #RUN ./download-machine.sh consensus-v32 0x184884e1eb9fefdc158f6c8ac912bb183bf3cf83f0090317e0bc4ac5860baa39
-#RUN ./download-machine.sh consensus-v40-rc.1 0x6dae396b0b7644a2d63b4b22e6452b767aa6a04b6778dadebdd74aa40f40a5c5
-#RUN ./download-machine.sh consensus-v40-rc.2 0xa8206be13d53e456c7ab061d94bab5b229d674ac57ffe7281216479a8820fcc0
-#RUN ./download-machine.sh consensus-v41 0xa18d6266cef250802c3cb2bfefe947ea1aa9a32dd30a8d1dfc4568a8714d3a7a
-#RUN ./download-machine.sh consensus-v50-alpha.1 0x28cfd8d81613ce4ebe750e77bfd95d6d95d4f53240488095a11c1ad3a494fa82
-#RUN ./download-machine.sh consensus-v50-rc.1 0x8fd725477d8ef58183a1a943c375a8495a22cd2d7d701ac917fe20d69993e88e
-#RUN ./download-machine.sh consensus-v50-rc.2 0xc1ea4d6d2791bf5bdf6de3c2166ce4aab8fe16ca4ad5c226e8ae31a8b77f1a08
-#RUN ./download-machine.sh consensus-v50-rc.3 0x385fa2524d86d4ebc340988224f8686b3f485c7c9f7bc1015a64c85a9c76a6b0
-#RUN ./download-machine.sh consensus-v50-rc.4 0x393be710f252e8217d66fe179739eba1ed471f0d5a847b5905c30926d853241a
-#RUN ./download-machine.sh consensus-v50-rc.5 0xb90895a56a59c0267c2004a0e103ad725bd98d5a05c3262806ab4ccb3f997558
-#RUN ./download-machine.sh consensus-v50-rc.6 0x2c54f6e9e378ba320ed9c713a1d9f067a572b1437e4f1c40b1a915d3066c04f2
 #RUN ./download-machine.sh consensus-v40 0xdb698a2576298f25448bc092e52cf13b1e24141c997135d70f217d674bbeb69a
+#RUN ./download-machine.sh consensus-v41 0xa18d6266cef250802c3cb2bfefe947ea1aa9a32dd30a8d1dfc4568a8714d3a7a
 RUN ./download-machine.sh consensus-v50 0x2c54f6e9e378ba320ed9c713a1d9f067a572b1437e4f1c40b1a915d3066c04f2
 RUN ./download-machine.sh consensus-v51 0x8a7513bf7bb3e3db04b0d982d0e973bcf57bf8b88aef7c6d03dba3a81a56a499
-RUN ./download-machine.sh consensus-v60-rc.4 0x333f5e036235b1ce1a34cbbe254ccbb2615218f9ae6f84aeef0511cb09ef9b67
-RUN ./download-machine.sh consensus-v60-rc.5 0x7a9e6a77354888257a9989ce0b6bb39df5fedf222d453932933fdf7a489cbb57
-RUN ./download-machine.sh consensus-v61-rc.2 0xc10cd7ec6acaf1c441a3f6bd0900ad20f15855ba775a96f1939118cbc629dc97
 RUN ./download-machine.sh consensus-v51.1 0xc2c02df561d4afaf9a1d6785f70098ec3874765c638e3cb6dbe8d3c83333e14c
+RUN ./download-machine.sh consensus-v61 0xc10cd7ec6acaf1c441a3f6bd0900ad20f15855ba775a96f1939118cbc629dc97
 
 # Factored out of node-builder so the stripped variant doesn't depend on it.
-FROM golang:1.25-bookworm AS node-builder-base
+FROM buildpack-deps:bookworm-scm AS node-builder-base
 WORKDIR /workspace
-ARG version=""
+COPY --from=go-installer /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:$PATH"
+ARG tag=""
+ARG branch=""
+ARG commit=""
 ARG datetime=""
 ARG modified=""
-ENV NITRO_VERSION=$version
+ENV NITRO_TAG=$tag
+ENV NITRO_BRANCH=$branch
+ENV NITRO_COMMIT=$commit
 ENV NITRO_DATETIME=$datetime
 ENV NITRO_MODIFIED=$modified
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y wabt
+    apt-get install -y --no-install-recommends g++ gcc libc6-dev make pkg-config wabt
 COPY go.mod go.sum ./
 COPY go-ethereum/go.mod go-ethereum/go.sum go-ethereum/
 RUN go mod download
 COPY . ./
 COPY --from=contracts-builder workspace/contracts/build/ contracts/build/
 COPY --from=contracts-builder workspace/contracts/out/ contracts/out/
+COPY --from=contracts-builder workspace/contracts-mel0/build/ contracts-mel0/build/
+COPY --from=contracts-builder workspace/contracts-mel0/out/ contracts-mel0/out/
+# Must come from the current generation named in solgen/generations.json
 COPY --from=contracts-builder workspace/contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/UpgradeExecutor.json contracts/node_modules/@offchainlabs/upgrade-executor/build/contracts/src/UpgradeExecutor.sol/
 COPY --from=contracts-builder workspace/contracts-legacy/build/ contracts-legacy/build/
 COPY --from=contracts-builder workspace/contracts-legacy/out/ contracts-legacy/out/
@@ -263,7 +308,7 @@ WORKDIR /home/user
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     ca-certificates \
     wabt \
     sysstat && \
@@ -307,7 +352,7 @@ COPY --from=nitro-legacy      /home/user/target/machines  /home/user/nitro-legac
 RUN rm -rf /workspace/target/legacy-machines/latest
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     curl procps jq rsync \
     node-ws vim-tiny python3 \
     dnsutils && \
@@ -345,7 +390,7 @@ FROM nitro-node AS nitro-node-rust-validator
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y xxd curl netcat-traditional && \
+    apt-get install -y --no-install-recommends xxd curl netcat-traditional && \
     rm -rf /var/lib/apt/lists/* /usr/share/doc/* /var/cache/ldconfig/aux-cache /usr/lib/python3.9/__pycache__/ /usr/lib/python3.9/*/__pycache__/ /var/log/*
 COPY --from=prover-export /bin/validator /usr/local/bin/
 COPY scripts/rust-val-entry.sh /usr/local/bin/
@@ -360,7 +405,7 @@ FROM nitro-node AS nitro-node-validator
 USER root
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y xxd netcat-traditional && \
+    apt-get install -y --no-install-recommends xxd netcat-traditional && \
     rm -rf /var/lib/apt/lists/* /usr/share/doc/* /var/cache/ldconfig/aux-cache /usr/lib/python3.9/__pycache__/ /usr/lib/python3.9/*/__pycache__/ /var/log/*
 COPY scripts/split-val-entry.sh /usr/local/bin
 ENTRYPOINT [ "/usr/local/bin/split-val-entry.sh" ]
@@ -371,7 +416,6 @@ USER root
 # Copy in latest WASM module root
 RUN rm -f /home/user/target/machines/latest
 COPY --from=prover-export /bin/jit                                         /usr/local/bin/
-COPY --from=node-builder  /workspace/target/bin/deploy                     /usr/local/bin/
 COPY --from=node-builder  /workspace/target/bin/seq-coordinator-invalidate /usr/local/bin/
 COPY --from=node-builder  /workspace/target/bin/mockexternalsigner        /usr/local/bin/
 COPY --from=node-builder  /workspace/target/bin/stylus-raw-deploycode        /usr/local/bin/
@@ -379,9 +423,17 @@ COPY --from=module-root-calc /workspace/target/machines/latest/machine.v2.wavm.b
 COPY --from=module-root-calc /workspace/target/machines/latest/until-host-io-state.bin /home/user/target/machines/latest/
 COPY --from=module-root-calc /workspace/target/machines/latest/module-root.txt /home/user/target/machines/latest/
 COPY --from=module-root-calc /workspace/target/machines/latest/replay.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/arbcompress.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/arbcrypto.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/forward.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/host_io.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/program_exec.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/soft-float.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/user_host.wasm /home/user/target/machines/latest/
+COPY --from=module-root-calc /workspace/target/machines/latest/wasi_stub.wasm /home/user/target/machines/latest/
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
-    apt-get install -y \
+    apt-get install -y --no-install-recommends \
     sudo && \
     chmod -R 555 /home/user/target/machines && \
     adduser user sudo && \
@@ -398,8 +450,10 @@ USER user
 #   Rust: [profile.stripped] in arbitrator/Cargo.toml (strip = symbols)
 # ---------------------------------------------------------------------------
 
-FROM rust:1.93.0-slim-bookworm AS prover-builder-stripped
+FROM rust:1.99.1-slim-bookworm AS prover-builder-stripped
 WORKDIR /workspace
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 RUN export DEBIAN_FRONTEND=noninteractive && \
     apt-get update && \
     apt-get install -y make wget gpg software-properties-common zlib1g-dev libstdc++-12-dev wabt
@@ -410,6 +464,8 @@ RUN wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | apt-key add - && \
 COPY --from=brotli-library-export / target/
 COPY Cargo.* ./
 COPY crates/ crates/
+COPY bin/ bin/
+COPY genesis/ genesis/
 COPY ./Makefile ./
 COPY --from=brotli-wasm-export / target/
 COPY scripts/build-brotli.sh scripts/
@@ -420,7 +476,11 @@ RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 STRIP=1 make build-prover-bin
 RUN NITRO_BUILD_IGNORE_TIMESTAMPS=1 STRIP=1 make build-jit
 
 FROM scratch AS prover-export-stripped
-COPY --from=prover-builder-stripped /workspace/target/ /
+COPY --from=prover-builder-stripped /workspace/target/bin/ /bin/
+COPY --from=prover-builder-stripped /workspace/target/lib/ /lib/
+COPY --from=prover-builder-stripped /workspace/target/include/ /include/
+COPY --from=prover-builder-stripped /workspace/target/lib-wasm/ /lib-wasm/
+COPY --from=prover-builder-stripped /workspace/target/machines/ /machines/
 
 FROM node-builder-base AS node-builder-stripped
 COPY --from=prover-export-stripped / target/

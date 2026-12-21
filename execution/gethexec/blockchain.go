@@ -53,9 +53,10 @@ type CachingConfig struct {
 	DisableStylusCacheMetricsCollection bool          `koanf:"disable-stylus-cache-metrics-collection"`
 	StateScheme                         string        `koanf:"state-scheme"`
 	StateHistory                        uint64        `koanf:"state-history"`
+	TrienodeHistory                     int64         `koanf:"trienode-history"`
 	EnablePreimages                     bool          `koanf:"enable-preimages"`
 	PathdbMaxDiffLayers                 int           `koanf:"pathdb-max-diff-layers"`
-	StateSizeTracking                   bool          `koanf:"state-size-tracking"`
+	NodeFullValueCheckpoint             uint32        `koanf:"node-full-value-checkpoint"`
 }
 
 func CachingConfigAddOptions(prefix string, f *pflag.FlagSet) {
@@ -78,11 +79,12 @@ func CachingConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Uint64(prefix+".max-amount-of-gas-to-skip-state-saving", DefaultCachingConfig.MaxAmountOfGasToSkipStateSaving, "maximum amount of gas in blocks to skip saving state to Persistent storage (archive node only) -- warning: this option seems to cause issues")
 	f.Uint32(prefix+".stylus-lru-cache-capacity", DefaultCachingConfig.StylusLRUCacheCapacity, "capacity, in megabytes, of the LRU cache that keeps initialized stylus programs")
 	f.Bool(prefix+".disable-stylus-cache-metrics-collection", DefaultCachingConfig.DisableStylusCacheMetricsCollection, "disable metrics collection for the stylus cache")
-	f.String(prefix+".state-scheme", DefaultCachingConfig.StateScheme, "scheme to use for state trie storage (hash, path)")
+	f.String(prefix+".state-scheme", DefaultCachingConfig.StateScheme, "scheme to use for state trie storage (hash, path); unset follows the existing database, hash for a new one")
 	f.Uint64(prefix+".state-history", DefaultCachingConfig.StateHistory, "number of recent blocks to retain state history for (path state-scheme only)")
+	f.Int64(prefix+".trienode-history", DefaultCachingConfig.TrienodeHistory, "number of recent blocks to retain trienode history for (path state-scheme only). 0: full chain, negative: disable")
 	f.Bool(prefix+".enable-preimages", DefaultCachingConfig.EnablePreimages, "enable recording of preimages")
 	f.Int(prefix+".pathdb-max-diff-layers", DefaultCachingConfig.PathdbMaxDiffLayers, "maximum number of diff layers to keep in pathdb (path state-scheme only)")
-	f.Bool(prefix+".state-size-tracking", DefaultCachingConfig.StateSizeTracking, "enable tracking of state size over time")
+	f.Uint32(prefix+".node-full-value-checkpoint", DefaultCachingConfig.NodeFullValueCheckpoint, "rate at which trie nodes are encoded in full-value format in trienode history (path state-scheme only)")
 }
 
 func GetStateHistory(maxBlockSpeed time.Duration) uint64 {
@@ -109,18 +111,19 @@ var DefaultCachingConfig = CachingConfig{
 	MaxNumberOfBlocksToSkipStateSaving:  0,
 	MaxAmountOfGasToSkipStateSaving:     0,
 	StylusLRUCacheCapacity:              256,
-	StateScheme:                         rawdb.HashScheme,
+	StateScheme:                         "",
 	StateHistory:                        UninitializedStateHistory,
+	TrienodeHistory:                     -1,
 	EnablePreimages:                     false,
 	PathdbMaxDiffLayers:                 128,
-	StateSizeTracking:                   false,
+	NodeFullValueCheckpoint:             8,
 }
 
 func DefaultCacheConfigFor(cachingConfig *CachingConfig) *core.BlockChainConfig {
-	return DefaultCacheConfigTrieNoFlushFor(cachingConfig, false)
+	return DefaultCacheConfigWithExtraFor(cachingConfig, false, false)
 }
 
-func DefaultCacheConfigTrieNoFlushFor(cachingConfig *CachingConfig, trieNoAsyncFlush bool) *core.BlockChainConfig {
+func DefaultCacheConfigWithExtraFor(cachingConfig *CachingConfig, trieNoAsyncFlush bool, noHistoryIndexDelay bool) *core.BlockChainConfig {
 	baseConf := ethconfig.Defaults
 	if cachingConfig.Archive {
 		baseConf = ethconfig.ArchiveDefaults
@@ -145,15 +148,17 @@ func DefaultCacheConfigTrieNoFlushFor(cachingConfig *CachingConfig, trieNoAsyncF
 		MaxAmountOfGasToSkipStateSaving:    cachingConfig.MaxAmountOfGasToSkipStateSaving,
 		StateScheme:                        cachingConfig.StateScheme,
 		StateHistory:                       cachingConfig.StateHistory,
+		TrienodeHistory:                    cachingConfig.TrienodeHistory,
 		MaxDiffLayers:                      cachingConfig.PathdbMaxDiffLayers,
 		TrieNoAsyncFlush:                   trieNoAsyncFlush,
-		StateSizeTracking:                  cachingConfig.StateSizeTracking,
+		NodeFullValueCheckpoint:            cachingConfig.NodeFullValueCheckpoint,
+		NoHistoryIndexDelay:                noHistoryIndexDelay,
 	}
 }
 
 func (c *CachingConfig) validateStateScheme() error {
 	switch c.StateScheme {
-	case rawdb.HashScheme:
+	case "", rawdb.HashScheme:
 	case rawdb.PathScheme:
 		if c.Archive && c.StateHistory != 0 {
 			log.Warn("Path scheme archive mode enabled, but state-history is not zero - the persisted state history will be limited to recent blocks", "StateHistory", c.StateHistory)
@@ -255,7 +260,6 @@ func GetBlockChain(
 	chainConfig *params.ChainConfig,
 	tracer *tracing.Hooks,
 	txIndexerConfig *TxIndexerConfig,
-	exposeMultiGas bool,
 ) (*core.BlockChain, error) {
 	engine := arbos.Engine{
 		IsSequencer: true,
@@ -264,7 +268,6 @@ func GetBlockChain(
 	vmConfig := vm.Config{
 		EnablePreimageRecording: false,
 		Tracer:                  tracer,
-		ExposeMultiGas:          exposeMultiGas,
 	}
 	cacheConfig.VmConfig = vmConfig
 
@@ -290,14 +293,13 @@ func WriteOrTestBlockChain(
 	initMessage *arbostypes.ParsedInitMessage,
 	txIndexerConfig *TxIndexerConfig,
 	accountsPerSync uint,
-	exposeMultiGas bool,
 ) (*core.BlockChain, error) {
 	emptyBlockChain := rawdb.ReadHeadHeader(executionDB) == nil
 	if !emptyBlockChain && (cacheConfig.StateScheme == rawdb.PathScheme) {
 		// When using path scheme, and the stored state trie is not empty,
 		// WriteOrTestGenBlock is not able to recover EmptyRootHash state trie node.
 		// In that case Nitro doesn't test genblock, but just returns the BlockChain.
-		return GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, txIndexerConfig, exposeMultiGas)
+		return GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, txIndexerConfig)
 	}
 
 	err := WriteOrTestGenblock(executionDB, cacheConfig, initData, chainConfig, genesisArbOSInit, initMessage, accountsPerSync)
@@ -308,7 +310,7 @@ func WriteOrTestBlockChain(
 	if err != nil {
 		return nil, err
 	}
-	return GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, txIndexerConfig, exposeMultiGas)
+	return GetBlockChain(executionDB, cacheConfig, chainConfig, tracer, txIndexerConfig)
 }
 
 func init() {

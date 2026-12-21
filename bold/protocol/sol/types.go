@@ -12,8 +12,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/offchainlabs/nitro/bold/protocol"
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/util/containers"
 )
 
@@ -63,7 +63,7 @@ func (a *Assertion) HasSecondChild(ctx context.Context, opts *bind.CallOpts) (bo
 	return inner.SecondChildBlock > 0, nil
 }
 
-func (a *Assertion) inner(ctx context.Context, opts *bind.CallOpts) (*rollupgen.AssertionNode, error) {
+func (a *Assertion) inner(_ctx context.Context, opts *bind.CallOpts) (*rollupgen.AssertionNode, error) {
 	var b [32]byte
 	copy(b[:], a.id.Bytes())
 	assertionNode, err := a.chain.userLogic.GetAssertion(opts, b)

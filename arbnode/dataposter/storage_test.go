@@ -13,6 +13,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/node"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -26,6 +27,7 @@ import (
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/redisutil"
 	"github.com/offchainlabs/nitro/util/signature"
+	testflag "github.com/offchainlabs/nitro/util/testhelpers/flag"
 )
 
 var ignoreData = cmp.Options{
@@ -48,7 +50,15 @@ func newLevelDBStorage(t *testing.T, encF storage.EncoderDecoderF) *dbstorage.St
 
 func newPebbleDBStorage(t *testing.T, encF storage.EncoderDecoderF) *dbstorage.Storage {
 	t.Helper()
-	db, err := node.NewPebbleDBDatabase(path.Join(t.TempDir(), "pebble.db"), 0, 0, "default", false, conf.PersistentConfigDefault.Pebble.ExtraOptions("pebble"))
+	stateScheme := rawdb.HashScheme
+	if *testflag.StateSchemeFlag == rawdb.PathScheme || *testflag.StateSchemeFlag == rawdb.HashScheme {
+		stateScheme = *testflag.StateSchemeFlag
+	}
+	persistentConfig := conf.PersistentConfigDefault
+	if err := persistentConfig.Pebble.ResolveWithStateScheme(stateScheme); err != nil {
+		t.Fatalf("failed to resolve pebble config: %v", err)
+	}
+	db, err := node.NewPebbleDBDatabase(path.Join(t.TempDir(), "pebble.db"), 0, 0, "default", false, persistentConfig.Pebble.ExtraOptions("pebble"))
 	if err != nil {
 		t.Fatalf("NewPebbleDBDatabase() unexpected error: %v", err)
 	}
@@ -89,7 +99,7 @@ func valueOf(t *testing.T, i int) *storage.QueuedTransaction {
 			// #nosec G115
 			uint64(i),
 			big.NewInt(int64(i)),
-			[]byte{byte(i)}),
+			[]byte{byte(i)}), // #nosec G115
 		Meta: meta,
 		DeprecatedData: types.DynamicFeeTx{
 			ChainID: big.NewInt(int64(i)),
@@ -100,7 +110,7 @@ func valueOf(t *testing.T, i int) *storage.QueuedTransaction {
 			// #nosec G115
 			Gas:        uint64(i),
 			Value:      big.NewInt(int64(i)),
-			Data:       []byte{byte(i % 8)},
+			Data:       []byte{byte(i % 8)}, // #nosec G115
 			AccessList: types.AccessList{},
 			V:          big.NewInt(int64(i)),
 			R:          big.NewInt(int64(i)),

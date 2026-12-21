@@ -1,0 +1,27 @@
+[package]
+name = "arb-da"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[features]
+# Exposes the blob encoder for fixtures that pose as the batch poster.
+test-utils = []
+
+[dependencies]
+alloy-eips = { workspace = true }
+alloy-primitives = { workspace = true }
+alloy-rlp = { workspace = true }
+arb-inbox = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+arb-inbox = { workspace = true, features = ["test-utils"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -7,6 +7,8 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/holiman/uint256"
+
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
@@ -17,7 +19,6 @@ import (
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbos/burn"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	"github.com/offchainlabs/nitro/gethhook"
 	"github.com/offchainlabs/nitro/precompiles"
 )
@@ -34,14 +35,14 @@ func FuzzPrecompiles(f *testing.F) {
 			panic(err)
 		}
 		burner := burn.NewSystemBurner(nil, false)
-		chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+		chainConfig := devTestChainConfig()
 		_, err = arbosState.InitializeArbosState(sdb, burner, chainConfig, nil, arbostypes.TestInitMessage)
 		if err != nil {
 			panic(err)
 		}
 
 		// Create an EVM
-		gp := core.GasPool(fuzzGas)
+		gp := core.NewGasPool(fuzzGas)
 		blockContext := vm.BlockContext{
 			CanTransfer: core.CanTransfer,
 			Transfer:    core.Transfer,
@@ -75,14 +76,14 @@ func FuzzPrecompiles(f *testing.F) {
 			From:       common.Address{},
 			To:         &addr,
 			Nonce:      0,
-			Value:      new(big.Int),
+			Value:      new(uint256.Int),
 			GasLimit:   fuzzGas,
-			GasPrice:   new(big.Int),
-			GasFeeCap:  new(big.Int),
-			GasTipCap:  new(big.Int),
+			GasPrice:   new(uint256.Int),
+			GasFeeCap:  new(uint256.Int),
+			GasTipCap:  new(uint256.Int),
 			Data:       input,
 			AccessList: nil,
 		}
-		_, _ = core.ApplyMessage(evm, msg, &gp)
+		_, _ = core.ApplyMessage(evm, msg, gp)
 	})
 }

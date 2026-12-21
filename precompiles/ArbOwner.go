@@ -516,6 +516,38 @@ func (con ArbOwner) RemoveWasmCacheManager(c ctx, _ mech, manager addr) error {
 	return managers.Remove(manager, c.State.ArbOSVersion())
 }
 
+func (con ArbOwner) AddWasmActivator(c ctx, _ mech, activator addr) error {
+	return c.State.Programs().Activators().Add(activator)
+}
+
+func (con ArbOwner) RemoveWasmActivator(c ctx, _ mech, activator addr) error {
+	activators := c.State.Programs().Activators()
+	isMember, err := activators.IsMember(activator)
+	if err != nil {
+		return err
+	}
+	if !isMember {
+		return errors.New("tried to remove non-activator")
+	}
+	return activators.Remove(activator, c.State.ArbOSVersion())
+}
+
+func (con ArbOwner) AddWasmDeactivator(c ctx, _ mech, deactivator addr) error {
+	return c.State.Programs().Deactivators().Add(deactivator)
+}
+
+func (con ArbOwner) RemoveWasmDeactivator(c ctx, _ mech, deactivator addr) error {
+	deactivators := c.State.Programs().Deactivators()
+	isMember, err := deactivators.IsMember(deactivator)
+	if err != nil {
+		return err
+	}
+	if !isMember {
+		return errors.New("tried to remove non-deactivator")
+	}
+	return deactivators.Remove(deactivator, c.State.ArbOSVersion())
+}
+
 // Sets serialized chain config in ArbOS state
 func (con ArbOwner) SetChainConfig(c ctx, evm mech, serializedChainConfig []byte) error {
 	if c == nil {
@@ -566,9 +598,31 @@ func (con ArbOwner) SetChainConfig(c ctx, evm mech, serializedChainConfig []byte
 }
 
 // SetCalldataPriceIncrease sets the increased calldata price feature on or off
-// (EIP-7623)
+// (EIP-7623). Disabling it also disables the EIP-7976 and EIP-7981 pricing,
+// which only applies on top of it, so turning the floor off is a single call.
 func (con ArbOwner) SetCalldataPriceIncrease(c ctx, _ mech, enable bool) error {
+	if !enable && c.State.ArbOSVersion() >= params.ArbosVersion_70 {
+		if err := c.State.Features().SetCalldataPriceIncrease7976And7981(false); err != nil {
+			return err
+		}
+	}
 	return c.State.Features().SetCalldataPriceIncrease(enable)
+}
+
+// SetCalldataPriceIncrease7976And7981 sets the EIP-7976 calldata floor and the
+// EIP-7981 access list pricing on or off. Both apply on top of the EIP-7623
+// calldata price increase, so enabling them requires it to be enabled first.
+func (con ArbOwner) SetCalldataPriceIncrease7976And7981(c ctx, _ mech, enable bool) error {
+	if enable {
+		enabled7623, err := c.State.Features().IsIncreasedCalldataPriceEnabled()
+		if err != nil {
+			return err
+		}
+		if !enabled7623 {
+			return errors.New("the EIP-7623 calldata price increase must be enabled first")
+		}
+	}
+	return c.State.Features().SetCalldataPriceIncrease7976And7981(enable)
 }
 
 // SetGasBacklog sets the L2 gas backlog directly (used by single-constraint pricing model only)
@@ -584,7 +638,7 @@ func (con ArbOwner) SetGasPricingConstraints(c ctx, evm mech, constraints [][3]u
 	}
 
 	arbosVersion := c.State.ArbOSVersion()
-	if arbosVersion >= params.ArbosVersion_MultiConstraintFix && arbosVersion < params.ArbosVersion_MultiGasConstraintsVersion {
+	if arbosVersion >= params.ArbosVersion_MultiConstraintFix && arbosVersion < params.ArbosVersion_60 {
 		limit := l2pricing.GasConstraintsMaxNum
 		if len(constraints) > limit {
 			return fmt.Errorf("too many constraints. Max: %d", limit)
@@ -608,56 +662,21 @@ func (con ArbOwner) SetGasPricingConstraints(c ctx, evm mech, constraints [][3]u
 	return nil
 }
 
-// SetMultiGasPricingConstraints configures the multi-dimensional gas pricing model
+// SetMultiGasPricingConstraints configures the multi-dimensional gas pricing model.
+// Multi-gas pricing is not supported, so only clearing the (always empty) constraints
+// succeeds. The method is kept so ArbOS 60 and 61 blocks replay identically; owner
+// calls are not charged gas.
 func (con ArbOwner) SetMultiGasPricingConstraints(
 	c ctx,
 	evm mech,
 	constraints []MultiGasConstraint,
 ) error {
-	// Clear existing constraints
-	if err := c.State.L2PricingState().ClearMultiGasConstraints(); err != nil {
-		return fmt.Errorf("failed to clear existing multi-gas constraints: %w", err)
+	if len(constraints) > 0 {
+		return errors.New("multi-gas pricing constraints are not supported")
 	}
-
-	// Setup new multi-gas constraints
-	for _, constraint := range constraints {
-		if constraint.TargetPerSec == 0 || constraint.AdjustmentWindowSecs == 0 {
-			return fmt.Errorf(
-				"invalid constraint: target=%d adjustmentWindow=%d",
-				constraint.TargetPerSec, constraint.AdjustmentWindowSecs,
-			)
-		}
-
-		// Build map of resource weights
-		weights := make(map[uint8]uint64, len(constraint.Resources))
-		for _, r := range constraint.Resources {
-			weights[r.Resource] = r.Weight
-		}
-
-		if err := c.State.L2PricingState().AddMultiGasConstraint(
-			constraint.TargetPerSec,
-			constraint.AdjustmentWindowSecs,
-			constraint.Backlog,
-			weights,
-		); err != nil {
-			return fmt.Errorf("failed to add multi-gas constraint: %w", err)
-		}
-	}
-
-	// Calculate exponents for all constraints at once
-	exps, err := c.State.L2PricingState().CalcMultiGasConstraintsExponents()
-	if err != nil {
-		return fmt.Errorf("failed to calculate multi-gas constraint exponents: %w", err)
-	}
-
-	// Ensure no exponent exceeds the maximum allowed value
-	for _, exp := range exps {
-		if exp > l2pricing.MaxPricingExponentBips {
-			return fmt.Errorf("calculated exponent %d exceeds maximum allowed %d", exp, l2pricing.MaxPricingExponentBips)
-		}
-	}
-
-	return nil
+	// ArbOS 60 and 61 read the count again when computing exponents but ignore that
+	// read's error, so one read records the same state and fails at the same gas limit.
+	return c.State.L2PricingState().ReadMultiGasConstraintsLength()
 }
 
 // SetCollectTips enables or disables tip collection.

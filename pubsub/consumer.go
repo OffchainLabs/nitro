@@ -40,6 +40,12 @@ var DefaultConsumerConfig = ConsumerConfig{
 	MaxRetryCount:        -1,
 }
 
+// TestConsumerConfig autoclaims after 30 ms, so on a loaded machine a live
+// message is routinely stolen and completed twice; see Consume's at-least-once
+// contract below. A test running more than one consumer on a stream has to
+// tolerate duplicates (compare sets, or dedupe as the auctioneer's
+// unackedBids does), or set a longer threshold if it does not exercise
+// autoclaim.
 var TestConsumerConfig = ConsumerConfig{
 	ResponseEntryTimeout: time.Minute,
 	IdletimeToAutoclaim:  30 * time.Millisecond,
@@ -137,8 +143,12 @@ func decrementMsgIdByOne(msgId string) string {
 	return "0"
 }
 
-// Consumer first checks it there exists pending message that is claimed by
+// Consume first checks if there exists a pending message claimed by an
 // unresponsive consumer, if not then reads from the stream.
+//
+// Delivery is at-least-once, not exactly-once: a message whose claimant goes
+// idle past IdletimeToAutoclaim before acking can be autoclaimed and
+// processed again by another Retry-enabled consumer.
 func (c *Consumer[Request, Response]) Consume(ctx context.Context) (*Message[Request], error) {
 	var messages []redis.XMessage
 	if c.cfg.Retry {

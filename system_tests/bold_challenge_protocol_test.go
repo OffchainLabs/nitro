@@ -40,16 +40,15 @@ import (
 	"github.com/offchainlabs/nitro/bold/protocol/sol"
 	"github.com/offchainlabs/nitro/bold/state"
 	"github.com/offchainlabs/nitro/bold/testing/setup"
-	"github.com/offchainlabs/nitro/cmd/chaininfo"
 	nitroinit "github.com/offchainlabs/nitro/cmd/nitro/init"
 	"github.com/offchainlabs/nitro/daprovider"
 	"github.com/offchainlabs/nitro/execution/gethexec"
 	"github.com/offchainlabs/nitro/execution_consensus"
 	"github.com/offchainlabs/nitro/solgen/go/bridgegen"
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
-	"github.com/offchainlabs/nitro/solgen/go/mocksgen"
 	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
-	"github.com/offchainlabs/nitro/solgen/go/rollupgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/mocksgen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/rollupgen"
 	"github.com/offchainlabs/nitro/staker"
 	"github.com/offchainlabs/nitro/staker/bold"
 	"github.com/offchainlabs/nitro/statetransfer"
@@ -60,35 +59,27 @@ import (
 	"github.com/offchainlabs/nitro/util/signature"
 	"github.com/offchainlabs/nitro/util/testhelpers"
 	"github.com/offchainlabs/nitro/validator/client/redis"
-	"github.com/offchainlabs/nitro/validator/server_arb"
 	"github.com/offchainlabs/nitro/validator/server_common"
 	"github.com/offchainlabs/nitro/validator/valnode"
 )
 
-func TestChallengeProtocolBOLDReadInboxChallenge(t *gotesting.T) {
-	testChallengeProtocolBOLD(t, false, false)
+func testChallengeProtocolBOLDRecorderModes(t *gotesting.T, useExternalSigner bool, useRedis bool) {
+	for _, tc := range challengeBlockRecorderTestCases(t) {
+		tc := tc
+		t.Run(tc.name, func(t *gotesting.T) {
+			testChallengeProtocolBOLD(t, tc, useExternalSigner, useRedis)
+		})
+	}
 }
 
 func TestChallengeProtocolBOLDWithRedisReadInboxChallenge(t *gotesting.T) {
-	testChallengeProtocolBOLD(t, false, true)
+	testChallengeProtocolBOLDRecorderModes(t, false, true)
 }
 func TestChallengeProtocolBOLDReadInboxChallengeWithExternalSigner(t *gotesting.T) {
-	testChallengeProtocolBOLD(t, true, false)
+	testChallengeProtocolBOLDRecorderModes(t, true, false)
 }
 
-func TestChallengeProtocolBOLDStartStepChallenge(t *gotesting.T) {
-	opts := []server_arb.SpawnerOption{
-		server_arb.WithWrapper(func(inner server_arb.MachineInterface) server_arb.MachineInterface {
-			// This wrapper is applied after the BOLD wrapper, so step 0 is the finished machine.
-			// Modifying its hash results in invalid inclusion proofs for the evil validator,
-			// so we start modifying hashes at step 1 (the first machine step in the running state).
-			return NewIncorrectIntermediateMachine(inner, 1)
-		}),
-	}
-	testChallengeProtocolBOLD(t, false, false, opts...)
-}
-
-func testChallengeProtocolBOLD(t *gotesting.T, useExternalSigner bool, useRedis bool, spawnerOpts ...server_arb.SpawnerOption) {
+func testChallengeProtocolBOLD(t *gotesting.T, recorderCase blockRecorderTestCase, useExternalSigner bool, useRedis bool) {
 	goodDir, err := os.MkdirTemp("", "good_*")
 	Require(t, err)
 	evilDir, err := os.MkdirTemp("", "evil_*")
@@ -100,7 +91,7 @@ func testChallengeProtocolBOLD(t *gotesting.T, useExternalSigner bool, useRedis 
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()
 	var transferGas = util.NormalizeL2GasForL1GasInitial(800_000, params.GWei) // include room for aggregator L1 costs
-	l2chainConfig := chaininfo.ArbitrumDevTestChainConfig()
+	l2chainConfig := devTestChainConfig()
 	l2info := NewBlockChainTestInfo(
 		t,
 		types.NewArbitrumSigner(types.NewLondonSigner(l2chainConfig.ChainID)), big.NewInt(l2pricing.InitialBaseFeeWei*2),
@@ -116,19 +107,18 @@ func testChallengeProtocolBOLD(t *gotesting.T, useExternalSigner bool, useRedis 
 		MinimumAssertionPeriod: 0,
 	}
 
-	_, l2nodeA, l2execNodeA, _, l2StackA, l1info, _, l1client, l1stack, assertionChain, stakeTokenAddr, asserterOpts, _, _ := createCompleteTestNodeOnL1(
+	_, l2nodeA, l2execNodeA, _, l2StackA, l1info, l1client, assertionChain, stakeTokenAddr, asserterOpts, _, _ := createCompleteTestNodeOnL1(
 		t,
 		ctx,
 		true,
 		nil,
 		l2chainConfig,
-		nil,
 		sconf,
 		l2info,
 		useExternalSigner,
 		false,
+		withBlockRecorderTestCase(recorderCase),
 	)
-	defer requireClose(t, l1stack)
 	defer l2nodeA.StopAndWait()
 
 	// Make sure we shut down test functionality before the rest of the node
@@ -142,7 +132,7 @@ func testChallengeProtocolBOLD(t *gotesting.T, useExternalSigner bool, useRedis 
 		t,
 		ctx,
 		l2nodeA,
-		l1stack,
+		l1client,
 		l1info,
 		&l2info.ArbInitData,
 		l2nodeConfig,
@@ -151,6 +141,7 @@ func testChallengeProtocolBOLD(t *gotesting.T, useExternalSigner bool, useRedis 
 		stakeTokenAddr,
 		asserterOpts,
 		false,
+		withBlockRecorderTestCase(recorderCase),
 	)
 	defer l2nodeB.StopAndWait()
 
@@ -194,7 +185,7 @@ func testChallengeProtocolBOLD(t *gotesting.T, useExternalSigner bool, useRedis 
 	Require(t, err)
 	valCfg := valnode.TestValidationConfig
 	valCfg.UseJit = false
-	_, valStackB := createTestValidationNode(t, ctx, &valCfg, spawnerOpts...)
+	_, valStackB := createTestValidationNode(t, ctx, &valCfg)
 
 	pcdsB := l2nodeB.GetParentChainDataSource()
 	statelessB, err := staker.NewStatelessBlockValidator(
@@ -527,7 +518,7 @@ func create2ndNodeWithConfigForBoldProtocol(
 	t *gotesting.T,
 	ctx context.Context,
 	first *arbnode.Node,
-	l1stack *node.Node,
+	l1client *ethclient.Client,
 	l1info *BlockchainTestInfo,
 	l2InitData *statetransfer.ArbosInitializationInfo,
 	nodeConfig *arbnode.Config,
@@ -536,10 +527,9 @@ func create2ndNodeWithConfigForBoldProtocol(
 	stakeTokenAddr common.Address,
 	asserterOpts *bind.TransactOpts,
 	enableCustomDA bool,
+	execConfigOpts ...func(*gethexec.Config),
 ) (*node.Node, *ethclient.Client, *arbnode.Node, *gethexec.ExecutionNode, *sol.AssertionChain) {
 	fatalErrChan := make(chan error, 10)
-	l1rpcClient := l1stack.Attach()
-	l1client := ethclient.NewClient(l1rpcClient)
 	firstExec, ok := first.ExecutionClient.(*gethexec.ExecutionNode)
 	if !ok {
 		Fatal(t, "not geth execution node")
@@ -580,9 +570,12 @@ func create2ndNodeWithConfigForBoldProtocol(
 	Require(t, err)
 
 	execConfig := ExecConfigDefaultNonSequencerTest(t, rawdb.HashScheme)
+	for _, opt := range execConfigOpts {
+		opt(execConfig)
+	}
 	Require(t, execConfig.Validate())
 	coreCacheConfig := gethexec.DefaultCacheConfigFor(&execConfig.Caching)
-	l2blockchain, err := gethexec.WriteOrTestBlockChain(l2executionDB, coreCacheConfig, initReader, chainConfig, nil, nil, initMessage, &execConfig.TxIndexer, 0, execConfig.ExposeMultiGas)
+	l2blockchain, err := gethexec.WriteOrTestBlockChain(l2executionDB, coreCacheConfig, initReader, chainConfig, nil, nil, initMessage, &execConfig.TxIndexer, 0)
 	Require(t, err)
 
 	l1ChainId, err := l1client.ChainID(ctx)
@@ -592,7 +585,7 @@ func create2ndNodeWithConfigForBoldProtocol(
 	l1Reader, err := headerreader.New(ctx, l1client, func() *headerreader.Config { return &nodeConfig.ParentChainReader }, arbSys)
 	Require(t, err)
 	parentChain := parent.NewParentChain(ctx, l1ChainId, l1Reader)
-	execNode, err := gethexec.CreateExecutionNode(ctx, l2stack, l2executionDB, l2blockchain, containers.Some(l1client), NewCommonConfigFetcher(execConfig), 0, parentChain)
+	execNode, err := gethexec.CreateExecutionNode(ctx, l2stack, l2executionDB, l2blockchain, NewCommonConfigFetcher(execConfig), gethexec.WithL1Client(containers.Some(l1client)), gethexec.WithParentChain(parentChain), gethexec.WithFatalErrChan(fatalErrChan))
 	Require(t, err)
 	locator, err := server_common.NewMachineLocator("")
 	Require(t, err)

@@ -4,12 +4,8 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
-	"os"
-	"strings"
-	"unicode"
 
 	"github.com/spf13/pflag"
 
@@ -160,69 +156,6 @@ func (c *SingleGasConfig) Validate() error {
 	}
 	if len(c.Backlogs) > len(c.Targets) {
 		return fmt.Errorf("too many initial backlogs")
-	}
-	return nil
-}
-
-type MultiGasConfig struct {
-	CommonConfig
-	Constraints         []MultiGasConstraint
-	constraintsJson     string
-	constraintsJsonPath string
-	printConstraints    bool
-}
-
-var DefaultMultiGasConfig = MultiGasConfig{
-	constraintsJson:  DefaultMultiGasConstraints,
-	printConstraints: false,
-}
-
-func (c *MultiGasConfig) AddFlags(flags *pflag.FlagSet) {
-	c.CommonConfig.AddFlags(flags)
-	defaultConstraints := strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return -1
-		}
-		return r
-	}, DefaultMultiGasConstraints)
-	flags.StringVar(&c.constraintsJson, "constraints", defaultConstraints, "Multi-gas constraints specified as JSON")
-	flags.StringVar(&c.constraintsJsonPath, "constraints-path", "", "If set, load the constraints from the file")
-	flags.BoolVar(&c.printConstraints, "print-constraints", DefaultMultiGasConfig.printConstraints, "print the constraints")
-}
-
-func (c *MultiGasConfig) Print(w io.Writer) {
-	c.CommonConfig.Print(w)
-	if c.printConstraints {
-		result, err := json.MarshalIndent(c.Constraints, "             ", "  ")
-		if err != nil {
-			fmt.Fprintf(w, "Failed to print constraints: %v\n", err.Error())
-		} else {
-			fmt.Fprintf(w, "Constraints: %v\n", string(result))
-		}
-	} else {
-		fmt.Fprintf(w, "Number of constraints: %v\n", len(c.Constraints))
-	}
-}
-
-func (c *MultiGasConfig) Validate() error {
-	var constraintsJson []byte
-	if c.constraintsJsonPath != "" {
-		var err error
-		constraintsJson, err = os.ReadFile(c.constraintsJsonPath)
-		if err != nil {
-			return fmt.Errorf("failed to read constraints file: %w", err)
-		}
-	} else {
-		constraintsJson = []byte(c.constraintsJson)
-	}
-	err := json.Unmarshal(constraintsJson, &c.Constraints)
-	if err != nil {
-		return fmt.Errorf("failed to parse constraints: %w", err)
-	}
-	for _, constraint := range c.Constraints {
-		if err := constraint.Validate(); err != nil {
-			return err
-		}
 	}
 	return nil
 }

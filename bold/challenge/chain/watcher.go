@@ -31,7 +31,7 @@ import (
 	"github.com/offchainlabs/nitro/bold/protocol/sol"
 	"github.com/offchainlabs/nitro/bold/retry"
 	"github.com/offchainlabs/nitro/bold/state"
-	"github.com/offchainlabs/nitro/solgen/go/challengeV2gen"
+	"github.com/offchainlabs/nitro/solgen/go/v3_2_0/challengeV2gen"
 	"github.com/offchainlabs/nitro/util"
 	"github.com/offchainlabs/nitro/util/containers"
 	"github.com/offchainlabs/nitro/util/stopwaiter"
@@ -851,7 +851,7 @@ func (w *Watcher) processEdgeConfirmation(
 	return nil
 }
 
-func (w *Watcher) confirmAssertionByChallengeWinner(ctx context.Context, edge protocol.SpecEdge, claimedAssertion protocol.AssertionHash, challengeParentAssertionHash protocol.AssertionHash) {
+func (w *Watcher) confirmAssertionByChallengeWinner(ctx context.Context, edge protocol.SpecEdge, claimedAssertion protocol.AssertionHash, _challengeParentAssertionHash protocol.AssertionHash) {
 	edgeConfirmedAtBlock, err := retry.UntilSucceeds(ctx, func() (uint64, error) {
 		return edge.ConfirmedAtBlock(ctx)
 	})

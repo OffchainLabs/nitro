@@ -9,10 +9,13 @@
 # With --strict (used by the parent-scope pre-push hook), the script still
 # prints the same table but exits non-zero if any routed submodule is in a
 # class that indicates broken local routing (OVERRIDE-NOT-APPLIED /
-# STRAY-PRIVATE-REWRITE) or if any pre-push hook is missing. That gives us
-# a local block for the "I swapped a routed submodule for its public
-# counterpart" class of mistake, which the URL-based pre-push check cannot
-# see — the parent push is heading to nitro-private either way.
+# STRAY-PRIVATE-REWRITE). That gives us a local block for the "I swapped a
+# routed submodule for its public counterpart" class of mistake, which the
+# URL-based pre-push check cannot see — the parent push is heading to
+# nitro-private either way.
+#
+# Hook problems are reported but never fail --strict: init-submodules refuses
+# to clobber a dev's own pre-push hook, so blocking on one is not clearable.
 #
 # KEEP THE CONF PARSER IN SYNC with scripts/configure-private-submodules.sh,
 # .github/actions/init-submodules/action.yml, and the intentionally-inline
@@ -138,19 +141,50 @@ printf '%-50s %-12s %-45s %s\n' PATH PIN URL CLASS
 # Collected while iterating; emitted after the table so table columns stay
 # stable/greppable. Parent hook is checked once up-front.
 hook_warnings=""
-sentinel='# nitro-private: pre-push-private-check'
+hook_file_rows=0
+
+add_hook_warning() {
+  hook_warnings="${hook_warnings}$(printf '%-28s %-30s %s' "$1" "$2" "$3")
+"
+  if [ -n "$4" ]; then
+    hook_warnings="${hook_warnings}$(printf '    %s' "$4")
+"
+  fi
+}
+
+not_fixed_by_rerun='not fixed by re-running init-submodules; resolve manually'
+
 if [ "$is_private_fork" = "1" ]; then
+  guard_script="$(pwd -P)/scripts/pre-push-private-check.sh"
   rc=0
-  parent_git_dir=$(git rev-parse --git-dir) || rc=$?
+  parent_hook=$(parent_pre_push_hook_path) || rc=$?
   if [ "$rc" -ne 0 ]; then
-    hook_warnings="${hook_warnings}ERROR: could not resolve parent git-dir; re-run 'make init-submodules'.
-"
+    add_hook_warning ERROR '(parent pre-push)' 'could not resolve the hook path' "$not_fixed_by_rerun"
   else
-    parent_hook="${parent_git_dir}/hooks/pre-push"
-    if [ ! -f "$parent_hook" ] || ! grep -qF "$sentinel" "$parent_hook" 2>/dev/null; then
-      hook_warnings="${hook_warnings}HOOK-MISSING  (parent pre-push)  ${parent_hook}
-"
-    fi
+    state=0
+    hook_sentinel_state "$parent_hook" || state=$?
+    case "$state" in
+      1) add_hook_warning HOOK-FOREIGN '(parent pre-push)' "$parent_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+      2) add_hook_warning HOOK-MISSING '(parent pre-push)' "$parent_hook" ''; hook_file_rows=1 ;;
+      3) add_hook_warning HOOK-UNREADABLE '(parent pre-push)' "$parent_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+      4) add_hook_warning HOOK-NOT-EXECUTABLE '(parent pre-push)' "$parent_hook" ''; hook_file_rows=1 ;;
+      5) add_hook_warning HOOK-NOT-A-FILE '(parent pre-push)' "$parent_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+      *)
+        if stale=$(hook_broken_exec_target "$parent_hook" "$guard_script"); then
+          add_hook_warning HOOK-STALE '(parent pre-push)' "execs ${stale}" ''
+          hook_file_rows=1
+        fi
+        ;;
+    esac
+  fi
+
+  # The parent hook is what runs the routing check on a push, so a wrapper
+  # carrying our sentinel is only half the answer: the script it execs has to
+  # be there too.
+  if [ ! -f "$guard_script" ]; then
+    add_hook_warning GUARD-SCRIPT-MISSING '(this checkout)' "$guard_script" "$not_fixed_by_rerun"
+  elif [ ! -x "$guard_script" ]; then
+    add_hook_warning GUARD-SCRIPT-NOT-EXECUTABLE '(this checkout)' "$guard_script" "$not_fixed_by_rerun"
   fi
 fi
 
@@ -403,12 +437,21 @@ while IFS= read -r key; do
         *)  abs_git_dir="$(pwd)/$path/$sub_git_dir" ;;
       esac
       sub_hook="${abs_git_dir}/hooks/pre-push"
-      if [ ! -f "$sub_hook" ] || ! grep -qF "$sentinel" "$sub_hook" 2>/dev/null; then
-        hook_warnings="${hook_warnings}HOOK-MISSING  ${path}  ${sub_hook}
-"
-        strict_failures="${strict_failures}  ${path}: pre-push hook missing (${sub_hook})
-"
-      fi
+      sub_state=0
+      hook_sentinel_state "$sub_hook" || sub_state=$?
+      case "$sub_state" in
+        1) add_hook_warning HOOK-FOREIGN "$path" "$sub_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+        2) add_hook_warning HOOK-MISSING "$path" "$sub_hook" ''; hook_file_rows=1 ;;
+        3) add_hook_warning HOOK-UNREADABLE "$path" "$sub_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+        4) add_hook_warning HOOK-NOT-EXECUTABLE "$path" "$sub_hook" ''; hook_file_rows=1 ;;
+        5) add_hook_warning HOOK-NOT-A-FILE "$path" "$sub_hook" "$not_fixed_by_rerun"; hook_file_rows=1 ;;
+        *)
+          if sub_stale=$(hook_broken_exec_target "$sub_hook" "$guard_script"); then
+            add_hook_warning HOOK-STALE "$path" "execs ${sub_stale}" ''
+            hook_file_rows=1
+          fi
+          ;;
+      esac
     fi
   fi
 
@@ -431,13 +474,16 @@ if [ -n "$hook_warnings" ]; then
   printf '\n'
   printf 'pre-push guard hook status:\n'
   printf '%s' "$hook_warnings"
-  printf "Re-run 'make init-submodules' to reinstall. Bypass knobs live in scripts/pre-push-private-check.sh.\n"
+  if [ "$hook_file_rows" = "1" ]; then
+    printf "'make init-submodules' installs the hook, but won't replace one that isn't ours.\n"
+  fi
+  printf 'Bypass knobs live in scripts/pre-push-private-check.sh.\n'
 fi
 
 if [ "$strict" = "1" ] && [ -n "$strict_failures" ]; then
   printf '\n' >&2
   printf 'ERROR: strict routing check failed. Offenders:\n' >&2
   printf '%s' "$strict_failures" >&2
-  printf "Re-run 'make init-submodules' to repair. See docs/private-submodules.md for context.\n" >&2
+  printf "Re-run 'make init-submodules' to repair.\n" >&2
   exit 1
 fi

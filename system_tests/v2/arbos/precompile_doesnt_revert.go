@@ -1,0 +1,161 @@
+// Copyright 2026, Offchain Labs, Inc.
+// For license information, see https://github.com/OffchainLabs/nitro/blob/master/LICENSE.md
+
+package arbos
+
+import (
+	"encoding/json"
+	"math/big"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/params"
+
+	"github.com/offchainlabs/nitro/arbos/l1pricing"
+	"github.com/offchainlabs/nitro/solgen/go/precompilesgen"
+	"github.com/offchainlabs/nitro/system_tests/v2/systest"
+)
+
+// DoesntRevert tests are useful to check if precompile calls revert due to differences in the
+// return types of a contract between go and solidity.
+// They are not a substitute for unit tests, as they don't test the actual functionality of the precompile.
+func init() {
+	systest.Test(testRunArbAddressTableDoesntRevert)
+	systest.Test(testRunArbAggregatorDoesntRevert)
+	systest.Test(testRunArbosTestDoesntRevert)
+	systest.Test(testRunArbSysDoesntRevert)
+	// Both pins below are the highest ArbOS gate among the methods their scenario calls.
+	systest.Test(testRunArbOwnerDoesntRevert, systest.MinArbOS(params.ArbosVersion_11))
+	systest.Test(testRunArbGasInfoDoesntRevert, systest.MinArbOS(params.ArbosVersion_20))
+	systest.Test(testRunArbRetryableTxDoesntRevert)
+}
+
+func testRunArbAddressTableDoesntRevert(env *systest.Env) {
+	auth := env.L2.TransactOpts("Owner")
+	callOpts := env.L2.CallOpts()
+
+	arbAddressTable, err := precompilesgen.NewArbAddressTable(types.ArbAddressTableAddress, env.L2.Client)
+	env.Require(err)
+
+	exists, err := arbAddressTable.AddressExists(callOpts, emptyKeccakAddress)
+	env.Require(err)
+	env.True(!exists, "expected address to not exist")
+
+	env.L2.Succeeds(arbAddressTable.Register(&auth, emptyKeccakAddress))
+
+	idx, err := arbAddressTable.Lookup(callOpts, emptyKeccakAddress)
+	env.Require(err)
+
+	retrievedAddr, err := arbAddressTable.LookupIndex(callOpts, idx)
+	env.Require(err)
+	env.Equal(emptyKeccakAddress, retrievedAddr, "unexpected retrieved address")
+
+	size, err := arbAddressTable.Size(callOpts)
+	env.Require(err)
+	env.EqualBig(big.NewInt(1), size, "unexpected address table size")
+
+	env.L2.Succeeds(arbAddressTable.Compress(&auth, emptyKeccakAddress))
+
+	res := []uint8{128}
+	_, _, err = arbAddressTable.Decompress(callOpts, res, big.NewInt(0))
+	env.Require(err)
+}
+
+func testRunArbAggregatorDoesntRevert(env *systest.Env) {
+	auth := env.L2.TransactOpts("Owner")
+	callOpts := env.L2.CallOpts()
+
+	arbAggregator, err := precompilesgen.NewArbAggregator(types.ArbAggregatorAddress, env.L2.Client)
+	env.Require(err)
+
+	env.L2.Succeeds(arbAggregator.SetFeeCollector(&auth, l1pricing.BatchPosterAddress, common.Address{}))
+
+	_, err = arbAggregator.GetFeeCollector(callOpts, l1pricing.BatchPosterAddress)
+	env.Require(err)
+}
+
+func testRunArbosTestDoesntRevert(env *systest.Env) {
+	callOpts := env.L2.CallOpts()
+
+	arbosTest, err := precompilesgen.NewArbosTest(types.ArbosTestAddress, env.L2.Client)
+	env.Require(err)
+
+	err = arbosTest.BurnArbGas(callOpts, big.NewInt(1))
+	env.Require(err)
+}
+
+func testRunArbSysDoesntRevert(env *systest.Env) {
+	callOpts := env.L2.CallOpts()
+
+	arbSys, err := precompilesgen.NewArbSys(types.ArbSysAddress, env.L2.Client)
+	env.Require(err)
+
+	_, err = arbSys.MapL1SenderContractAddressToL2Alias(callOpts, emptyKeccakAddress, emptyKeccakAddress)
+	env.Require(err)
+}
+
+func testRunArbOwnerDoesntRevert(env *systest.Env) {
+	auth := env.L2.TransactOpts("Owner")
+
+	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
+	env.Require(err)
+
+	chainConfig := env.ChainConfig()
+	chainConfig.ArbitrumChainParams.MaxCodeSize = 100
+	serializedChainConfig, err := json.Marshal(chainConfig)
+	env.Require(err)
+	env.L2.Succeeds(arbOwner.SetChainConfig(&auth, string(serializedChainConfig)))
+
+	env.L2.Succeeds(arbOwner.SetAmortizedCostCapBips(&auth, 77734))
+
+	env.L2.Succeeds(arbOwner.ReleaseL1PricerSurplusFunds(&auth, big.NewInt(1)))
+
+	env.L2.Succeeds(arbOwner.SetL2BaseFee(&auth, big.NewInt(1)))
+}
+
+func testRunArbGasInfoDoesntRevert(env *systest.Env) {
+	callOpts := env.L2.CallOpts()
+
+	arbGasInfo, err := precompilesgen.NewArbGasInfo(types.ArbGasInfoAddress, env.L2.Client)
+	env.Require(err)
+
+	_, err = arbGasInfo.GetGasBacklog(callOpts)
+	env.Require(err)
+
+	_, err = arbGasInfo.GetLastL1PricingUpdateTime(callOpts)
+	env.Require(err)
+
+	_, err = arbGasInfo.GetL1PricingFundsDueForRewards(callOpts)
+	env.Require(err)
+
+	_, err = arbGasInfo.GetL1PricingUnitsSinceUpdate(callOpts)
+	env.Require(err)
+
+	_, err = arbGasInfo.GetLastL1PricingSurplus(callOpts)
+	env.Require(err)
+
+	_, _, _, err = arbGasInfo.GetPricesInArbGas(callOpts)
+	env.Require(err)
+
+	_, _, _, err = arbGasInfo.GetPricesInArbGasWithAggregator(callOpts, emptyKeccakAddress)
+	env.Require(err)
+
+	_, err = arbGasInfo.GetAmortizedCostCapBips(callOpts)
+	env.Require(err)
+
+	_, err = arbGasInfo.GetL1FeesAvailable(callOpts)
+	env.Require(err)
+
+	_, _, _, _, _, _, err = arbGasInfo.GetPricesInWeiWithAggregator(callOpts, emptyKeccakAddress)
+	env.Require(err)
+}
+
+func testRunArbRetryableTxDoesntRevert(env *systest.Env) {
+	callOpts := env.L2.CallOpts()
+
+	arbRetryableTx, err := precompilesgen.NewArbRetryableTx(types.ArbRetryableTxAddress, env.L2.Client)
+	env.Require(err)
+
+	_, err = arbRetryableTx.GetCurrentRedeemer(callOpts)
+	env.Require(err)
+}

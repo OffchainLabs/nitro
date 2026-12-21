@@ -6,6 +6,8 @@ package arbos
 import (
 	"testing"
 
+	"github.com/ethereum/go-ethereum/params"
+
 	"github.com/offchainlabs/nitro/arbos/arbosState"
 	"github.com/offchainlabs/nitro/arbos/storage"
 	"github.com/offchainlabs/nitro/arbos/util"
@@ -19,7 +21,7 @@ func TestSubStorageVector(t *testing.T) {
 	sto := state.BackingStorage().OpenCachedSubStorage([]byte{})
 	vec := storage.OpenSubStorageVector(sto)
 
-	stateBefore := statedb.IntermediateRoot(false)
+	stateBefore := statedb.IntermediateRoot(params.Rules{})
 
 	getLength := func() uint64 {
 		length, err := vec.Length()
@@ -75,7 +77,7 @@ func TestSubStorageVector(t *testing.T) {
 	if got, want := getLength(), uint64(0); got != want {
 		t.Fatalf("wrong vector length: got %v, want %v", got, want)
 	}
-	if stateBefore != statedb.IntermediateRoot(false) {
+	if stateBefore != statedb.IntermediateRoot(params.Rules{}) {
 		Fail(t, "state is not clear")
 	}
 }

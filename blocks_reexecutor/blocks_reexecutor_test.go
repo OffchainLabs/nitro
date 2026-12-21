@@ -107,7 +107,6 @@ func newTestConfig() *Config {
 		Room:               0,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 }
@@ -231,7 +230,6 @@ func TestValidateValidFullConfig(t *testing.T) {
 		Room:               4,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	if err := c.Validate(); err != nil {
@@ -254,7 +252,6 @@ func TestValidateValidRandomConfig(t *testing.T) {
 		Room:               2,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	if err := c.Validate(); err != nil {
@@ -274,7 +271,6 @@ func TestValidateModeCaseInsensitive(t *testing.T) {
 		Room:               1,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	if err := c.Validate(); err != nil {
@@ -294,7 +290,6 @@ func TestValidateInvalidMode(t *testing.T) {
 		Room:               1,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	err := c.Validate()
@@ -315,7 +310,6 @@ func TestValidateEmptyBlocks(t *testing.T) {
 		Room:               1,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	err := c.Validate()
@@ -336,7 +330,6 @@ func TestValidateMalformedBlocksJSON(t *testing.T) {
 		Room:               1,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	err := c.Validate()
@@ -357,7 +350,6 @@ func TestValidateInvalidBlockRange(t *testing.T) {
 		Room:               1,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	err := c.Validate()
@@ -378,7 +370,6 @@ func TestValidateRoomZero(t *testing.T) {
 		Room:               0,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	err := c.Validate()
@@ -399,7 +390,6 @@ func TestValidateRoomNegative(t *testing.T) {
 		Room:               -1,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	err := c.Validate()
@@ -421,7 +411,6 @@ func TestValidateDisabledSkipsModeCheck(t *testing.T) {
 		Room:               1,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	if err := c.Validate(); err != nil {
@@ -438,7 +427,6 @@ func TestValidateMultipleBlockRanges(t *testing.T) {
 		Room:               2,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	if err := c.Validate(); err != nil {
@@ -458,7 +446,6 @@ func TestValidateSecondRangeInvalid(t *testing.T) {
 		Room:               1,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	err := c.Validate()
@@ -481,7 +468,6 @@ func TestImplReturnsZeroWhenFatalPreSet(t *testing.T) {
 		Room:               2,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	s.done = make(chan struct{}, 2)
@@ -506,7 +492,6 @@ func TestImplReturnsStartBlockWhenNoWork(t *testing.T) {
 		Room:               2,
 		MinBlocksPerThread: 0,
 		TrieCleanLimit:     0,
-		ValidateMultiGas:   false,
 		blocks:             nil,
 	}
 	s.done = make(chan struct{}, 2)

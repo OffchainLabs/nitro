@@ -1,0 +1,34 @@
+[package]
+name = "arb-state-root"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+description = "Computing a block's post-state root from a preimage oracle, for replay.wasm."
+
+[dependencies]
+thiserror = { workspace = true }
+
+# Alloy
+alloy-primitives = { workspace = true }
+alloy-rlp = { workspace = true }
+alloy-trie = { workspace = true, features = ["ethereum"] }
+
+# Revm
+revm = { workspace = true }
+
+# Reth
+reth-trie-common = { workspace = true }
+reth-trie-sparse = { workspace = true, features = ["std"] }
+
+# Internal
+arb-chain-state = { workspace = true }
+
+[dev-dependencies]
+arb-chain-state = { workspace = true, features = ["test-utils"] }
+reth-primitives-traits = { workspace = true }
+
+[lints]
+workspace = true

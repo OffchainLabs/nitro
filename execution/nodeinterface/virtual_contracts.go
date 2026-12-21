@@ -95,8 +95,8 @@ func init() {
 			}()
 			core.ReadyEVMForL2(evm, msg)
 
-			output, _, gasUsed, err := precompile.Call(
-				msg.Data, address, msg.From, msg.Value, false, msg.GasLimit, evm,
+			output, gasLeft, err := precompile.Call(
+				msg.Data, address, msg.From, msg.Value.ToBig(), false, msg.GasLimit, evm,
 			)
 			if err != nil {
 				return msg, nil, err
@@ -105,8 +105,8 @@ func init() {
 				return returnMessage, nil, nil
 			}
 			res := &ExecutionResult{
-				UsedGas:       gasUsed.SingleGas(),
-				MaxUsedGas:    gasUsed.SingleGas(),
+				UsedGas:       msg.GasLimit - gasLeft,
+				MaxUsedGas:    msg.GasLimit - gasLeft,
 				Err:           nil,
 				ReturnData:    output,
 				ScheduledTxes: nil,

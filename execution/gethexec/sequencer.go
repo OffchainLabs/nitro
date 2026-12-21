@@ -5,7 +5,6 @@ package gethexec
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -42,6 +41,7 @@ import (
 	"github.com/offchainlabs/nitro/execution"
 	"github.com/offchainlabs/nitro/execution/gethexec/addressfilter"
 	"github.com/offchainlabs/nitro/execution/gethexec/eventfilter"
+	"github.com/offchainlabs/nitro/execution/gethexec/pga"
 	"github.com/offchainlabs/nitro/timeboost"
 	"github.com/offchainlabs/nitro/util/arbmath"
 	"github.com/offchainlabs/nitro/util/containers"
@@ -51,54 +51,68 @@ import (
 )
 
 var (
-	sequencerBacklogGauge                   = metrics.NewRegisteredGauge("arb/sequencer/backlog", nil)
 	sequencerQueueGauge                     = metrics.NewRegisteredGauge("arb/sequencer/queue/length", nil)
 	sequencerQueueHistogram                 = metrics.NewRegisteredHistogram("arb/sequencer/queue/histogram", nil, metrics.NewBoundedHistogramSample())
+	sequencerQueueThrottledCounter          = metrics.NewRegisteredCounter("arb/sequencer/queue/throttled", nil)
 	nonceCacheHitCounter                    = metrics.NewRegisteredCounter("arb/sequencer/noncecache/hit", nil)
 	nonceCacheMissCounter                   = metrics.NewRegisteredCounter("arb/sequencer/noncecache/miss", nil)
 	nonceCacheRejectedCounter               = metrics.NewRegisteredCounter("arb/sequencer/noncecache/rejected", nil)
 	nonceCacheClearedCounter                = metrics.NewRegisteredCounter("arb/sequencer/noncecache/cleared", nil)
 	nonceFailureCacheSizeGauge              = metrics.NewRegisteredGauge("arb/sequencer/noncefailurecache/size", nil)
-	nonceFailureCacheOverflowCounter        = metrics.NewRegisteredCounter("arb/sequencer/noncefailurecache/overflow", nil)
 	blockCreationTimer                      = metrics.NewRegisteredHistogram("arb/sequencer/block/creation", nil, metrics.NewBoundedHistogramSample())
 	successfulBlocksCounter                 = metrics.NewRegisteredCounter("arb/sequencer/block/successful", nil)
 	blockTxSizeHistogram                    = metrics.NewRegisteredHistogram("arb/sequencer/block/txsize", nil, metrics.NewBoundedHistogramSample())
 	txSizeHistogram                         = metrics.NewRegisteredHistogram("arb/sequencer/transactions/txsize", nil, metrics.NewBoundedHistogramSample())
+	txDroppedQueueTimeoutCounter            = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/queuetimeout", nil)
+	txDroppedCanceledCounter                = metrics.NewRegisteredCounter("arb/sequencer/transactions/dropped/canceled", nil)
+	txRejectedQueueFullCounter              = metrics.NewRegisteredCounter("arb/sequencer/transactions/rejected/queuefull/counter", nil)
 	conditionalTxRejectedBySequencerCounter = metrics.NewRegisteredCounter("arb/sequencer/conditionaltx/rejected", nil)
 	conditionalTxAcceptedBySequencerCounter = metrics.NewRegisteredCounter("arb/sequencer/conditionaltx/accepted", nil)
 	l1GasPriceGauge                         = metrics.NewRegisteredGauge("arb/sequencer/l1gasprice", nil)
 	callDataUnitsBacklogGauge               = metrics.NewRegisteredGauge("arb/sequencer/calldataunitsbacklog", nil)
 	currentSurplusGauge                     = metrics.NewRegisteredGauge("arb/sequencer/currentsurplus", nil)
 	expectedSurplusGauge                    = metrics.NewRegisteredGauge("arb/sequencer/expectedsurplus", nil)
-	waitForTxHistogram                      = metrics.NewRegisteredHistogram("arb/sequencer/waitfortx", nil, metrics.NewBoundedHistogramSample())
-	// number of blocks ended because of block gas limit at least one tx wasn't included in block because of gas limit)
+	// number of blocks ended because of block gas limit at least one tx wasn't included in block because of gas limit
 	gasLimitedBlocksCounter = metrics.NewRegisteredCounter("arb/sequencer/block/gaslimited", nil)
 	// number of blocks ended because of txes data size limit
 	dataLimitedBlocksCounter = metrics.NewRegisteredCounter("arb/sequencer/block/datalimited", nil)
 	// number of blocks ended because of exhausting the transactions to sequence
 	txExhaustedBlocksCounter = metrics.NewRegisteredCounter("arb/sequencer/block/txexhausted", nil)
+	// number of blocks ended because the block's time was up with txs still queued
+	timeLimitedBlocksCounter = metrics.NewRegisteredCounter("arb/sequencer/block/timelimited", nil)
+	// forwarder/pause wait + validation before sequencing an express lane submission
+	expressLanePreSequenceWaitHistogram = metrics.NewRegisteredHistogram("arb/sequencer/timeboost/expresslane/presequencewait", nil, metrics.NewBoundedHistogramSample())
+	// number of block creation attempts using FIFO ordering
+	fifoOrderingCounter = metrics.NewRegisteredCounter("arb/sequencer/ordering/fifo", nil)
+	// number of block creation attempts using PGA ordering
+	pgaOrderingCounter = metrics.NewRegisteredCounter("arb/sequencer/ordering/pga", nil)
 )
 
 type SequencerConfig struct {
 	Enable                       bool             `koanf:"enable"`
 	MaxBlockSpeed                time.Duration    `koanf:"max-block-speed" reload:"hot"`
-	ReadFromTxQueueTimeout       time.Duration    `koanf:"read-from-tx-queue-timeout" reload:"hot"`
 	MaxRevertGasReject           uint64           `koanf:"max-revert-gas-reject" reload:"hot"`
 	MaxAcceptableTimestampDelta  time.Duration    `koanf:"max-acceptable-timestamp-delta" reload:"hot"`
+	PollInterval                 time.Duration    `koanf:"poll-interval" reload:"hot"`
 	SenderWhitelist              []string         `koanf:"sender-whitelist"`
 	Forwarder                    ForwarderConfig  `koanf:"forwarder"`
 	QueueSize                    int              `koanf:"queue-size"`
 	QueueTimeout                 time.Duration    `koanf:"queue-timeout" reload:"hot"`
+	MaxBlockTxCandidates         int              `koanf:"max-block-tx-candidates" reload:"hot"`
 	NonceCacheSize               int              `koanf:"nonce-cache-size" reload:"hot"`
 	MaxTxDataSize                int              `koanf:"max-tx-data-size" reload:"hot"`
 	NonceFailureCacheSize        int              `koanf:"nonce-failure-cache-size" reload:"hot"`
 	NonceFailureCacheExpiry      time.Duration    `koanf:"nonce-failure-cache-expiry" reload:"hot"`
+	RejectNoopReplacements       bool             `koanf:"reject-noop-replacements" reload:"hot"`
 	ExpectedSurplusGasPriceMode  string           `koanf:"expected-surplus-gas-price-mode"`
 	ExpectedSurplusSoftThreshold string           `koanf:"expected-surplus-soft-threshold" reload:"hot"`
 	ExpectedSurplusHardThreshold string           `koanf:"expected-surplus-hard-threshold" reload:"hot"`
 	EnableProfiling              bool             `koanf:"enable-profiling" reload:"hot"`
 	Timeboost                    timeboost.Config `koanf:"timeboost"`
+	FIFO                         FIFOConfig       `koanf:"fifo" reload:"hot"`
+	PGA                          PGAConfig        `koanf:"pga"`
 	Dangerous                    DangerousConfig  `koanf:"dangerous"`
+	FilterSetReportingInterval   time.Duration    `koanf:"filter-set-reporting-interval"`
 	expectedSurplusSoftThreshold int
 	expectedSurplusHardThreshold int
 }
@@ -108,7 +122,35 @@ type DangerousConfig struct {
 	DisableBlobBaseFeeCheck         bool `koanf:"disable-blob-base-fee-check"`
 }
 
+type FIFOConfig struct {
+	SizeSamplingMaxExponent uint `koanf:"size-sampling-max-exponent" reload:"hot"`
+	SizeSamplingGraceBlocks uint `koanf:"size-sampling-grace-blocks" reload:"hot"`
+	SizeSamplingMinTxSize   int  `koanf:"size-sampling-min-tx-size" reload:"hot"`
+}
+
+type PGAConfig struct {
+	DangerousForceFIFO                 bool   `koanf:"dangerous-force-fifo"`
+	RoundsPerBlock                     uint   `koanf:"rounds-per-block"`
+	SizePenaltyExponent                uint   `koanf:"size-penalty-exponent"`
+	MinPriorityFeePercentBumpToReplace uint64 `koanf:"min-priority-fee-percent-bump-to-replace"`
+}
+
+const MaxPGASizePenaltyExponent = 10
+
+const MaxFIFOSizeSamplingExponent = 100
+
+// pgaRoundLength returns the length of a PGA round. It is derived from the
+// block time rather than configured directly, so MaxBlockSpeed remains the
+// single source of truth.
+func pgaRoundLength(maxBlockSpeed time.Duration, roundsPerBlock uint) time.Duration {
+	return maxBlockSpeed / arbmath.SaturatingCast[time.Duration](roundsPerBlock)
+}
+
 func (c *SequencerConfig) Validate() error {
+	if c.MaxBlockSpeed < 5*time.Millisecond {
+		return fmt.Errorf("max-block-speed must be greater or equal to 5ms, got %s", c.MaxBlockSpeed)
+	}
+
 	for _, address := range c.SenderWhitelist {
 		if len(address) == 0 {
 			continue
@@ -157,8 +199,35 @@ func (c *SequencerConfig) Validate() error {
 			}
 		}
 	}
-	if c.ReadFromTxQueueTimeout >= c.MaxBlockSpeed {
-		log.Warn("Sequencer ReadFromTxQueueTimeout is higher than MaxBlockSpeed", "ReadFromTxQueueTimeout", c.ReadFromTxQueueTimeout, "MaxBlockSpeed", c.MaxBlockSpeed)
+	if c.FilterSetReportingInterval <= 0 {
+		return fmt.Errorf("filter-set-reporting-interval must be positive, got %s", c.FilterSetReportingInterval)
+	}
+	if c.PGA.RoundsPerBlock == 0 {
+		return errors.New("pga.rounds-per-block must be at least 1")
+	}
+	if roundLength := pgaRoundLength(c.MaxBlockSpeed, c.PGA.RoundsPerBlock); roundLength < 5*time.Millisecond {
+		return fmt.Errorf("pga round length must be at least 5ms, got %v (max-block-speed %v / pga.rounds-per-block %d)", roundLength, c.MaxBlockSpeed, c.PGA.RoundsPerBlock)
+	}
+	if c.PGA.SizePenaltyExponent > MaxPGASizePenaltyExponent {
+		return fmt.Errorf("pga.size-penalty-exponent must be at most %d, got %d", MaxPGASizePenaltyExponent, c.PGA.SizePenaltyExponent)
+	}
+	if c.FIFO.SizeSamplingMaxExponent > MaxFIFOSizeSamplingExponent {
+		return fmt.Errorf("fifo.size-sampling-max-exponent must be at most %d, got %d", MaxFIFOSizeSamplingExponent, c.FIFO.SizeSamplingMaxExponent)
+	}
+	if c.FIFO.SizeSamplingMinTxSize < 0 {
+		return fmt.Errorf("fifo.size-sampling-min-tx-size must not be negative, got %d", c.FIFO.SizeSamplingMinTxSize)
+	}
+	if c.FIFO.SizeSamplingMinTxSize > c.MaxTxDataSize {
+		return fmt.Errorf("fifo.size-sampling-min-tx-size must be at most max-tx-data-size (%d), got %d", c.MaxTxDataSize, c.FIFO.SizeSamplingMinTxSize)
+	}
+	if c.PollInterval <= 0 {
+		return fmt.Errorf("sequencer poll-interval must be positive, got %v", c.PollInterval)
+	}
+	if c.MaxBlockTxCandidates <= 0 {
+		return fmt.Errorf("sequencer max-block-tx-candidates must be positive, got %d", c.MaxBlockTxCandidates)
+	}
+	if c.QueueSize <= 0 {
+		return fmt.Errorf("sequencer queue-size must be positive, got %d", c.QueueSize)
 	}
 
 	return nil
@@ -169,52 +238,75 @@ type SequencerConfigFetcher func() *SequencerConfig
 var DefaultSequencerConfig = SequencerConfig{
 	Enable:                      false,
 	MaxBlockSpeed:               time.Millisecond * 250,
-	ReadFromTxQueueTimeout:      time.Millisecond * 10,
 	MaxRevertGasReject:          0,
 	MaxAcceptableTimestampDelta: time.Hour,
+	PollInterval:                10 * time.Millisecond,
 	SenderWhitelist:             []string{},
 	Forwarder:                   DefaultSequencerForwarderConfig,
-	QueueSize:                   1024,
+	QueueSize:                   10_000,
 	QueueTimeout:                time.Second * 12,
+	MaxBlockTxCandidates:        3000,
 	NonceCacheSize:              1024,
 	// 95% of the default batch poster limit, leaving 5KB for headers and such
 	// This default is overridden for L3 chains in applyChainParameters in cmd/nitro/nitro.go
 	MaxTxDataSize:                95000,
 	NonceFailureCacheSize:        1024,
 	NonceFailureCacheExpiry:      time.Second,
+	RejectNoopReplacements:       true,
 	ExpectedSurplusGasPriceMode:  "BlobPrice",
 	ExpectedSurplusSoftThreshold: "default",
 	ExpectedSurplusHardThreshold: "default",
 	EnableProfiling:              false,
 	Timeboost:                    timeboost.DefaultConfig,
+	FIFO:                         DefaultFIFOConfig,
+	PGA:                          DefaultPGAConfig,
 	Dangerous:                    DefaultDangerousConfig,
+	FilterSetReportingInterval:   time.Minute,
 }
 
 var DefaultDangerousConfig = DangerousConfig{
 	DisableSeqInboxMaxDataSizeCheck: false,
 }
 
+var DefaultFIFOConfig = FIFOConfig{
+	SizeSamplingMaxExponent: 10,
+	SizeSamplingGraceBlocks: 1,
+	SizeSamplingMinTxSize:   1024,
+}
+
+var DefaultPGAConfig = PGAConfig{
+	DangerousForceFIFO:                 false,
+	RoundsPerBlock:                     1,
+	SizePenaltyExponent:                1,
+	MinPriorityFeePercentBumpToReplace: 10,
+}
+
 func SequencerConfigAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".enable", DefaultSequencerConfig.Enable, "act and post to l1 as sequencer")
-	f.Duration(prefix+".read-from-tx-queue-timeout", DefaultSequencerConfig.ReadFromTxQueueTimeout, "timeout for reading new messages")
 	f.Duration(prefix+".max-block-speed", DefaultSequencerConfig.MaxBlockSpeed, "minimum delay between blocks (sets a maximum speed of block production)")
 	f.Uint64(prefix+".max-revert-gas-reject", DefaultSequencerConfig.MaxRevertGasReject, "maximum gas executed in a revert for the sequencer to reject the transaction instead of posting it (anti-DOS)")
 	f.Duration(prefix+".max-acceptable-timestamp-delta", DefaultSequencerConfig.MaxAcceptableTimestampDelta, "maximum acceptable time difference between the local time and the latest L1 block's timestamp")
+	f.Duration(prefix+".poll-interval", DefaultSequencerConfig.PollInterval, "interval the sequencer waits before re-checking for pending work when idle")
 	f.StringSlice(prefix+".sender-whitelist", DefaultSequencerConfig.SenderWhitelist, "comma separated whitelist of authorized senders (if empty, everyone is allowed)")
 	AddOptionsForSequencerForwarderConfig(prefix+".forwarder", f)
 	timeboost.AddOptions(prefix+".timeboost", f)
+	FIFOAddOptions(prefix+".fifo", f)
+	PGAAddOptions(prefix+".pga", f)
 
 	DangerousAddOptions(prefix+".dangerous", f)
-	f.Int(prefix+".queue-size", DefaultSequencerConfig.QueueSize, "size of the pending tx queue")
+	f.Int(prefix+".queue-size", DefaultSequencerConfig.QueueSize, "size of the pending tx queue; new transactions are rejected while it is full")
 	f.Duration(prefix+".queue-timeout", DefaultSequencerConfig.QueueTimeout, "maximum amount of time transaction can wait in queue")
+	f.Int(prefix+".max-block-tx-candidates", DefaultSequencerConfig.MaxBlockTxCandidates, "maximum number of queued transactions considered for a block at the same time (e.g., during a single PGA round)")
 	f.Int(prefix+".nonce-cache-size", DefaultSequencerConfig.NonceCacheSize, "size of the tx sender nonce cache")
 	f.Int(prefix+".max-tx-data-size", DefaultSequencerConfig.MaxTxDataSize, "maximum transaction size the sequencer will accept")
 	f.Int(prefix+".nonce-failure-cache-size", DefaultSequencerConfig.NonceFailureCacheSize, "number of transactions with too high of a nonce to keep in memory while waiting for their predecessor")
 	f.Duration(prefix+".nonce-failure-cache-expiry", DefaultSequencerConfig.NonceFailureCacheExpiry, "maximum amount of time to wait for a predecessor before rejecting a tx with nonce too high")
+	f.Bool(prefix+".reject-noop-replacements", DefaultSequencerConfig.RejectNoopReplacements, "reject a transaction whose sender and nonce are already pending, unless PGA ordering is active and it bumps the fees of the queued one")
 	f.String(prefix+".expected-surplus-gas-price-mode", DefaultSequencerConfig.ExpectedSurplusGasPriceMode, "gas price setting to be used in calculating estimated surplus. Allowed values- CalldataPrice, BlobPrice and CalldataPrice7523")
 	f.String(prefix+".expected-surplus-soft-threshold", DefaultSequencerConfig.ExpectedSurplusSoftThreshold, "if expected surplus is lower than this value, warnings are posted")
 	f.String(prefix+".expected-surplus-hard-threshold", DefaultSequencerConfig.ExpectedSurplusHardThreshold, "if expected surplus is lower than this value, new incoming transactions will be denied")
 	f.Bool(prefix+".enable-profiling", DefaultSequencerConfig.EnableProfiling, "enable CPU profiling and tracing")
+	f.Duration(prefix+".filter-set-reporting-interval", DefaultSequencerConfig.FilterSetReportingInterval, "interval at which the active sequencer reports its current address-filter set ids to the filtering-report service")
 }
 
 func DangerousAddOptions(prefix string, f *pflag.FlagSet) {
@@ -222,22 +314,134 @@ func DangerousAddOptions(prefix string, f *pflag.FlagSet) {
 	f.Bool(prefix+".disable-blob-base-fee-check", DefaultDangerousConfig.DisableBlobBaseFeeCheck, "DANGEROUS! disables nitro checks on sequencer for blob base fee")
 }
 
+func FIFOAddOptions(prefix string, f *pflag.FlagSet) {
+	f.Uint(prefix+".size-sampling-max-exponent", DefaultFIFOConfig.SizeSamplingMaxExponent, "cap on the exponent k of the FIFO size sampling, which admits a transaction with probability ((max-tx-data-size - txSize) / max-tx-data-size)^k; k grows by one for each consecutive block that ended for data size beyond size-sampling-grace-blocks; 0 disables the sampling")
+	f.Uint(prefix+".size-sampling-grace-blocks", DefaultFIFOConfig.SizeSamplingGraceBlocks, "the FIFO size sampling starts once more than this many consecutive blocks ended for data size")
+	f.Int(prefix+".size-sampling-min-tx-size", DefaultFIFOConfig.SizeSamplingMinTxSize, "transactions up to this many bytes are always admitted by the FIFO size sampling")
+}
+
+func PGAAddOptions(prefix string, f *pflag.FlagSet) {
+	f.Bool(prefix+".dangerous-force-fifo", DefaultPGAConfig.DangerousForceFIFO, "force FIFO transaction ordering even when the chain collects tips, disabling the priority gas auction (PGA)")
+	f.Uint(prefix+".rounds-per-block", DefaultPGAConfig.RoundsPerBlock, "number of PGA rounds per block; the round length is max-block-speed divided by this value")
+	f.Uint(prefix+".size-penalty-exponent", DefaultPGAConfig.SizePenaltyExponent, "exponent k of the factor ((max-tx-data-size - txSize) / max-tx-data-size)^k that scales the PGA round boost of transactions deferred by a block that ended for data size; 0 disables the penalty")
+	f.Uint64(prefix+".min-priority-fee-percent-bump-to-replace", DefaultPGAConfig.MinPriorityFeePercentBumpToReplace, "minimum bump in percent of both the priority fee and the fee cap over a pending transaction with the same nonce for the sequencer to queue a replacement")
+}
+
 func EventFilterAddOptions(prefix string, f *pflag.FlagSet) {
 	f.String(prefix+".path", "", "path to JSON file containing event filter rules")
 }
 
-type txQueueItem struct {
-	tx              *types.Transaction
-	txSize          int // size in bytes of the marshalled transaction
-	options         *arbitrum_types.ConditionalOptions
-	resultChan      chan<- error
-	returnedResult  *atomic.Bool
-	ctx             context.Context
-	firstAppearance time.Time
-	isTimeboosted   bool
-	blockStamp      uint64 // block number at which timeboosted tx was added to the txQueue
+type orderingStrategy int32
+
+const (
+	orderingStrategyUninitialized orderingStrategy = iota
+	orderingStrategyFIFO
+	orderingStrategyPGA
+)
+
+func (o orderingStrategy) String() string {
+	switch o {
+	case orderingStrategyUninitialized:
+		return "uninitialized"
+	case orderingStrategyFIFO:
+		return "FIFO"
+	case orderingStrategyPGA:
+		return "PGA"
+	default:
+		return "unknown"
+	}
 }
 
+// submissionResult is the answer to a submission: the execution answer of a
+// ProvisionalReceiptAtExecution submission, or the terminal result of any submission.
+type submissionResult struct {
+	Receipt arbitrum_types.TxReceipt
+	Err     error
+}
+
+type txQueueItem struct {
+	tx                  *types.Transaction
+	txSize              int // size in bytes of the marshalled transaction
+	params              arbitrum_types.PublishTxnRequestParams
+	resultChan          chan<- submissionResult
+	returnedResult      *atomic.Bool
+	ctx                 context.Context
+	firstAppearance     time.Time
+	isTimeboosted       bool
+	isAuctionResolution bool
+	blockStamp          uint64 // block number at which timeboosted tx was added to the txQueue
+	// Must be a pointer: queue items get copied around, so mutations would otherwise hit a copy.
+	// Must be non-nil: bare literals nil-panic in GetPriority.
+	*pga.PGAState
+}
+
+func newBaseTxQueueItem(tx *types.Transaction) txQueueItem {
+	return txQueueItem{
+		tx:             tx,
+		PGAState:       &pga.PGAState{},
+		returnedResult: &atomic.Bool{},
+		resultChan:     make(chan submissionResult, 2),
+	}
+}
+
+func newTxQueueItem(
+	ctx context.Context,
+	tx *types.Transaction,
+	params arbitrum_types.PublishTxnRequestParams,
+	resultChan chan<- submissionResult,
+) txQueueItem {
+	item := newBaseTxQueueItem(tx)
+	item.txSize = int(tx.Size()) // #nosec G115
+	item.params = params
+	item.resultChan = resultChan
+	item.ctx = ctx
+	item.firstAppearance = time.Now()
+	return item
+}
+
+// newRegularTxQueueItem returns a queue item for a regular (possibly timeboosted) transaction.
+func newRegularTxQueueItem(
+	ctx context.Context,
+	tx *types.Transaction,
+	params arbitrum_types.PublishTxnRequestParams,
+	resultChan chan<- submissionResult,
+	isTimeboosted bool,
+	blockStamp uint64,
+) txQueueItem {
+	item := newTxQueueItem(ctx, tx, params, resultChan)
+	item.isTimeboosted = isTimeboosted
+	item.blockStamp = blockStamp
+	return item
+}
+
+// newAuctionResolutionTxQueueItem returns a queue item for an auction resolution transaction.
+// Nothing reads its result, so it gets a throwaway buffered channel, and no submitter can
+// abandon it, so its ctx is context.Background.
+func newAuctionResolutionTxQueueItem(tx *types.Transaction) txQueueItem {
+	item := newTxQueueItem(context.Background(), tx, arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted}, make(chan submissionResult, 2))
+	item.isAuctionResolution = true
+	return item
+}
+
+// send never blocks: it drops res when the channel is full. The channel needs capacity two, for
+// an execution answer and the terminal result.
+func (i *txQueueItem) send(res submissionResult) {
+	select {
+	case i.resultChan <- res:
+	default:
+	}
+}
+
+// answer is dropped once the terminal result has closed the channel.
+func (i *txQueueItem) answer(res submissionResult) {
+	if i.returnedResult.Load() {
+		return
+	}
+	i.send(res)
+}
+
+// returnResultMaybeLog reports the terminal result once; a second call is a bug, logged when
+// outputLog is set.
 func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 	if i.returnedResult.Swap(true) {
 		if outputLog {
@@ -245,7 +449,12 @@ func (i *txQueueItem) returnResultMaybeLog(err error, outputLog bool) {
 		}
 		return
 	}
-	i.resultChan <- err
+	if errors.Is(err, context.DeadlineExceeded) {
+		txDroppedQueueTimeoutCounter.Inc(1)
+	} else if errors.Is(err, context.Canceled) {
+		txDroppedCanceledCounter.Inc(1)
+	}
+	i.send(submissionResult{Err: err})
 	close(i.resultChan)
 }
 
@@ -332,47 +541,6 @@ func (c *nonceCache) Resize(newSize int) {
 	c.cache.Resize(newSize)
 }
 
-type addressAndNonce struct {
-	address common.Address
-	nonce   uint64
-}
-
-type nonceFailure struct {
-	queueItem txQueueItem
-	nonceErr  error
-	expiry    time.Time
-	revived   bool
-}
-
-type nonceFailureCache struct {
-	*containers.LruCache[addressAndNonce, *nonceFailure]
-	getExpiry func() time.Duration
-}
-
-func (c nonceFailureCache) Contains(err NonceError) bool {
-	key := addressAndNonce{err.sender, err.txNonce}
-	return c.LruCache.Contains(key)
-}
-
-func (c nonceFailureCache) Add(err NonceError, queueItem txQueueItem) {
-	expiry := queueItem.firstAppearance.Add(c.getExpiry())
-	if c.Contains(err) || time.Now().After(expiry) {
-		queueItem.returnResult(err)
-		return
-	}
-	key := addressAndNonce{err.sender, err.txNonce}
-	val := &nonceFailure{
-		queueItem: queueItem,
-		nonceErr:  err,
-		expiry:    expiry,
-		revived:   false,
-	}
-	evicted := c.LruCache.Add(key, val)
-	if evicted {
-		nonceFailureCacheOverflowCounter.Inc(1)
-	}
-}
-
 type synchronizedTxQueue struct {
 	queue containers.Queue[txQueueItem]
 	mutex sync.RWMutex
@@ -397,6 +565,13 @@ func (q *synchronizedTxQueue) Len() int {
 	return q.queue.Len()
 }
 
+type pendingQueueItemsResults struct {
+	block *types.Block
+	hooks *FullSequencingHooks
+}
+
+var _ txOrdererSequencer = (*Sequencer)(nil)
+
 type Sequencer struct {
 	stopwaiter.StopWaiter
 
@@ -408,20 +583,22 @@ type Sequencer struct {
 	senderWhitelist    map[common.Address]struct{}
 	nonceCache         *nonceCache
 	nonceFailures      *nonceFailureCache
+	pendingTxs         *pendingTxs
 	expressLaneService *timeboost.ExpressLaneService
-	onForwarderSet     chan struct{}
 	parentChain        *parent.ParentChain
 
 	L1BlockAndTimeMutex sync.Mutex
 	l1BlockNumber       atomic.Uint64
 	l1Timestamp         uint64
 
-	// activeMutex manages pauseChan (pauses execution) and forwarder
-	// at most one of these is non-nil at any given time
-	// both are nil for the active sequencer
-	activeMutex sync.Mutex
-	pauseChan   chan struct{}
-	forwarder   *TxForwarder
+	forwarderMutex sync.Mutex
+	isActive       bool
+	forwarder      *TxForwarder
+
+	// activeUntil is the consensus chosen-sequencer deadline pushed via
+	// SetActiveUntil. Nil means no coordinator signal was ever received
+	// (coordinator-less setups), which CheckHealth treats as healthy.
+	activeUntil atomic.Pointer[time.Time]
 
 	expectedSurplusMutex              sync.RWMutex
 	expectedSurplus                   int64
@@ -430,10 +607,38 @@ type Sequencer struct {
 	auctioneerAddr                    common.Address
 	timeboostAuctionResolutionTxQueue chan txQueueItem
 
-	eventFilter          *eventfilter.EventFilter
-	addressFilterService *addressfilter.FilterService
+	pendingQueueItemsResults *pendingQueueItemsResults
+	createBlockMutex         sync.Mutex
+	dataLimitedBlockStreak   uint
 
+	pendingDelayedMsgCommit bool
+
+	// forwardingPass is set while backgroundForwarder runs, when txs it drained may sit in no queue.
+	forwardingPass atomic.Bool
+
+	eventFilter *eventfilter.EventFilter
+	// Set once at construction; atomic only so the test-only setter can swap
+	// it while background readers (e.g. the filter-set reporting loop) run.
+	addressFilterService     atomic.Pointer[addressfilter.FilterService]
 	pendingFilteredTxReports []addressfilter.FilteredTxReport
+	filterSetReportTicks     atomic.Uint64
+
+	// sequencingState tracks turn alternation between regular tx and delayed
+	// message sequencing.
+	sequencingState sequencingState
+
+	// The tx orderer of the block under construction,
+	// set for the duration of createBlockWithTxOrderer; guarded by createBlockMutex.
+	blockTxOrderer containers.Option[txOrderer]
+
+	// Strategy the latest block attempt chose from its parent state, so it flips one block
+	// after a collect-tips change. Tx admission reads it.
+	orderingStrategy containers.AtomicEnum[orderingStrategy]
+
+	// blockThrottlesForTesting, when non-nil, records the throttle chosen after each produced
+	// block, letting tests assert the block pacing without timing block arrivals. Keyed by
+	// block hash; guarded by createBlockMutex.
+	blockThrottlesForTesting map[common.Hash]time.Duration
 }
 
 func NewSequencer(
@@ -463,29 +668,29 @@ func NewSequencer(
 		config:                            configFetcher,
 		senderWhitelist:                   senderWhitelist,
 		nonceCache:                        newNonceCache(config.NonceCacheSize),
+		pendingTxs:                        newPendingTxs(config.PGA.MinPriorityFeePercentBumpToReplace),
 		l1Timestamp:                       0,
-		pauseChan:                         nil,
-		onForwarderSet:                    make(chan struct{}, 1),
+		isActive:                          false,
 		parentChain:                       parentChain,
 		timeboostAuctionResolutionTxQueue: make(chan txQueueItem, 10), // There should never be more than 1 outstanding auction resolutions
 		eventFilter:                       eventFilter,
-		addressFilterService:              addressFilterService,
 	}
-	s.nonceFailures = &nonceFailureCache{
-		containers.NewLruCacheWithOnEvict(config.NonceCacheSize, s.onNonceFailureEvict),
+	s.addressFilterService.Store(addressFilterService)
+	s.nonceFailures = newNonceFailureCache(
+		config.NonceCacheSize,
 		func() time.Duration { return configFetcher().NonceFailureCacheExpiry },
-	}
+	)
 	s.Pause()
-	execEngine.EnableReorgSequencing()
 	execEngine.SetEventFilter(eventFilter)
 	return s, nil
 }
 
 func (s *Sequencer) FilteringReady() bool {
-	if s.addressFilterService == nil {
+	service := s.addressFilterService.Load()
+	if service == nil {
 		return true
 	}
-	return !s.addressFilterService.GetLoadedAt().IsZero()
+	return service.AllFilesLoaded()
 }
 
 func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.Header, filteredAddresses []filter.FilteredAddressRecord, positionInBlock int) {
@@ -496,7 +701,7 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	if err != nil {
 		// MarshalBinary should essentially never fail for a well-formed transaction already
 		// in memory. We log instead of returning an error so that the caller can return a
-		// plain ErrArbTxFilter, avoiding exposure of internal operation errors (e.g.
+		// plain ErrSeqFilter, avoiding exposure of internal operation errors (e.g.
 		// marshalling failures) to end users.
 		log.Error("failed to marshal transaction for filtered tx report", "err", err, "txHash", tx.Hash())
 		return
@@ -517,71 +722,119 @@ func (s *Sequencer) buildFilteredTxReport(tx *types.Transaction, header *types.H
 	s.pendingFilteredTxReports = append(s.pendingFilteredTxReports, report)
 }
 
-func (s *Sequencer) onNonceFailureEvict(_ addressAndNonce, failure *nonceFailure) {
-	if failure.revived {
-		return
-	}
-	queueItem := failure.queueItem
-	err := queueItem.ctx.Err()
-	if err != nil {
-		queueItem.returnResult(err)
-		return
-	}
-	_, forwarder := s.GetPauseAndForwarder()
-	if forwarder != nil {
-		// We might not have gotten the predecessor tx because our forwarder did. Let's try there instead.
-		// We run this in a background goroutine because LRU eviction needs to be quick.
-		// We use an untracked thread for a few reasons:
-		//   - It's guaranteed to run even when stopped (we need to return *some* result).
-		//   - It acquires mutexes and this might need to happen a lot.
-		//   - We don't need the context because queueItem has its own.
-		//   - The RPC handler is on a separate StopWaiter anyways -- we should respect its context.
-		s.LaunchUntrackedThread(func() {
-			err = forwarder.PublishTransaction(queueItem.ctx, queueItem.tx, queueItem.options)
-			queueItem.returnResult(err)
-		})
-	} else {
-		queueItem.returnResult(failure.nonceErr)
-	}
-}
-
-func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
-	_, forwarder := s.GetPauseAndForwarder()
-	if forwarder != nil {
-		err := forwarder.PublishTransaction(parentCtx, tx, options)
+// PublishTransaction forwards while on standby. Returning never withdraws the queued tx. A sync
+// submitter gets code 4 when params.Timeout ends; any submitter gets the bare deadline when the
+// queue drops the tx.
+//
+// With RejectNoopReplacements, the tx's (sender, nonce) stays held while the tx is queued, so a
+// same-nonce tx is not admitted next to it. A waiting caller frees it when it gets the item's first
+// result, an execution answer included. A call that returns without a result leaves it to the
+// item, which frees it when it closes its channel or reaches its deadline. A caller still waiting
+// with no result holds it until its abort deadline, twice the queue timeout, even past the item's
+// deadline.
+func (s *Sequencer) PublishTransaction(parentCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams) (arbitrum_types.TxReceipt, error) {
+	if forwarder := s.getForwarder(); forwarder != nil {
+		receipt, err := forwarder.PublishTransaction(parentCtx, tx, params)
+		// ErrNoSequencer means the tx was not sent, so it may be queued here.
 		if !errors.Is(err, ErrNoSequencer) {
-			return err
+			return receipt, err
 		}
 	}
 
 	config := s.config()
-	queueTimeout := config.QueueTimeout
-	queueCtx, cancelFunc := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout+config.Timeboost.ExpressLaneAdvantage) // Include timeboost delay in ctx timeout
-	defer cancelFunc()
-
-	resultChan := make(chan error, 1)
-	err := s.publishTransactionToQueue(queueCtx, tx, options, resultChan, false /* delay tx if express lane is active */)
+	releaseNonce, err := s.admitPending(config, tx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	now := time.Now()
+	queueTimeout := config.QueueTimeout
+	// Must not derive from parentCtx: the item outlives this call and ends at its own deadline.
+	queueItemCtx, cancelQueueItem := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout+config.Timeboost.ExpressLaneAdvantage)
+
+	resultChan := make(chan submissionResult, 2)
+
+	// False frees the nonce when this call returns; true leaves it to a detached goroutine that waits for the item's result.
+	waitForItemResult := true
+	defer func() {
+		endQueueItem := func() {
+			releaseNonce()
+			cancelQueueItem()
+		}
+		if waitForItemResult {
+			go waitForQueueItem(queueItemCtx, resultChan, endQueueItem)
+		} else {
+			endQueueItem()
+		}
+	}()
+
+	err = s.publishTransactionToQueue(queueItemCtx, tx, params, resultChan, false /* delay tx if express lane is active */)
+	if err != nil {
+		waitForItemResult = false
+		return nil, err
+	}
+	if params.WaitMode == arbitrum_types.NoReceiptAtAdmission {
+		return nil, nil
+	}
+
+	submittedAt := time.Now()
 	// Just to be safe, make sure we don't run over twice the queue timeout
-	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(parentCtx, queueTimeout*2)
+	abortCtx, cancel := ctxhelper.WithTimeoutOrCancel(context.Background(), queueTimeout*2)
 	defer cancel()
+	waitCtx, cancelWait := ctxhelper.WithTimeoutOrCancel(context.Background(), params.Timeout)
+	defer cancelWait()
 
 	select {
-	case res := <-resultChan:
-		return res
+	case res, ok := <-resultChan:
+		waitForItemResult = false
+		if !ok {
+			log.Error("transaction's result channel closed without an answer", "txHash", tx.Hash())
+			return nil, sequencerInternalError
+		}
+		if res.Err != nil || !params.WaitMode.ReturnsReceipt() {
+			return nil, res.Err
+		}
+		if res.Receipt == nil {
+			log.Error("transaction completed without an execution answer for its sync submitter", "txHash", tx.Hash())
+			return nil, sequencerInternalError
+		}
+		return res.Receipt, nil
+	case <-waitCtx.Done():
+		return nil, txSyncTimeoutError{timeout: params.Timeout, hash: tx.Hash()}
+	case <-parentCtx.Done():
+		return nil, parentCtx.Err()
 	case <-abortCtx.Done():
-		// We use abortCtx here and not queueCtx, because the QueueTimeout only applies to the background queue.
+		// We use abortCtx here and not queueItemCtx, because the QueueTimeout only applies to the background queue.
 		// We want to give the background queue as much time as possible to make a response.
 		err := abortCtx.Err()
-		if parentCtx.Err() == nil {
-			// If we've hit the abort deadline (as opposed to parentCtx being canceled), something went wrong.
-			log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", now, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
+		log.Warn("Transaction sequencing hit abort deadline", "err", err, "submittedAt", submittedAt, "queueTimeout", queueTimeout*2, "txHash", tx.Hash())
+		return nil, err
+	}
+}
+
+func (s *Sequencer) admitPending(config *SequencerConfig, tx *types.Transaction) (func(), error) {
+	if !config.RejectNoopReplacements {
+		return func() {}, nil
+	}
+	sender, err := types.Sender(s.currentSigner(), tx)
+	if err != nil {
+		return nil, err
+	}
+	return s.pendingTxs.admit(sender, tx, s.orderingStrategy.Load())
+}
+
+func waitForQueueItem(ctx context.Context, resultChan <-chan submissionResult, done func()) {
+	defer done()
+	for {
+		select {
+		case _, isChannelOpen := <-resultChan:
+			if isChannelOpen {
+				continue
+			} else {
+				return
+			}
+		case <-ctx.Done():
+			return
 		}
-		return err
 	}
 }
 
@@ -590,10 +843,7 @@ func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx 
 		return errors.New("timeboost not enabled")
 	}
 
-	forwarder, err := s.getForwarder(ctx)
-	if err != nil {
-		return err
-	}
+	forwarder := s.getForwarder()
 	if forwarder != nil {
 		err := forwarder.PublishAuctionResolutionTransaction(ctx, tx)
 		if !errors.Is(err, ErrNoSequencer) {
@@ -624,17 +874,13 @@ func (s *Sequencer) PublishAuctionResolutionTransaction(ctx context.Context, tx 
 	if !roundTimingInfo.IsWithinAuctionCloseWindow(arrivalTime) {
 		return fmt.Errorf("transaction arrival time not within auction closure window: %v", arrivalTime)
 	}
-	log.Info("Prioritizing auction resolution transaction from auctioneer", "txHash", tx.Hash().Hex())
-	s.timeboostAuctionResolutionTxQueue <- txQueueItem{
-		tx:              tx,
-		txSize:          int(tx.Size()), // #nosec G115
-		options:         nil,
-		resultChan:      make(chan error, 1),
-		returnedResult:  &atomic.Bool{},
-		ctx:             s.GetContext(),
-		firstAppearance: time.Now(),
-		isTimeboosted:   false,
+	// The queues are no longer drained after the sequencer is stopped; reject
+	// the tx instead of parking it.
+	if s.Stopped() {
+		return ErrNoSequencer
 	}
+	log.Info("Prioritizing auction resolution transaction from auctioneer", "txHash", tx.Hash().Hex())
+	s.timeboostAuctionResolutionTxQueue <- newAuctionResolutionTxQueueItem(tx)
 	return nil
 }
 
@@ -643,10 +889,8 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 		return errors.New("timeboost not enabled")
 	}
 
-	forwarder, err := s.getForwarder(ctx)
-	if err != nil {
-		return err
-	}
+	preSequenceWaitStart := time.Now()
+	forwarder := s.getForwarder()
 	if forwarder != nil {
 		return forwarder.PublishExpressLaneTransaction(ctx, msg)
 	}
@@ -658,36 +902,48 @@ func (s *Sequencer) PublishExpressLaneTransaction(ctx context.Context, msg *time
 		return err
 	}
 
-	forwarder, err = s.getForwarder(ctx)
-	if err != nil {
-		return err
-	}
+	forwarder = s.getForwarder()
 	if forwarder != nil {
 		return forwarder.PublishExpressLaneTransaction(ctx, msg)
 	}
+	expressLanePreSequenceWaitHistogram.Update(time.Since(preSequenceWaitStart).Microseconds())
 
 	return s.expressLaneService.SequenceExpressLaneSubmission(msg)
 }
 
+// PublishTimeboostedTransaction returns once tx is queued. queueCtx bounds the queued tx's life.
 func (s *Sequencer) PublishTimeboostedTransaction(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions) error {
-	resultChan := make(chan error, 1)
-	return s.publishTransactionToQueue(queueCtx, tx, options, resultChan, true)
+	resultChan := make(chan submissionResult, 2)
+	params := arbitrum_types.PublishTxnRequestParams{WaitMode: arbitrum_types.NoReceiptAtBlockPersisted, Conditional: options}
+	return s.publishTransactionToQueue(queueCtx, tx, params, resultChan, true)
 }
 
-func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, resultChan chan error, isExpressLaneController bool) error {
+// Must build the same signer as TxPreChecker.PublishTransaction.
+func (s *Sequencer) currentSigner() types.Signer {
+	header := s.execEngine.bc.CurrentBlock()
+	arbosVersion := types.DeserializeHeaderExtraInformation(header).ArbOSFormatVersion
+	return types.MakeSigner(s.execEngine.bc.Config(), header.Number, header.Time, arbosVersion)
+}
+
+func (s *Sequencer) nextBlockSigner(latestHeader *types.Header) types.Signer {
+	nextHeaderNumber := arbmath.BigAdd(latestHeader.Number, common.Big1)
+	arbosVersion := types.DeserializeHeaderExtraInformation(latestHeader).ArbOSFormatVersion
+	return types.MakeSigner(s.execEngine.bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
+}
+
+// An error means the item was not queued.
+func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *types.Transaction, params arbitrum_types.PublishTxnRequestParams, resultChan chan<- submissionResult, isExpressLaneController bool) error {
 	config := s.config()
 	// Only try to acquire Rlock and check for hard threshold if l1reader is not nil
 	// And hard threshold was enabled, this prevents spamming of read locks when not needed
 	if s.l1Reader != nil && config.ExpectedSurplusHardThreshold != "default" {
 		s.expectedSurplusMutex.RLock()
-		if s.expectedSurplusUpdated && s.expectedSurplus < int64(config.expectedSurplusHardThreshold) {
+		belowThreshold := s.expectedSurplusUpdated && s.expectedSurplus < int64(config.expectedSurplusHardThreshold)
+		s.expectedSurplusMutex.RUnlock()
+		if belowThreshold {
 			return errors.New("currently not accepting transactions due to expected surplus being below threshold")
 		}
-		s.expectedSurplusMutex.RUnlock()
 	}
-
-	sequencerBacklogGauge.Inc(1)
-	defer sequencerBacklogGauge.Dec(1)
 
 	if len(s.senderWhitelist) > 0 {
 		signer := types.LatestSigner(s.execEngine.bc.Config())
@@ -717,34 +973,24 @@ func (s *Sequencer) publishTransactionToQueue(queueCtx context.Context, tx *type
 		blockStamp = s.execEngine.bc.CurrentBlock().Number.Uint64()
 	}
 
-	queueItem := txQueueItem{
-		tx:              tx,
-		txSize:          int(tx.Size()), // #nosec G115
-		options:         options,
-		resultChan:      resultChan,
-		returnedResult:  &atomic.Bool{},
-		ctx:             queueCtx,
-		firstAppearance: time.Now(),
-		isTimeboosted:   isExpressLaneController,
-		blockStamp:      blockStamp,
+	// The queues are no longer drained after the sequencer is stopped; reject
+	// the tx instead of parking it.
+	if s.Stopped() {
+		return ErrNoSequencer
 	}
+	queueItem := newRegularTxQueueItem(queueCtx, tx, params, resultChan, isExpressLaneController, blockStamp)
 	select {
 	case s.txQueue <- queueItem:
 	case <-queueCtx.Done():
 		return queueCtx.Err()
+	default:
+		txRejectedQueueFullCounter.Inc(1)
+		return ErrQueueFull
 	}
 	return nil
 }
 
-func (s *Sequencer) preTxFilter(_ *params.ChainConfig, header *types.Header, statedb *state.StateDB, _ *arbosState.ArbosState, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, sender common.Address, l1Info *arbos.L1Info, positionInBlock int) error {
-	if s.nonceCache.Caching() {
-		stateNonce := s.nonceCache.Get(header, statedb, sender)
-		err := MakeNonceError(sender, tx.Nonce(), stateNonce)
-		if err != nil {
-			nonceCacheRejectedCounter.Inc(1)
-			return err
-		}
-	}
+func (s *Sequencer) PreTxFilter(_ *params.ChainConfig, header *types.Header, statedb *state.StateDB, _ *arbosState.ArbosState, tx *types.Transaction, options *arbitrum_types.ConditionalOptions, sender common.Address, l1Info *arbos.L1Info, positionInBlock int) error {
 	if options != nil {
 		err := options.Check(l1Info.L1BlockNumber(), header.Time, statedb)
 		if err != nil {
@@ -756,18 +1002,18 @@ func (s *Sequencer) preTxFilter(_ *params.ChainConfig, header *types.Header, sta
 
 	touchAddresses(statedb, tx, sender)
 	if statedb.IsTxFiltered() {
-		return state.ErrArbTxFilter
+		return state.ErrSeqFilter
 	}
 
 	addressFiltered, filteredAddresses := statedb.IsAddressFiltered()
 	if addressFiltered {
 		s.buildFilteredTxReport(tx, header, filteredAddresses, positionInBlock)
-		return state.ErrArbTxFilter
+		return state.ErrSeqFilter
 	}
 	return nil
 }
 
-func (s *Sequencer) postTxFilter(header *types.Header, statedb *state.StateDB, _ *arbosState.ArbosState, tx *types.Transaction, sender common.Address, dataGas uint64, result *core.ExecutionResult, positionInBlock int) error {
+func (s *Sequencer) PostTxFilter(header *types.Header, statedb *state.StateDB, _ *arbosState.ArbosState, tx *types.Transaction, sender common.Address, dataGas uint64, result *core.ExecutionResult, positionInBlock int) error {
 	if s.eventFilter != nil {
 		logs := statedb.GetCurrentTxLogs()
 		for _, l := range logs {
@@ -777,11 +1023,11 @@ func (s *Sequencer) postTxFilter(header *types.Header, statedb *state.StateDB, _
 		}
 	}
 	if statedb.IsTxFiltered() {
-		return state.ErrArbTxFilter
+		return state.ErrSeqFilter
 	}
 	if addressFiltered, filteredAddresses := statedb.IsAddressFiltered(); addressFiltered {
 		s.buildFilteredTxReport(tx, header, filteredAddresses, positionInBlock)
-		return state.ErrArbTxFilter
+		return state.ErrSeqFilter
 	}
 
 	// For redeems, skip nonce/revert-gas checks since those
@@ -793,19 +1039,19 @@ func (s *Sequencer) postTxFilter(header *types.Header, statedb *state.StateDB, _
 	if result.Err != nil && result.UsedGas > dataGas && result.UsedGas-dataGas <= s.config().MaxRevertGasReject {
 		return arbitrum.NewRevertReason(result)
 	}
-	newNonce := tx.Nonce() + 1
+	newNonce := statedb.GetNonce(sender)
 	s.nonceCache.Update(header, sender, newNonce)
 	newAddrAndNonce := addressAndNonce{sender, newNonce}
-	nonceFailure, haveNonceFailure := s.nonceFailures.Get(newAddrAndNonce)
+	nonceFailure, haveNonceFailure := s.nonceFailures.Take(newAddrAndNonce)
 	if haveNonceFailure {
-		nonceFailure.revived = true // prevent the expiry hook from taking effect
-		s.nonceFailures.Remove(newAddrAndNonce)
 		// Immediately check if the transaction submission has been canceled
 		err := nonceFailure.queueItem.ctx.Err()
 		if err != nil {
 			nonceFailure.queueItem.returnResult(err)
+		} else if s.blockTxOrderer.IsSome() {
+			// Hand this transaction (whose nonce is now correct) back to the orderer
+			s.blockTxOrderer.Unwrap().OnNonceGapResolved(nonceFailure.queueItem)
 		} else {
-			// Add this transaction (whose nonce is now correct) back into the queue
 			s.txRetryQueue.Push(nonceFailure.queueItem)
 		}
 	}
@@ -813,20 +1059,26 @@ func (s *Sequencer) postTxFilter(header *types.Header, statedb *state.StateDB, _
 }
 
 func (s *Sequencer) CheckHealth(ctx context.Context) error {
-	pauseChan, forwarder := s.GetPauseAndForwarder()
+	forwarder := s.getForwarder()
 	if forwarder != nil {
 		return forwarder.CheckHealth(ctx)
 	}
-	if pauseChan != nil {
+	if !s.IsActive() {
 		return nil
 	}
-	_, err := s.execEngine.consensus.ExpectChosenSequencer().Await(ctx)
-	return err
+	if activeUntil := s.activeUntil.Load(); activeUntil != nil && time.Now().After(*activeUntil) {
+		return ErrNotChosenSequencer
+	}
+	return nil
+}
+
+func (s *Sequencer) SetActiveUntil(deadline time.Time) {
+	s.activeUntil.Store(&deadline)
 }
 
 func (s *Sequencer) ForwardTarget() string {
-	s.activeMutex.Lock()
-	defer s.activeMutex.Unlock()
+	s.forwarderMutex.Lock()
+	defer s.forwarderMutex.Unlock()
 	if s.forwarder == nil {
 		return ""
 	}
@@ -834,8 +1086,14 @@ func (s *Sequencer) ForwardTarget() string {
 }
 
 func (s *Sequencer) ForwardTo(url string) error {
-	s.activeMutex.Lock()
-	defer s.activeMutex.Unlock()
+	err := s.setForwardTarget(url)
+	s.resetFilteredTxWaitMetric()
+	return err
+}
+
+func (s *Sequencer) setForwardTarget(url string) error {
+	s.forwarderMutex.Lock()
+	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
 		if s.forwarder.PrimaryTarget() == url {
 			log.Warn("attempted to update sequencer forward target with existing target", "url", url)
@@ -849,30 +1107,16 @@ func (s *Sequencer) ForwardTo(url string) error {
 		log.Error("failed to set forward agent", "err", err)
 		s.forwarder = nil
 	}
-	if s.pauseChan != nil {
-		close(s.pauseChan)
-		s.pauseChan = nil
-	}
-	if err == nil {
-		// If createBlocks is waiting for a new queue item, notify it that it needs to clear the nonceFailures.
-		select {
-		case s.onForwarderSet <- struct{}{}:
-		default:
-		}
-	}
+	s.isActive = false
 	return err
 }
 
 func (s *Sequencer) Activate() {
-	s.activeMutex.Lock()
-	defer s.activeMutex.Unlock()
+	s.forwarderMutex.Lock()
+	defer s.forwarderMutex.Unlock()
 	if s.forwarder != nil {
 		s.forwarder.Disable()
 		s.forwarder = nil
-	}
-	if s.pauseChan != nil {
-		close(s.pauseChan)
-		s.pauseChan = nil
 	}
 	if s.expressLaneService != nil {
 		s.LaunchThread(func(context.Context) {
@@ -882,64 +1126,108 @@ func (s *Sequencer) Activate() {
 			s.expressLaneService.SyncFromRedis()
 		})
 	}
+	s.isActive = true
 }
 
 func (s *Sequencer) Pause() {
-	s.activeMutex.Lock()
-	defer s.activeMutex.Unlock()
+	s.forwarderMutex.Lock()
 	if s.forwarder != nil {
 		s.forwarder.Disable()
 		s.forwarder = nil
 	}
-	if s.pauseChan == nil {
-		s.pauseChan = make(chan struct{})
-	}
+	s.isActive = false
+	s.forwarderMutex.Unlock()
+	s.resetFilteredTxWaitMetric()
 }
 
-var ErrNoSequencer = errors.New("sequencer temporarily not available")
-
-func (s *Sequencer) GetPauseAndForwarder() (chan struct{}, *TxForwarder) {
-	s.activeMutex.Lock()
-	defer s.activeMutex.Unlock()
-	return s.pauseChan, s.forwarder
+// resetFilteredTxWaitMetric zeroes filtered_tx_wait_seconds once this node stops sequencing.
+// It first waits for any running StartSequencing call so that call can't overwrite the 0.
+func (s *Sequencer) resetFilteredTxWaitMetric() {
+	s.waitForInFlightSequencingTurn()
+	delayedSequencerFilteredTxWaitSeconds.Update(0)
 }
 
-// getForwarder returns accurate forwarder and pauses if needed.
-// Required for processing timeboost txs, as just checking forwarder==nil doesn't imply the sequencer to be chosen
-func (s *Sequencer) getForwarder(ctx context.Context) (*TxForwarder, error) {
-	for {
-		pause, forwarder := s.GetPauseAndForwarder()
-		if pause == nil {
-			return forwarder, nil
-		}
-		// if paused: wait till unpaused
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-pause:
-		}
-	}
+// waitForInFlightSequencingTurn returns once no sequencing turn is running. A caller that clears
+// isActive first also stops the next turn, which re-reads the flag under this mutex.
+func (s *Sequencer) waitForInFlightSequencingTurn() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
 }
 
-// only called from createBlock, may be paused
-func (s *Sequencer) handleInactive(ctx context.Context, queueItems []txQueueItem) bool {
-	forwarder, err := s.getForwarder(ctx)
-	if err != nil {
-		return true
-	}
+const noSequencerErrorCode = -32010
+
+type noSequencerError struct{}
+
+func (noSequencerError) Error() string  { return "sequencer temporarily not available" }
+func (noSequencerError) ErrorCode() int { return noSequencerErrorCode }
+
+var ErrNoSequencer error = noSequencerError{}
+
+const queueFullErrorCode = -32011
+
+type queueFullError struct{}
+
+func (queueFullError) Error() string  { return "sequencer transaction queue is full" }
+func (queueFullError) ErrorCode() int { return queueFullErrorCode }
+
+var ErrQueueFull error = queueFullError{}
+
+// txSyncTimeoutErrorCode is the EIP-7966 timeout code; its error data carries the tx hash.
+const txSyncTimeoutErrorCode = 4
+
+// txSyncTimeoutError must reach the RPC server unwrapped: it reads the code and data through
+// type assertions, not errors.As.
+type txSyncTimeoutError struct {
+	timeout time.Duration
+	hash    common.Hash
+}
+
+func (e txSyncTimeoutError) Error() string {
+	return fmt.Sprintf("the transaction was submitted but did not execute within %v", e.timeout)
+}
+func (e txSyncTimeoutError) ErrorCode() int         { return txSyncTimeoutErrorCode }
+func (e txSyncTimeoutError) ErrorData() interface{} { return e.hash.Hex() }
+
+func (e txSyncTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+
+// ErrNotChosenSequencer reports an active sequencer whose consensus lockout
+// deadline has passed: it is no longer the chosen sequencer and commits would
+// be rejected until the coordinator pauses it or it reacquires the lockout.
+var ErrNotChosenSequencer = errors.New("sequencer is not the chosen sequencer")
+
+func (s *Sequencer) getForwarder() *TxForwarder {
+	s.forwarderMutex.Lock()
+	defer s.forwarderMutex.Unlock()
+	return s.forwarder
+}
+
+func (s *Sequencer) IsActive() bool {
+	s.forwarderMutex.Lock()
+	defer s.forwarderMutex.Unlock()
+	return s.isActive
+}
+
+func (s *Sequencer) handleInactive(forwarder *TxForwarder, queueItems []txQueueItem) {
 	if forwarder == nil {
-		return false
+		return
 	}
+
+	// Drain the parked nonce failures and forward them along with the queue items.
+	for {
+		failure, ok := s.nonceFailures.TakeOldest()
+		if !ok {
+			break
+		}
+		queueItems = append(queueItems, failure.queueItem)
+	}
+
 	publishResults := make(chan *txQueueItem, len(queueItems))
 	for _, item := range queueItems {
-		item := item
 		go func() {
-			res := forwarder.PublishTransaction(item.ctx, item.tx, item.options)
-			if errors.Is(res, ErrNoSequencer) {
+			if s.forwardQueueItem(forwarder, item) {
 				publishResults <- &item
 			} else {
 				publishResults <- nil
-				item.returnResult(res)
 			}
 		}()
 	}
@@ -949,200 +1237,46 @@ func (s *Sequencer) handleInactive(ctx context.Context, queueItems []txQueueItem
 			s.txRetryQueue.Push(*remainingItem)
 		}
 	}
-	// Evict any leftover nonce failures, forwarding them
-	s.nonceFailures.Clear()
-	return true
+}
+
+// forwardQueueItem forwards a drained item, returning true if it should be re-queued for retry
+// (the forwarder is temporarily disabled). Invalid items are dropped with their error.
+func (s *Sequencer) forwardQueueItem(forwarder *TxForwarder, item txQueueItem) bool {
+	// Skip abandoned submissions: the forwarder ignores the item ctx, so a
+	// drained item whose submitter timed out would still be forwarded.
+	if err := item.ctx.Err(); err != nil {
+		item.returnResult(err)
+		return false
+	}
+	var err error
+	var receipt arbitrum_types.TxReceipt
+	if item.isAuctionResolution {
+		err = forwarder.PublishAuctionResolutionTransaction(item.ctx, item.tx)
+	} else {
+		receipt, err = forwarder.PublishTransaction(item.ctx, item.tx, item.params)
+	}
+	if errors.Is(err, ErrNoSequencer) {
+		return true
+	}
+	if item.params.WaitMode.ReturnsReceipt() {
+		item.answer(submissionResult{Receipt: receipt, Err: err})
+	}
+	if err != nil {
+		log.Warn("failed to forward transaction", "txHash", item.tx.Hash(), "err", err)
+	}
+	item.returnResult(err)
+	return false
 }
 
 var sequencerInternalError = errors.New("sequencer internal error")
 
-type FullSequencingHooks struct {
-	queueItems               []txQueueItem
-	sequencedQueueItemsCount int
-	sequencedTxsSizeSoFar    int
-	maxSequencedTxsSize      int
-	txErrors                 []error
-	preTxFilter              func(*params.ChainConfig, *types.Header, *state.StateDB, *arbosState.ArbosState, *types.Transaction, *arbitrum_types.ConditionalOptions, common.Address, *arbos.L1Info, int) error
-	postTxFilter             func(*types.Header, *state.StateDB, *arbosState.ArbosState, *types.Transaction, common.Address, uint64, *core.ExecutionResult, int) error
-	blockFilter              func(*types.Header, *state.StateDB, types.Transactions, types.Receipts) error
-	txSizeLimitReached       bool
-}
-
-func (s *FullSequencingHooks) MessageFromTxes(header *arbostypes.L1IncomingMessageHeader) (*arbostypes.L1IncomingMessage, error) {
-	var l2Message []byte
-	if len(s.txErrors) == 1 && s.txErrors[0] == nil {
-		tx, err := s.SequencedTx(0)
-		if err != nil {
-			return nil, err
-		}
-		txBytes, err := tx.MarshalBinary()
-		if err != nil {
-			return nil, err
-		}
-		l2Message = append(l2Message, arbos.L2MessageKind_SignedTx)
-		l2Message = append(l2Message, txBytes...)
-	} else {
-		l2Message = append(l2Message, arbos.L2MessageKind_Batch)
-		sizeBuf := make([]byte, 8)
-		for i := 0; i < len(s.txErrors); i++ {
-			if s.txErrors[i] != nil {
-				continue
-			}
-			tx, err := s.SequencedTx(i)
-			if err != nil {
-				return nil, err
-			}
-			txBytes, err := tx.MarshalBinary()
-			if err != nil {
-				return nil, err
-			}
-			// #nosec G115
-			binary.BigEndian.PutUint64(sizeBuf, uint64(len(txBytes)+1))
-			l2Message = append(l2Message, sizeBuf...)
-			l2Message = append(l2Message, arbos.L2MessageKind_SignedTx)
-			l2Message = append(l2Message, txBytes...)
-		}
-	}
-	if len(l2Message) > arbostypes.MaxL2MessageSize {
-		return nil, errors.New("l2message too long")
-	}
-	return &arbostypes.L1IncomingMessage{
-		Header: header,
-		L2msg:  l2Message,
-	}, nil
-}
-
-func (s *FullSequencingHooks) GetTxErrors() []error {
-	return s.txErrors
-}
-
-func (s *FullSequencingHooks) TxSucceeded() {
-	s.txErrors = append(s.txErrors, nil)
-}
-
-func (s *FullSequencingHooks) TxFailed(err error) {
-	if len(s.txErrors) >= s.sequencedQueueItemsCount {
-		log.Error("TxFailed called but entry already exists", "existingErr", s.txErrors[len(s.txErrors)-1], "newErr", err)
-	}
-	s.txErrors = append(s.txErrors, err)
-}
-
-// NextTxToSequence returns the next transaction to be included in the block, or nil if there are no more transactions to include.
-// It will skip transactions that would cause the total size of included transactions to exceed maxSequencedTxsSize.
-func (s *FullSequencingHooks) NextTxToSequence() (*types.Transaction, *arbitrum_types.ConditionalOptions, error) {
-	for {
-		// This is not supposed to happen, if so we have a bug
-		if len(s.txErrors) != s.sequencedQueueItemsCount {
-			return nil, nil, fmt.Errorf("FullSequencingHooks: GetNextTx detected out of order request to sequence tx. hookTxErrors: %d, nextTxIdToBeSequenced: %d", len(s.txErrors), s.sequencedQueueItemsCount)
-		}
-		if s.sequencedQueueItemsCount > 0 && s.txErrors[s.sequencedQueueItemsCount-1] == nil {
-			s.sequencedTxsSizeSoFar += s.queueItems[s.sequencedQueueItemsCount-1].txSize
-		}
-		if s.sequencedQueueItemsCount >= len(s.queueItems) {
-			return nil, nil, nil
-		}
-		if s.sequencedTxsSizeSoFar+s.queueItems[s.sequencedQueueItemsCount].txSize > s.maxSequencedTxsSize {
-			s.sequencedQueueItemsCount += 1
-			s.TxFailed(core.ErrGasLimitReached)
-			s.txSizeLimitReached = true
-		} else {
-			s.sequencedQueueItemsCount += 1
-			break
-		}
-	}
-	return s.queueItems[s.sequencedQueueItemsCount-1].tx, s.queueItems[s.sequencedQueueItemsCount-1].options, nil
-}
-
-func (s *FullSequencingHooks) CanDiscardTx() bool { return true }
-
-func (s *FullSequencingHooks) SupportsGroupRollback() bool { return true }
-
-func (s *FullSequencingHooks) SequencedTx(txId int) (*types.Transaction, error) {
-	// This is not supposed to happen, if so we have a bug
-	if txId > s.sequencedQueueItemsCount {
-		return nil, fmt.Errorf("transaction queried for was not scheduled by the FullSequencingHooks. txId: %d, sequencedCount: %d", txId, s.sequencedQueueItemsCount)
-	}
-	return s.queueItems[txId].tx, nil
-}
-
-func (s *FullSequencingHooks) PreTxFilter(config *params.ChainConfig, header *types.Header, db *state.StateDB, a *arbosState.ArbosState, transaction *types.Transaction, options *arbitrum_types.ConditionalOptions, address common.Address, info *arbos.L1Info, positionInBlock int) error {
-	if s.preTxFilter != nil {
-		return s.preTxFilter(config, header, db, a, transaction, options, address, info, positionInBlock)
-	}
-	return nil
-}
-
-func (s *FullSequencingHooks) PostTxFilter(header *types.Header, db *state.StateDB, a *arbosState.ArbosState, transaction *types.Transaction, address common.Address, u uint64, result *core.ExecutionResult, positionInBlock int) error {
-	if transaction.Type() == types.ArbitrumInternalTxType {
-		return nil
-	}
-	if s.postTxFilter != nil {
-		return s.postTxFilter(header, db, a, transaction, address, u, result, positionInBlock)
-	}
-	return nil
-}
-
-func (s *FullSequencingHooks) BlockFilter(header *types.Header, db *state.StateDB, transactions types.Transactions, receipts types.Receipts) error {
-	if s.blockFilter != nil {
-		return s.blockFilter(header, db, transactions, receipts)
-	}
-	return nil
-}
-
-func MakeSequencingHooks(
-	items []txQueueItem,
-	maxSequencedTxsSize int,
-	preTxFilter func(*params.ChainConfig, *types.Header, *state.StateDB, *arbosState.ArbosState, *types.Transaction, *arbitrum_types.ConditionalOptions, common.Address, *arbos.L1Info, int) error,
-	postTxFilter func(*types.Header, *state.StateDB, *arbosState.ArbosState, *types.Transaction, common.Address, uint64, *core.ExecutionResult, int) error,
-	blockFilter func(*types.Header, *state.StateDB, types.Transactions, types.Receipts) error,
-) *FullSequencingHooks {
-	res := &FullSequencingHooks{
-		queueItems:               items,
-		sequencedQueueItemsCount: 0,
-		sequencedTxsSizeSoFar:    0,
-		maxSequencedTxsSize:      maxSequencedTxsSize,
-		preTxFilter:              preTxFilter,
-		postTxFilter:             postTxFilter,
-		blockFilter:              blockFilter,
-	}
-	return res
-}
-
-// MakeZeroTxSizeSequencingHooksForTesting creates sequencing hooks for testing with tx size always zero.
-// This allows all transactions to be included in a block regardless of size.
-func MakeZeroTxSizeSequencingHooksForTesting(
-	txes types.Transactions,
-	preTxFilter func(*params.ChainConfig, *types.Header, *state.StateDB, *arbosState.ArbosState, *types.Transaction, *arbitrum_types.ConditionalOptions, common.Address, *arbos.L1Info, int) error,
-	postTxFilter func(*types.Header, *state.StateDB, *arbosState.ArbosState, *types.Transaction, common.Address, uint64, *core.ExecutionResult, int) error,
-	blockFilter func(*types.Header, *state.StateDB, types.Transactions, types.Receipts) error,
-) *FullSequencingHooks {
-	var items []txQueueItem
-	for _, tx := range txes {
-		items = append(items, txQueueItem{
-			tx: tx,
-		})
-	}
-	return MakeSequencingHooks(
-		items,
-		0,
-		preTxFilter,
-		postTxFilter,
-		blockFilter,
-	)
-}
-
-func (s *Sequencer) expireNonceFailures() *time.Timer {
+func (s *Sequencer) expireNonceFailures() {
 	defer nonceFailureCacheSizeGauge.Update(int64(s.nonceFailures.Len()))
 	for {
-		_, failure, ok := s.nonceFailures.GetOldest()
+		failure, ok := s.nonceFailures.TakeExpired()
 		if !ok {
-			return nil
+			return
 		}
-		untilExpiry := time.Until(failure.expiry)
-		if untilExpiry > 0 {
-			return time.NewTimer(untilExpiry)
-		}
-
 		// Check queueCtx status before notifying client
 		queueItem := failure.queueItem
 		err := queueItem.ctx.Err()
@@ -1153,262 +1287,238 @@ func (s *Sequencer) expireNonceFailures() *time.Timer {
 			// nonce-failure-cache-expiry timeout, return the original nonce error
 			queueItem.returnResultMaybeLog(failure.nonceErr, true)
 		}
-
-		s.nonceFailures.RemoveOldest()
 	}
 }
 
-// There's no guarantee that returned tx nonces will be correct
-func (s *Sequencer) precheckNonces(queueItems []txQueueItem) []txQueueItem {
-	bc := s.execEngine.bc
-	latestHeader := bc.CurrentBlock()
-	latestState, err := bc.StateAt(latestHeader.Root)
-	if err != nil {
-		log.Error("failed to get current state to pre-check nonces", "err", err)
-		return queueItems
+// drainQueueItems drains the queues in priority order (auction resolution, then retry, then
+// submitted). The first two queues always drain fully; the submitted-tx queue only fills the
+// room left under maxQueueItems. Safe for concurrent consumers: items taken by another consumer
+// after the length snapshot are skipped, and concurrent pushes are left for the next drain.
+func (s *Sequencer) drainQueueItems(maxQueueItems int) []txQueueItem {
+	auctionResolutionLen := len(s.timeboostAuctionResolutionTxQueue)
+	retryQueueLen := s.txRetryQueue.Len()
+	capacityRemaining := max(maxQueueItems-(retryQueueLen+auctionResolutionLen), 0)
+	pendingTxQueueLen := len(s.txQueue)
+	txQueueLen := min(pendingTxQueueLen, capacityRemaining)
+	if txQueueLen < pendingTxQueueLen {
+		sequencerQueueThrottledCounter.Inc(int64(pendingTxQueueLen - txQueueLen))
 	}
-	nextHeaderNumber := arbmath.BigAdd(latestHeader.Number, common.Big1)
-	arbosVersion := types.DeserializeHeaderExtraInformation(latestHeader).ArbOSFormatVersion
-	signer := types.MakeSigner(bc.Config(), nextHeaderNumber, latestHeader.Time, arbosVersion)
-	outputQueueItems := make([]txQueueItem, 0, len(queueItems))
-	var nextQueueItem *txQueueItem
-	var queueItemsIdx int
-	pendingNonces := make(map[common.Address]uint64)
-	for {
-		var queueItem txQueueItem
-		if nextQueueItem != nil {
-			queueItem = *nextQueueItem
-			nextQueueItem = nil
-		} else if queueItemsIdx < len(queueItems) {
-			queueItem = queueItems[queueItemsIdx]
-			queueItemsIdx++
-		} else {
+	capacity := auctionResolutionLen + retryQueueLen + txQueueLen
+	queueItems := make([]txQueueItem, 0, capacity)
+	for range auctionResolutionLen {
+		select {
+		case queueItem := <-s.timeboostAuctionResolutionTxQueue:
+			log.Debug("Popped the auction resolution tx", "txHash", queueItem.tx.Hash())
+			queueItems = append(queueItems, queueItem)
+		default:
+		}
+	}
+	for range retryQueueLen {
+		queueItem := s.txRetryQueue.Pop()
+		if queueItem.tx == nil {
+			// Pop returned the zero value: another consumer emptied the queue.
 			break
 		}
-		tx := queueItem.tx
-		sender, err := types.Sender(signer, tx)
-		if err != nil {
-			queueItem.returnResult(err)
-			continue
-		}
-		stateNonce := s.nonceCache.Get(latestHeader, latestState, sender)
-		pendingNonce, pending := pendingNonces[sender]
-		if !pending {
-			pendingNonce = stateNonce
-		}
-		txNonce := tx.Nonce()
-		if txNonce == pendingNonce {
-			pendingNonces[sender] = txNonce + 1
-			nextKey := addressAndNonce{sender, txNonce + 1}
-			revivingFailure, exists := s.nonceFailures.Get(nextKey)
-			if exists {
-				// This tx was the predecessor to one that had failed its nonce check
-				// Re-enqueue the tx whose nonce should now be correct, unless it expired
-				revivingFailure.revived = true
-				s.nonceFailures.Remove(nextKey)
-				err := revivingFailure.queueItem.ctx.Err()
-				if err != nil {
-					revivingFailure.queueItem.returnResult(err)
-				} else {
-					nextQueueItem = &revivingFailure.queueItem
-				}
-			}
-		} else if txNonce < stateNonce || txNonce > pendingNonce {
-			// It's impossible for this tx to succeed so far,
-			// because its nonce is lower than the state nonce
-			// or higher than the highest tx nonce we've seen.
-			err := MakeNonceError(sender, txNonce, stateNonce)
-			if errors.Is(err, core.ErrNonceTooHigh) {
-				var nonceError NonceError
-				if !errors.As(err, &nonceError) {
-					log.Warn("unreachable nonce error is not nonceError")
-					continue
-				}
-				// Retry this transaction if its predecessor appears
-				s.nonceFailures.Add(nonceError, queueItem)
-				continue
-			} else if err != nil {
-				nonceCacheRejectedCounter.Inc(1)
-				queueItem.returnResult(err)
-				continue
-			} else {
-				log.Warn("unreachable nonce err == nil condition hit in precheckNonces")
-			}
-		}
-		// If neither if condition was hit, then txNonce >= stateNonce && txNonce < pendingNonce
-		// This tx might still go through if previous txs fail.
-		// We'll include it in the output queue in case that happens.
-		outputQueueItems = append(outputQueueItems, queueItem)
+		queueItems = append(queueItems, queueItem)
 	}
-	nonceFailureCacheSizeGauge.Update(int64(s.nonceFailures.Len()))
-	return outputQueueItems
+	for range txQueueLen {
+		select {
+		case queueItem := <-s.txQueue:
+			queueItems = append(queueItems, queueItem)
+		default:
+		}
+	}
+	return queueItems
 }
 
-func (s *Sequencer) createBlock(ctx context.Context) (returnValue bool) {
-	var queueItems []txQueueItem
+// validateTimeboostExpiry returns the block-age expiry error for a timeboosted item, or nil.
+func validateTimeboostExpiry(config *SequencerConfig, currentHeader *types.Header, queueItem txQueueItem) error {
+	if !queueItem.isTimeboosted || queueItem.blockStamp == 0 ||
+		currentHeader.Number.Uint64() < queueItem.blockStamp+config.Timeboost.QueueTimeoutInBlocks {
+		return nil
+	}
+	err := fmt.Errorf("timeboosted tx: %s has hit block based timeout. currentBlockNum: %d, blockStamp: %d, blockExpiry: %d",
+		queueItem.tx.Hash(),
+		currentHeader.Number.Uint64()+1,
+		queueItem.blockStamp,
+		queueItem.blockStamp+config.Timeboost.QueueTimeoutInBlocks,
+	)
+	// The timeboost result isn't read by anyone, so we log the error
+	log.Info("Error sequencing timeboost tx", "err", err)
+	return err
+}
 
+// validateQueueItem returns the reason a drained item must be dropped (canceled item ctx,
+// oversized tx, timeboost block-age expiry, fee cap below basefee), or nil to sequence it.
+func validateQueueItem(config *SequencerConfig, currentHeader *types.Header, baseFee *big.Int, queueItem txQueueItem) error {
+	if err := queueItem.ctx.Err(); err != nil {
+		return err
+	}
+	if queueItem.txSize > config.MaxTxDataSize {
+		return txpool.ErrOversizedData
+	}
+	if err := validateTimeboostExpiry(config, currentHeader, queueItem); err != nil {
+		return err
+	}
+	if arbmath.BigLessThan(queueItem.tx.GasFeeCap(), baseFee) {
+		return fmt.Errorf("%w: maxFeePerGas: %s baseFee: %s", core.ErrFeeCapTooLow, queueItem.tx.GasFeeCap(), baseFee)
+	}
+	return nil
+}
+
+// drainAndValidateQueueItems drains the queues and filters out the invalid items, returning the
+// validation failure to each dropped item's submitter.
+func (s *Sequencer) drainAndValidateQueueItems(config *SequencerConfig, currentHeader *types.Header, baseFee *big.Int, maxQueueItems int) []txQueueItem {
+	unvalidatedItems := s.drainQueueItems(maxQueueItems)
+	// Filter in place: unvalidatedItems is freshly allocated with no other reference.
+	queueItems := unvalidatedItems[:0]
+	for _, queueItem := range unvalidatedItems {
+		if err := validateQueueItem(config, currentHeader, baseFee, queueItem); err != nil {
+			queueItem.returnResult(err)
+		} else {
+			queueItems = append(queueItems, queueItem)
+		}
+	}
+	return queueItems
+}
+
+func (s *Sequencer) drainValidatedTxs(latestHeader *types.Header, baseFee *big.Int, maxQueueItems int) []txQueueItem {
+	// This config snapshot can lag the block creator's if a hot reload lands in between, so the
+	// drain may validate with different limits than the rest of the block; that's acceptable.
+	return s.drainAndValidateQueueItems(s.config(), latestHeader, baseFee, maxQueueItems)
+}
+
+func readBaseFeeAndCollectTips(statedb *state.StateDB) (*big.Int, bool, error) {
+	baseFee, err := arbosState.BaseFee(statedb)
+	if err != nil {
+		log.Error("failed to read the base fee from the latest state", "err", err)
+		return nil, false, err
+	}
+	collectTips, err := arbosState.CollectTips(statedb)
+	if err != nil {
+		log.Error("failed to read the collect-tips flag from the latest state", "err", err)
+		return nil, false, err
+	}
+
+	return baseFee, collectTips, nil
+}
+
+func (s *Sequencer) createBlockWithRegularTxs(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
+	config := s.config()
+	latestHeader := s.execEngine.bc.CurrentBlock()
+	statedb, err := s.execEngine.bc.StateAt(latestHeader.Root, latestHeader.Number, latestHeader.Time)
+	if err != nil {
+		log.Error("failed to get the latest state to sequence a block", "err", err)
+		return nil, config.MaxBlockSpeed
+	}
+	baseFee, collectTips, err := readBaseFeeAndCollectTips(statedb)
+	if err != nil {
+		return nil, config.MaxBlockSpeed
+	}
+
+	ordererConfig := txOrdererConfig{
+		latestHeader:         latestHeader,
+		baseFee:              baseFee,
+		maxBlockTxCandidates: config.MaxBlockTxCandidates,
+		maxBlockSpeed:        config.MaxBlockSpeed,
+		maxTxDataSize:        config.MaxTxDataSize,
+		nonces:               newNonceChecker(s.nextBlockSigner(latestHeader), s.nonceCache, s.nonceFailures),
+	}
+	var (
+		strategy orderingStrategy
+		orderer  txOrderer
+	)
+	if collectTips && !config.PGA.DangerousForceFIFO {
+		strategy = orderingStrategyPGA
+		orderer = NewPGATxOrderer(ctx, s, ordererConfig, config.PGA, s.execEngine.transactionBroadcaster)
+		pgaOrderingCounter.Inc(1)
+	} else {
+		strategy = orderingStrategyFIFO
+		orderer = newFIFOTxOrderer(s, ordererConfig, config.FIFO, config.PollInterval, s.dataLimitedBlockStreak)
+		fifoOrderingCounter.Inc(1)
+	}
+	if s.orderingStrategy.Swap(strategy) != strategy {
+		log.Info("Sequencer transaction ordering strategy", "strategy", strategy, "blockNumber", latestHeader.Number.Uint64()+1)
+	}
+
+	s.blockTxOrderer = containers.Some(orderer)
 	defer func() {
-		panicErr := recover()
-		if panicErr != nil {
+		s.blockTxOrderer = containers.None[txOrderer]()
+	}()
+
+	sequencedMsg, throttle := s.createBlockWithTxOrderer(ctx, orderer)
+	if s.pendingQueueItemsResults == nil {
+		s.dataLimitedBlockStreak = 0
+	}
+
+	// For testing, record the throttle duration for this block hash so tests can assert on it.
+	if s.blockThrottlesForTesting != nil {
+		s.blockThrottlesForTesting[sequencedMsg.MsgResult.BlockHash] = throttle
+	}
+
+	return sequencedMsg, throttle
+}
+
+// createBlockWithTxOrderer creates one block from the txs yielded by the orderer; split from
+// createBlockWithRegularTxs so tests can inject the orderer.
+func (s *Sequencer) createBlockWithTxOrderer(ctx context.Context, orderer txOrderer) (sequencedMsg *execution.SequencedMsg, throttleRegularSequencingFor time.Duration) {
+	s.pendingQueueItemsResults = nil
+	forwarder := s.getForwarder()
+
+	var hooks *FullSequencingHooks
+	config := s.config()
+
+	// On exit, requeue whatever the orderer still holds; on a panic, fail the txs instead:
+	// a requeue could resurrect a tx that panics the sequencer in a loop.
+	defer func() {
+		if panicErr := recover(); panicErr != nil {
 			log.Error("sequencer block creation panicked", "panic", panicErr, "backtrace", string(debug.Stack()))
 			// Return an internal error to any queue items we were trying to process
-			for _, item := range queueItems {
-				// This can race, but that's alright, worst case is a log line in returnResult
-				if !item.returnedResult.Load() {
-					item.returnResult(sequencerInternalError)
+			items := orderer.TakeRemaining()
+			if hooks != nil {
+				for _, st := range hooks.sequencedTxs {
+					items = append(items, st.queueItem)
 				}
 			}
+			for _, item := range items {
+				// This can race, but that's alright: returnResult drops a second terminal result.
+				item.returnResult(sequencerInternalError)
+			}
+			s.pendingQueueItemsResults = nil
 			// Wait for the MaxBlockSpeed until attempting to create a block again
-			returnValue = true
+			throttleRegularSequencingFor = config.MaxBlockSpeed
+			return
+		}
+		for _, item := range orderer.TakeRemaining() {
+			s.txRetryQueue.Push(item)
 		}
 	}()
 	defer nonceFailureCacheSizeGauge.Update(int64(s.nonceFailures.Len()))
 
-	config := s.config()
-	lastBlock := s.execEngine.bc.CurrentBlock()
+	if ctx.Err() != nil {
+		// Context canceled; retry promptly.
+		return nil, 0
+	}
 
-	// Clear out old nonceFailures
-	s.nonceFailures.Resize(config.NonceFailureCacheSize)
-	nextNonceExpiryTimer := s.expireNonceFailures()
-	defer func() {
-		// We wrap this in a closure as to not cache the current value of nextNonceExpiryTimer
-		if nextNonceExpiryTimer != nil {
-			nextNonceExpiryTimer.Stop()
-		}
-	}()
-
-	txQueueLen := int64(len(s.txQueue))
-	sequencerQueueGauge.Update(txQueueLen)
-	sequencerQueueHistogram.Update(txQueueLen)
-
-	var startOfReadingFromTxQueue time.Time
-	startOfBlockCreation := time.Now()
-	for {
-		if len(queueItems) == 1 {
-			startOfReadingFromTxQueue = time.Now()
-			waitForFirstTx := time.Since(startOfBlockCreation)
-			if waitForFirstTx < time.Millisecond {
-				// we don't care about the first iteration duration
-				// so to keep history clean we sanitize waits shorter then ms to 0
-				waitForTxHistogram.Update(0)
-			} else {
-				waitForTxHistogram.Update(waitForFirstTx.Nanoseconds())
-			}
-		} else if len(queueItems) > 1 && time.Since(startOfReadingFromTxQueue) > config.ReadFromTxQueueTimeout {
-			break
-		}
-
-		var queueItem txQueueItem
-
-		if s.txRetryQueue.Len() > 0 {
-			select {
-			case queueItem = <-s.timeboostAuctionResolutionTxQueue:
-				log.Debug("Popped the auction resolution tx", "txHash", queueItem.tx.Hash())
-			default:
-				// The txRetryQueue is not modeled as a channel because it is only added to from
-				// this function (Sequencer.createBlock). So it is sufficient to check its
-				// len at the start of this loop, since items can't be added to it asynchronously,
-				// which is not true for the main txQueue or timeboostAuctionResolutionQueue.
-				queueItem = s.txRetryQueue.Pop()
-			}
-		} else if len(queueItems) == 0 {
-			var nextNonceExpiryChan <-chan time.Time
-			if nextNonceExpiryTimer != nil {
-				nextNonceExpiryChan = nextNonceExpiryTimer.C
-			}
-			select {
-			case queueItem = <-s.timeboostAuctionResolutionTxQueue:
-				log.Debug("Popped the auction resolution tx", "txHash", queueItem.tx.Hash())
-			default:
-				select {
-				case queueItem = <-s.txQueue:
-				case queueItem = <-s.timeboostAuctionResolutionTxQueue:
-					log.Debug("Popped the auction resolution tx", "txHash", queueItem.tx.Hash())
-				case <-nextNonceExpiryChan:
-					// No need to stop the previous timer since it already elapsed
-					nextNonceExpiryTimer = s.expireNonceFailures()
-					continue
-				case <-s.onForwarderSet:
-					// Make sure this notification isn't outdated
-					_, forwarder := s.GetPauseAndForwarder()
-					if forwarder != nil {
-						s.nonceFailures.Clear()
-					}
-					continue
-				case <-ctx.Done():
-					return false
-				}
-			}
-		} else {
-			done := false
-			select {
-			case queueItem = <-s.timeboostAuctionResolutionTxQueue:
-				log.Debug("Popped the auction resolution tx", "txHash", queueItem.tx.Hash())
-			default:
-				select {
-				case queueItem = <-s.txQueue:
-				case queueItem = <-s.timeboostAuctionResolutionTxQueue:
-					log.Debug("Popped the auction resolution tx", "txHash", queueItem.tx.Hash())
-				default:
-					done = true
-				}
-			}
-			if done {
-				break
-			}
-		}
-		err := queueItem.ctx.Err()
-		if err != nil {
-			queueItem.returnResult(err)
-			continue
-		}
-		if queueItem.txSize > config.MaxTxDataSize {
-			// This tx is too large
-			queueItem.returnResult(txpool.ErrOversizedData)
-			continue
-		}
-		if queueItem.isTimeboosted &&
-			queueItem.blockStamp != 0 &&
-			lastBlock.Number.Uint64() >= queueItem.blockStamp+config.Timeboost.QueueTimeoutInBlocks {
-			err := fmt.Errorf("timeboosted tx: %s has hit block based timeout. currentBlockNum: %d, blockStamp: %d, blockExpiry: %d",
-				queueItem.tx.Hash(),
-				lastBlock.Number.Uint64()+1,
-				queueItem.blockStamp,
-				queueItem.blockStamp+config.Timeboost.QueueTimeoutInBlocks,
-			)
-			queueItem.returnResult(err) // this isn't read by anyone, so we log
-			log.Info("Error sequencing timeboost tx", "err", err)
-			continue
-		}
-		if arbmath.BigLessThan(queueItem.tx.GasFeeCap(), lastBlock.BaseFee) {
-			queueItem.returnResult(fmt.Errorf("%w: maxFeePerGas: %s baseFee: %s", core.ErrFeeCapTooLow, queueItem.tx.GasFeeCap(), lastBlock.BaseFee))
-			continue
-		}
-		queueItems = append(queueItems, queueItem)
+	if forwarder != nil {
+		// We are forwarding (no longer the active sequencer); do not sequence locally.
+		// backgroundForwarder drains and forwards the pending txs on its own thread.
+		return nil, config.MaxBlockSpeed
 	}
 
 	s.nonceCache.Resize(config.NonceCacheSize) // Would probably be better in a config hook but this is basically free
 	s.nonceCache.BeginNewBlock()
-	queueItems = s.precheckNonces(queueItems)
-	timeboostedTxs := make(map[common.Hash]struct{})
-	maxTxDataSize := s.config().MaxTxDataSize
-	hooks := MakeSequencingHooks(
-		queueItems,
-		maxTxDataSize,
-		s.preTxFilter,
-		s.postTxFilter,
-		nil,
+
+	if !orderer.StartBlock() {
+		return nil, orderer.BlockInterval()
+	}
+
+	hooks = MakeSequencingHooks(
+		orderer,
+		config.MaxTxDataSize,
+		s,
+		s.execEngine.transactionBroadcaster,
 	)
-
-	for _, queueItem := range queueItems {
-		if queueItem.isTimeboosted {
-			timeboostedTxs[queueItem.tx.Hash()] = struct{}{}
-		}
-	}
-
-	if s.handleInactive(ctx, queueItems) {
-		return false
-	}
 
 	timestamp := time.Now().Unix()
 	s.L1BlockAndTimeMutex.Lock()
@@ -1417,9 +1527,6 @@ func (s *Sequencer) createBlock(ctx context.Context) (returnValue bool) {
 	s.L1BlockAndTimeMutex.Unlock()
 
 	if s.l1Reader != nil && (l1Block == 0 || math.Abs(float64(l1Timestamp)-float64(timestamp)) > config.MaxAcceptableTimestampDelta.Seconds()) {
-		for _, queueItem := range queueItems {
-			s.txRetryQueue.Push(queueItem)
-		}
 		// #nosec G115
 		log.Error(
 			"cannot sequence: unknown L1 block or L1 timestamp too far from local clock time",
@@ -1427,7 +1534,7 @@ func (s *Sequencer) createBlock(ctx context.Context) (returnValue bool) {
 			"l1Timestamp", time.Unix(int64(l1Timestamp), 0),
 			"localTimestamp", time.Unix(timestamp, 0),
 		)
-		return true
+		return nil, config.MaxBlockSpeed
 	}
 
 	header := &arbostypes.L1IncomingMessageHeader{
@@ -1447,15 +1554,15 @@ func (s *Sequencer) createBlock(ctx context.Context) (returnValue bool) {
 		err   error
 	)
 	if config.EnableProfiling {
-		block, err = s.execEngine.SequenceTransactionsWithProfiling(header, hooks, timeboostedTxs)
+		sequencedMsg, block, err = s.execEngine.SequenceTransactionsWithProfiling(header, hooks)
 	} else {
-		block, err = s.execEngine.SequenceTransactions(header, hooks, timeboostedTxs)
+		sequencedMsg, block, err = s.execEngine.SequenceTransactions(header, hooks)
 	}
 
 	if len(s.pendingFilteredTxReports) > 0 && s.execEngine.filteringReportRPCClient != nil {
 		reports := s.pendingFilteredTxReports
 		s.LaunchThread(func(ctx context.Context) {
-			if _, err := s.execEngine.filteringReportRPCClient.ReportFilteredTransactions(reports).Await(ctx); err != nil {
+			if _, err := s.execEngine.filteringReportRPCClient.ReportFilteredTransactions(ReportProducerSequencer, reports).Await(ctx); err != nil {
 				log.Error("failed to report filtered transactions", "count", len(reports), "err", err)
 			}
 		})
@@ -1468,92 +1575,141 @@ func (s *Sequencer) createBlock(ctx context.Context) (returnValue bool) {
 		if block != nil {
 			blockNum = block.Number()
 		}
-		log.Warn("took over 5 seconds to sequence a block", "elapsed", elapsed, "numTxes", hooks.sequencedQueueItemsCount, "success", block != nil, "l2Block", blockNum)
-	}
-	if err == nil {
-		if len(hooks.txErrors) != hooks.sequencedQueueItemsCount { // This is not supposed to happen, if so we have a bug
-			err = fmt.Errorf("unexpected number of error results: %v vs number of txes %v", len(hooks.txErrors), hooks.sequencedQueueItemsCount)
-		} else {
-			for i := hooks.sequencedQueueItemsCount; i < len(hooks.queueItems); i++ {
-				s.txRetryQueue.Push(hooks.queueItems[i])
-			}
-		}
-	}
-	if errors.Is(err, execution.ErrRetrySequencer) {
-		log.Warn("error sequencing transactions", "err", err)
-		// we changed roles
-		// forward if we have where to
-		if s.handleInactive(ctx, queueItems) {
-			return false
-		}
-		// try to add back to queue otherwise
-		for _, item := range queueItems {
-			s.txRetryQueue.Push(item)
-		}
-		return false
+		log.Warn("took over 5 seconds to sequence a block", "elapsed", elapsed, "numTxes", len(hooks.sequencedTxs), "success", block != nil, "l2Block", blockNum)
 	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			// thread closed. We'll later try to forward these messages.
-			for _, item := range queueItems {
-				s.txRetryQueue.Push(item)
+			for _, st := range hooks.sequencedTxs {
+				s.txRetryQueue.Push(st.queueItem)
 			}
-			return true // don't return failure to avoid retrying immediately
+			return nil, config.MaxBlockSpeed // don't return failure to avoid retrying immediately
 		}
 		log.Error("error sequencing transactions", "err", err)
-		for _, queueItem := range queueItems {
+		for _, st := range hooks.sequencedTxs {
+			st.queueItem.returnResult(err)
+		}
+		for _, queueItem := range orderer.TakeRemaining() {
 			queueItem.returnResult(err)
 		}
-		return false
-	}
-
-	if block != nil {
-		successfulBlocksCounter.Inc(1)
-		s.nonceCache.Finalize(block)
+		return nil, 0
 	}
 
 	madeBlock := false
-	var blockTxSize int64
-	blockGasLimitReached := false
-	for i, err := range hooks.txErrors {
-		queueItem := queueItems[i]
-		if err == nil {
+	for _, st := range hooks.sequencedTxs {
+		if st.err == nil {
 			madeBlock = true
-			blockTxSize += int64(queueItem.txSize)
-			txSizeHistogram.Update(int64(queueItem.txSize))
 		}
-		if errors.Is(err, core.ErrGasLimitReached) {
-			// There's not enough gas left in the block for this tx.
-			if madeBlock {
-				blockGasLimitReached = true
-				// There was already an earlier tx in the block; retry in a fresh block.
-				s.txRetryQueue.Push(queueItem)
-				continue
+	}
+
+	s.pendingQueueItemsResults = &pendingQueueItemsResults{
+		block: block,
+		hooks: hooks,
+	}
+
+	if madeBlock {
+		return sequencedMsg, orderer.BlockInterval()
+	}
+	// Items were present but no block was produced (e.g. all txs failed this
+	// round); retry promptly.
+	return sequencedMsg, 0
+}
+
+func (s *Sequencer) EndSequencing(ctx context.Context, errWhileSequencing error) {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+
+	// The staged results are consumed on every path below; clearing them in one
+	// place keeps a no-op turn's EndSequencing from re-processing stale results.
+	defer func() { s.pendingQueueItemsResults = nil }()
+
+	if s.pendingDelayedMsgCommit {
+		s.pendingDelayedMsgCommit = false
+		if errWhileSequencing == nil {
+			// The block was durably written; remove the delayed message now.
+			s.execEngine.popSequencedDelayedMessage()
+		}
+		// On error (e.g. ErrRetrySequencer) leave the message queued for retry.
+		return
+	}
+
+	if s.pendingQueueItemsResults == nil {
+		return
+	}
+
+	// The block is done, so retries below go straight to the retry queue.
+	hooks := s.pendingQueueItemsResults.hooks
+
+	dataLimitedBlock := false
+	defer func() {
+		if dataLimitedBlock {
+			s.dataLimitedBlockStreak++
+		} else {
+			s.dataLimitedBlockStreak = 0
+		}
+	}()
+
+	if errors.Is(errWhileSequencing, execution.ErrRetrySequencer) {
+		// Requeue for the next attempt; if we are no longer the active sequencer, the next
+		// backgroundForwarder tick forwards the retry queue, outside the createBlockMutex.
+		for _, st := range hooks.sequencedTxs {
+			s.txRetryQueue.Push(st.queueItem)
+		}
+		return
+	}
+
+	if errWhileSequencing != nil {
+		for _, st := range hooks.sequencedTxs {
+			st.queueItem.returnResult(errWhileSequencing)
+		}
+	} else {
+		if s.pendingQueueItemsResults.block != nil {
+			successfulBlocksCounter.Inc(1)
+			s.nonceCache.Finalize(s.pendingQueueItemsResults.block)
+		}
+
+		madeBlock := false
+		var blockTxSize int64
+		blockOutOfGas := false
+		for _, st := range hooks.sequencedTxs {
+			queueItem := st.queueItem
+			err := st.err
+			if err == nil {
+				madeBlock = true
+				blockTxSize += int64(queueItem.txSize)
+				txSizeHistogram.Update(int64(queueItem.txSize))
+			}
+			if errors.Is(err, core.ErrGasLimitReached) {
+				// There's not enough gas left in the block for this tx.
+				if madeBlock {
+					blockOutOfGas = true
+					// There was already an earlier tx in the block; retry in a fresh block.
+					s.txRetryQueue.Push(queueItem)
+					continue
+				}
+			}
+			if errors.Is(err, core.ErrIntrinsicGas) {
+				// Strip additional information, as it's incorrect due to L1 data gas.
+				err = core.ErrIntrinsicGas
+			}
+			queueItem.returnResult(err)
+		}
+
+		if madeBlock {
+			blockTxSizeHistogram.Update(blockTxSize)
+			finishReason := s.pendingQueueItemsResults.hooks.ordererStatus
+			dataLimitedBlock = finishReason == blockSizeLimitReached
+			if dataLimitedBlock {
+				dataLimitedBlocksCounter.Inc(1)
+			} else if finishReason == blockGasLimitReached || blockOutOfGas {
+				gasLimitedBlocksCounter.Inc(1)
+			} else if finishReason == exhaustedQueue {
+				txExhaustedBlocksCounter.Inc(1)
+			} else if finishReason == blockTimeLimitReached {
+				timeLimitedBlocksCounter.Inc(1)
 			}
 		}
-		if errors.Is(err, core.ErrIntrinsicGas) {
-			// Strip additional information, as it's incorrect due to L1 data gas.
-			err = core.ErrIntrinsicGas
-		}
-		var nonceError NonceError
-		if errors.As(err, &nonceError) && nonceError.txNonce > nonceError.stateNonce {
-			s.nonceFailures.Add(nonceError, queueItem)
-			continue
-		}
-		queueItem.returnResult(err)
 	}
-	if madeBlock {
-		blockTxSizeHistogram.Update(blockTxSize)
-		if hooks.txSizeLimitReached {
-			dataLimitedBlocksCounter.Inc(1)
-		} else if blockGasLimitReached {
-			gasLimitedBlocksCounter.Inc(1)
-		} else {
-			// no transactions were skipped due to block size or gas limit
-			txExhaustedBlocksCounter.Inc(1)
-		}
-	}
-	return madeBlock
 }
 
 func (s *Sequencer) updateLatestParentChainBlock(header *types.Header) {
@@ -1611,6 +1767,8 @@ func (s *Sequencer) InitializeExpressLaneService(
 
 const maxConsecutiveExpectedSurplusFailures = 20
 
+const delayedSequencingPanicThrottle = time.Minute
+
 var (
 	usableBytesInBlob    = big.NewInt(int64(len(kzg4844.Blob{}) * 31 / 32))
 	blobTxBlobGasPerBlob = big.NewInt(params.BlobTxBlobGasPerBlob)
@@ -1636,9 +1794,19 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 	}
 	l1GasPrice := header.BaseFee.Int64()
 
+	// The locally cached backlog now only feeds its gauge, not expectedSurplus.
 	// #nosec G115
-	backlogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
-	var backlogCost int64 // tx's cached calldata units are already scaled by TxDataNonZeroGasEIP2028 = 16, so we divide them by 16 while calculating cost for blobs and for EIP7623 pricing accordingly
+	cachedBacklogCallDataUnits := int64(s.execEngine.backlogCallDataUnits())
+
+	// Use unitsSinceUpdate (not the cache) as the backlog term: it resets in the same
+	// transition that debits the surplus, so the two terms stay aligned (no saw-tooth).
+	surplus, unsettledUnits, err := s.execEngine.getL1PricingSurplusAndUnitsSinceUpdate()
+	if err != nil {
+		return 0, fmt.Errorf("error encountered getting l1 pricing surplus while updating expectedSurplus: %w", err)
+	}
+	// #nosec G115
+	backlogCallDataUnits := int64(unsettledUnits)
+	var backlogCost int64 // backlog units are already scaled by TxDataNonZeroGasEIP2028 = 16, so we divide them by 16 while calculating cost for blobs and for EIP7623 pricing accordingly
 	switch s.config().ExpectedSurplusGasPriceMode {
 	case "CalldataPrice":
 		backlogCost = backlogCallDataUnits * header.BaseFee.Int64()
@@ -1689,15 +1857,11 @@ func (s *Sequencer) updateExpectedSurplus(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("unrecognized ExpectedSurplusGasPriceMode: %s", s.config().ExpectedSurplusGasPriceMode)
 	}
 
-	surplus, err := s.execEngine.getL1PricingSurplus()
-	if err != nil {
-		return 0, fmt.Errorf("error encountered getting l1 pricing surplus while updating expectedSurplus: %w", err)
-	}
 	expectedSurplus := surplus - backlogCost
 
 	// update metrics
 	l1GasPriceGauge.Update(l1GasPrice)
-	callDataUnitsBacklogGauge.Update(backlogCallDataUnits)
+	callDataUnitsBacklogGauge.Update(cachedBacklogCallDataUnits)
 	currentSurplusGauge.Update(surplus)
 	expectedSurplusGauge.Update(expectedSurplus)
 	config := s.config()
@@ -1712,6 +1876,31 @@ func (s *Sequencer) StartExpressLaneService(ctx context.Context) {
 	if s.expressLaneService != nil {
 		s.expressLaneService.Start(ctx)
 	}
+}
+
+func (s *Sequencer) backgroundForwarder(_ context.Context) time.Duration {
+	config := s.config()
+	txQueueLen := int64(len(s.txQueue))
+	sequencerQueueGauge.Update(txQueueLen)
+	sequencerQueueHistogram.Update(txQueueLen)
+
+	// Set before reading the forwarder, because an Activate between that read and the drain still
+	// leaves the drained txs outside every queue until the disabled forwarder hands them back.
+	s.forwardingPass.Store(true)
+	defer s.forwardingPass.Store(false)
+	forwarder := s.getForwarder()
+	if forwarder != nil {
+		queueItems := s.drainQueueItems(math.MaxInt)
+		s.handleInactive(forwarder, queueItems)
+	} else {
+		// StartSequencing turns are not guaranteed (paused without a forwarder,
+		// or sequencing yielding while exec catches up); expire here so parked
+		// nonce-gap txs get their prompt nonce error instead of waiting out the
+		// queue-timeout abort.
+		s.nonceFailures.Resize(config.NonceFailureCacheSize)
+		s.expireNonceFailures()
+	}
+	return config.PollInterval
 }
 
 func (s *Sequencer) Start(ctxIn context.Context) error {
@@ -1770,35 +1959,206 @@ func (s *Sequencer) Start(ctxIn context.Context) error {
 		})
 	}
 
-	s.CallIteratively(func(ctx context.Context) time.Duration {
-		nextBlock := time.Now().Add(s.config().MaxBlockSpeed)
-		if s.createBlock(ctx) {
-			// Note: this may return a negative duration, but timers are fine with that (they treat negative durations as 0).
-			return time.Until(nextBlock)
-		}
-		// If we didn't make a block, try again immediately.
-		return 0
-	})
+	s.CallIteratively(s.backgroundForwarder)
+
+	s.startFilterSetReporting()
 
 	return nil
 }
 
-type TxSource int
-
-const (
-	RetryQueue TxSource = iota + 1
-	NonceFailures
-	TxQueue
-	TimeboostAuctionResolutionTxQueue
-)
-
-var txSources = []string{"unknown", "retryQueue", "nonceFailures", "txQueue", "timeboostAuctionResolutionTxQueue"}
-
-func (s TxSource) String() string {
-	if int(s) > len(txSources) || s < 0 {
-		return txSources[0]
+func (s *Sequencer) reportFilterSetIDs(ctx context.Context, rpcClient *FilteringReportRPCClient) error {
+	service := s.addressFilterService.Load()
+	if service == nil {
+		log.Debug("skipping filter-set ids report: address-filter service not configured")
+		return nil
 	}
-	return txSources[s]
+	if !service.AllFilesLoaded() {
+		// When address filtering is set, the node blocks on the initial S3
+		// hash-list downloads during initialization (AddressFilterService.Initialize),
+		// so a running sequencer should always have every filter-set id loaded.
+		return errors.New("not all filter-set ids loaded yet")
+	}
+	filterSetIDs := service.CurrentFilterSetIDs()
+	_, err := rpcClient.ReportCurrentFilterSetIDs(&addressfilter.FilterSetIDsReport{
+		FilterSetIDs: filterSetIDs,
+		ChainID:      s.execEngine.ChainID().Uint64(),
+		ReportedAt:   time.Now().UTC(),
+	}).Await(ctx)
+	return err
+}
+
+func (s *Sequencer) startFilterSetReporting() {
+	rpcClient := s.execEngine.GetFilteringReportRPCClient()
+	if rpcClient == nil {
+		return
+	}
+	if s.addressFilterService.Load() == nil {
+		log.Warn("filtering report RPC client is configured but address filtering is not")
+	}
+	interval := s.config().FilterSetReportingInterval
+	s.CallIteratively(func(ctx context.Context) time.Duration {
+		defer s.filterSetReportTicks.Add(1)
+		if !s.IsActive() {
+			return interval
+		}
+		if err := s.reportFilterSetIDs(ctx, rpcClient); err != nil {
+			log.Warn("failed to report current filter-set ids", "err", err)
+		}
+		return interval
+	})
+}
+
+// NonceFailureCount returns the number of nonce-too-high transactions parked for their predecessor.
+func (s *Sequencer) NonceFailureCount() int {
+	return s.nonceFailures.Len()
+}
+
+// QueuedTxCount returns the length of the incoming tx queue. It excludes the retry queue, parked
+// nonce failures, and the auction resolution queue.
+func (s *Sequencer) QueuedTxCount() int {
+	return len(s.txQueue)
+}
+
+// FilterSetReportTicksForTesting returns how many filter-set reporting ticks have finished,
+// including any report call, so a test can wait for a tick's report to go out.
+func (s *Sequencer) FilterSetReportTicksForTesting() uint64 {
+	return s.filterSetReportTicks.Load()
+}
+
+// QuiescentForTesting reports whether no regular tx is queued or being forwarded, and no sequencing
+// turn is running or waiting for EndSequencing. Parked nonce failures wait for their predecessor
+// and don't count.
+func (s *Sequencer) QuiescentForTesting() bool {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.pendingQueueItemsResults == nil && !s.pendingDelayedMsgCommit && !s.hasPendingRegularTxs() &&
+		!s.forwardingPass.Load()
+}
+
+// L1BlockNumberForTesting returns the parent-chain block number the next block is built on.
+func (s *Sequencer) L1BlockNumberForTesting() uint64 {
+	return s.l1BlockNumber.Load()
+}
+
+// PendingRegularTxCountForTesting returns how many regular txs wait in the incoming, retry, and
+// auction resolution queues. Parked nonce failures don't count.
+func (s *Sequencer) PendingRegularTxCountForTesting() int {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.pendingRegularTxCount()
+}
+
+func (s *Sequencer) OrderingStrategyForTesting() string {
+	return s.orderingStrategy.Load().String()
+}
+
+// RecordBlockThrottlesForTesting makes the sequencer record the throttle it chooses after each
+// produced block, read back through BlockThrottleForTesting.
+func (s *Sequencer) RecordBlockThrottlesForTesting() {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	s.blockThrottlesForTesting = make(map[common.Hash]time.Duration)
+}
+
+// TakeBlockThrottlesForTesting returns the recorded throttles and stops recording.
+func (s *Sequencer) TakeBlockThrottlesForTesting() map[common.Hash]time.Duration {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	throttles := s.blockThrottlesForTesting
+	s.blockThrottlesForTesting = nil
+	return throttles
+}
+
+func (s *Sequencer) hasPendingRegularTxs() bool {
+	return s.pendingRegularTxCount() > 0
+}
+
+func (s *Sequencer) pendingRegularTxCount() int {
+	return s.txRetryQueue.Len() + len(s.txQueue) + len(s.timeboostAuctionResolutionTxQueue)
+}
+
+// DigestMessage ensures the engine call doesn't race with sequencing.
+func (s *Sequencer) DigestMessage(msgIdx arbutil.MessageIndex, msg *arbostypes.MessageWithMetadata, msgForPrefetch *arbostypes.MessageWithMetadata) (*execution.MessageResult, error) {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.execEngine.DigestMessage(msgIdx, msg, msgForPrefetch)
+}
+
+// Reorg ensures the engine call doesn't race with sequencing.
+func (s *Sequencer) Reorg(msgIdxOfFirstMsgToAdd arbutil.MessageIndex, newMessages []arbostypes.MessageWithMetadataAndBlockInfo) ([]*execution.MessageResult, error) {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.execEngine.Reorg(msgIdxOfFirstMsgToAdd, newMessages)
+}
+
+// ResequenceReorgedMessage ensures the engine call doesn't race with sequencing.
+func (s *Sequencer) ResequenceReorgedMessage(msg *arbostypes.MessageWithMetadata) (*execution.SequencedMsg, error) {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.execEngine.ResequenceReorgedMessage(msg)
+}
+
+// AppendLastSequencedBlock ensures the engine call doesn't race with sequencing.
+func (s *Sequencer) AppendLastSequencedBlock() error {
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+	return s.execEngine.AppendLastSequencedBlock()
+}
+
+func (s *Sequencer) StartSequencing(ctx context.Context) (*execution.SequencedMsg, time.Duration) {
+	// Held for the whole turn so Pause can wait out one already running.
+	s.createBlockMutex.Lock()
+	defer s.createBlockMutex.Unlock()
+
+	s.pendingDelayedMsgCommit = false
+	config := s.config()
+
+	// Service the nonceFailures cache every turn, regardless of which turn is
+	// taken (or none), so stuck entries are expired even when there are no other
+	// pending regular txs.
+	s.nonceFailures.Resize(config.NonceFailureCacheSize)
+	s.expireNonceFailures()
+
+	if !s.IsActive() {
+		return nil, min(config.PollInterval, config.MaxBlockSpeed)
+	}
+	s.execEngine.updateFilteredTxWaitMetric()
+
+	now := time.Now()
+	turn, wait := decideSequencingTurn(
+		s.sequencingState,
+		s.hasPendingRegularTxs(),
+		s.execEngine.hasPendingDelayedMsgs(),
+		now,
+		min(config.PollInterval, config.MaxBlockSpeed),
+	)
+	switch turn {
+	case regularSequencingTurn:
+		sequencedMsg, throttleRegularSequencingFor := s.createBlockWithRegularTxs(ctx)
+		s.sequencingState = sequencingStateAfterRegularSequencing(s.sequencingState, throttleRegularSequencingFor, now)
+		return sequencedMsg, 0
+	case delayedSequencingTurn:
+		sequencedMsg, throttleDelayedSequencingFor := s.sequenceDelayedMessage(config)
+		s.pendingDelayedMsgCommit = sequencedMsg != nil
+		s.sequencingState = sequencingStateAfterDelayedSequencing(s.sequencingState, throttleDelayedSequencingFor, now)
+		return sequencedMsg, 0
+	default:
+		return nil, wait
+	}
+}
+
+func (s *Sequencer) sequenceDelayedMessage(config *SequencerConfig) (sequencedMsg *execution.SequencedMsg, throttleDelayedSequencingFor time.Duration) {
+	defer func() {
+		if panicErr := recover(); panicErr != nil {
+			log.Error("delayed message sequencing panicked", "panic", panicErr, "backtrace", string(debug.Stack()))
+			throttleDelayedSequencingFor = delayedSequencingPanicThrottle
+		}
+	}()
+	sequencedMsg, err := s.execEngine.SequenceDelayedMessage()
+	if err != nil || sequencedMsg == nil {
+		return nil, config.MaxBlockSpeed
+	}
+	return sequencedMsg, 0
 }
 
 func (s *Sequencer) StopAndWait() {
@@ -1820,56 +2180,55 @@ func (s *Sequencer) StopAndWait() {
 		"retryQueue", s.txRetryQueue.Len(),
 		"nonceFailures", s.nonceFailures.Len(),
 		"timeboostAuctionResolutionTxQueue", len(s.timeboostAuctionResolutionTxQueue))
-	_, forwarder := s.GetPauseAndForwarder()
-	if forwarder != nil {
-		var wg sync.WaitGroup
-	emptyqueues:
-		for {
-			var item txQueueItem
-			var source TxSource
-			if s.txRetryQueue.Len() > 0 {
-				item = s.txRetryQueue.Pop()
-				source = RetryQueue
-			} else if s.nonceFailures.Len() > 0 {
-				_, failure, _ := s.nonceFailures.GetOldest()
-				failure.revived = true
-				item = failure.queueItem
-				source = NonceFailures
-				s.nonceFailures.RemoveOldest()
-			} else {
-				select {
-				case item = <-s.txQueue:
-					source = TxQueue
-				case item = <-s.timeboostAuctionResolutionTxQueue:
-					source = TimeboostAuctionResolutionTxQueue
-				default:
-					break emptyqueues
-				}
-			}
-			wg.Add(1)
-			go func(it txQueueItem, src TxSource) {
-				defer wg.Done()
-				var err error
-				if src == TimeboostAuctionResolutionTxQueue {
-					err = forwarder.PublishAuctionResolutionTransaction(it.ctx, it.tx)
-				} else {
-					err = forwarder.PublishTransaction(it.ctx, it.tx, it.options)
-				}
-				if err != nil {
-					log.Warn("failed to forward transaction while shutting down", "source", src.String(), "err", err)
-				}
-			}(item, source)
+	forwarder := s.getForwarder()
+	if forwarder == nil {
+		return
+	}
+	// Bound the whole drain: a hung forwarding target must not hang shutdown.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// The existing forwarder runs on the sequencer's StopWaiter context, which
+	// was canceled above, so its publishes would fail immediately. Create a
+	// fresh forwarder on the shutdown context for the final drain.
+	forwarder = NewForwarder(forwarder.targets, &s.config().Forwarder)
+	if err := forwarder.Initialize(shutdownCtx); err != nil {
+		log.Error("failed to initialize the shutdown forwarder; failing the queued transactions", "err", err)
+		s.failQueuedItems()
+		return
+	}
+	defer forwarder.StopAndWait()
+	// Drain in a loop: txs may be enqueued while a batch is being forwarded.
+	for shutdownCtx.Err() == nil {
+		queueItems := s.drainQueueItems(math.MaxInt)
+		if len(queueItems) == 0 && s.nonceFailures.Len() == 0 {
+			return
 		}
-		wg.Wait()
+		s.handleInactive(forwarder, queueItems)
+	}
+	log.Error("gave up draining the queues while shutting down; some transactions were not forwarded",
+		"txQueue", len(s.txQueue),
+		"retryQueue", s.txRetryQueue.Len(),
+		"nonceFailures", s.nonceFailures.Len(),
+		"timeboostAuctionResolutionTxQueue", len(s.timeboostAuctionResolutionTxQueue))
+}
+
+// failQueuedItems resolves every queued tx and parked nonce failure with ErrNoSequencer so
+// submitters fail fast instead of waiting out their abort deadlines.
+func (s *Sequencer) failQueuedItems() {
+	for _, item := range s.drainQueueItems(math.MaxInt) {
+		item.returnResult(ErrNoSequencer)
+	}
+	for {
+		failure, ok := s.nonceFailures.TakeOldest()
+		if !ok {
+			return
+		}
+		failure.queueItem.returnResult(ErrNoSequencer)
 	}
 }
 
-// SequenceTransactionsForTest sequences the given transactions in a single block,
-// using the sequencer's real preTxFilter and postTxFilter. This bypasses the
-// txQueue, guaranteeing all transactions land in the same block.
-func (s *Sequencer) SequenceTransactionsForTest(t *testing.T, txes types.Transactions) (*types.Block, []error) {
-	t.Helper()
-	hooks := MakeZeroTxSizeSequencingHooksForTesting(txes, s.preTxFilter, s.postTxFilter, nil)
+func (s *Sequencer) MakeSameBlockSequencingHooksAndHeaderForTest(_ *testing.T, txes types.Transactions) (*arbostypes.L1IncomingMessageHeader, *FullSequencingHooks) {
+	hooks := MakeZeroTxSizeSequencingHooksForTesting(txes, s, nil)
 
 	s.L1BlockAndTimeMutex.Lock()
 	l1Block := s.l1BlockNumber.Load()
@@ -1883,27 +2242,22 @@ func (s *Sequencer) SequenceTransactionsForTest(t *testing.T, txes types.Transac
 	}
 
 	s.pendingFilteredTxReports = nil
-	block, err := s.execEngine.SequenceTransactions(header, hooks, nil)
-	if err != nil {
-		t.Fatalf("SequenceTransactionsForTest: %v", err)
-	}
 
-	// Mirror createBlock: dispatch any reports accumulated by preTxFilter so
-	// tests inspecting the filtering-report endpoint observe them.
+	return header, hooks
+}
+
+func (s *Sequencer) DispatchPendingFilteredTxReportsForTest(_ *testing.T) {
 	if len(s.pendingFilteredTxReports) > 0 && s.execEngine.filteringReportRPCClient != nil {
 		reports := s.pendingFilteredTxReports
 		s.LaunchThread(func(ctx context.Context) {
-			if _, err := s.execEngine.filteringReportRPCClient.ReportFilteredTransactions(reports).Await(ctx); err != nil {
+			if _, err := s.execEngine.filteringReportRPCClient.ReportFilteredTransactions(ReportProducerSequencer, reports).Await(ctx); err != nil {
 				log.Error("failed to report filtered transactions", "count", len(reports), "err", err)
 			}
 		})
 	}
 	s.pendingFilteredTxReports = nil
-
-	return block, hooks.GetTxErrors()
 }
 
-func (s *Sequencer) SetAddressFilterServiceForTest(t *testing.T, service *addressfilter.FilterService) {
-	t.Helper()
-	s.addressFilterService = service
+func (s *Sequencer) SetAddressFilterServiceForTest(_ *testing.T, service *addressfilter.FilterService) {
+	s.addressFilterService.Store(service)
 }

@@ -18,28 +18,35 @@ use arbutil::{
 };
 use derivative::Derivative;
 use eyre::Result;
-use fnv::FnvHashMap as HashMap;
 use parking_lot::RwLock;
-use wasmer_types::{GlobalIndex, GlobalInit, LocalFunctionIndex, SignatureIndex, Type};
+#[cfg(feature = "native")]
+use wasmer_types::RawValue;
+use wasmer_types::{
+    FunctionIndex, GlobalIndex, GlobalInit, LocalFunctionIndex, SignatureIndex, Type,
+};
+#[cfg(feature = "native")]
+use wasmer_vm::VMGlobalDefinition;
 use wasmparser::{BlockType, Operator};
 
 use super::config::OpCosts;
 #[cfg(feature = "native")]
 use crate::Machine;
-use crate::{
-    programs::{
-        FuncMiddleware, Middleware, ModuleMod,
-        config::{CompilePricingParams, PricingParams, SigMap},
-    },
-    value::FunctionType,
+use crate::programs::{
+    FuncMiddleware, Middleware, ModuleMod,
+    config::{CompilePricingParams, FunctionMap, PricingParams, SigMap},
 };
 
 pub const STYLUS_INK_LEFT: &str = "stylus_ink_left";
 pub const STYLUS_INK_STATUS: &str = "stylus_ink_status";
 
-pub trait OpcodePricer: Fn(&Operator, &SigMap) -> u64 + Send + Sync + Clone {}
+const CALL_INK: u64 = 3800;
+/// Each argument takes about 0.24 ns to pass, priced at the ink rate of a call without arguments.
+const CALL_ARGUMENT_INK: u64 = 400;
 
-impl<T> OpcodePricer for T where T: Fn(&Operator, &SigMap) -> u64 + Send + Sync + Clone {}
+pub trait OpcodePricer: Fn(&Operator, &SigMap, &FunctionMap) -> u64 + Send + Sync + Clone {}
+
+impl<T> OpcodePricer for T where T: Fn(&Operator, &SigMap, &FunctionMap) -> u64 + Send + Sync + Clone
+{}
 
 #[derive(Derivative)]
 #[derivative(Debug)]
@@ -53,6 +60,8 @@ pub struct Meter<F: OpcodePricer> {
     globals: RwLock<Option<[GlobalIndex; 2]>>,
     /// The types of the module being instrumented
     sigs: RwLock<Option<Arc<SigMap>>>,
+    /// The types of the module's functions, imports included
+    functions: RwLock<Option<Arc<FunctionMap>>>,
 }
 
 impl Meter<OpCosts> {
@@ -62,6 +71,7 @@ impl Meter<OpCosts> {
             header_cost: pricing.ink_header_cost,
             globals: RwLock::default(),
             sigs: RwLock::default(),
+            functions: RwLock::default(),
         }
     }
 }
@@ -85,6 +95,7 @@ where
         let status = module.add_global(STYLUS_INK_STATUS, Type::I32, start_status)?;
         *self.globals.write() = Some([ink, status]);
         *self.sigs.write() = Some(Arc::new(module.all_signatures()?));
+        *self.functions.write() = Some(Arc::new(module.local_functions()?));
         Ok(())
     }
 
@@ -92,12 +103,15 @@ where
         let [ink, status] = self.globals();
         let sigs = self.sigs.read();
         let sigs = sigs.as_ref().expect("no types");
+        let functions = self.functions.read();
+        let functions = functions.as_ref().expect("no function types");
         Ok(FuncMeter::new(
             ink,
             status,
             self.costs.clone(),
             self.header_cost,
             sigs.clone(),
+            functions.clone(),
         ))
     }
 
@@ -124,6 +138,8 @@ pub struct FuncMeter<'a, F: OpcodePricer> {
     costs: F,
     /// The types of the module being instrumented.
     sigs: Arc<SigMap>,
+    /// The types of the module's functions, imports included.
+    functions: Arc<FunctionMap>,
 }
 
 impl<F: OpcodePricer> FuncMeter<'_, F> {
@@ -133,6 +149,7 @@ impl<F: OpcodePricer> FuncMeter<'_, F> {
         costs: F,
         header_cost: u64,
         sigs: Arc<SigMap>,
+        functions: Arc<FunctionMap>,
     ) -> Self {
         Self {
             ink_global,
@@ -142,6 +159,7 @@ impl<F: OpcodePricer> FuncMeter<'_, F> {
             header_cost,
             costs,
             sigs,
+            functions,
         }
     }
 }
@@ -155,7 +173,7 @@ impl<'a, F: OpcodePricer> FuncMiddleware<'a> for FuncMeter<'a, F> {
 
         let end = op.ends_basic_block();
 
-        let op_cost = (self.costs)(&op, &self.sigs);
+        let op_cost = (self.costs)(&op, &self.sigs, &self.functions);
         let mut cost = self.block_cost.saturating_add(op_cost);
         self.block_cost = cost;
         self.block.push(op);
@@ -336,6 +354,40 @@ pub trait GasMeteredMachine: MeteredMachine {
     }
 }
 
+/// Pointers into a wasmer instance's ink globals, which the metering middleware updates.
+#[cfg(feature = "native")]
+#[derive(Clone, Copy, Debug)]
+pub struct MeterData {
+    /// The amount of ink left.
+    pub ink_left: core::ptr::NonNull<VMGlobalDefinition>,
+    /// Whether the instance has run out of ink.
+    pub ink_status: core::ptr::NonNull<VMGlobalDefinition>,
+}
+
+#[cfg(feature = "native")]
+impl MeterData {
+    pub fn ink(&self) -> Ink {
+        Ink(unsafe { self.ink_left.as_ref().val.u64 })
+    }
+
+    pub fn status(&self) -> u32 {
+        unsafe { self.ink_status.as_ref().val.u32 }
+    }
+
+    pub fn set_ink(&mut self, ink: Ink) {
+        unsafe { self.ink_left.as_mut().val = RawValue { u64: ink.0 } }
+    }
+
+    pub fn set_status(&mut self, status: u32) {
+        unsafe { self.ink_status.as_mut().val = RawValue { u32: status } }
+    }
+}
+
+/// The data we're pointing to is owned by the instance, whose lifetime covers all uses.
+/// Stylus is also single-threaded.
+#[cfg(feature = "native")]
+unsafe impl Send for MeterData {}
+
 #[cfg(feature = "native")]
 impl MeteredMachine for Machine {
     fn ink_left(&self) -> MachineMeter {
@@ -360,7 +412,7 @@ impl MeteredMachine for Machine {
     }
 }
 
-pub fn pricing_v1(op: &Operator, tys: &HashMap<SignatureIndex, FunctionType>) -> u64 {
+pub fn pricing_v1(op: &Operator, tys: &SigMap, _functions: &FunctionMap) -> u64 {
     use Operator::*;
 
     macro_rules! op {
@@ -384,7 +436,7 @@ pub fn pricing_v1(op: &Operator, tys: &HashMap<SignatureIndex, FunctionType>) ->
         dot!(Block, Loop) | op!(Else, End) => 1,
         dot!(Br, BrIf, If) => 765,
         dot!(Select) => 1250, // TODO: improve wasmer codegen
-        dot!(Call) => 3800,
+        dot!(Call) => CALL_INK,
         dot!(LocalGet, LocalTee) => 75,
         dot!(LocalSet) => 210,
         dot!(GlobalGet) => 225,
@@ -527,4 +579,72 @@ pub fn pricing_v1(op: &Operator, tys: &HashMap<SignatureIndex, FunctionType>) ->
         _ => u64::MAX,
     };
     ink
+}
+
+/// Prices a direct call by its argument count, since each argument costs time to pass and
+/// pushing one costs almost nothing. Calls to imports keep the flat price, because each hostio
+/// is priced by its own benchmark and takes only a few arguments.
+pub fn pricing_v2(op: &Operator, signatures: &SigMap, functions: &FunctionMap) -> u64 {
+    match op {
+        Operator::Call { function_index } => {
+            let index = FunctionIndex::from_u32(*function_index);
+            functions.get(&index).map_or(CALL_INK, |function_type| {
+                CALL_INK + CALL_ARGUMENT_INK * function_type.inputs.len() as u64
+            })
+        }
+        _ => pricing_v1(op, signatures, functions),
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use std::ptr::NonNull;
+
+    use arbutil::evm::api::Ink;
+    use wasmer_types::FunctionIndex;
+    use wasmer_vm::VMGlobalDefinition;
+    use wasmparser::Operator;
+
+    use super::{MeterData, pricing_v1, pricing_v2};
+    use crate::{
+        programs::config::{FunctionMap, SigMap},
+        value::{ArbValueType, FunctionType},
+    };
+
+    fn leaked_global() -> NonNull<VMGlobalDefinition> {
+        NonNull::from(Box::leak(Box::new(VMGlobalDefinition::new())))
+    }
+
+    #[test]
+    fn meter_data_round_trips_ink_and_status() {
+        let mut meter = MeterData {
+            ink_left: leaked_global(),
+            ink_status: leaked_global(),
+        };
+        meter.set_ink(Ink(123_456));
+        meter.set_status(1);
+        assert_eq!(meter.ink(), Ink(123_456));
+        assert_eq!(meter.status(), 1);
+    }
+
+    #[test]
+    fn pricing_v2_prices_a_call_by_its_argument_count() {
+        let sigs = SigMap::default();
+        let mut functions = FunctionMap::default();
+        functions.insert(FunctionIndex::from_u32(0), FunctionType::new([], []));
+        functions.insert(
+            FunctionIndex::from_u32(1),
+            FunctionType::new([ArbValueType::I32; 3], [ArbValueType::I64]),
+        );
+        let call = |function_index| Operator::Call { function_index };
+
+        assert_eq!(pricing_v2(&call(0), &sigs, &functions), 3800);
+        assert_eq!(pricing_v2(&call(1), &sigs, &functions), 3800 + 3 * 400);
+        assert_eq!(pricing_v2(&call(2), &sigs, &functions), 3800);
+        assert_eq!(pricing_v1(&call(1), &sigs, &functions), 3800);
+        assert_eq!(
+            pricing_v2(&Operator::I32Add, &sigs, &functions),
+            pricing_v1(&Operator::I32Add, &sigs, &functions)
+        );
+    }
 }
