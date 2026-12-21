@@ -13,10 +13,19 @@ import (
 	"github.com/gobwas/ws/wsutil"
 	"github.com/mailru/easygo/netpoll"
 
+	"github.com/offchainlabs/nitro/arbos/arbostypes"
 	"github.com/offchainlabs/nitro/arbutil"
 	"github.com/offchainlabs/nitro/broadcaster/backlog"
 	m "github.com/offchainlabs/nitro/broadcaster/message"
 )
+
+func testFeedMessage(seqNum arbutil.MessageIndex) *m.BroadcastFeedMessage {
+	return &m.BroadcastFeedMessage{
+		SequenceNumber: seqNum,
+		Message:        arbostypes.EmptyTestMessageWithMetadata,
+		Signature:      []byte{},
+	}
+}
 
 func waitForClientCount(t *testing.T, cm *ClientManager, expected int32) {
 	t.Helper()
@@ -75,7 +84,7 @@ func TestBroadcastRemovesClientFlaggedByEarlierMessage(t *testing.T) {
 	// Message 1 is delivered normally, so the client is past its initial
 	// backlog catch-up.
 	cm.Broadcast(&m.BroadcastMessage{Version: 1, Messages: []*m.BroadcastFeedMessage{testFeedMessage(1)}})
-	expectFeedMessage(t, peerConn, []arbutil.MessageIndex{1}, false)
+	expectSequenceNumbers(t, readSequenceNumbers(t, ctx, peerConn, 1), 1)
 
 	cm.Broadcast(&m.BroadcastMessage{
 		Version:  1,
