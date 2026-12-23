@@ -63,10 +63,11 @@ func testRunBlobBasefeeReverts(env *systest.Env) {
 func testRunComponentEstimate(env *systest.Env) {
 	l1BaseFee := new(big.Int).Set(arbostypes.DefaultInitialL1BaseFee)
 	l2BaseFee := env.L2.HeaderByNumber(nil).BaseFee
+	raisedL2BaseFee := arbmath.BigMulByUint(l2BaseFee, 2)
 
 	userBalance := big.NewInt(1e16)
 	maxPriorityFeePerGas := big.NewInt(0)
-	maxFeePerGas := arbmath.BigMulByUFrac(l2BaseFee, 3, 2)
+	maxFeePerGas := arbmath.BigMulByUFrac(raisedL2BaseFee, 3, 2)
 
 	env.L2.Info.GenerateAccount("User")
 	env.L2.TransferBalance("Owner", "User", userBalance)
@@ -95,6 +96,14 @@ func testRunComponentEstimate(env *systest.Env) {
 		Value:     value,
 		Data:      estimateCalldata,
 	}
+
+	// Make the header and post-state base fees differ when estimating the components.
+	arbOwner, err := precompilesgen.NewArbOwner(types.ArbOwnerAddress, env.L2.Client)
+	env.Require(err)
+	ownerAuth := env.L2.TransactOpts("Owner")
+	env.L2.Succeeds(arbOwner.SetL2BaseFee(&ownerAuth, raisedL2BaseFee))
+	env.L2.Succeeds(arbOwner.SetL2BaseFee(&ownerAuth, l2BaseFee))
+
 	returnData, err := env.L2.Client.CallContract(env.Ctx, msg, nil)
 	env.Require(err)
 
@@ -106,13 +115,16 @@ func testRunComponentEstimate(env *systest.Env) {
 	gasEstimateForL1, _ := outputs[1].(uint64)
 	baseFee, _ := outputs[2].(*big.Int)
 	l1BaseFeeEstimate, _ := outputs[3].(*big.Int)
+	env.True(gasEstimateForL1 <= gasEstimate,
+		"inconsistent gas estimate components: gasEstimateForL1 %d exceeds gasEstimate %d", gasEstimateForL1, gasEstimate)
 
+	// The L1 component doubles when the transaction executes at the restored base fee.
 	tx := env.L2.Info.SignTxAs("User", &types.DynamicFeeTx{
 		ChainID:   env.L2.ChainID(),
 		Nonce:     0,
 		GasTipCap: maxPriorityFeePerGas,
 		GasFeeCap: maxFeePerGas,
-		Gas:       gasEstimate,
+		Gas:       gasEstimate + gasEstimateForL1,
 		To:        &to,
 		Value:     value,
 		Data:      calldata,

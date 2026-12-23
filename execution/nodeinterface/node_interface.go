@@ -555,7 +555,7 @@ func (n NodeInterface) GasEstimateComponents(
 	}
 
 	// Compute the fee paid for L1 in L2 terms
-	gasForL1 := arbos.GetPosterGas(c.State, baseFee, core.NewMessageGasEstimationContext(), feeForL1)
+	gasForL1 := arbos.GetPosterGas(c.State, n.header.BaseFee, core.NewMessageGasEstimationContext(), feeForL1)
 
 	return total, gasForL1, baseFee, l1BaseFeeEstimate, nil
 }
