@@ -255,10 +255,28 @@ func (f *TxForwarder) CheckHealth(inctx context.Context) error {
 		}
 		ctx, cancelFunc := context.WithTimeout(context.Background(), timeout)
 		defer cancelFunc()
-		f.healthErr = f.rpcClients[0].CallContext(ctx, nil, "arb_checkPublisherHealth")
+		f.healthErr = f.checkPrimaryTargetHealth(ctx)
 		f.healthChecked = time.Now()
 	}
 	return f.healthErr
+}
+
+func (f *TxForwarder) checkPrimaryTargetHealth(ctx context.Context) error {
+	err := f.rpcClients[0].CallContext(ctx, nil, "arb_checkPublisherHealth")
+	if err == nil {
+		return nil
+	}
+	log.Warn("forwarding target failed its health check", "target", f.targets[0], "err", err)
+
+	var answer rpc.Error
+	if errors.As(err, &answer) {
+		return answer
+	}
+	// This result reaches RPC callers, and err may embed the target URL and its credentials.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return errors.New("failed to check the health of the forwarding target")
 }
 
 func (f *TxForwarder) Initialize(inctx context.Context) error {

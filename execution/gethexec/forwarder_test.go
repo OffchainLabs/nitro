@@ -210,6 +210,79 @@ func TestTxForwarder_DoesNotLeakTargetWhenAllTargetsFail(t *testing.T) {
 	}
 }
 
+func TestTxForwarder_CheckHealth_DoesNotLeakTarget(t *testing.T) {
+	const secret = "deadbeefsecretkey"
+	const genericFailure = "failed to check the health of the forwarding target"
+	for _, tc := range []struct {
+		name    string
+		handler http.Handler
+		want    string
+	}{
+		{
+			name:    "connection refused",
+			handler: refuse,
+			want:    genericFailure,
+		},
+		{
+			name:    "connection closed without a response",
+			handler: closeConnection(t),
+			want:    genericFailure,
+		},
+		{
+			name:    "gateway reports the upstream is unavailable",
+			handler: respondWith(t, http.StatusServiceUnavailable, static("no route to "+secret)),
+			want:    genericFailure,
+		},
+		{
+			name:    "no answer before the deadline",
+			handler: newCallRecord(t).heldUntilAborted(),
+			want:    context.DeadlineExceeded.Error(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				network := newPipeNetwork(t)
+
+				url := network.startTarget(tc.handler)
+				forwarder := newTestForwarder(t, ctx).WithTargets(url + "/v3/" + secret).WithTimeout(5 * time.Second).WithTransport(network.transport).Build()
+
+				err := forwarder.CheckHealth(ctx)
+				require.Error(t, err)
+				assertNoLeak(t, err, secret, strings.TrimPrefix(url, "http://"))
+				require.EqualError(t, err, tc.want)
+			})
+		})
+	}
+}
+
+func TestTxForwarder_CheckHealth_RelaysTargetAnswer(t *testing.T) {
+	for _, answer := range []stubRPCError{
+		{code: -32000, message: "sequencer is overloaded"},
+		{code: noSequencerErrorCode, message: ErrNoSequencer.Error()},
+	} {
+		t.Run(answer.message, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				network := newPipeNetwork(t)
+
+				target := network.startTarget(respondWith(t, http.StatusOK, func(r *http.Request) string {
+					return sequencerRejects(decodeRequest(t, r).ID, answer)
+				}))
+				forwarder := newTestForwarder(t, ctx).WithTargets(target).WithTransport(network.transport).Build()
+
+				err := forwarder.CheckHealth(ctx)
+				require.EqualError(t, err, answer.message)
+				var rpcErr rpc.Error
+				require.ErrorAs(t, err, &rpcErr)
+				assert.Equal(t, answer.code, rpcErr.ErrorCode(), "the target's error code was not relayed")
+			})
+		})
+	}
+}
+
 func TestTxForwarder_StopsWhenShutDownMidRequest(t *testing.T) {
 	for _, op := range allOps {
 		t.Run(op.rpcMethod, func(t *testing.T) {
