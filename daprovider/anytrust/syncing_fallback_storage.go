@@ -6,7 +6,9 @@ package anytrust
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"sync"
@@ -38,6 +40,10 @@ var sequencerBatchDataABI abi.Event
 
 const sequencerBatchDataEvent = "SequencerBatchData"
 const sequencerBatchDeliveredEvent = "SequencerBatchDelivered"
+
+// finalityFallbackDistance is the number of blocks behind the head that are treated as not
+// final when the parent chain has no finality data.
+const finalityFallbackDistance = 12
 
 // TODO: can we use the generated ABI for BatchDataLocation enum?
 type batchDataLocation uint8
@@ -103,10 +109,23 @@ type l1SyncService struct {
 	inboxContract *bridgegen.SequencerInbox
 	inboxAddr     common.Address
 
-	catchingUp     bool
-	lowBlockNr     uint64
+	catchingUp bool
+	// Every block below lowBlockNr was treated as final when it was scanned.
+	lowBlockNr uint64
+	// Runs ahead of lowBlockNr while a pass over the unfinalized blocks takes several reads.
+	nextScanBlockNr uint64
+	// Parent chain block of each batch handled at or above lowBlockNr, so that rescanning
+	// does not fetch and store it again.
+	handledBatches map[handledBatch]uint64
 	lastBatchCount *big.Int
 	lastBatchAcc   common.Hash
+}
+
+// handledBatch identifies a batch across parent chain reorgs: the accumulator commits to the
+// batch's data and to all batches before it.
+type handledBatch struct {
+	sequenceNumber uint64
+	afterAcc       common.Hash
 }
 
 // The filename has been updated when we have discovered bugs that may have impacted
@@ -186,15 +205,12 @@ func newl1SyncService(config *SyncToStorageConfig, syncTo StorageService, dataSo
 		inboxAddr:      inboxAddr,
 		catchingUp:     true,
 		lowBlockNr:     readSyncStateOrDefault(config.StateDir, config.EagerLowerBoundBlock),
+		handledBatches: make(map[handledBatch]uint64),
 		lastBatchCount: big.NewInt(0),
 	}, nil
 }
 
-func (s *l1SyncService) processBatchDelivered(ctx context.Context, batchDeliveredLog types.Log) error {
-	deliveredEvent, err := s.inboxContract.ParseSequencerBatchDelivered(batchDeliveredLog)
-	if err != nil {
-		return err
-	}
+func (s *l1SyncService) processBatchDelivered(ctx context.Context, batchDeliveredLog types.Log, deliveredEvent *bridgegen.SequencerInboxSequencerBatchDelivered) error {
 	log.Info("BatchDelivered", "log", batchDeliveredLog, "event", deliveredEvent)
 	storeUntil := arbmath.SaturatingUAdd(deliveredEvent.TimeBounds.MaxTimestamp, uint64(s.config.RetentionPeriod.Seconds()))
 	// #nosec G115
@@ -308,11 +324,52 @@ func (s *l1SyncService) processBlockRange(ctx context.Context, lowerBound, highe
 		return err
 	}
 	for _, deliveredLog := range logs {
-		if err := s.processBatchDelivered(ctx, deliveredLog); err != nil {
+		deliveredEvent, err := s.inboxContract.ParseSequencerBatchDelivered(deliveredLog)
+		if err != nil {
 			return err
 		}
+		batch := handledBatch{
+			sequenceNumber: deliveredEvent.BatchSequenceNumber.Uint64(),
+			afterAcc:       deliveredEvent.AfterAcc,
+		}
+		if _, handled := s.handledBatches[batch]; !handled {
+			if err := s.processBatchDelivered(ctx, deliveredLog, deliveredEvent); err != nil {
+				return err
+			}
+		}
+		s.handledBatches[batch] = deliveredLog.BlockNumber
 	}
 	return nil
+}
+
+// resolveFinalizedBlockNr turns the result of HeaderReader.LatestFinalizedBlockNr into the
+// block to treat as final, which is never above headBlockNr.
+func resolveFinalizedBlockNr(headBlockNr, finalizedBlockNr uint64, err error) (uint64, error) {
+	if errors.Is(err, headerreader.ErrBlockNumberNotSupported) {
+		return arbmath.SaturatingUSub(headBlockNr, finalityFallbackDistance), nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return arbmath.MinInt(finalizedBlockNr, headBlockNr), nil
+}
+
+// nextLowBlockNr returns the new lowBlockNr after scanning scanFrom to scanTo, given the
+// finalized block read before that scan.
+func nextLowBlockNr(lowBlockNr, scanFrom, scanTo, finalizedBlockNr uint64) uint64 {
+	if scanFrom > lowBlockNr {
+		// The blocks between lowBlockNr and scanFrom were scanned before they were final, so
+		// a reorg may have changed them since.
+		return lowBlockNr
+	}
+	return arbmath.MaxInt(lowBlockNr, arbmath.MinInt(finalizedBlockNr, scanTo)+1)
+}
+
+func (s *l1SyncService) setLowBlockNr(blockNr uint64) {
+	s.lowBlockNr = blockNr
+	maps.DeleteFunc(s.handledBatches, func(_ handledBatch, batchBlockNr uint64) bool {
+		return batchBlockNr < blockNr
+	})
 }
 
 func (s *l1SyncService) readMore(ctx context.Context) error {
@@ -321,7 +378,11 @@ func (s *l1SyncService) readMore(ctx context.Context) error {
 		return err
 	}
 	highBlockNr := header.Number.Uint64()
-	finalizedHighBlockNr := highBlockNr - 12 // TODO
+	finalizedBlockNr, err := s.l1Reader.LatestFinalizedBlockNr(ctx)
+	finalizedBlockNr, err = resolveFinalizedBlockNr(highBlockNr, finalizedBlockNr, err)
+	if err != nil {
+		return err
+	}
 	callOpts := &bind.CallOpts{
 		Context:     ctx,
 		BlockNumber: header.Number,
@@ -340,26 +401,36 @@ func (s *l1SyncService) readMore(ctx context.Context) error {
 			copy(lastAccHash[:], accBytes[:])
 			if lastAccHash == s.lastBatchAcc {
 				// we're up to date
-				s.lowBlockNr = finalizedHighBlockNr
+				s.setLowBlockNr(arbmath.MaxInt(s.lowBlockNr, finalizedBlockNr))
+				s.nextScanBlockNr = s.lowBlockNr
 				s.catchingUp = false
 				return nil
 			}
 		}
 	}
-	if highBlockNr > s.lowBlockNr+s.config.ParentChainBlocksPerRead {
-		s.catchingUp = true
-		highBlockNr = s.lowBlockNr + s.config.ParentChainBlocksPerRead
-		if finalizedHighBlockNr > highBlockNr {
-			finalizedHighBlockNr = highBlockNr
-		}
-	} else {
+	if s.lowBlockNr == highBlockNr+1 {
+		// the head itself was final when it was scanned
 		s.catchingUp = false
+		return nil
 	}
-	err = s.processBlockRange(ctx, s.lowBlockNr, highBlockNr)
+	if s.nextScanBlockNr < s.lowBlockNr || s.nextScanBlockNr > highBlockNr {
+		s.nextScanBlockNr = s.lowBlockNr
+	}
+	scanFrom := s.nextScanBlockNr
+	s.catchingUp = highBlockNr > scanFrom+s.config.ParentChainBlocksPerRead
+	if s.catchingUp {
+		highBlockNr = scanFrom + s.config.ParentChainBlocksPerRead
+	}
+	err = s.processBlockRange(ctx, scanFrom, highBlockNr)
 	if err != nil {
 		return err
 	}
-	s.lowBlockNr = finalizedHighBlockNr + 1
+	s.setLowBlockNr(nextLowBlockNr(s.lowBlockNr, scanFrom, highBlockNr, finalizedBlockNr))
+	if s.catchingUp {
+		s.nextScanBlockNr = highBlockNr + 1
+	} else {
+		s.nextScanBlockNr = s.lowBlockNr
+	}
 	err = writeSyncState(s.config.StateDir, s.lowBlockNr)
 	if err != nil {
 		log.Warn("sync-to-storage failed to write next block number to sync.", "err", err, "blockNr", s.lowBlockNr)
