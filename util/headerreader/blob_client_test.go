@@ -4,13 +4,17 @@
 package headerreader
 
 import (
+	"context"
 	"encoding/json"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -344,6 +348,94 @@ func TestReadBlobsV0ValidationFailure(t *testing.T) {
 	}
 	if err != nil && !strings.Contains(err.Error(), "blob validation failed") {
 		t.Errorf("expected validation error, got: %v", err)
+	}
+}
+
+func startBeaconServer(t *testing.T, status int, body string) (string, *atomic.Int32) {
+	t.Helper()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	return server.URL, &requests
+}
+
+func blobsResponse(t *testing.T, testBlobs []kzg4844.Blob) string {
+	t.Helper()
+	data := make([]hexutil.Bytes, len(testBlobs))
+	for i := range testBlobs {
+		data[i] = testBlobs[i][:]
+	}
+	body, err := json.Marshal(fullResult[[]hexutil.Bytes]{Data: data})
+	Require(t, err)
+	return string(body)
+}
+
+func newTestBlobClient(t *testing.T, primary, secondary string) *BlobClient {
+	t.Helper()
+	config := DefaultBlobClientConfig
+	config.BeaconUrl = primary
+	config.SecondaryBeaconUrl = secondary
+	client, err := NewBlobClient(config, nil)
+	Require(t, err)
+	client.secondsPerSlot = 12
+	return client
+}
+
+func TestGetBlobsFallsBackToSecondaryBeacon(t *testing.T) {
+	testBlobs, versionedHashes, err := createTestBlobs(3)
+	Require(t, err)
+	complete := blobsResponse(t, testBlobs)
+	wrongBlobs := slices.Clone(testBlobs)
+	wrongBlobs[1] = testBlobs[0]
+
+	for _, tc := range []struct {
+		name              string
+		status            int
+		body              string
+		secondaryRequests int32
+	}{
+		{"complete response", http.StatusOK, complete, 0},
+		{"error status", http.StatusNotFound, "not found", 1},
+		{"no blobs", http.StatusOK, blobsResponse(t, nil), 1},
+		{"some blobs missing", http.StatusOK, blobsResponse(t, testBlobs[:2]), 1},
+		{"wrong blob", http.StatusOK, blobsResponse(t, wrongBlobs), 1},
+		{"truncated body", http.StatusOK, complete[:len(complete)/2], 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary, primaryRequests := startBeaconServer(t, tc.status, tc.body)
+			secondary, secondaryRequests := startBeaconServer(t, http.StatusOK, complete)
+			client := newTestBlobClient(t, primary, secondary)
+
+			got, err := client.GetBlobsBySlot(context.Background(), 1, versionedHashes)
+			Require(t, err)
+			if !slices.Equal(got, testBlobs) {
+				t.Error("returned blobs do not match the requested ones")
+			}
+			if primaryRequests.Load() != 1 {
+				t.Errorf("expected 1 request to the primary, got %d", primaryRequests.Load())
+			}
+			if secondaryRequests.Load() != tc.secondaryRequests {
+				t.Errorf("expected %d requests to the secondary, got %d", tc.secondaryRequests, secondaryRequests.Load())
+			}
+		})
+	}
+}
+
+func TestGetBlobsFailsWhenNoBeaconHasTheBlobs(t *testing.T) {
+	testBlobs, versionedHashes, err := createTestBlobs(1)
+	Require(t, err)
+	empty, _ := startBeaconServer(t, http.StatusOK, blobsResponse(t, nil))
+	partial, _ := startBeaconServer(t, http.StatusOK, blobsResponse(t, testBlobs[:1]))
+
+	for _, secondary := range []string{"", partial} {
+		_, err := newTestBlobClient(t, empty, secondary).GetBlobsBySlot(context.Background(), 1, versionedHashes)
+		if err == nil || !strings.Contains(err.Error(), "blobs for slot 1 but got") {
+			t.Errorf("expected a missing blobs error, got: %v", err)
+		}
 	}
 }
 
