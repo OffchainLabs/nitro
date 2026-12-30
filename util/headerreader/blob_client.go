@@ -120,10 +120,12 @@ type fullResult[T any] struct {
 	Data T `json:"data"`
 }
 
-func beaconRequest[T interface{}](b *BlobClient, ctx context.Context, beaconPath string, queryParams url.Values) (T, error) {
+// beaconRequest tries the primary beacon URL and then the secondary. A response that accept rejects
+// counts as a failure of that URL, because beacon nodes can answer 200 OK without having the data.
+func beaconRequest[T interface{}](b *BlobClient, ctx context.Context, beaconPath string, queryParams url.Values, accept func(T) error) (T, error) {
 	var empty T
 
-	fetchData := func(beaconUrl url.URL) (*http.Response, error) {
+	fetchData := func(beaconUrl url.URL) (T, error) {
 		beaconUrl.Path = path.Join(beaconUrl.Path, beaconPath)
 		if queryParams != nil {
 			beaconUrl.RawQuery = queryParams.Encode()
@@ -131,50 +133,52 @@ func beaconRequest[T interface{}](b *BlobClient, ctx context.Context, beaconPath
 		fullUrl := beaconUrl.String()
 		req, err := http.NewRequestWithContext(ctx, "GET", fullUrl, http.NoBody)
 		if err != nil {
-			return nil, err
+			return empty, err
 		}
 		if b.authorization != "" {
 			req.Header.Set("Authorization", b.authorization)
 		}
 		resp, err := b.httpClient.Load().Do(req)
 		if err != nil {
-			return nil, err
+			return empty, err
 		}
+		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			defer resp.Body.Close()
 			body, _ := io.ReadAll(resp.Body)
 			bodyStr := string(body)
 			log.Debug("beacon request returned response with non 200 OK status", "url", fullUrl, "status", resp.Status, "body", bodyStr)
-			return nil, fmt.Errorf("response returned with status %s, want 200 OK. url: %s, body: %s", resp.Status, fullUrl, bodyStr)
+			return empty, fmt.Errorf("response returned with status %s, want 200 OK. url: %s, body: %s", resp.Status, fullUrl, bodyStr)
 		}
-		return resp, nil
-	}
 
-	var resp *http.Response
-	var err error
-	if resp, err = fetchData(*b.beaconUrl); err != nil {
-		if b.secondaryBeaconUrl != nil {
-			log.Info("error fetching blob data from primary beacon URL, switching to secondary beacon URL", "err", err)
-			if resp, err = fetchData(*b.secondaryBeaconUrl); err != nil {
-				return empty, fmt.Errorf("error fetching blob data from secondary beacon URL: %w", err)
-			}
-		} else {
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
 			return empty, err
 		}
+		var full fullResult[T]
+		if err := json.Unmarshal(body, &full); err != nil {
+			return empty, err
+		}
+		if accept != nil {
+			if err := accept(full.Data); err != nil {
+				return empty, err
+			}
+		}
+		return full.Data, nil
 	}
-	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	data, err := fetchData(*b.beaconUrl)
+	if err == nil {
+		return data, nil
+	}
+	if b.secondaryBeaconUrl == nil {
+		return empty, err
+	}
+	log.Info("error fetching blob data from primary beacon URL, switching to secondary beacon URL", "err", err)
+	data, err = fetchData(*b.secondaryBeaconUrl)
 	if err != nil {
-		return empty, err
+		return empty, fmt.Errorf("error fetching blob data from secondary beacon URL: %w", err)
 	}
-
-	var full fullResult[T]
-	if err := json.Unmarshal(body, &full); err != nil {
-		return empty, err
-	}
-
-	return full.Data, nil
+	return data, nil
 }
 
 // Get all the blobs associated with a particular block.
@@ -221,7 +225,13 @@ func (b *BlobClient) getBlobs(ctx context.Context, slot uint64, versionedHashes 
 	fullUrl.Path = path.Join(fullUrl.Path, beaconPath)
 	fullUrl.RawQuery = queryParams.Encode()
 
-	response, err := beaconRequest[[]hexutil.Bytes](b, ctx, beaconPath, queryParams)
+	var output []kzg4844.Blob
+	var computedHashes []common.Hash
+	_, err := beaconRequest(b, ctx, beaconPath, queryParams, func(response []hexutil.Bytes) error {
+		var err error
+		output, computedHashes, err = decodeBlobs(response, slot, versionedHashes)
+		return err
+	})
 	if err != nil {
 		// #nosec G115
 		roughAgeOfSlot := uint64(time.Now().Unix()) - (b.genesisTime + slot*b.secondsPerSlot)
@@ -229,34 +239,6 @@ func (b *BlobClient) getBlobs(ctx context.Context, slot uint64, versionedHashes 
 			return nil, fmt.Errorf("beacon client in getBlobs got error fetching older blobs in slot: %d, url: %s, an archive endpoint is required, please refer to https://docs.arbitrum.io/run-arbitrum-node/l1-ethereum-beacon-chain-rpc-providers, err: %w", slot, fullUrl.String(), err)
 		} else {
 			return nil, fmt.Errorf("beacon client in getBlobs got error fetching non-expired blobs in slot: %d, url: %s, err: %w", slot, fullUrl.String(), err)
-		}
-	}
-
-	if len(versionedHashes) > 0 && len(response) != len(versionedHashes) {
-		return nil, fmt.Errorf("expected %d blobs for slot %d but got %d", len(versionedHashes), slot, len(response))
-	}
-
-	output := make([]kzg4844.Blob, len(response))
-	computedHashes := make([]common.Hash, len(response))
-
-	for i, blobData := range response {
-		if len(blobData) != len(output[i]) {
-			return nil, fmt.Errorf("blob at index %d has incorrect length %d, expected %d", i, len(blobData), len(output[i]))
-		}
-		copy(output[i][:], blobData)
-
-		// Compute commitment and versioned hash for validation and storage
-		commitment, err := kzg4844.BlobToCommitment(&output[i])
-		if err != nil {
-			return nil, fmt.Errorf("failed to compute commitment for blob %d: %w", i, err)
-		}
-		computedHashes[i] = blobs.CommitmentToVersionedHash(commitment)
-
-		// Validate against provided hashes if present
-		if len(versionedHashes) > 0 {
-			if computedHashes[i] != versionedHashes[i] {
-				return nil, fmt.Errorf("blob %d versioned hash mismatch: expected %s, got %s", i, versionedHashes[i].Hex(), computedHashes[i].Hex())
-			}
 		}
 	}
 
@@ -268,6 +250,39 @@ func (b *BlobClient) getBlobs(ctx context.Context, slot uint64, versionedHashes 
 	}
 
 	return output, nil
+}
+
+// decodeBlobs returns the blobs in a beacon response with their versioned hashes, or an error if
+// they are not exactly the ones requested in versionedHashes. Empty versionedHashes accepts any blobs.
+func decodeBlobs(response []hexutil.Bytes, slot uint64, versionedHashes []common.Hash) ([]kzg4844.Blob, []common.Hash, error) {
+	if len(versionedHashes) > 0 && len(response) != len(versionedHashes) {
+		return nil, nil, fmt.Errorf("expected %d blobs for slot %d but got %d", len(versionedHashes), slot, len(response))
+	}
+
+	output := make([]kzg4844.Blob, len(response))
+	computedHashes := make([]common.Hash, len(response))
+
+	for i, blobData := range response {
+		if len(blobData) != len(output[i]) {
+			return nil, nil, fmt.Errorf("blob at index %d has incorrect length %d, expected %d", i, len(blobData), len(output[i]))
+		}
+		copy(output[i][:], blobData)
+
+		// Compute commitment and versioned hash for validation and storage
+		commitment, err := kzg4844.BlobToCommitment(&output[i])
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to compute commitment for blob %d: %w", i, err)
+		}
+		computedHashes[i] = blobs.CommitmentToVersionedHash(commitment)
+
+		// Validate against provided hashes if present
+		if len(versionedHashes) > 0 {
+			if computedHashes[i] != versionedHashes[i] {
+				return nil, nil, fmt.Errorf("blob %d versioned hash mismatch: expected %s, got %s", i, versionedHashes[i].Hex(), computedHashes[i].Hex())
+			}
+		}
+	}
+	return output, computedHashes, nil
 }
 
 type blobResponseItem struct {
@@ -480,13 +495,13 @@ type getSpecResponse struct {
 }
 
 func (b *BlobClient) Initialize(ctx context.Context) error {
-	genesis, err := beaconRequest[genesisResponse](b, ctx, "/eth/v1/beacon/genesis", nil)
+	genesis, err := beaconRequest[genesisResponse](b, ctx, "/eth/v1/beacon/genesis", nil, nil)
 	if err != nil {
 		return fmt.Errorf("error calling beacon client to get genesisTime: %w", err)
 	}
 	b.genesisTime = uint64(genesis.GenesisTime)
 
-	spec, err := beaconRequest[getSpecResponse](b, ctx, "/eth/v1/config/spec", nil)
+	spec, err := beaconRequest[getSpecResponse](b, ctx, "/eth/v1/config/spec", nil, nil)
 	if err != nil {
 		return fmt.Errorf("error calling beacon client to get secondsPerSlot: %w", err)
 	}
